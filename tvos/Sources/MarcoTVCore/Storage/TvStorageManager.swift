@@ -188,12 +188,12 @@ public enum BackupCodec {
     public static func decodeBackupJson(_ rawBackup: String) throws -> BackupPayload {
         let cleaned = ConfigDecoder.stripJsonComments(rawBackup)
         guard let decoded = (try? JSONSerialization.jsonObject(with: Data(cleaned.utf8))) as? [String: Any] else {
-            throw MarcoError.invalidFormat("不是有效的 Marco Movie 备份文件")
+            throw MarcoError.invalidFormat("不是有效的 玩界影视 备份文件")
         }
         let fmt = (decoded["format"] as? String) ?? ""
         let sch = (decoded["schema"] as? String) ?? ""
         guard fmt == BackupPayload.backupFormat || sch == BackupPayload.backupSchema else {
-            throw MarcoError.invalidFormat("不是有效的 Marco Movie 备份文件")
+            throw MarcoError.invalidFormat("不是有效的 玩界影视 备份文件")
         }
 
         let origin = ((decoded["origin"] as? String) ?? "").trimmingCharacters(in: .whitespacesAndNewlines)

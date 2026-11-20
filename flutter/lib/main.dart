@@ -111,7 +111,7 @@ class MarcoMovieApp extends StatelessWidget {
     final primaryFont = isWin ? 'Microsoft YaHei UI' : null;
     return MaterialApp(
       scrollBehavior: const AppScrollBehavior(),
-      title: 'Marco Movie',
+      title: '玩界影视',
       debugShowCheckedModeBanner: false,
       themeMode: ThemeMode.dark,
       darkTheme: ThemeData(

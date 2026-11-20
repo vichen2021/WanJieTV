@@ -118,7 +118,7 @@ class AppleColors {
 }
 
 /// Brand logo widget rendering the metallic film-ribbon `M` mark
-/// (`assets/logo_mark.png`) and the signature two-tone `Marco Movie` wordmark.
+/// (`assets/logo_mark.png`) and the signature two-tone `玩界影视` wordmark.
 class MarcoBrandLogo extends StatelessWidget {
   final double iconSize;
   final double fontSize;
@@ -155,14 +155,14 @@ class MarcoBrandLogo extends StatelessWidget {
         ),
         children: const [
           TextSpan(
-            text: 'Marco',
+            text: '玩界',
             style: TextStyle(
               color: Color(0xFFF8FAFC),
               fontWeight: FontWeight.w700,
             ),
           ),
           TextSpan(
-            text: ' Movie',
+            text: '影视',
             style: TextStyle(
               color: Color(0xFFB8C2D4),
               fontWeight: FontWeight.w600,

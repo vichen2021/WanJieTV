@@ -293,7 +293,7 @@ class EmbyLibrary {
         'EnableTranscoding': true,
         'MaxStreamingBitrate': 80000000,
         'DeviceProfile': {
-          'Name': 'Marco Movie',
+          'Name': '玩界影视',
           'MaxStreamingBitrate': 80000000,
           'DirectPlayProfiles': [
             {

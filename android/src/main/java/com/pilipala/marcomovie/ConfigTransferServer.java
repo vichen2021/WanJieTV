@@ -313,7 +313,7 @@ final class ConfigTransferServer implements Closeable {
     }
 
     static String syncOnlyPage() {
-        return "<!doctype html><html lang=zh-CN><meta charset=utf-8><meta name=viewport content='width=device-width,initial-scale=1'><title>Marco Movie 局域网同步</title><style>body{margin:0;background:#101013;color:#f5f5f7;font:17px system-ui;padding:28px}main{max-width:520px;margin:8vh auto}h1{font-size:28px}p{line-height:1.7;color:#bfbfc7}code{display:block;background:#22232a;padding:14px;border-radius:12px;color:#5ac8fa;word-break:break-all}</style><main><h1>Marco Movie 局域网同步已就绪</h1><p>请复制当前浏览器地址栏链接，在另一台设备的 Marco Movie「设置 → 多端网络同步 → 连接局域网其他设备」中粘贴并点击同步。</p></main></html>";
+        return "<!doctype html><html lang=zh-CN><meta charset=utf-8><meta name=viewport content='width=device-width,initial-scale=1'><title>玩界影视 局域网同步</title><style>body{margin:0;background:#101013;color:#f5f5f7;font:17px system-ui;padding:28px}main{max-width:520px;margin:8vh auto}h1{font-size:28px}p{line-height:1.7;color:#bfbfc7}code{display:block;background:#22232a;padding:14px;border-radius:12px;color:#5ac8fa;word-break:break-all}</style><main><h1>玩界影视 局域网同步已就绪</h1><p>请复制当前浏览器地址栏链接，在另一台设备的 玩界影视「设置 → 多端网络同步 → 连接局域网其他设备」中粘贴并点击同步。</p></main></html>";
     }
 
     static String line(InputStream in, int max) throws IOException {
@@ -342,7 +342,7 @@ final class ConfigTransferServer implements Closeable {
     }
 
     static String page(String note) {
-        return "<!doctype html><html lang=zh-CN><meta charset=utf-8><meta name=viewport content='width=device-width,initial-scale=1'><title>Marco Movie 配置</title><style>body{margin:0;background:#101013;color:#f5f5f7;font:17px system-ui;padding:28px}main{max-width:520px;margin:8vh auto}h1{font-size:30px}p{line-height:1.7;color:#bfbfc7}input,button{box-sizing:border-box;width:100%;border:0;border-radius:18px;padding:18px;font:inherit;margin:10px 0}input{background:#292930;color:white}button{background:#f5f5f7;color:#101013;font-weight:600}.note{color:#d8e8ff}</style><main><h1>Marco Movie</h1><p>将你自行获取的配置地址粘贴到下方，导入到同一网络中的电视。请保持电视配置页面打开。</p><p class=note>"
+        return "<!doctype html><html lang=zh-CN><meta charset=utf-8><meta name=viewport content='width=device-width,initial-scale=1'><title>玩界影视 配置</title><style>body{margin:0;background:#101013;color:#f5f5f7;font:17px system-ui;padding:28px}main{max-width:520px;margin:8vh auto}h1{font-size:30px}p{line-height:1.7;color:#bfbfc7}input,button{box-sizing:border-box;width:100%;border:0;border-radius:18px;padding:18px;font:inherit;margin:10px 0}input{background:#292930;color:white}button{background:#f5f5f7;color:#101013;font-weight:600}.note{color:#d8e8ff}</style><main><h1>玩界影视</h1><p>将你自行获取的配置地址粘贴到下方，导入到同一网络中的电视。请保持电视配置页面打开。</p><p class=note>"
                 + note
                 + "</p><form method=post accept-charset=UTF-8><input name=address type=url required maxlength=8192 autocomplete=off autocapitalize=off spellcheck=false placeholder='粘贴配置地址'><button>导入到电视</button></form><p>本产品仅为工具，不内置影视资源。此页面只在本次扫码配置期间可用。</p></main></html>";
     }

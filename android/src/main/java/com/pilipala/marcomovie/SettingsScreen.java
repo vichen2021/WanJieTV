@@ -925,7 +925,7 @@ final class SettingsScreen {
                 () -> pick(45, "application/json", true));
         link(
                 "还原配置与偏好",
-                "从 Marco Movie 备份文件还原",
+                "从 玩界影视 备份文件还原",
                 "settings-restore",
                 () -> pick(46, "application/json", false));
         link("观看历史", "查看、继续播放或删除本机观看记录", "settings-history", () -> open(a::historyPage));
@@ -996,7 +996,7 @@ final class SettingsScreen {
                                     a.recreate();
                                 }));
         a.paragraph(
-                "Marco Movie "
+                "玩界影视 "
                         + UpdateManager.installedVersion(a)
                         + " · 作者 Pilipala · github.com/Pilipala9919/MarcoMovie。本产品仅为工具，不含任何影视资源；内容与配置请自行合法获取。播放能力取决于服务授权和设备支持。");
     }

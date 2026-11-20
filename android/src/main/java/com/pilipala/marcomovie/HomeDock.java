@@ -361,7 +361,7 @@ final class HomeDock {
         brand.setFocusable(false);
         brand.setClickable(false);
         brand.setDescendantFocusability(ViewGroup.FOCUS_BLOCK_DESCENDANTS);
-        brand.setContentDescription("Marco Movie");
+        brand.setContentDescription("玩界影视");
         LinearLayout.LayoutParams header =
                 new LinearLayout.LayoutParams(-1, a.dp(Math.round(44 * fitScale)));
         header.bottomMargin = a.dp(Math.round(8 * fitScale));
@@ -376,7 +376,7 @@ final class HomeDock {
         // The header fills the rail. Its left edge/padding never changes when expanded.
         icon.leftMargin = (a.dp(crossDp) - side) / 2 - rail.getPaddingLeft();
         brand.addView(mark, icon);
-        brandText = a.text("MARCO MOVIE", 14 * fitScale, MainActivity.WHITE);
+        brandText = a.text("玩界影视", 14 * fitScale, MainActivity.WHITE);
         brandText.setTag("home-brand-word");
         brandText.setTextSize(android.util.TypedValue.COMPLEX_UNIT_PX, a.dp(14 * fitScale));
         brandText.setTypeface(null, Typeface.BOLD);

@@ -330,8 +330,8 @@ public enum TvFont {
     public static let badge = Font.system(size: 14, weight: .bold)
 }
 
-/// Official Marco Movie brand lockup rendering the 3D metallic film-ribbon `M` mark (`BrandLogoMark`)
-/// inside a sleek frosted-dark squircle alongside the signature two-tone `Marco Movie` wordmark.
+/// Official 玩界影视 brand lockup rendering the 3D metallic film-ribbon `M` mark (`BrandLogoMark`)
+/// inside a sleek frosted-dark squircle alongside the signature two-tone `玩界影视` wordmark.
 public struct MarcoBrandLogo: View {
     public var iconSize: CGFloat
     public var fontSize: CGFloat
@@ -388,10 +388,10 @@ public struct MarcoBrandLogo: View {
 
     private var wordmark: some View {
         HStack(spacing: 0) {
-            Text("Marco")
+            Text("玩界")
                 .font(.system(size: fontSize, weight: .bold))
                 .foregroundColor(Color(red: 0.97, green: 0.98, blue: 0.99))
-            Text(" Movie")
+            Text("影视")
                 .font(.system(size: fontSize, weight: .semibold))
                 .foregroundColor(Color(red: 0.76, green: 0.82, blue: 0.90))
         }

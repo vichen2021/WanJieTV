@@ -43,7 +43,7 @@ extension _WindowsShell on _AdaptiveShellState {
                                             width: 36, height: 36),
                                         if (width > 870) ...[
                                           const SizedBox(width: 9),
-                                          Text('MarcoMovie',
+                                          Text('玩界影视',
                                               style: TextStyle(
                                                   color: winInk(context),
                                                   fontSize: 18,

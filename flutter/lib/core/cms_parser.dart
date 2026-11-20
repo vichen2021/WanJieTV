@@ -5,7 +5,7 @@ import 'package:meta/meta.dart';
 import 'js_source_syntax.dart';
 import 'models.dart';
 import 'live_catalog_parser.dart';
-/// Pure Dart parser for Marco Movie / TVBox JSON & XML CMS, multi-depot configs,
+/// Pure Dart parser for 玩界影视 / TVBox JSON & XML CMS, multi-depot configs,
 /// obfuscated/encrypted config payloads (**Base64, Base64, $#...#$ AES-128-CBC),
 /// Punycode IDN URLs, M3U/TXT live playlists, and cross-platform backups.
 class CmsParser {
@@ -2412,12 +2412,12 @@ class CmsParser {
   }) decodeBackupPayload(String rawBackup) {
     final decoded = jsonDecode(stripJsonComments(rawBackup));
     if (decoded is! Map<String, dynamic>) {
-      throw const FormatException('不是有效的 Marco Movie 备份文件');
+      throw const FormatException('不是有效的 玩界影视 备份文件');
     }
     final isAndroidFormat = decoded['format'] == 'MarcoMovie-1';
     final isFlutterSchema = decoded['schema'] == 'marco-movie-backup';
     if (!isAndroidFormat && !isFlutterSchema) {
-      throw const FormatException('不是有效的 Marco Movie 备份文件');
+      throw const FormatException('不是有效的 玩界影视 备份文件');
     }
     final origin = (decoded['origin'] ?? '').toString().trim();
     final rawCfgField = decoded['config'];

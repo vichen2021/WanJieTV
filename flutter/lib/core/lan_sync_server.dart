@@ -318,13 +318,13 @@ class LanSyncServer {
     final safe = _escapeHtml(fullUrl);
     return '<!doctype html><html lang="zh-CN"><meta charset="utf-8">'
         '<meta name="viewport" content="width=device-width,initial-scale=1">'
-        '<title>Marco Movie 局域网同步</title>'
+        '<title>玩界影视 局域网同步</title>'
         '<style>body{margin:0;background:#101013;color:#f5f5f7;font:16px system-ui;padding:28px}'
         'main{max-width:520px;margin:8vh auto}h1{font-size:26px;margin-bottom:10px}'
         'p{line-height:1.65;color:#bfbfc7}code{display:block;background:#1c1c20;'
         'padding:14px 16px;border-radius:14px;color:#64d2ff;word-break:break-all;margin:14px 0}</style>'
-        '<main><h1>Marco Movie 局域网双向同步</h1>'
-        '<p>请在另一台设备的 <b>Marco Movie → 设置 → 多端网络同步</b> 中粘贴下方局域网地址，点击「立即双向同步」即可合并观看进度、收藏与公开订阅源：</p>'
+        '<main><h1>玩界影视 局域网双向同步</h1>'
+        '<p>请在另一台设备的 <b>玩界影视 → 设置 → 多端网络同步</b> 中粘贴下方局域网地址，点击「立即双向同步」即可合并观看进度、收藏与公开订阅源：</p>'
         '<code>$safe</code>'
         '<p>本次接收会话有效期 5 分钟，关闭同步页面后自动失效。</p></main></html>';
   }

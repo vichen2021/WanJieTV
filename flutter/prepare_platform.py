@@ -1082,7 +1082,6 @@ def main() -> None:
         info_plist = macos_runner / "Info.plist"
         if info_plist.exists():
             text = info_plist.read_text(encoding="utf-8")
-            text = text.replace("<string>marco_movie</string>", "<string>Marco Movie</string>")
             if "NSLocalNetworkUsageDescription" not in text:
                 text = text.replace("</dict>\n</plist>",
                     "  <key>NSLocalNetworkUsageDescription</key>\n"
@@ -1093,7 +1092,14 @@ def main() -> None:
                     "  <key>NSAppTransportSecurity</key>\n  <dict>\n    <key>NSAllowsArbitraryLoads</key>\n    <true/>\n  </dict>\n</dict>",
                     1,
                 )
-            info_plist.write_text(text, encoding="utf-8")
+            info = plistlib.loads(text.encode("utf-8"))
+            info.update(CFBundleDisplayName="玩界影视", CFBundleName="玩界影视")
+            info_plist.write_bytes(plistlib.dumps(info, sort_keys=False))
+        main_menu = macos_runner / "Base.lproj" / "MainMenu.xib"
+        if main_menu.exists():
+            text = main_menu.read_text(encoding="utf-8")
+            text = text.replace("APP_NAME", "玩界影视").replace("Marco Movie", "玩界影视")
+            main_menu.write_text(text, encoding="utf-8")
         window_swift = macos_runner / "MainFlutterWindow.swift"
         if window_swift.exists():
             swift_text = window_swift.read_text(encoding="utf-8")
@@ -1177,7 +1183,8 @@ def main() -> None:
         if ios_plist.exists():
             info = plistlib.loads(ios_plist.read_bytes())
             info.update({
-                'CFBundleDisplayName': 'Marco Movie',
+                'CFBundleDisplayName': '玩界影视',
+                'CFBundleName': '玩界影视',
                 'CFBundleAllowMixedLocalizations': True,
                 'UIStatusBarStyle': 'UIStatusBarStyleLightContent',
                 'UIViewControllerBasedStatusBarAppearance': True,
@@ -1390,6 +1397,18 @@ def main() -> None:
         ios_podfile.write_text(text, encoding="utf-8")
     # Windows icon, working directory, immediate window show, and title
     win_runner = ROOT / "windows" / "runner"
+    win_cmake = win_runner / "CMakeLists.txt"
+    if win_cmake.exists():
+        text = win_cmake.read_text(encoding="utf-8")
+        if "/utf-8" not in text:
+            text = text.replace(
+                "apply_standard_settings(${BINARY_NAME})",
+                "apply_standard_settings(${BINARY_NAME})\n"
+                "# The runner sources use UTF-8, including the native window title.\n"
+                "target_compile_options(${BINARY_NAME} PRIVATE $<$<COMPILE_LANGUAGE:CXX>:/utf-8>)",
+                1,
+            )
+            win_cmake.write_text(text, encoding="utf-8")
     win_ico = win_runner / "resources" / "app_icon.ico"
     if win_ico.parent.exists():
         _write_windows_ico(
@@ -1399,7 +1418,7 @@ def main() -> None:
     win_main = win_runner / "main.cpp"
     if win_main.exists():
         text = win_main.read_text(encoding="utf-8")
-        text = text.replace('L"marco_movie"', 'L"Marco Movie"')
+        text = text.replace('L"marco_movie"', 'L"玩界影视"').replace('L"Marco Movie"', 'L"玩界影视"')
         if "SetCurrentDirectoryW" not in text and "wWinMain(" in text:
             init_hook = (
                 "  wchar_t exe_path[MAX_PATH];\n"
@@ -1417,6 +1436,16 @@ def main() -> None:
                 1,
             )
         win_main.write_text(text, encoding="utf-8")
+    win_rc = win_runner / "Runner.rc"
+    if win_rc.exists():
+        text = win_rc.read_text(encoding="utf-8")
+        for key in ("FileDescription", "ProductName"):
+            text = re.sub(
+                rf'(VALUE\s+"{key}",\s*)"[^"]*"',
+                rf'\1"玩界影视"',
+                text,
+            )
+        win_rc.write_text(text, encoding="utf-8")
     win_fw = win_runner / "flutter_window.cpp"
     if win_fw.exists():
         text = win_fw.read_text(encoding="utf-8")

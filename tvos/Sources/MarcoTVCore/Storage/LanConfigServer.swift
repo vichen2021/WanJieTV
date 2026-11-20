@@ -608,7 +608,7 @@ public final class LanConfigServer: @unchecked Sendable {
         <head>
         <meta charset="utf-8">
         <meta name="viewport" content="width=device-width,initial-scale=1">
-        <title>Marco Movie Apple TV 局域网配置推送</title>
+        <title>玩界影视 Apple TV 局域网配置推送</title>
         <style>
         body{margin:0;background:#0d0e14;color:#f5f5f7;font:15px -apple-system,BlinkMacSystemFont,system-ui,sans-serif;padding:20px}
         main{max-width:560px;margin:2vh auto;background:#171923;border:1px solid #2b2f42;border-radius:20px;padding:24px}
@@ -624,7 +624,7 @@ public final class LanConfigServer: @unchecked Sendable {
         </head>
         <body>
         <main>
-          <h1>Marco Movie · Apple TV 扫码快传</h1>
+          <h1>玩界影视 · Apple TV 扫码快传</h1>
           <p>免遥控器输入：粘贴订阅链接、JSON/M3U 配置、4K 网盘会话凭据，或上传 <b>marco-movie-backup.json</b> 备份文件一键同步至电视。</p>
           <label>1. 订阅 / 多仓地址</label>
           <input id="subUrl" type="url" placeholder="粘贴 HTTP(S) 订阅或仓库地址">

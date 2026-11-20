@@ -138,7 +138,7 @@ final class CastService implements Closeable {
         this.deviceUuid = normalizeUuid(uuid);
         this.friendlyName =
                 friendlyName == null || friendlyName.trim().isEmpty()
-                        ? "Marco Movie 电视投屏"
+                        ? "玩界影视 电视投屏"
                         : friendlyName.trim();
         this.lanIp = lanIp == null ? "" : lanIp.trim();
         this.bridge = bridge;
@@ -1254,9 +1254,9 @@ final class CastService implements Closeable {
                 + "<friendlyName>"
                 + escName
                 + "</friendlyName>"
-                + "<manufacturer>Marco Movie</manufacturer>"
-                + "<modelDescription>Marco Movie Wireless Cast Renderer</modelDescription>"
-                + "<modelName>Marco Movie TV</modelName>"
+                + "<manufacturer>玩界影视</manufacturer>"
+                + "<modelDescription>玩界影视 Wireless Cast Renderer</modelDescription>"
+                + "<modelName>玩界影视 TV</modelName>"
                 + "<modelNumber>1.0</modelNumber>"
                 + "<UDN>uuid:"
                 + escUuid
@@ -1619,7 +1619,7 @@ final class CastService implements Closeable {
             uuid = UUID.randomUUID().toString();
             a.prefs.edit().putString(Prefs.CAST_DEVICE_UUID, uuid).apply();
         }
-        String defaultName = "Marco Movie 电视端";
+        String defaultName = "玩界影视 电视端";
         String name = a.prefs.getString(Prefs.CAST_DEVICE_NAME, defaultName);
         if (name == null || name.trim().isEmpty()) name = defaultName;
 

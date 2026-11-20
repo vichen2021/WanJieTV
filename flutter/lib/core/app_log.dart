@@ -249,12 +249,12 @@ class AppLog {
 
     final buffer = StringBuffer();
     buffer.writeln('================================================================================');
-    buffer.writeln('MARCO MOVIE DIAGNOSTICS BUNDLE (AUTOMATICALLY REDACTED)');
+    buffer.writeln('玩界影视 DIAGNOSTICS BUNDLE (AUTOMATICALLY REDACTED)');
     buffer.writeln('Generated: $now');
     buffer.writeln('================================================================================\n');
 
     buffer.writeln('[SYSTEM & ENVIRONMENT]');
-    buffer.writeln('App: Marco Movie v$currentAppVersion');
+    buffer.writeln('App: 玩界影视 v$currentAppVersion');
     buffer.writeln('Platform: $platform ($osVersion)');
     buffer.writeln('Locale: $locale');
     buffer.writeln('Subscriptions Count: $subsCount');

@@ -37,9 +37,9 @@ final class CastScreen {
         boolean enabled = a.prefs.getBoolean(Prefs.CAST_ENABLED, true);
         a.syncCastService();
         CastService svc = a.castService;
-        String deviceName = a.prefs.getString(Prefs.CAST_DEVICE_NAME, "Marco Movie 电视端");
+        String deviceName = a.prefs.getString(Prefs.CAST_DEVICE_NAME, "玩界影视 电视端");
         if (deviceName == null || deviceName.trim().isEmpty()) {
-            deviceName = "Marco Movie 电视端";
+            deviceName = "玩界影视 电视端";
         }
 
         LinearLayout actions = a.row();
@@ -221,7 +221,7 @@ final class CastScreen {
         edit.setSingleLine(true);
         edit.setText(currentName);
         edit.setSelection(edit.getText().length());
-        edit.setHint("例如：客厅电视 · Marco Movie");
+        edit.setHint("例如：客厅电视 · 玩界影视");
         edit.setTextColor(MainActivity.WHITE);
         edit.setHintTextColor(MainActivity.MUTED);
         edit.setBackground(a.bg(0xff262832, 10));
@@ -238,7 +238,7 @@ final class CastScreen {
                                             edit.getText() == null
                                                     ? ""
                                                     : edit.getText().toString());
-                            if (next.isEmpty()) next = "Marco Movie 电视端";
+                            if (next.isEmpty()) next = "玩界影视 电视端";
                             a.prefs.edit().putString(Prefs.CAST_DEVICE_NAME, next).apply();
                             if (a.castService != null) a.castService.updateFriendlyName(next);
                             a.toast("投屏名称已更新为：" + next);

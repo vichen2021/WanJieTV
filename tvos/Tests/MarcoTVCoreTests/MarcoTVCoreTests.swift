@@ -273,7 +273,7 @@ final class MarcoTVCoreTests: XCTestCase {
         let htmlUrl = URL(string: lan.configureUrl(forHost: "127.0.0.1"))!
         let (htmlData, htmlResp) = try await URLSession.shared.data(from: htmlUrl)
         XCTAssertEqual((htmlResp as? HTTPURLResponse)?.statusCode, 200)
-        XCTAssertTrue(String(decoding: htmlData, as: UTF8.self).contains("Marco Movie"))
+        XCTAssertTrue(String(decoding: htmlData, as: UTF8.self).contains("玩界影视"))
     }
 
     // MARK: - 6. QuickJSBridge & JsSourceHost CatVod Spider Evaluation

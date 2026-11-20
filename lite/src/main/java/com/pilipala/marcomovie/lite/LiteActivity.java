@@ -731,7 +731,7 @@ public final class LiteActivity extends Activity {
 
     void home() {
         inDetail = false;
-        base("MARCO MOVIE  Lite");
+        base("玩界影视  Lite");
         homeVisible = true;
         status.setText("Android 4.0+ 电视轻量兼容版 · 遥控器方向键与确认键操作 · 不含任何影视资源");
 
@@ -3029,7 +3029,7 @@ public final class LiteActivity extends Activity {
 
     void lanPeerSyncPage() {
         base("连接局域网设备双向同步");
-        status.setText("在另一台手机、电脑或电视打开 Marco Movie「局域网同步接收码」，输入下方地址即可一次性双向合并记录与公开订阅：");
+        status.setText("在另一台手机、电脑或电视打开 玩界影视「局域网同步接收码」，输入下方地址即可一次性双向合并记录与公开订阅：");
 
         final EditText peerInput = new EditText(this);
         peerInput.setSingleLine();
@@ -5175,8 +5175,8 @@ public final class LiteActivity extends Activity {
             getPreferences(0).edit().putString("cast_device_uuid", uuid).commit();
         }
         String friendlyName =
-                getPreferences(0).getString("cast_device_name", "Marco Movie Lite 电视端").trim();
-        if (friendlyName.length() == 0) friendlyName = "Marco Movie Lite 电视端";
+                getPreferences(0).getString("cast_device_name", "玩界影视 Lite 电视端").trim();
+        if (friendlyName.length() == 0) friendlyName = "玩界影视 Lite 电视端";
         String lanHost = detectLanHost();
 
         if (castServer != null && !castServer.closed) {
@@ -5420,7 +5420,7 @@ public final class LiteActivity extends Activity {
         syncCastServer();
         final boolean enabled = getPreferences(0).getBoolean("cast_enabled", true);
         final String devName =
-                getPreferences(0).getString("cast_device_name", "Marco Movie Lite 电视端");
+                getPreferences(0).getString("cast_device_name", "玩界影视 Lite 电视端");
 
         if (!enabled) {
             status.setText("无线投屏接收已关闭，开启后可接收手机视频 App (DLNA) 与扫码网页直链投屏。");
@@ -5539,14 +5539,14 @@ public final class LiteActivity extends Activity {
         nameInput.setSingleLine();
         nameInput.setTextColor(0xffffffff);
         nameInput.setText(
-                getPreferences(0).getString("cast_device_name", "Marco Movie Lite 电视端"));
+                getPreferences(0).getString("cast_device_name", "玩界影视 Lite 电视端"));
         page.addView(nameInput);
         button(
                 "保存设备名称",
                 new Runnable() {
                     public void run() {
                         String n = nameInput.getText().toString().trim();
-                        if (n.length() == 0) n = "Marco Movie Lite 电视端";
+                        if (n.length() == 0) n = "玩界影视 Lite 电视端";
                         if (n.length() > 40) n = n.substring(0, 40);
                         getPreferences(0).edit().putString("cast_device_name", n).commit();
                         syncCastServer();

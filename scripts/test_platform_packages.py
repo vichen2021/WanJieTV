@@ -299,7 +299,17 @@ class PackageTests(unittest.TestCase):
         self.assertIn('Check: RefreshExistingDesktopShortcut', iss)
         self.assertIn('IconFilename: "{app}\\MarcoMovie-0.5.18.ico"', iss)
         self.assertIn("not WizardIsTaskSelected('desktopicon')", iss)
-        self.assertNotIn('DeleteFile(', iss)
+        self.assertIn('AppName=玩界影视', iss)
+        self.assertIn('Name: "{autodesktop}\\玩界影视"', iss)
+        self.assertIn("CompareText(Target, ExpandConstant('{app}\\marco_movie.exe')) = 0", iss)
+        # Legacy links may only be removed after verifying this installation's target.
+        for folder in ('autodesktop', 'group'):
+            legacy = '{' + folder + '}\\Marco Movie.lnk'
+            self.assertIn(
+                f"IsAppShortcut(ExpandConstant('{legacy}')) then\n"
+                f"      DeleteFile(ExpandConstant('{legacy}'));",
+                iss,
+            )
         self.assertNotIn('{#', iss)
         self.assertIn('CurStepChanged(CurStep: TSetupStep)', iss)
 

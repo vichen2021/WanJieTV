@@ -7402,7 +7402,7 @@ class _AdaptiveShellState extends State<AdaptiveShell>
             children: [
               const IosSettingsRow(
                 title: '应用名称',
-                trailingText: 'Marco Movie',
+                trailingText: '玩界影视',
               ),
               IosSettingsRow(
                 key: const ValueKey('ios-about-version'),
@@ -11475,7 +11475,7 @@ class _AdaptiveShellState extends State<AdaptiveShell>
                         try {
                           final bytes = Uint8List.fromList(utf8.encode(ctrl.text));
                           final outputPath = await FilePicker.platform.saveFile(
-                            dialogTitle: '导出 Marco Movie 备份 JSON',
+                            dialogTitle: '导出 玩界影视 备份 JSON',
                             fileName: 'marco-movie-backup.json',
                             type: FileType.custom,
                             allowedExtensions: const ['json'],

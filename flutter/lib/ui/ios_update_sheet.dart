@@ -274,7 +274,7 @@ class _IosUpdateSheetState extends State<IosUpdateSheet> {
     } catch (_) {
       if (mounted) {
         setState(() => _status =
-            '未能打开系统分享。IPA 已保存，可从「文件 → 我的 iPhone / iPad → Marco Movie」中导入安装工具。');
+            '未能打开系统分享。IPA 已保存，可从「文件 → 我的 iPhone / iPad → 玩界影视」中导入安装工具。');
       }
     } finally {
       if (mounted) setState(() => _sharing = false);
@@ -364,7 +364,7 @@ class _IosUpdateSheetState extends State<IosUpdateSheet> {
                                 ? (_validVersion(_version)
                                     ? (_newer
                                         ? '发现新版本 ${release.version}'
-                                        : 'Marco Movie 已是最新版本')
+                                        : '玩界影视 已是最新版本')
                                     : '可用版本 ${release.version}')
                                 : (_checking ? '正在检查软件更新…' : '软件更新状态'),
                             style: const TextStyle(

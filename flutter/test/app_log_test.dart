@@ -145,8 +145,8 @@ void main() {
         localeOverride: 'zh_CN',
       );
 
-      expect(bundle, contains('MARCO MOVIE DIAGNOSTICS BUNDLE'));
-      expect(bundle, contains('App: Marco Movie v0.5.25'));
+      expect(bundle, contains('玩界影视 DIAGNOSTICS BUNDLE'));
+      expect(bundle, contains('App: 玩界影视 v0.5.25'));
       expect(bundle, contains('Platform: windows (Windows 11 Test)'));
       expect(bundle, contains('Locale: zh_CN'));
       expect(bundle, contains('token=[REDACTED]'));

@@ -1036,7 +1036,7 @@ public final class MainActivity extends Activity {
                 LinearLayout.LayoutParams brandSize = new LinearLayout.LayoutParams(dp(30), dp(30));
                 brandSize.rightMargin = dp(10);
                 brandRow.addView(brandMark, brandSize);
-                TextView brand = text("MARCO MOVIE", 14, WHITE);
+                TextView brand = text("玩界影视", 14, WHITE);
                 brand.setIncludeFontPadding(false);
                 brand.setSingleLine(true);
                 brand.setLetterSpacing(.10f);
@@ -1286,7 +1286,7 @@ public final class MainActivity extends Activity {
         AppDialog dialog =
                 new AppDialog.Builder(this)
                         .setTitle("退出应用")
-                        .setMessage("确定要退出 Marco Movie 吗？")
+                        .setMessage("确定要退出 玩界影视 吗？")
                         .setNegativeButton("取消", null)
                         .setPositiveButton(
                                 "退出应用",

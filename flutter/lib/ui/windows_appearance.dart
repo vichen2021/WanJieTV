@@ -838,7 +838,7 @@ class WindowsAppearanceSettings extends StatelessWidget {
                   padding:
                       const EdgeInsets.symmetric(horizontal: 32, vertical: 24),
                   child: Column(mainAxisSize: MainAxisSize.min, children: [
-                    Text('Marco Movie',
+                    Text('玩界影视',
                         style: TextStyle(
                             color: winInk(context),
                             fontSize: 26,

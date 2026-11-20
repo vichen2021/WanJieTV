@@ -134,7 +134,7 @@ final class UpdateScreen {
 
         LinearLayout titleCol = a.vertical();
         heroVersionTitle =
-                a.text("Marco Movie " + UpdateManager.installedVersion(a), 19, MainActivity.WHITE);
+                a.text("玩界影视 " + UpdateManager.installedVersion(a), 19, MainActivity.WHITE);
         heroVersionTitle.setTypeface(null, Typeface.BOLD);
         titleCol.addView(heroVersionTitle);
 
@@ -442,9 +442,9 @@ final class UpdateScreen {
 
         if (heroVersionTitle != null) {
             if (rel != null) {
-                heroVersionTitle.setText("Marco Movie " + rel.version);
+                heroVersionTitle.setText("玩界影视 " + rel.version);
             } else {
-                heroVersionTitle.setText("Marco Movie " + installedVer);
+                heroVersionTitle.setText("玩界影视 " + installedVer);
             }
         }
 
@@ -620,7 +620,7 @@ final class UpdateScreen {
         if (Build.VERSION.SDK_INT >= 26 && !a.getPackageManager().canRequestPackageInstalls()) {
             new AppDialog.Builder(a)
                     .setTitle("允许安装更新")
-                    .setMessage(deviceName + "需要你允许 Marco Movie 安装应用。打开系统授权后，返回本页再次选择安装。")
+                    .setMessage(deviceName + "需要你允许 玩界影视 安装应用。打开系统授权后，返回本页再次选择安装。")
                     .setPositiveButton(
                             "打开授权页面",
                             (d, n) -> {
@@ -652,7 +652,7 @@ final class UpdateScreen {
                                 UpdateApkProvider.URI, "application/vnd.android.package-archive")
                         .addFlags(Intent.FLAG_GRANT_READ_URI_PERMISSION)
                         .putExtra(Intent.EXTRA_RETURN_RESULT, true);
-        intent.setClipData(ClipData.newRawUri("Marco Movie update", UpdateApkProvider.URI));
+        intent.setClipData(ClipData.newRawUri("玩界影视 update", UpdateApkProvider.URI));
         return intent;
     }
 

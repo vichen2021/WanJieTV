@@ -23,3 +23,9 @@ git merge main
 合并后运行与改动有关的各端检查，再从 `wj` 打包验收。
 
 当前 `origin` 指向原作者仓库 `https://github.com/Pilipala9919/MarcoMovie.git`；本次仅建立本地分支，尚未配置自有二开远端或推送 `wj`。上游附带的 CI/发布工作流不代表已经部署了玩界发布渠道，接入自有远端时需使正式发布入口符合上述 `wj` 规则。
+
+## 产品显示名称
+
+- `wj` 的软件显示名、窗口标题和界面品牌文字统一为 **玩界影视**；Lite 发行版保留 `Lite` 后缀。
+- 平台重建时通过 `flutter/prepare_platform.py`、`tvos/prepare_tvos.py` 和各原生平台资源保留名称；Windows 安装器使用 `scripts/windows_installer.iss`。
+- 改显示名不改包标识、签名、存储目录、备份协议、上游更新资源标识或原作者版权信息，避免影响已有数据与安装升级。

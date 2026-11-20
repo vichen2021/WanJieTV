@@ -217,7 +217,7 @@ final class MobileIosSettings {
 
             a.gap(rootCol, 6);
 
-            String verText = "Marco Movie · v" + UpdateManager.installedVersion(a);
+            String verText = "玩界影视 · v" + UpdateManager.installedVersion(a);
             if (a.privateMode) verText += " · 隐私空间";
             TextView verLabel = a.text(verText, 13f, a.privateMode ? COLOR_GREEN : 0xffd1d1da);
             verLabel.setOnClickListener(v -> PrivacySpace.logoTap(a));
@@ -1421,7 +1421,7 @@ final class MobileIosSettings {
                                     logo, new LinearLayout.LayoutParams(a.dp(52), a.dp(52)));
 
                             a.gap(brandCard, 12);
-                            TextView appName = a.text("Marco Movie", 22f, 0xfff5f5f7);
+                            TextView appName = a.text("玩界影视", 22f, 0xfff5f5f7);
                             appName.setTypeface(null, Typeface.BOLD);
                             brandCard.addView(appName);
 
@@ -1453,7 +1453,7 @@ final class MobileIosSettings {
 
                             TextView legal =
                                     a.text(
-                                            "Marco Movie 仅为本地媒体播放与订阅解析工具，内置不包含任何影视内容资源。请仅导入您拥有合法授权的订阅配置与个人网盘内容。",
+                                            "玩界影视 仅为本地媒体播放与订阅解析工具，内置不包含任何影视内容资源。请仅导入您拥有合法授权的订阅配置与个人网盘内容。",
                                             12f,
                                             0x8cebebf5);
                             legal.setLineSpacing(a.dp(4), 1f);
