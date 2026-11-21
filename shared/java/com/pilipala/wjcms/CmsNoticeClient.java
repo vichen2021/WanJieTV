@@ -140,6 +140,10 @@ public final class CmsNoticeClient {
     }
 
     static String readBody(InputStream input) throws IOException {
+        return readBody(input, MAX_RESPONSE_BYTES);
+    }
+
+    static String readBody(InputStream input, int maxBytes) throws IOException {
         ByteArrayOutputStream body = new ByteArrayOutputStream();
         byte[] buffer = new byte[4096];
         long start = System.nanoTime();
@@ -148,7 +152,7 @@ public final class CmsNoticeClient {
             if (Thread.currentThread().isInterrupted()
                     || System.nanoTime() - start > BODY_TIMEOUT_NANOS)
                 throw new IOException("CMS response read interrupted");
-            if (count > MAX_RESPONSE_BYTES - body.size())
+            if (count > maxBytes - body.size())
                 throw new IOException("CMS response is too large");
             body.write(buffer, 0, count);
         }

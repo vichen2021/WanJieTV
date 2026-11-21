@@ -172,7 +172,7 @@ extension _WindowsShell on _AdaptiveShellState {
     if (_homeLoading && _windowsRecommendedVideos.isEmpty)
       return const Center(child: CircularProgressIndicator());
     if (_windowsRecommendedVideos.isEmpty)
-      return _windowsEmpty(
+      return widget.storage.onlineLibraryOnly ? _managedContentUnavailable() : _windowsEmpty(
         _homeError == null ? '从一部影片开始' : '暂时无法加载影片',
         _homeError ?? '选择内容来源，或搜索想看的影片。',
         action: _homeError == null
@@ -306,7 +306,8 @@ extension _WindowsShell on _AdaptiveShellState {
               child: Column(
         mainAxisSize: MainAxisSize.min,
         children: [
-          Text(_homeError ?? '加载失败', style: TextStyle(color: winInk(context))),
+          Text(widget.storage.onlineLibraryOnly ? '内容暂时无法加载' : (_homeError ?? '加载失败'),
+              style: TextStyle(color: winInk(context))),
           const SizedBox(height: 16),
           Wrap(spacing: 10, children: [
             WinButton('重试', onPressed: _retryHomeError ?? _loadSiteHome),
@@ -317,7 +318,10 @@ extension _WindowsShell on _AdaptiveShellState {
                   client: widget.client,
                   site: _activeSite!,
                   onVerified: _retryHomeError ?? _loadSiteHome),
-            WinButton('切换片源', onPressed: _showSitePickerDialog),
+            if (!widget.storage.onlineLibraryOnly)
+              WinButton('切换片源', onPressed: _showSitePickerDialog)
+            else
+              WinButton('服务与帮助', onPressed: _openCmsServices),
           ]),
         ],
       )));
@@ -492,12 +496,12 @@ extension _WindowsShell on _AdaptiveShellState {
   Widget _windowsDiscover(double pad) =>
       ListView(padding: EdgeInsets.fromLTRB(pad, 8, pad, 30), children: [
         _windowsHeading('发现', actions: [
-          Tooltip(
+          if (!widget.storage.onlineLibraryOnly) Tooltip(
               message: _activeSite?.name ?? '选择片源',
               child: WinButton(_activeSite?.name ?? '选择片源',
                   onPressed: _showSitePickerDialog,
                   icon: CupertinoIcons.chevron_down)),
-          if ((_config?.depots ?? []).isNotEmpty)
+          if (!widget.storage.onlineLibraryOnly && (_config?.depots ?? []).isNotEmpty)
             WinButton('切换仓库', onPressed: _showDepotPickerDialog)
         ]),
         Wrap(spacing: 7, runSpacing: 8, children: [
@@ -575,6 +579,9 @@ extension _WindowsShell on _AdaptiveShellState {
       ]);
 
   Widget _windowsLibrary(double pad) {
+    if (widget.storage.onlineLibraryOnly && _librarySegment != 2) {
+      return _buildAccountLibraryTabs(context, padding: EdgeInsets.fromLTRB(pad, 8, pad, 20));
+    }
     final segment =
         _privateSessionUnlocked && _librarySegment == 2 ? 0 : _librarySegment;
     final history =
@@ -585,7 +592,7 @@ extension _WindowsShell on _AdaptiveShellState {
         padding: EdgeInsets.fromLTRB(pad, 8, pad, 20),
         child: Column(crossAxisAlignment: CrossAxisAlignment.start, children: [
           _windowsHeading('我的', actions: [
-            if (!_privateSessionUnlocked)
+            if (!_privateSessionUnlocked && !widget.storage.onlineLibraryOnly)
               WinButton('多端同步',
                   icon: CupertinoIcons.cloud, onPressed: _openCloudSyncCenter)
           ]),
@@ -796,7 +803,8 @@ extension _WindowsShell on _AdaptiveShellState {
   Widget _windowsLive(double pad) {
     final sources = _visibleLives;
     if (sources.isEmpty)
-      return _windowsEmpty('添加你的直播频道', '导入直播来源后，可以在这里浏览频道、切换线路。',
+      return widget.storage.onlineLibraryOnly ? _managedContentUnavailable(live: true) :
+          _windowsEmpty('添加你的直播频道', '导入直播来源后，可以在这里浏览频道、切换线路。',
           action: _showImportConfigDialog);
     final query = _liveSearchQuery.trim().toLowerCase();
     final channels = <LiveChannel>[
@@ -923,7 +931,8 @@ extension _WindowsShell on _AdaptiveShellState {
         padding: EdgeInsets.fromLTRB(pad, 8, pad, 20),
         child: Column(children: [
           _windowsHeading('直播', actions: [
-            WinButton('管理来源', onPressed: _showSubscriptionManagerSheet)
+            if (!widget.storage.onlineLibraryOnly)
+              WinButton('管理来源', onPressed: _showSubscriptionManagerSheet)
           ]),
           SizedBox(
               height: 48,
@@ -988,6 +997,15 @@ extension _WindowsShell on _AdaptiveShellState {
             SizedBox(
                 width: 160,
                 child: ListView(children: [
+                  if (widget.services != null && account != null)
+                    Padding(
+                      padding: const EdgeInsets.only(bottom: 8),
+                      child: WinButton(
+                        '服务与帮助',
+                        icon: CupertinoIcons.question_circle,
+                        onPressed: _openCmsServices,
+                      ),
+                    ),
                   if (account != null)
                     Padding(
                       padding: const EdgeInsets.only(bottom: 8),
@@ -1007,6 +1025,8 @@ extension _WindowsShell on _AdaptiveShellState {
                       ),
                     ),
                   for (final label in tabs)
+                    if (!widget.storage.onlineLibraryOnly ||
+                        (label != '内容来源' && label != '同步与备份'))
                     Padding(
                         padding: const EdgeInsets.only(bottom: 8),
                         child: WinButton(label,
@@ -1034,7 +1054,7 @@ extension _WindowsShell on _AdaptiveShellState {
         _buildAppearanceSettingsSection(
             context, () => _updateWindowsState(() {})),
         const SizedBox(height: 22),
-        _buildCloudAndDataSettingsSection(
+        if (!widget.storage.onlineLibraryOnly) _buildCloudAndDataSettingsSection(
             context, () => _updateWindowsState(() {})),
         const SizedBox(height: 22),
         WinSettingsGroup(header: '版本与诊断', children: [
@@ -1043,7 +1063,7 @@ extension _WindowsShell on _AdaptiveShellState {
               value: 'v$_currentAppVersion',
               icon: CupertinoIcons.arrow_down_circle,
               onTap: _showUpdateCheckSheet),
-          WinSettingsRow(
+          if (!widget.storage.onlineLibraryOnly) WinSettingsRow(
               title: '导出诊断日志包',
               subtitle: '导出脱敏环境信息与最近的运行日志',
               icon: CupertinoIcons.doc_plaintext,
@@ -1102,8 +1122,9 @@ extension _WindowsShell on _AdaptiveShellState {
                 icon: CupertinoIcons.chevron_right, onPressed: action)
           ])));
 
-  Widget _windowsWelcome() =>
-      _windowsEmpty('从一部影片开始。', '添加内容来源，搜索想看的影片。你的收藏与观看记录会保存在这里。',
+  Widget _windowsWelcome() => widget.storage.onlineLibraryOnly
+      ? _managedContentUnavailable()
+      : _windowsEmpty('从一部影片开始。', '添加内容来源，搜索想看的影片。你的收藏与观看记录会保存在这里。',
           action: _showImportConfigDialog);
   Widget _windowsSearch(double pad) {
     final entries = <String, CmsSite>{

@@ -17,7 +17,7 @@ with tempfile.TemporaryDirectory() as classes:
         [JDK / 'bin' / ('javac' + EXE), '-encoding', 'UTF-8', '-d', classes,
          *sorted((TESTS / 'lib/aosp-json').rglob('*.java')),
          SHARED / 'CmsNoticeClient.java', SHARED / 'CmsAccountClient.java',
-         SHARED / 'CmsAccountSession.java', TESTS / 'CmsAccountChecks.java'],
+         SHARED / 'CmsAccountSession.java', SHARED / 'CmsAppServices.java', SHARED / 'CmsLibrary.java', TESTS / 'CmsAccountChecks.java'],
         check=True,
     )
     subprocess.run(

@@ -9,6 +9,7 @@ import 'package:media_kit/media_kit.dart';
 import 'core/app_log.dart';
 import 'core/app_notice_service.dart';
 import 'core/cms_account.dart';
+import 'core/cms_service_client.dart';
 import 'core/cms_client.dart';
 import 'core/download_service.dart';
 import 'core/ohos_runtime.dart';
@@ -61,6 +62,7 @@ Future<void> main() async {
   } catch (e) {
     debugPrint('DownloadService init warning: $e');
   }
+  MarcoMovieApp.configureBusiness(storage);
   runApp(MarcoMovieApp(storage: storage, client: client));
 }
 class AppScrollBehavior extends MaterialScrollBehavior {
@@ -98,17 +100,31 @@ class MarcoMovieApp extends StatelessWidget {
   final CmsClient client;
   static const _cmsOrigin = String.fromEnvironment('WJ_CMS_ORIGIN');
   static final _notices = AppNoticeService.fromOrigin(_cmsOrigin);
+  static final _services = CmsServiceClient.fromOrigin(
+    _cmsOrigin,
+    platform: OhosRuntime.isOhos
+        ? 'harmonyos'
+        : Platform.isAndroid
+            ? 'android-mobile'
+            : Platform.operatingSystem,
+  );
   static final _account = CmsAccountSession.fromOrigin(
     _cmsOrigin,
-    deviceType: OhosRuntime.isOhos
-        ? (OhosRuntime.isSmartScreenHardware ? 'harmonyos-tv' : 'harmonyos')
-        : Platform.operatingSystem,
-    storage: DefaultSecureCredentialStore(
-      backend: OhosRuntime.isOhos
-          ? const OhosSecureStorageBackend(assetOnly: true)
-          : const FlutterSecureStorageBackend(),
-    ),
+    deviceType: _deviceType,
+    storage: _businessStorage,
   );
+  static final _deviceType = OhosRuntime.isOhos
+      ? (OhosRuntime.isSmartScreenHardware ? 'harmonyos-tv' : 'harmonyos')
+      : Platform.operatingSystem;
+  static final _businessStorage = DefaultSecureCredentialStore(
+    backend: OhosRuntime.isOhos
+        ? const OhosSecureStorageBackend(assetOnly: true)
+        : const FlutterSecureStorageBackend(),
+  );
+
+  static void configureBusiness(StorageService storage) {
+    storage.enableAccountLibrary(_account, _services, _businessStorage, _deviceType);
+  }
   static const List<String> _cjkFontFallback = [
     'Microsoft YaHei UI',
     'Microsoft YaHei',
@@ -195,6 +211,7 @@ class MarcoMovieApp extends StatelessWidget {
               client: client,
               notices: _notices,
               account: _account,
+              services: _services,
             );
           }
           return AdaptiveShell(
@@ -202,6 +219,7 @@ class MarcoMovieApp extends StatelessWidget {
             client: client,
             notices: _notices,
             account: _account,
+            services: _services,
           );
         },
       ),

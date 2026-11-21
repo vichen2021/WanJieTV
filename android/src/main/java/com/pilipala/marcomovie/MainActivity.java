@@ -73,6 +73,10 @@ public final class MainActivity extends Activity {
     Cms.Episode activeEpisode;
     int resumeAt;
     WatchHistory.Entry playingBookmark;
+    com.pilipala.wjcms.CmsLibrary.Item playingCmsItem;
+    String playingCmsOwner = "";
+    com.pilipala.wjcms.CmsLibrary.Row cmsResume;
+    String cmsResumeOwner = "";
     long lastBookmarkSave;
     final ArrayDeque<Screen> back = new ArrayDeque<>();
     final LruCache<String, Bitmap> images =
@@ -158,6 +162,8 @@ public final class MainActivity extends Activity {
     MoviePlayer player;
     com.pilipala.emby.EmbyLibrary.Reporter embyReporter;
     String configOrigin = "";
+    Cms.Config officialConfig;
+    String officialOrigin = "";
     TextView playStatus, playClock;
     final SeekGesture seekGesture = new SeekGesture();
     String seekStatus = "";
@@ -602,11 +608,14 @@ public final class MainActivity extends Activity {
         }
         prefs = getSharedPreferences(privateMode ? "movie-private" : Prefs.FILE, MODE_PRIVATE);
         WatchHistory.historyCorrupted = prefs.getBoolean(WatchHistory.CORRUPTED_PREF, false);
-        if (WatchHistory.historyCorrupted) {
+        if (WatchHistory.historyCorrupted && !CmsLibraryScreen.enabled(this)) {
             ui.post(() -> toast("检测到观看历史数据损坏，已自动备份至本地。为保护数据，已暂停历史更新与云端覆盖。"));
         }
         reduced = prefs.getBoolean(Prefs.REDUCED, false);
         configOrigin = prefs.getString("origin", "");
+        reloadOfficialContent();
+        com.pilipala.wjcms.CmsAccountSession cmsAccount = CmsAccountScreen.session(this);
+        if (cmsAccount != null) cmsAccount.start(privateMode);
         try {
             ActivityManager am = (ActivityManager) getSystemService(Context.ACTIVITY_SERVICE);
             if (am != null) images.resize(ImageDecodePolicy.cacheBytes(am.getMemoryClass()));
@@ -614,7 +623,7 @@ public final class MainActivity extends Activity {
         }
         try {
             File f = new File(getFilesDir(), "config.json");
-            if (f.exists())
+            if (f.exists() && !CmsLibraryScreen.enabled(this))
                 try (InputStream i = new FileInputStream(f)) {
                     config = Cms.parseConfig(Cms.read(i, Cms.MAX_JSON), configOrigin);
                     SourcePicker.applyEdits(this, config, configOrigin);
@@ -1513,6 +1522,11 @@ public final class MainActivity extends Activity {
     }
 
     void home() {
+        if (!privateMode && officialConfig != null && config != officialConfig) {
+            closeEngines();
+            config = officialConfig;
+            configOrigin = officialOrigin;
+        }
         if (current != null) current.home = true;
         if (!isTvDevice()) {
             MobileShell.show(this);
@@ -1525,6 +1539,16 @@ public final class MainActivity extends Activity {
                     selected = s;
         if (selected != null) {
             contentHome(selected);
+            return;
+        }
+        if (CmsLibraryScreen.enabled(this)) {
+            if (config != null) for (Cms.Site site : config.sites) if (available(site)) {
+                contentHome(site);
+                return;
+            }
+            renderPage("内容服务", "", true);
+            paragraph("暂时无法加载内容");
+            addButton(body, navButton("重新加载", "primary", this::reloadOfficialContent));
             return;
         }
         renderPage("把今晚，留给好故事。", "YOUR OWN CINEMA", true);
@@ -1575,6 +1599,7 @@ public final class MainActivity extends Activity {
     }
 
     void importDialog() {
+        if (CmsLibraryScreen.enabled(this)) { reloadOfficialContent(); return; }
         if (!isTvDevice()) {
             MobileShell.showMobileImportDialog(this);
             return;
@@ -1584,11 +1609,29 @@ public final class MainActivity extends Activity {
         phoneConfig.show();
     }
 
+    void reloadOfficialContent() {
+        CmsAccountScreen.services(this).initializeInBackground((origin, raw) -> {
+            try {
+                Cms.Config official = Cms.parseConfig(raw, origin);
+                ui.post(() -> {
+                    if (isFinishing() || isDestroyed() || privateMode) return;
+                    officialConfig = official;
+                    officialOrigin = origin;
+                    if (current != null && current.home) refresh();
+                });
+            } catch (Exception ignored) {
+                // A malformed remote catalog is never installed.
+            }
+        });
+    }
+
     void addressImportDialog() {
+        if (CmsLibraryScreen.enabled(this)) { reloadOfficialContent(); return; }
         SourceController.addressImportDialog(this);
     }
 
     void pickConfig() {
+        if (CmsLibraryScreen.enabled(this)) { reloadOfficialContent(); return; }
         SourceController.pickDocument(this, 41, "这台电视没有系统文件选择器。请安装文件管理器，或使用配置地址导入。");
     }
 
@@ -1860,6 +1903,7 @@ public final class MainActivity extends Activity {
     }
 
     java.util.List<WatchHistory.Entry> watchHistory() {
+        if (CmsLibraryScreen.enabled(this)) return java.util.Collections.emptyList();
         if (privateMode) return java.util.Collections.emptyList();
         if (prefs.getBoolean(WatchHistory.CORRUPTED_PREF, false)) {
             WatchHistory.setCorrupted(true);
@@ -1934,6 +1978,10 @@ public final class MainActivity extends Activity {
     }
 
     void historyPage() {
+        if (CmsLibraryScreen.enabled(this)) {
+            CmsLibraryScreen.show(this, true);
+            return;
+        }
         CatalogScreen.historyPage(this);
     }
 

@@ -793,6 +793,7 @@ final class MobileDetailScreen {
 
         final Runnable syncFavStyle =
                 () -> {
+                    if (CmsLibraryScreen.enabled(a)) return;
                     boolean faved =
                             Favorites.contains(
                                     a.prefs.getString(Prefs.FAVORITES, "[]"), s.key, listing.id);
@@ -865,7 +866,8 @@ final class MobileDetailScreen {
                                             ratings.douban,
                                             ratings.rtPercent));
 
-                    favTopBtn.setOnClickListener(
+                    if (CmsLibraryScreen.enabled(a)) CmsLibraryScreen.bindFavorite(a, s, v, favTopBtn, true);
+                    else favTopBtn.setOnClickListener(
                             view -> {
                                 a.prefs
                                         .edit()

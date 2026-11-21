@@ -30,6 +30,37 @@ final class MemberAccountTests: XCTestCase {
         }
     }
 
+    func testProtectedProfilePasswordFeedbackAndRevokePaths() throws {
+        let client = try XCTUnwrap(MemberAccountClient(origin: "https://cms.example.test"))
+        let cases: [(MemberAccountClient.Action, String, String)] = [
+            (.accountProfile, "GET", "/api/app/member/profile/profile"),
+            (.updateProfile, "PUT", "/api/app/member/profile/profile"),
+            (.password, "PUT", "/api/app/member/profile/password"),
+            (.feedback, "POST", "/api/app/feedback"),
+            (.logoutAll, "POST", "/api/app/member/auth/logout-all")
+        ]
+        for (action, method, path) in cases {
+            let request = try client.request(action, bearer: "access")
+            XCTAssertEqual(request.url?.host, "cms.example.test")
+            XCTAssertEqual(request.url?.path, path)
+            XCTAssertNil(request.url?.query)
+            XCTAssertEqual(request.httpMethod, method)
+            XCTAssertEqual(request.value(forHTTPHeaderField: "Authorization"), "Bearer access")
+            XCTAssertThrowsError(try client.request(action))
+        }
+    }
+
+    func testWrongPasswordBusinessErrorDoesNotExpireTheSession() {
+        let rejected = Data(#"{"statusCode":403,"succeeded":false,"data":null,"errors":{"message":"原密码错误"}}"#.utf8)
+        XCTAssertThrowsError(try MemberAccountClient.validateEmpty((rejected, 200), for: .password)) {
+            XCTAssertEqual($0 as? MemberAccountError, .rejected)
+        }
+        XCTAssertThrowsError(try MemberAccountClient.validateEmpty((Data(), 401), for: .password)) {
+            XCTAssertEqual($0 as? MemberAccountError, .unauthorized)
+        }
+        XCTAssertNoThrow(try MemberAccountClient.validateEmpty((Data(), 204), for: .password))
+    }
+
     @MainActor
     func testGuestOpeningAccountDoesNotContactTheServer() async throws {
         let endpoint = try TestMemberEndpoint()
@@ -239,6 +270,13 @@ private actor TestMemberEndpoint: MemberAccountEndpoint {
         if rejectOriginalAccess && access == "access" { throw MemberAccountError.unauthorized }
         revokedAccess = access
     }
+
+    func logoutAll(_ access: String) async throws { try await logout(access) }
+    func initializeGuest(secret: String) async throws {}
+    func accountProfile(_ access: String) async throws -> MemberProfile { try await profile(access) }
+    func updateProfile(_ access: String, changes: MemberProfileUpdate) async throws {}
+    func changePassword(_ access: String, old: String, new: String, confirmation: String) async throws {}
+    func sendFeedback(_ access: String, content: String, contact: String?) async throws {}
 
     func setProfileOffline(_ offline: Bool) { profileOffline = offline }
     func setRefreshOffline(_ offline: Bool) { refreshOffline = offline }

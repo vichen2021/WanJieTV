@@ -1,6 +1,7 @@
 // Copyright (C) 2026 Pilipala. SPDX-License-Identifier: GPL-3.0-only
 
 import Foundation
+import Combine
 import MarcoTVCore
 import SwiftUI
 
@@ -24,6 +25,7 @@ public struct ActivePlaybackSession: Identifiable, Hashable {
     public var isLiveStream: Bool
     public var liveFlatChannels: [LiveChannel]
     public var liveChannelIndex: Int
+    public var libraryMemberID: UUID?
 
     public init(
         site: CmsSite,
@@ -33,7 +35,8 @@ public struct ActivePlaybackSession: Identifiable, Hashable {
         initialSeekMs: Int = 0,
         isLiveStream: Bool = false,
         liveFlatChannels: [LiveChannel] = [],
-        liveChannelIndex: Int = 0
+        liveChannelIndex: Int = 0,
+        libraryMemberID: UUID? = nil
     ) {
         self.site = site
         self.video = video
@@ -43,6 +46,7 @@ public struct ActivePlaybackSession: Identifiable, Hashable {
         self.isLiveStream = isLiveStream
         self.liveFlatChannels = liveFlatChannels
         self.liveChannelIndex = liveChannelIndex
+        self.libraryMemberID = libraryMemberID
     }
 }
 
@@ -55,12 +59,22 @@ public final class AppViewModel: ObservableObject {
     public let netdiskService: NetdiskService
     public let webdavService: WebDavSyncService
     public let memberAccount: MemberAccount?
+    public let cmsServices: CmsServiceClient?
+    @Published public private(set) var cmsConfiguration: CmsServiceConfiguration?
+    private var cmsConfigurationLoad: Task<(CmsServiceConfiguration?, CmsConfig?), Never>?
+    private var officialConfiguration: CmsConfig?
+    private var memberObservation: AnyCancellable?
+    private var legacyMerge: Task<Void, Never>?
+    private var progressTask: Task<Void, Never>?
+    private var pendingProgress: (memberID: UUID, value: CmsHistoryProgress)?
+    private var lastProgressSubmission: Date = .distantPast
+    @Published public var libraryShowsFavorites = false
+    @Published public var showAccountSettings = false
 
     @Published public var selectedTab: LivingRoomTab = .discover
     @Published public private(set) var config = CmsConfig()
     @Published public private(set) var subscriptions: [SubscriptionEntry] = []
     @Published public private(set) var watchHistory: [WatchHistoryItem] = []
-    @Published public private(set) var favorites: [FavoriteItem] = []
     @Published public private(set) var preferences = PlaybackPreferences()
     @Published public var webdavConfig = WebDavConfig()
     @Published public private(set) var loggedInNetdiskDrives: Set<String> = []
@@ -118,12 +132,26 @@ public final class AppViewModel: ObservableObject {
         self.rangeProxyServer = rangeProxyServer
         self.netdiskService = netdiskService
         self.webdavService = WebDavSyncService(storage: storage)
-        self.memberAccount = (Bundle.main.object(forInfoDictionaryKey: "WJ_CMS_ORIGIN") as? String)
-            .flatMap { MemberAccount(origin: $0, keychain: storage.keychain) }
+        let cmsOrigin = Bundle.main.object(forInfoDictionaryKey: "WJ_CMS_ORIGIN") as? String
+        self.memberAccount = cmsOrigin.flatMap { MemberAccount(origin: $0, keychain: storage.keychain) }
+        let versionCode = (Bundle.main.object(forInfoDictionaryKey: "CFBundleVersion") as? String).flatMap { Int($0) }
+        self.cmsServices = cmsOrigin.flatMap { origin in
+            versionCode.flatMap { CmsServiceClient(origin: origin, versionCode: $0) }
+        }
 
         reloadLocalState()
         if let memberAccount {
+            memberObservation = memberAccount.$profile.map { $0?.id }.removeDuplicates().sink { [weak self] memberID in
+                self?.watchHistory = []
+                self?.pendingProgress = nil
+                self?.legacyMerge?.cancel()
+                self?.legacyMerge = nil
+                if memberID != nil { self?.scheduleLegacyMerge() }
+            }
             Task { await memberAccount.restoreIfNeeded() }
+        }
+        Task {
+            await loadCmsConfiguration()
         }
         Task {
             await performSelfHealingStartupIfNeeded()
@@ -134,14 +162,49 @@ public final class AppViewModel: ObservableObject {
         !config.sites.isEmpty || !config.lives.isEmpty || !config.depots.isEmpty
     }
 
+    public var hasManagedContent: Bool { cmsServices != nil }
+
+    @discardableResult
+    public func loadCmsConfiguration() async -> Bool {
+        guard let cmsServices else { return false }
+        if let cmsConfigurationLoad { return await cmsConfigurationLoad.value.0 != nil }
+        let load = Task<(CmsServiceConfiguration?, CmsConfig?), Never> {
+            guard let configuration = try? await cmsServices.initialize() else { return (nil, nil) }
+            guard let service = configuration.contentService else { return (configuration, nil) }
+            return (configuration, try? await cmsServices.publishedContent(service))
+        }
+        cmsConfigurationLoad = load
+        let (configuration, official) = await load.value
+        cmsConfigurationLoad = nil
+        guard let configuration else { return false }
+        if officialConfiguration != official {
+            searchTask?.cancel()
+            searchBatches = []
+            isSearching = false
+            categories = []
+            selectedCategoryId = ""
+            discoverVideos = []
+            isLoadingDiscover = false
+            isLoadingMore = false
+            liveGroups = []
+            watchHistory = []
+            pendingProgress = nil
+        }
+        cmsConfiguration = configuration
+        officialConfiguration = official
+        reloadLocalState()
+        scheduleLegacyMerge()
+        if activeSite != nil { await loadHomeForActiveSite() }
+        if !config.supportedLives.isEmpty { await loadLiveCatalog(sourceIndex: 0) }
+        return true
+    }
+
     public func reloadLocalState() {
         subscriptions = storage.subscriptions()
-        watchHistory = storage.watchHistory()
-        favorites = storage.favorites()
         preferences = storage.preferences()
         webdavConfig = storage.loadWebDavConfig()
         loggedInNetdiskDrives = Set(storage.loggedInNetdiskDrives())
-        config = storage.mergedConfig()
+        config = officialConfiguration ?? (hasManagedContent ? CmsConfig() : storage.mergedConfig())
 
         let avail = config.publicAvailableSites
         if let match = avail.first(where: { $0.key == preferences.selectedSiteKey }) {
@@ -154,12 +217,10 @@ public final class AppViewModel: ObservableObject {
             activeSite = nil
         }
 
-        if let firstPoster = watchHistory.first?.poster, !firstPoster.isEmpty {
-            backdropPosterUrl = firstPoster
-        }
     }
 
     private func performSelfHealingStartupIfNeeded() async {
+        guard !hasManagedContent else { return }
         if storage.needsSubscriptionContentRefresh {
             for sub in storage.subscriptions() where !sub.url.isEmpty && sub.rawContent.isEmpty {
                 if let (raw, _) = try? await cmsClient.fetchConfig(from: sub.url, defaultName: sub.name) {
@@ -268,12 +329,14 @@ public final class AppViewModel: ObservableObject {
         guard let site = activeSite else {
             categories = []
             discoverVideos = []
+            isLoadingDiscover = false
             return
         }
         isLoadingDiscover = true
         discoverError = nil
         do {
             let payload = try await cmsClient.fetchHome(site: site)
+            guard activeSite == site else { return }
             categories = payload.categories
             discoverVideos = payload.listing.videos
             currentPage = payload.listing.page
@@ -282,6 +345,7 @@ public final class AppViewModel: ObservableObject {
                 backdropPosterUrl = firstPoster
             }
         } catch {
+            guard activeSite == site else { return }
             discoverError = error.localizedDescription
         }
         isLoadingDiscover = false
@@ -416,8 +480,27 @@ public final class AppViewModel: ObservableObject {
             lineIndex: lineIndex,
             episodeIndex: episodeIndex,
             initialSeekMs: effectiveSeek,
-            isLiveStream: false
+            isLiveStream: false,
+            libraryMemberID: memberAccount?.profile?.id
         )
+    }
+
+    public func navigateToAccount() {
+        showAccountSettings = true
+        selectedTab = .settings
+    }
+
+    public func libraryIdentity(site: CmsSite, videoID: String) -> CmsLibraryIdentity? {
+        guard officialConfiguration?.sites.contains(site) == true else { return nil }
+        return CmsLibraryIdentity(sourceKey: site.key, itemId: videoID)
+    }
+
+    public func openLibraryItem(_ identity: CmsLibraryIdentity, title: String) {
+        guard let site = officialConfiguration?.sites.first(where: { $0.key == identity.sourceKey && $0.supported }) else {
+            statusBannerMessage = "该内容暂时无法打开"
+            return
+        }
+        selectedDetailContext = (site, CmsVideo(id: identity.itemId, title: title))
     }
 
     public func recordPlaybackProgress(
@@ -425,50 +508,103 @@ public final class AppViewModel: ObservableObject {
         video: CmsVideo,
         lineName: String,
         episodeName: String,
-        episodeIndex: Int,
         positionMs: Int,
-        durationMs: Int
+        durationMs: Int,
+        memberID: UUID?,
+        force: Bool
     ) {
-        guard site.key != "live_tv" else { return }
-        let entry = WatchHistoryItem(
-            site: site.key,
-            id: video.id,
-            title: video.title,
-            poster: video.poster,
-            line: lineName,
-            episode: episodeName,
-            index: episodeIndex,
-            position: positionMs,
-            duration: durationMs,
-            updated: Int64(Date().timeIntervalSince1970 * 1000)
+        guard let memberID,
+              memberAccount?.profile?.id == memberID,
+              let identity = libraryIdentity(site: site, videoID: video.id) else { return }
+        let now = Date()
+        guard force || now.timeIntervalSince(lastProgressSubmission) >= 30 else { return }
+        lastProgressSubmission = now
+        let progress = CmsHistoryProgress(
+            identity: identity, title: video.title, episode: episodeName, source: lineName,
+            positionMs: positionMs, durationMs: durationMs, playedAt: now
         )
-        storage.upsertWatchHistory(entry)
-        watchHistory = storage.watchHistory()
+        pendingProgress = (memberID, progress)
+        guard progressTask == nil else { return }
+        progressTask = Task {
+            defer { progressTask = nil }
+            while let update = pendingProgress {
+                pendingProgress = nil
+                guard let account = memberAccount, account.profile?.id == update.memberID else { continue }
+                do {
+                    try await account.recordHistory(update.value)
+                } catch {
+                    if account.profile?.id == update.memberID {
+                        statusBannerMessage = "观看进度尚未保存"
+                    }
+                }
+            }
+        }
     }
 
-    public func toggleFavorite(site: CmsSite, video: CmsVideo) {
-        _ = storage.toggleFavorite(site: site.key, video: video)
-        favorites = storage.favorites()
+    public func rememberHistory(_ item: WatchHistoryItem, owner: UUID) {
+        guard memberAccount?.profile?.id == owner else { return }
+        watchHistory.removeAll { $0.key == item.key }
+        watchHistory.insert(item, at: 0)
+        if watchHistory.count > 20 { watchHistory.removeLast() }
     }
 
-    public func removeHistoryItem(_ item: WatchHistoryItem) {
-        storage.removeWatchHistory(site: item.site, id: item.id)
-        watchHistory = storage.watchHistory()
+    private func scheduleLegacyMerge() {
+        guard legacyMerge == nil else { return }
+        legacyMerge = Task { [weak self] in
+            // Let the account's published identity and phase settle together.
+            await Task.yield()
+            guard let self, !Task.isCancelled else { return }
+            await self.mergeLegacyLibrary()
+            if !Task.isCancelled { self.legacyMerge = nil }
+        }
     }
 
-    public func clearAllHistory() {
-        storage.clearWatchHistory()
-        watchHistory = []
-    }
-
-    public func removeFavoriteItem(_ item: FavoriteItem) {
-        storage.removeFavorite(site: item.site, id: item.id)
-        favorites = storage.favorites()
-    }
-
-    public func clearAllFavorites() {
-        storage.clearFavorites()
-        favorites = []
+    private func mergeLegacyLibrary() async {
+        guard let account = memberAccount, let owner = account.profile?.id,
+              let service = cmsConfiguration?.contentService,
+              let url = cmsServices?.publishedContentURL(service),
+              let official = officialConfiguration else { return }
+        let configured = storage.mergedConfig().sites
+        let approved = Set(storage.subscriptions().filter {
+            !$0.isPrivate && $0.enabled && $0.warehouseUrl.isEmpty && URL(string: $0.url) == url
+        }.map(\.id))
+        let keys = Set(official.sites.compactMap { site -> String? in
+            let matches = configured.filter { $0.key == site.key }
+            guard matches.count == 1, let legacy = matches.first,
+                  approved.contains(legacy.subscriptionId), legacy.api == site.api,
+                  legacy.type == site.type else { return nil }
+            return site.key
+        })
+        let favorites = storage.favorites().filter { keys.contains($0.site) }
+        let history = storage.watchHistory().filter { keys.contains($0.site) && $0.updated > 0 }
+        guard !favorites.isEmpty || !history.isEmpty else { return }
+        do {
+            guard try account.claimLegacyLibrary(owner: owner) else { return }
+            for favorite in favorites {
+                guard !Task.isCancelled, account.profile?.id == owner else { return }
+                guard let identity = CmsLibraryIdentity(sourceKey: favorite.site, itemId: favorite.id) else { continue }
+                if try await account.setFavorite(identity, title: String(favorite.title.prefix(255)), enabled: true) {
+                    guard account.profile?.id == owner else { return }
+                    storage.removeFavorite(site: favorite.site, id: favorite.id)
+                }
+            }
+            for row in history {
+                guard !Task.isCancelled, account.profile?.id == owner else { return }
+                guard let identity = CmsLibraryIdentity(sourceKey: row.site, itemId: row.id),
+                      !row.episode.isEmpty else { continue }
+                let progress = CmsHistoryProgress(
+                    identity: identity, title: String(row.title.prefix(255)),
+                    episode: String(row.episode.prefix(255)), source: String(row.line.prefix(255)),
+                    positionMs: row.position, durationMs: row.duration,
+                    playedAt: Date(timeIntervalSince1970: Double(row.updated) / 1000)
+                )
+                try await account.recordHistory(progress)
+                guard account.profile?.id == owner else { return }
+                storage.removeWatchHistory(site: row.site, id: row.id)
+            }
+        } catch {
+            // Keep unmatched or unconfirmed records for the same account to retry.
+        }
     }
 
     public func updatePlaybackPreferences(_ mutate: (inout PlaybackPreferences) -> Void) {

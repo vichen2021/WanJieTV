@@ -1,26 +1,20 @@
 // Copyright (C) 2026 Pilipala. SPDX-License-Identifier: GPL-3.0-only
-import 'dart:convert';
-import 'dart:typed_data';
-
 import 'package:http/http.dart' as http;
 
-class CmsAccountRequestException implements Exception {
-  final int status;
-  const CmsAccountRequestException(this.status);
+import 'cms_transport.dart';
 
-  bool get isAuthRejected => status == 400 || status == 401 || status == 403;
-  bool get isAccessRejected => status == 401 || status == 403;
-}
+typedef CmsAccountRequestException = CmsRequestException;
 
 class CmsAccountClient {
-  final Uri origin;
-  final http.Client Function() _createClient;
+  static const _auth = '/api/app/member/auth';
+  static const _profile = '/api/app/member/profile';
 
-  CmsAccountClient(this.origin, {http.Client Function()? createClient})
-      : _createClient = createClient ?? http.Client.new;
+  final CmsTransport transport;
 
-  static const _responseLimit = 64 * 1024;
-  static const _timeout = Duration(seconds: 12);
+  CmsAccountClient(Uri origin, {http.Client Function()? createClient})
+      : transport = CmsTransport(origin, createClient: createClient);
+
+  Uri get origin => transport.origin;
 
   Future<Map<String, dynamic>> authenticate({
     required bool register,
@@ -30,9 +24,9 @@ class CmsAccountClient {
     required String deviceType,
     String? nickName,
   }) async =>
-      _object(await _request(
+      requireCmsObject(await transport.request(
         'POST',
-        register ? 'register' : 'login',
+        register ? '$_auth/register' : '$_auth/login',
         body: {
           'memberName': memberName,
           'password': password,
@@ -43,75 +37,45 @@ class CmsAccountClient {
       ));
 
   Future<Map<String, dynamic>> profile(String accessToken) async =>
-      _object(await _request('GET', 'profile', bearer: accessToken));
+      requireCmsObject(await transport.request('GET', '$_auth/profile',
+          bearer: accessToken));
+
+  Future<Map<String, dynamic>> memberProfile(String accessToken) async =>
+      requireCmsObject(await transport.request('GET', '$_profile/profile',
+          bearer: accessToken));
+
+  Future<void> updateProfile(
+      String accessToken, Map<String, String> fields) async {
+    await transport.request('PUT', '$_profile/profile',
+        body: fields, bearer: accessToken, noContent: true);
+  }
+
+  Future<void> changePassword(
+    String accessToken, {
+    required String oldPassword,
+    required String newPassword,
+    required String confirmPassword,
+  }) async {
+    await transport.request('PUT', '$_profile/password',
+        body: {
+          'oldPassword': oldPassword,
+          'newPassword': newPassword,
+          'confirmPassword': confirmPassword
+        },
+        bearer: accessToken,
+        noContent: true);
+  }
 
   Future<Map<String, dynamic>> refresh(String refreshToken) async =>
-      _object(await _request('POST', 'refresh', bearer: refreshToken));
+      requireCmsObject(await transport.request('POST', '$_auth/refresh',
+          bearer: refreshToken));
 
-  Future<void> logout(String accessToken) async {
-    await _request('POST', 'logout', bearer: accessToken);
-  }
-
-  Future<Object?> _request(
-    String method,
-    String action, {
-    Map<String, String>? body,
-    String? bearer,
-  }) async {
-    final client = _createClient();
-    try {
-      final request = http.Request(
-        method,
-        origin.replace(path: '/api/app/member/auth/$action'),
-      )
-        ..followRedirects = false
-        ..headers['accept'] = 'application/json'
-        ..headers['cache-control'] = 'no-store';
-      if (bearer != null) request.headers['authorization'] = 'Bearer $bearer';
-      if (body != null) {
-        request.headers['content-type'] = 'application/json; charset=utf-8';
-        request.body = jsonEncode(body);
-      }
-      return await _send(client, request, noContent: action == 'logout')
-          .timeout(_timeout);
-    } finally {
-      client.close();
-    }
-  }
-
-  Future<Object?> _send(
-    http.Client client,
-    http.Request request, {
-    required bool noContent,
-  }) async {
-    final response = await client.send(request);
-    if (noContent && response.statusCode == 204) return null;
-    if (response.statusCode != 200) {
-      throw CmsAccountRequestException(response.statusCode);
-    }
-    if ((response.contentLength ?? 0) > _responseLimit) {
-      throw const FormatException('CMS account response too large');
-    }
-    final bytes = BytesBuilder(copy: false);
-    await for (final chunk in response.stream) {
-      if (bytes.length + chunk.length > _responseLimit) {
-        throw const FormatException('CMS account response too large');
-      }
-      bytes.add(chunk);
-    }
-    final envelope = _object(jsonDecode(utf8.decode(bytes.takeBytes())));
-    final status = envelope['statusCode'];
-    if (status != 200 ||
-        envelope['succeeded'] != true ||
-        envelope['errors'] != null) {
-      throw CmsAccountRequestException(
-          status is int && status != 200 ? status : 500);
-    }
-    return envelope['data'];
-  }
-
-  static Map<String, dynamic> _object(Object? result) {
-    if (result is Map<String, dynamic>) return result;
-    throw const FormatException('Invalid CMS account response');
+  Future<void> logout(String accessToken, {bool allDevices = false}) async {
+    await transport.request(
+      'POST',
+      allDevices ? '$_auth/logout-all' : '$_auth/logout',
+      bearer: accessToken,
+      noContent: true,
+    );
   }
 }

@@ -32,7 +32,7 @@ public struct DiscoverView: View {
                     }
                 } else if let err = appModel.discoverError, appModel.discoverVideos.isEmpty {
                     VStack(spacing: 16) {
-                        Text("加载失败：\(err)")
+                        Text(appModel.hasManagedContent ? "暂时无法加载内容" : "加载失败：\(err)")
                             .font(TvFont.body)
                             .foregroundColor(.orange)
                         HStack(spacing: 16) {
@@ -41,10 +41,12 @@ public struct DiscoverView: View {
                             }
                             .buttonStyle(TvPillButtonStyle(prominent: true))
 
-                            Button("切换其他片源") {
-                                appModel.showSiteSwitcherSheet = true
+                            if !appModel.hasManagedContent {
+                                Button("切换其他片源") {
+                                    appModel.showSiteSwitcherSheet = true
+                                }
+                                .buttonStyle(TvPillButtonStyle())
                             }
-                            .buttonStyle(TvPillButtonStyle())
                         }
                     }
                     .frame(maxWidth: .infinity)
@@ -79,29 +81,31 @@ public struct DiscoverView: View {
 
             Spacer(minLength: 16)
 
-            HStack(spacing: 12) {
-                Button {
-                    appModel.showSiteSwitcherSheet = true
-                } label: {
-                    HStack(spacing: 8) {
-                        Image(systemName: "square.stack.3d.up.fill")
-                            .font(.system(size: 16, weight: .semibold))
-                        Text(appModel.activeSite?.name ?? "切换片源")
-                            .lineLimit(1)
+            if !appModel.hasManagedContent {
+                HStack(spacing: 12) {
+                    Button {
+                        appModel.showSiteSwitcherSheet = true
+                    } label: {
+                        HStack(spacing: 8) {
+                            Image(systemName: "square.stack.3d.up.fill")
+                                .font(.system(size: 16, weight: .semibold))
+                            Text(appModel.activeSite?.name ?? "切换片源")
+                                .lineLimit(1)
+                        }
                     }
-                }
-                .buttonStyle(TvPillButtonStyle())
+                    .buttonStyle(TvPillButtonStyle())
 
-                Button {
-                    appModel.openLanQrModal()
-                } label: {
-                    HStack(spacing: 8) {
-                        Image(systemName: "qrcode")
-                            .font(.system(size: 16, weight: .semibold))
-                        Text("扫码快传")
+                    Button {
+                        appModel.openLanQrModal()
+                    } label: {
+                        HStack(spacing: 8) {
+                            Image(systemName: "qrcode")
+                                .font(.system(size: 16, weight: .semibold))
+                            Text("扫码快传")
+                        }
                     }
+                    .buttonStyle(TvPillButtonStyle())
                 }
-                .buttonStyle(TvPillButtonStyle())
             }
         }
     }

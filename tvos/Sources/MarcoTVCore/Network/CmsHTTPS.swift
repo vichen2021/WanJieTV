@@ -32,6 +32,7 @@ struct CmsHTTPS: Sendable {
         var components = origin
         components.path = path
         components.queryItems = query
+        components.percentEncodedQuery = components.percentEncodedQuery?.replacingOccurrences(of: "+", with: "%2B")
         guard let url = components.url else { return nil }
         var request = URLRequest(url: url, cachePolicy: .reloadIgnoringLocalCacheData, timeoutInterval: Self.requestTimeout)
         request.httpMethod = method
@@ -39,7 +40,7 @@ struct CmsHTTPS: Sendable {
         return request
     }
 
-    static func receive(_ request: URLRequest) async throws -> (data: Data, status: Int) {
+    static func receive(_ request: URLRequest, maxBytes: Int = maxResponseBytes) async throws -> (data: Data, status: Int) {
         let configuration = URLSessionConfiguration.ephemeral
         configuration.timeoutIntervalForRequest = requestTimeout
         configuration.timeoutIntervalForResource = 15
@@ -53,10 +54,10 @@ struct CmsHTTPS: Sendable {
         let (bytes, response) = try await session.bytes(for: request)
         guard let http = response as? HTTPURLResponse else { throw Failure.invalidResponse }
         guard (200...299).contains(http.statusCode) else { return (Data(), http.statusCode) }
-        guard http.expectedContentLength <= Int64(maxResponseBytes) else { throw Failure.responseTooLarge }
+        guard http.expectedContentLength <= Int64(maxBytes) else { throw Failure.responseTooLarge }
         var data = Data()
         for try await byte in bytes {
-            guard data.count < maxResponseBytes else { throw Failure.responseTooLarge }
+            guard data.count < maxBytes else { throw Failure.responseTooLarge }
             data.append(byte)
         }
         try Task.checkCancellation()

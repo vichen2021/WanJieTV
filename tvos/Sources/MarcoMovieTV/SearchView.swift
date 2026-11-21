@@ -207,7 +207,7 @@ public struct SearchView: View {
                         if appModel.isSearching {
                             HStack(spacing: 12) {
                                 ProgressView()
-                                Text("正在多站并发搜索「\(appModel.searchQuery)」… 已命中 \(appModel.searchBatches.count) 个片源")
+                                Text("正在搜索「\(appModel.searchQuery)」…")
                                     .font(TvFont.body)
                                     .foregroundColor(TvTheme.secondaryText)
                             }
@@ -217,7 +217,7 @@ public struct SearchView: View {
                                 Image(systemName: "sparkle.magnifyingglass")
                                     .font(.system(size: 52))
                                     .foregroundColor(TvTheme.mutedText)
-                                Text(appModel.searchQuery.isEmpty ? "在左侧输入关键词或拼音首字母，即可跨全部可用片源并发检索" : "未找到匹配的影视内容，可尝试缩短关键词")
+                                Text(appModel.searchQuery.isEmpty ? "输入关键词或拼音首字母" : "未找到匹配的影视内容，可尝试缩短关键词")
                                     .font(TvFont.body)
                                     .foregroundColor(TvTheme.secondaryText)
                             }

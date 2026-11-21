@@ -23,7 +23,8 @@ final class LiveController {
                 a.config != null && a.config.origin != null && !a.config.origin.isEmpty()
                         ? a.config.origin
                         : a.configOrigin;
-        String customUrl = a.prefs != null ? a.prefs.getString(Prefs.LIVE_URL, "") : "";
+        String customUrl = a.prefs != null && !CmsLibraryScreen.enabled(a)
+                ? a.prefs.getString(Prefs.LIVE_URL, "") : "";
         String customName = a.prefs != null ? a.prefs.getString(Prefs.LIVE_NAME, "自定义直播源") : "";
         return LiveCatalog.sourcesFor(raw, origin, customUrl, customName);
     }
@@ -41,12 +42,13 @@ final class LiveController {
                         "＋ 导入直播源 (M3U / TXT / JSON)",
                         "live-import",
                         () -> SourceController.showLiveImportDialog(a)));
-        a.body.addView(actions);
+        if (!CmsLibraryScreen.enabled(a)) a.body.addView(actions);
         a.gap(a.body, 10);
         try {
             List<LiveCatalog.Source> sources = sourcesFor(a);
             if (sources.isEmpty()) {
-                a.paragraph("当前没有直播频道列表。可点击上方「＋ 导入直播源」导入 M3U、TXT 或 JSON 直播源。");
+                a.paragraph(CmsLibraryScreen.enabled(a) ? "暂无直播频道"
+                        : "当前没有直播频道列表。可点击上方「＋ 导入直播源」导入 M3U、TXT 或 JSON 直播源。");
                 return;
             }
             int cols = 3;

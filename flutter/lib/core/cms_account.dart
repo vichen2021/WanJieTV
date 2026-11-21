@@ -9,6 +9,7 @@ import 'package:http/http.dart' as http;
 
 import 'cms_account_client.dart';
 import 'cms_origin.dart';
+import 'cms_transport.dart';
 import 'secure_credential_store.dart';
 
 enum CmsAccountState {
@@ -26,6 +27,7 @@ class CmsAccountProfile {
   final String nickName;
   final String groupName;
   final String email;
+  final String portrait;
   final String phone;
   final int? points;
 
@@ -35,6 +37,7 @@ class CmsAccountProfile {
         nickName = _text(json['nickName']),
         groupName = _text(json['groupName']),
         email = _text(json['email']),
+        portrait = _text(json['portrait']),
         phone = _text(json['phone']),
         points = json['points'] is int ? json['points'] as int : null;
 }
@@ -103,6 +106,10 @@ class _SessionExpired implements Exception {
   const _SessionExpired();
 }
 
+class CmsAccountRequired implements Exception {
+  const CmsAccountRequired();
+}
+
 class CmsAccountSession extends ChangeNotifier {
   static const _installationKey = 'wj_account_installation_v1';
 
@@ -120,6 +127,7 @@ class CmsAccountSession extends ChangeNotifier {
   bool _sessionOnly = false;
   bool _recordMayExist = false;
   bool _disposed = false;
+  bool _signOutAllRequested = false;
 
   CmsAccountState _state = CmsAccountState.initial;
   CmsAccountProfile? _profile;
@@ -128,6 +136,88 @@ class CmsAccountSession extends ChangeNotifier {
   CmsAccountState get state => _state;
   String? get message => _message;
   CmsAccountProfile? get profile => _profile;
+
+  Future<Object?> request(
+    String method,
+    String path, {
+    Map<String, String>? queryParameters,
+    Object? body,
+    bool noContent = false,
+    int responseLimit = 64 * 1024,
+  }) =>
+      _signedIn((token) => _client.transport.request(
+            method,
+            path,
+            queryParameters: queryParameters,
+            body: body,
+            bearer: token,
+            noContent: noContent,
+            responseLimit: responseLimit,
+          ));
+
+  Future<CmsAccountProfile> loadMemberProfile() => _signedIn((token) async {
+        final profile = CmsAccountProfile._(await _client.memberProfile(token));
+        if (profile.id != _saved?.memberId) throw const _SessionExpired();
+        _profile = profile;
+        return profile;
+      });
+
+  Future<void> updateMemberProfile(Map<String, String> changes) async {
+    await _signedIn((token) => _client.updateProfile(token, changes));
+    try {
+      await loadMemberProfile();
+    } on Exception {
+      // The PUT completed. A later read can reconcile the refreshed fields.
+    }
+  }
+
+  Future<void> changePassword({
+    required String oldPassword,
+    required String newPassword,
+    required String confirmPassword,
+  }) =>
+      _signedIn((token) => _client.changePassword(
+            token,
+            oldPassword: oldPassword,
+            newPassword: newPassword,
+            confirmPassword: confirmPassword,
+          ));
+
+  Future<T> _signedIn<T>(Future<T> Function(String) call) async {
+    final id = _profile?.id;
+    if (_state != CmsAccountState.signedIn || id == null) {
+      throw const CmsAccountRequired();
+    }
+    late T result;
+    await _afterCurrent(() async {
+      if (_state != CmsAccountState.signedIn || _profile?.id != id) {
+        throw const CmsAccountRequired();
+      }
+      try {
+        var token = _tokens;
+        if (token == null || !token.available) token = await _refresh();
+        try {
+          result = await call(token.access);
+        } on CmsRequestException catch (error) {
+          if (!error.isAuthorizationFailure) rethrow;
+          final renewed = await _refresh();
+          try {
+            result = await call(renewed.access);
+          } on CmsRequestException catch (secondError) {
+            if (secondError.isAuthorizationFailure)
+              throw const _SessionExpired();
+            rethrow;
+          }
+        }
+        if (!_disposed) notifyListeners();
+      } on _SessionExpired {
+        await _forget(message: '登录已失效，请重新登录');
+        throw const CmsAccountRequired();
+      }
+    });
+    if (_disposed || _profile?.id != id) throw const CmsAccountRequired();
+    return result;
+  }
 
   CmsAccountSession._(this._client, this._deviceType, this._storage);
 
@@ -220,19 +310,24 @@ class CmsAccountSession extends ChangeNotifier {
         }
       });
 
-  Future<void> signOut() => _afterCurrent(() async {
+  Future<void> signOut({bool? allDevices}) => _afterCurrent(() async {
+        if (allDevices != null) _signOutAllRequested = allDevices;
         _expiration?.cancel();
         _update(CmsAccountState.working);
         try {
           if (_saved != null) {
             var tokens = _tokens;
-            if (tokens == null || !tokens.available) tokens = await _refresh();
+            if (tokens == null || !tokens.available) {
+              tokens = await _refresh(persist: false);
+            }
             try {
-              await _client.logout(tokens.access);
+              await _client.logout(tokens.access,
+                  allDevices: _signOutAllRequested);
             } on CmsAccountRequestException catch (error) {
               if (!error.isAccessRejected) rethrow;
-              final renewed = await _refresh();
-              await _client.logout(renewed.access);
+              final renewed = await _refresh(persist: false);
+              await _client.logout(renewed.access,
+                  allDevices: _signOutAllRequested);
             }
           }
         } on _SessionExpired {
@@ -296,18 +391,21 @@ class CmsAccountSession extends ChangeNotifier {
     if (profile.id != _saved!.memberId) throw const _SessionExpired();
     if (_disposed) return;
     _profile = profile;
-    _expiration?.cancel();
-    _expiration = Timer(tokens.expiresAt.difference(DateTime.now()), () {
-      if (_state == CmsAccountState.signedIn) unawaited(restore());
-    });
+    _scheduleExpiration(tokens);
     _update(CmsAccountState.signedIn);
   }
 
-  Future<_Tokens> _refresh() async {
+  Future<_Tokens> _refresh({bool persist = true}) async {
     final current = _saved!;
     try {
       final tokens = _Tokens(await _client.refresh(current.refreshToken));
-      await _adopt(tokens, current.memberId);
+      if (persist) {
+        await _adopt(tokens, current.memberId);
+        _scheduleExpiration(tokens);
+      } else {
+        _tokens = tokens;
+        _saved = _SavedSession(current.memberId, tokens.refresh);
+      }
       return tokens;
     } on CmsAccountRequestException catch (error) {
       if (error.isAccessRejected) throw const _SessionExpired();
@@ -375,12 +473,20 @@ class CmsAccountSession extends ChangeNotifier {
       }
     }
     _clearTokens();
+    _signOutAllRequested = false;
     _update(CmsAccountState.signedOut, message: message);
   }
 
   void _clearTokens() {
     _saved = null;
     _tokens = null;
+  }
+
+  void _scheduleExpiration(_Tokens tokens) {
+    _expiration?.cancel();
+    _expiration = Timer(tokens.expiresAt.difference(DateTime.now()), () {
+      if (_state == CmsAccountState.signedIn) unawaited(restore());
+    });
   }
 
   void _update(CmsAccountState value, {String? message}) {

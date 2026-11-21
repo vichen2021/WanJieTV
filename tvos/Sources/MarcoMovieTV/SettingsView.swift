@@ -16,6 +16,7 @@ public struct SettingsView: View {
         case backup = "备份与存储"
         case notices = "公告"
         case account = "账号"
+        case services = "应用服务"
 
         var icon: String {
             switch self {
@@ -27,6 +28,7 @@ public struct SettingsView: View {
             case .backup: return "externaldrive.fill.badge.checkmark"
             case .notices: return "bell"
             case .account: return "person.crop.circle"
+            case .services: return "checklist"
             }
         }
     }
@@ -48,6 +50,8 @@ public struct SettingsView: View {
             switch section {
             case .notices: return Self.noticeClient != nil
             case .account: return appModel.memberAccount != nil
+            case .services: return appModel.cmsServices != nil
+            case .sources, .webdav, .backup: return !appModel.hasManagedContent
             default: return true
             }
         }
@@ -58,45 +62,44 @@ public struct SettingsView: View {
     public var body: some View {
         HStack(alignment: .top, spacing: 32) {
             // Left Settings Navigation Rail
-            VStack(alignment: .leading, spacing: 10) {
-                Text("系统设置")
-                    .font(TvFont.sectionTitle)
-                    .foregroundColor(.white)
+            ScrollView {
+                VStack(alignment: .leading, spacing: 10) {
+                    Text("系统设置")
+                        .font(TvFont.sectionTitle)
+                        .foregroundColor(.white)
+                        .padding(.horizontal, 10)
+                        .padding(.bottom, 6)
+
+                    ForEach(availableSections, id: \.rawValue) { item in
+                        let active = selectedSection == item
+                        Button {
+                            selectedSection = item
+                        } label: {
+                            HStack(spacing: 12) {
+                                Image(systemName: item.icon)
+                                    .font(.system(size: 15, weight: .semibold))
+                                    .frame(width: 22)
+                                Text(item.rawValue)
+                                    .font(TvFont.button)
+                                    .lineLimit(1)
+                                Spacer()
+                            }
+                            .padding(.horizontal, 18)
+                            .padding(.vertical, 14)
+                        }
+                        .buttonStyle(TvTileButtonStyle(active: active, cornerRadius: 14))
+                    }
+
+                    VStack(alignment: .leading, spacing: 8) {
+                        MarcoBrandLogo(iconSize: 30, fontSize: 18)
+                    }
                     .padding(.horizontal, 10)
                     .padding(.bottom, 6)
-
-                ForEach(availableSections, id: \.rawValue) { item in
-                    let active = selectedSection == item
-                    Button {
-                        selectedSection = item
-                    } label: {
-                        HStack(spacing: 12) {
-                            Image(systemName: item.icon)
-                                .font(.system(size: 15, weight: .semibold))
-                                .frame(width: 22)
-                            Text(item.rawValue)
-                                .font(TvFont.button)
-                                .lineLimit(1)
-                            Spacer()
-                        }
-                        .padding(.horizontal, 18)
-                        .padding(.vertical, 14)
-                    }
-                    .buttonStyle(TvTileButtonStyle(active: active, cornerRadius: 14))
                 }
-
-                Spacer()
-
-                VStack(alignment: .leading, spacing: 8) {
-                    MarcoBrandLogo(iconSize: 30, fontSize: 18)
-                    Text("tvOS 客厅原画端 · Keychain 自愈存储")
-                        .font(.system(size: 13, weight: .medium))
-                        .foregroundColor(TvTheme.secondaryText)
-                }
-                .padding(.horizontal, 10)
-                .padding(.bottom, 6)
+                .padding(.vertical, 6)
             }
             .frame(width: 336)
+            .focusSection()
 
             // Right Detail Panel
             ScrollView {
@@ -123,6 +126,19 @@ public struct SettingsView: View {
                         if let account = appModel.memberAccount {
                             MemberAccountView(account: account)
                         }
+                    case .services:
+                        if let client = appModel.cmsServices {
+                            CmsServicesView(client: client, account: appModel.memberAccount) { destination in
+                                switch destination {
+                                case .account: selectedSection = .account
+                                case .notices: selectedSection = .notices
+                                case .history, .favorites:
+                                    appModel.libraryShowsFavorites = destination == .favorites
+                                    appModel.selectedTab = .library
+                                default: break
+                                }
+                            }
+                        }
                     }
                 }
                 .frame(maxWidth: .infinity, alignment: .leading)
@@ -134,6 +150,8 @@ public struct SettingsView: View {
         .padding(.top, 8)
         .padding(.bottom, 28)
         .frame(maxWidth: .infinity, maxHeight: .infinity, alignment: .topLeading)
+        .onAppear { activateAccountSettings() }
+        .onChange(of: appModel.showAccountSettings) { _ in activateAccountSettings() }
         #if os(tvOS)
         .fullScreenCover(isPresented: $showBackupPreviewSheet) {
             BackupPreviewModal(jsonText: exportedBackupPreview)
@@ -164,6 +182,12 @@ public struct SettingsView: View {
             }
             Button("取消", role: .cancel) {}
         }
+    }
+
+    private func activateAccountSettings() {
+        guard appModel.showAccountSettings, appModel.memberAccount != nil else { return }
+        selectedSection = .account
+        appModel.showAccountSettings = false
     }
 
     private func settingsCard<Content: View>(@ViewBuilder content: () -> Content) -> some View {

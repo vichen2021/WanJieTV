@@ -84,13 +84,16 @@ final class SettingsScreen {
                 "settings-appearance",
                 this::appearance,
                 title.equals("首页与壁纸") || title.equals("首页壁纸"));
-        tvCategory(navigation, "内容与连接", "settings-content", this::content, title.equals("内容与连接"));
+        if (!CmsLibraryScreen.enabled(a)) {
+            tvCategory(navigation, "内容与连接", "settings-content", this::content, title.equals("内容与连接"));
+            tvCategory(navigation, "数据与备份", "settings-backup-page", this::backup, title.equals("数据与备份"));
+        }
         tvCategory(
-                navigation, "数据与备份", "settings-backup-page", this::backup, title.equals("数据与备份"));
-        tvCategory(
-                navigation, "关于与更新", "settings-updates", () -> new UpdateScreen(a).show(), false);
+                navigation, "关于与更新", "settings-updates", () -> CmsAccountScreen.showPublic(a, false), false);
         if (NoticeScreen.isConfigured(a))
             tvCategory(navigation, "公告", "settings-notices", new NoticeScreen(a)::show, false);
+        if (NoticeScreen.isConfigured(a))
+            tvCategory(navigation, "服务导航", "settings-app-navigation", () -> CmsAccountScreen.showPublic(a, true), false);
         if (NoticeScreen.isConfigured(a))
             tvCategory(
                     navigation,
@@ -210,8 +213,10 @@ final class SettingsScreen {
             link("玩界账号", "", "settings-wj-account", () -> CmsAccountScreen.open(a));
         link("首页与壁纸", "", "settings-appearance", () -> open(this::appearance));
         link("播放与字幕", "", "settings-playback", () -> open(this::playback));
-        link("搜索与数据", "", "settings-data", () -> open(this::data));
-        link("软件更新", "", "settings-updates", () -> open(() -> new UpdateScreen(a).show()));
+        if (!CmsLibraryScreen.enabled(a)) link("搜索与数据", "", "settings-data", () -> open(this::data));
+        link("软件更新", "", "settings-updates", () -> open(() -> CmsAccountScreen.showPublic(a, false)));
+        if (NoticeScreen.isConfigured(a))
+            link("服务导航", "", "settings-app-navigation", () -> open(() -> CmsAccountScreen.showPublic(a, true)));
         if (NoticeScreen.isConfigured(a))
             link("公告", "", "settings-notices", () -> new NoticeScreen(a).open());
     }

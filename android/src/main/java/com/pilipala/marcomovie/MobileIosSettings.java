@@ -233,6 +233,9 @@ final class MobileIosSettings {
                         "玩界账号",
                         "",
                         () -> CmsAccountScreen.open(a));
+            if (NoticeScreen.isConfigured(a))
+                addActionCapsule(a, rootCol, ICON_INFO, COLOR_INDIGO, "服务导航", "",
+                        () -> a.open(new MainActivity.Screen(() -> CmsAccountScreen.showPublic(a, true)), true));
 
             int widthPx = a.windowWidth();
             float density = a.getResources().getDisplayMetrics().density;
@@ -1178,7 +1181,7 @@ final class MobileIosSettings {
                                         ctl.rerenderInPlace();
                                     });
                         });
-        top.add(subscriptionPane);
+        if (!CmsLibraryScreen.enabled(a)) top.add(subscriptionPane);
 
         // 5. 数据 (Tray, #5AC8FA)
         PaneSpec cloudSyncSub =
@@ -1399,7 +1402,7 @@ final class MobileIosSettings {
                         .addChild(cloudSyncSub)
                         .addChild(backupRestoreSub)
                         .addChild(cacheDiagSub);
-        top.add(dataPane);
+        if (!CmsLibraryScreen.enabled(a)) top.add(dataPane);
 
         // 6. 关于与更新 (Info Circle, #5E5CE6)
         PaneSpec aboutPane =
@@ -1467,12 +1470,12 @@ final class MobileIosSettings {
                                     () ->
                                             a.open(
                                                     new MainActivity.Screen(
-                                                            () -> new UpdateScreen(a).show()),
+                                                            () -> CmsAccountScreen.showPublic(a, false)),
                                                     true));
 
                             TextView legal =
                                     a.text(
-                                            "玩界影视 仅为本地媒体播放与订阅解析工具，内置不包含任何影视内容资源。请仅导入您拥有合法授权的订阅配置与个人网盘内容。",
+                                            CmsLibraryScreen.enabled(a) ? "" : "玩界影视 仅为本地媒体播放与订阅解析工具，内置不包含任何影视内容资源。请仅导入您拥有合法授权的订阅配置与个人网盘内容。",
                                             12f,
                                             0x8cebebf5);
                             legal.setLineSpacing(a.dp(4), 1f);

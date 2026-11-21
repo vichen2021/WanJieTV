@@ -11,6 +11,7 @@ import '../core/csp_bridge.dart';
 import '../core/download_service.dart';
 import '../core/models.dart';
 import '../core/storage_service.dart';
+import 'app_library.dart';
 import '../core/web_media_resolver.dart';
 import '../core/wogg_source.dart';
 import 'apple_theme.dart';
@@ -208,6 +209,7 @@ class _DetailScreenState extends State<DetailScreen> {
     _seedCachedExternalFields();
     PosterLoader.metadataRevision.addListener(_onExternalMetadataRevision);
     widget.storage.watchHistoryRevision.addListener(_onWatchHistoryChanged);
+    unawaited(widget.storage.accountLibrary?.prepareDetail(_activeSite, _video.id));
     final immediateBytes = PosterLoader.peekMemory(
       _video.poster,
       title: _publicLookupTitle,
@@ -244,7 +246,11 @@ class _DetailScreenState extends State<DetailScreen> {
   }
 
   void _onWatchHistoryChanged() {
-    if (mounted) setState(() {});
+    if (mounted) setState(() {
+      if (widget.storage.onlineLibraryOnly) {
+        _isFavorite = widget.storage.accountLibrary?.isFavorite(_activeSite, _video.id) ?? false;
+      }
+    });
   }
 
   void _cancelDetailWork() {
@@ -715,6 +721,10 @@ class _DetailScreenState extends State<DetailScreen> {
   WatchHistoryEntry? _findBookmark([CmsVideo? currentVideo]) {
     if (_activeSite.isEffectivelyPrivate) return null;
     final video = currentVideo ?? _video;
+    if (widget.storage.onlineLibraryOnly) {
+      final progress = widget.storage.accountLibrary?.progressFor(_activeSite, video.id);
+      return matchAccountHistory(_activeSite, video, progress);
+    }
     for (final item in widget.storage.getWatchHistory()) {
       if (item.site == _activeSite.key && item.id == video.id) {
         final bookmark = WoggSource.normalizeCachedBookmark(_activeSite, video, item);
@@ -2158,11 +2168,11 @@ class _DetailScreenState extends State<DetailScreen> {
             padding: const EdgeInsets.symmetric(horizontal: 10),
             minSize: 32,
             onPressed: () async {
-              final fav = await widget.storage.toggleFavorite(
+              final fav = await toggleAccountFavorite(context, widget.storage,
                 _activeSite,
                 _video,
               );
-              if (mounted) {
+              if (mounted && fav != null) {
                 setState(() => _isFavorite = fav);
                 _toast(fav ? '已加入收藏片库' : '已从片库移除');
               }

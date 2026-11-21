@@ -144,34 +144,46 @@ public struct WelcomeEmptyStateView: View {
 
             MarcoBrandLogo(iconSize: 84, fontSize: 44, stacked: true)
 
-            Text("本软件仅提供通用媒体目录解析与本地播放能力，不内置、不提供、不托管任何影视或直播内容。")
-                .font(TvFont.body)
-                .foregroundColor(TvTheme.secondaryText)
-                .multilineTextAlignment(.center)
-                .frame(maxWidth: 720)
-
-            HStack(spacing: 18) {
-                Button {
-                    appModel.openLanQrModal()
-                } label: {
-                    HStack(spacing: 8) {
-                        Image(systemName: "qrcode.viewfinder")
-                        Text("手机扫码推送配置")
-                    }
+            if appModel.hasManagedContent {
+                Text("内容暂未准备好")
+                    .font(TvFont.body)
+                    .foregroundColor(TvTheme.secondaryText)
+                HStack(spacing: 18) {
+                    Button("重新加载") { Task { await appModel.loadCmsConfiguration() } }
+                        .buttonStyle(TvPillButtonStyle(prominent: true))
+                    Button("打开设置") { appModel.selectedTab = .settings }
+                        .buttonStyle(TvPillButtonStyle())
                 }
-                .buttonStyle(TvPillButtonStyle(prominent: true))
+            } else {
+                Text("本软件仅提供通用媒体目录解析与本地播放能力，不内置、不提供、不托管任何影视或直播内容。")
+                    .font(TvFont.body)
+                    .foregroundColor(TvTheme.secondaryText)
+                    .multilineTextAlignment(.center)
+                    .frame(maxWidth: 720)
 
-                Button {
-                    appModel.selectedTab = .settings
-                } label: {
-                    HStack(spacing: 8) {
-                        Image(systemName: "icloud.and.arrow.down")
-                        Text("打开设置与云同步")
+                HStack(spacing: 18) {
+                    Button {
+                        appModel.openLanQrModal()
+                    } label: {
+                        HStack(spacing: 8) {
+                            Image(systemName: "qrcode.viewfinder")
+                            Text("手机扫码推送配置")
+                        }
                     }
+                    .buttonStyle(TvPillButtonStyle(prominent: true))
+
+                    Button {
+                        appModel.selectedTab = .settings
+                    } label: {
+                        HStack(spacing: 8) {
+                            Image(systemName: "icloud.and.arrow.down")
+                            Text("打开设置与云同步")
+                        }
+                    }
+                    .buttonStyle(TvPillButtonStyle())
                 }
-                .buttonStyle(TvPillButtonStyle())
+                .padding(.top, 8)
             }
-            .padding(.top, 8)
 
             Spacer()
         }

@@ -6,9 +6,12 @@ import com.pilipala.wjcms.CmsAccountPanel;
 import com.pilipala.wjcms.CmsAccountSession;
 import com.pilipala.wjcms.CmsEncryptedAccountStore;
 import com.pilipala.wjcms.CmsNoticeConfig;
+import com.pilipala.wjcms.CmsAppServices;
+import com.pilipala.wjcms.CmsPublicPanel;
 
 final class CmsAccountScreen {
     private static CmsAccountSession session;
+    private static CmsAppServices appServices;
     private static final String TITLE = "玩界账号";
 
     private CmsAccountScreen() {}
@@ -18,11 +21,24 @@ final class CmsAccountScreen {
     }
 
     static void show(MainActivity activity) {
+        show(activity, false);
+    }
+
+    private static void show(MainActivity activity, boolean feedback) {
         // Preserve the standard settings shell and its existing return stack.
-        new SettingsScreen(activity).page(TITLE, "");
+        new SettingsScreen(activity).page(feedback ? "意见反馈" : TITLE, "");
+        CmsAccountSession account = session(activity);
+        if (account == null) return;
+        CmsAccountPanel panel = new CmsAccountPanel(activity, account, activity.isTvDevice(),
+                MainActivity.WHITE, MainActivity.MUTED, TvV17Theme.OPAQUE_SURFACE, TvV17Theme.FOCUS);
+        if (feedback) panel.openFeedbackOnArrival();
+        activity.body.addView(panel, new LinearLayout.LayoutParams(-1, -2));
+    }
+
+    static CmsAccountSession session(MainActivity activity) {
         CmsAccountClient client =
                 new CmsAccountClient(CmsNoticeConfig.origin(activity), null, null);
-        if (client.originKey().isEmpty()) return;
+        if (client.originKey().isEmpty()) return null;
         if (session == null) {
             CmsEncryptedAccountStore store =
                     new CmsEncryptedAccountStore(
@@ -41,15 +57,42 @@ final class CmsAccountScreen {
                     new CmsAccountSession(
                             client, store, activity.isTvDevice() ? "android-tv" : "android-mobile");
         }
-        CmsAccountPanel panel =
-                new CmsAccountPanel(
-                        activity,
-                        session,
-                        activity.isTvDevice(),
-                        MainActivity.WHITE,
-                        MainActivity.MUTED,
-                        TvV17Theme.OPAQUE_SURFACE,
-                        TvV17Theme.FOCUS);
-        activity.body.addView(panel, new LinearLayout.LayoutParams(-1, -2));
+        return session;
+    }
+
+    static CmsAppServices services(MainActivity a) {
+        if (appServices == null)
+            appServices = new CmsAppServices(new CmsAccountClient(CmsNoticeConfig.origin(a), null, null),
+                    a.isTvDevice() ? "android-tv" : "android-mobile", UpdateManager.installedCode(a));
+        return appServices;
+    }
+
+    static void showPublic(MainActivity a, boolean navigation) {
+        if (!navigation && !NoticeScreen.isConfigured(a)) {
+            new UpdateScreen(a).show();
+            return;
+        }
+        new SettingsScreen(a).page(navigation ? "服务导航" : "软件版本", "");
+        CmsPublicPanel.Navigation links = navigation ? new CmsPublicPanel.Navigation() {
+            @Override public boolean supports(CmsAppServices.Destination target) {
+                return target != CmsAppServices.Destination.DOWNLOADS;
+            }
+
+            @Override public void open(CmsAppServices.Destination target) {
+                if (target == CmsAppServices.Destination.FEEDBACK)
+                    a.open(new MainActivity.Screen(() -> show(a, true)), true);
+                if (target == CmsAppServices.Destination.ACCOUNT) CmsAccountScreen.open(a);
+                if (target == CmsAppServices.Destination.NOTICES) new NoticeScreen(a).open();
+                if (target == CmsAppServices.Destination.VERSION)
+                    a.open(new MainActivity.Screen(() -> showPublic(a, false)), true);
+                if (target == CmsAppServices.Destination.FAVORITE)
+                    a.open(new MainActivity.Screen(() -> new FavoritesScreen(a).show()), true);
+                if (target == CmsAppServices.Destination.HISTORY)
+                    a.open(new MainActivity.Screen(a::historyPage), true);
+            }
+        } : null;
+        a.body.addView(new CmsPublicPanel(a, services(a), links,
+                navigation ? null : () -> a.open(new MainActivity.Screen(() -> new UpdateScreen(a).show()), true),
+                MainActivity.WHITE, UpdateManager.installedVersion(a)));
     }
 }

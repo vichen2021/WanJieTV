@@ -201,6 +201,9 @@ class _PlayerScreenState extends State<PlayerScreen>
   }
 
   bool _introSkippedForSession = false;
+  String? _libraryPlaybackOwner;
+  int _lastAccountHistorySentAt = 0;
+  bool _accountHistoryFailureShown = false;
   bool _outroSkippedForSession = false;
   bool _userSelectedQuality = false;
   final List<int> _midPlaybackStallEpochsMs = <int>[];
@@ -227,6 +230,7 @@ class _PlayerScreenState extends State<PlayerScreen>
   void initState() {
     super.initState();
     WidgetsBinding.instance.addObserver(this);
+    _libraryPlaybackOwner = widget.storage.accountLibrary?.account.profile?.id;
     _lines = List<CmsLine>.of(
       WoggSource.normalizeCachedVideoLabels(widget.site, widget.video).lines,
     );
@@ -583,6 +587,18 @@ class _PlayerScreenState extends State<PlayerScreen>
 
   int _lookupSavedResumeForCurrentEpisode() {
     if (widget.site.isEffectivelyPrivate) return 0;
+    if (widget.storage.onlineLibraryOnly) {
+      final library = widget.storage.accountLibrary;
+      if (library?.account.profile?.id != _libraryPlaybackOwner) return 0;
+      final entry = library?.progressFor(widget.site, widget.video.id);
+      if (entry == null || entry.line != _currentLine.name ||
+          entry.episode != _currentEpisode.name ||
+          _currentLine.episodes.where((episode) => episode.name == entry.episode).length != 1) {
+        return 0;
+      }
+      if (entry.duration > 0) _lastKnownDurationMs = entry.duration;
+      return entry.resumePosition;
+    }
     for (final entry in widget.storage.getWatchHistory()) {
       if (entry.site == widget.site.key && entry.id == widget.video.id) {
         final target = WoggSource.supports(widget.site)
@@ -1170,6 +1186,41 @@ class _PlayerScreenState extends State<PlayerScreen>
         ? (effectiveDurMs > 0 ? effectiveDurMs : math.max(1000, rawPosMs))
         : rawPosMs;
     if (effectiveDurMs <= 0 && effectivePosMs <= 0) {
+      return;
+    }
+    if (widget.storage.onlineLibraryOnly) {
+      final library = widget.storage.accountLibrary;
+      if (library == null || _libraryPlaybackOwner == null ||
+          library.account.profile?.id != _libraryPlaybackOwner ||
+          !library.supports(widget.site, widget.video.id)) {
+        return;
+      }
+      final now = DateTime.now().millisecondsSinceEpoch;
+      if (!immediate && now - _lastAccountHistorySentAt < 15000) return;
+      if (!completed && now - _lastAccountHistorySentAt < 500) return;
+      _lastAccountHistorySentAt = now;
+      final entry = WatchHistoryEntry(
+        site: widget.site.key,
+        id: widget.video.id,
+        title: widget.video.title,
+        line: _currentLine.name,
+        episode: _currentEpisode.name,
+        index: _episodeIndex,
+        position: effectivePosMs,
+        duration: effectiveDurMs,
+        updated: now,
+      );
+      try {
+        await library.record(widget.site, entry, expectedOwner: _libraryPlaybackOwner);
+        _accountHistoryFailureShown = false;
+      } on Exception {
+        if (mounted && !_accountHistoryFailureShown) {
+          _accountHistoryFailureShown = true;
+          ScaffoldMessenger.maybeOf(context)?.showSnackBar(
+            const SnackBar(content: Text('观看进度尚未保存')),
+          );
+        }
+      }
       return;
     }
     var resolvedPoster = widget.video.poster.trim();

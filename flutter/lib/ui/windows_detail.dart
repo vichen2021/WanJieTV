@@ -153,8 +153,8 @@ extension _WindowsDetail on _DetailScreenState {
       WinButton(_isFavorite ? '已收藏' : '收藏',
           icon: _isFavorite ? CupertinoIcons.heart_fill : CupertinoIcons.heart,
           onPressed: () async {
-        final value = await widget.storage.toggleFavorite(_activeSite, _video);
-        if (mounted) _updateWindowsState(() => _isFavorite = value);
+        final value = await toggleAccountFavorite(context, widget.storage, _activeSite, _video);
+        if (mounted && value != null) _updateWindowsState(() => _isFavorite = value);
       }),
       WinButton('下载',
           icon: CupertinoIcons.arrow_down_to_line,

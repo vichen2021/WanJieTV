@@ -29,6 +29,9 @@ public struct DetailView: View {
     @State private var showInlineNetdiskSheet = false
     @State private var synopsisExpanded = false
     @State private var pendingEpisodePlayback: (lineIndex: Int, episodeIndex: Int, resumeMs: Int)?
+    @State private var onlineFavorite = false
+    @State private var favoriteOwner: UUID?
+    @State private var changingFavorite = false
     @FocusState private var heroFocus: HeroFocusTarget?
 
     private static let quickRailLimit = 12
@@ -44,7 +47,7 @@ public struct DetailView: View {
     }
 
     private var isFav: Bool {
-        appModel.favorites.contains { $0.site == site.key && $0.id == detailVideo.id }
+        onlineFavorite && favoriteOwner != nil && favoriteOwner == appModel.memberAccount?.profile?.id
     }
 
     private var safeLineIndex: Int {
@@ -170,6 +173,7 @@ public struct DetailView: View {
             descending = appModel.preferences.episodesDescending
             heroFocus = .play
             await loadFullDetail()
+            await loadLibraryState()
         }
         .tvExitHandler {
             dismiss()
@@ -309,15 +313,16 @@ public struct DetailView: View {
                 }
 
                 Button {
-                    appModel.toggleFavorite(site: site, video: detailVideo)
+                    Task { await changeFavorite() }
                 } label: {
-                    HStack(spacing: 7) {
-                        Image(systemName: isFav ? "heart.fill" : "heart")
-                            .foregroundColor(isFav ? .red : nil)
-                        Text(isFav ? "已收藏" : "收藏")
-                    }
+                    Image(systemName: isFav ? "heart.fill" : "heart")
+                        .foregroundColor(isFav ? .red : nil)
+                        .frame(minWidth: 56, minHeight: 56)
                 }
                 .buttonStyle(TvPillButtonStyle(active: isFav))
+                .accessibilityLabel(isFav ? "取消收藏" : "收藏")
+                .accessibilityAddTraits(isFav ? .isSelected : [])
+                .disabled(changingFavorite)
 
                 if hasAnyNetdiskLine {
                     Button {
@@ -614,6 +619,68 @@ public struct DetailView: View {
             return
         }
         appModel.startVodPlayback(site: site, video: detailVideo, lineIndex: safeLineIndex, episodeIndex: 0)
+    }
+
+    private func loadLibraryState() async {
+        guard let account = appModel.memberAccount,
+              account.phase == .signedIn,
+              let owner = account.profile?.id,
+              let identity = appModel.libraryIdentity(site: site, videoID: detailVideo.id)
+        else { return }
+
+        if let saved = try? await account.isFavorite(identity), account.profile?.id == owner {
+            onlineFavorite = saved
+            favoriteOwner = owner
+        }
+        guard account.profile?.id == owner,
+              let row = try? await account.lastHistory(identity),
+              row.identity == identity,
+              let lineIndex = detailVideo.lines.firstIndex(where: { $0.name == row.source }),
+              let episodeIndex = detailVideo.lines[lineIndex].episodes.firstIndex(where: { $0.name == row.fj }),
+              row.seek.isFinite, row.total.isFinite,
+              row.seek >= 0, row.total >= 0,
+              row.seek <= 10_000_000, row.total <= 10_000_000
+        else { return }
+        let item = WatchHistoryItem(
+            site: site.key, id: detailVideo.id, title: detailVideo.title, poster: detailVideo.poster,
+            line: row.source ?? "", episode: row.fj ?? "", index: episodeIndex,
+            position: Int(row.seek * 1000), duration: Int(row.total * 1000)
+        )
+        appModel.rememberHistory(item, owner: owner)
+        selectedLineIndex = lineIndex
+    }
+
+    private func changeFavorite() async {
+        guard !changingFavorite, let account = appModel.memberAccount else {
+            if appModel.memberAccount == nil { appModel.statusBannerMessage = "收藏暂不可用" }
+            return
+        }
+        guard let owner = account.profile?.id else {
+            dismiss()
+            appModel.navigateToAccount()
+            return
+        }
+        guard let identity = appModel.libraryIdentity(site: site, videoID: detailVideo.id) else {
+            appModel.statusBannerMessage = "该内容暂时无法收藏"
+            return
+        }
+        changingFavorite = true
+        defer { changingFavorite = false }
+        do {
+            let previous: Bool
+            if favoriteOwner == owner {
+                previous = onlineFavorite
+            } else {
+                previous = try await account.isFavorite(identity)
+            }
+            guard account.profile?.id == owner else { return }
+            let saved = try await account.setFavorite(identity, title: detailVideo.title, enabled: !previous)
+            guard account.profile?.id == owner else { return }
+            onlineFavorite = saved
+            favoriteOwner = owner
+        } catch {
+            if account.profile?.id == owner { appModel.statusBannerMessage = "暂时无法更改收藏" }
+        }
     }
 
     private func loadFullDetail() async {

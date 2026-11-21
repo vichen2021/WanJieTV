@@ -11,6 +11,9 @@ import 'package:shared_preferences/shared_preferences.dart';
 import 'catpaw_host.dart';
 import 'windows_appearance_preferences.dart';
 import 'cms_parser.dart';
+import 'cms_account.dart';
+import 'cms_library.dart';
+import 'cms_service_client.dart';
 import 'csp_bridge.dart';
 import 'models.dart';
 import 'quark_account.dart';
@@ -118,6 +121,81 @@ class StorageService {
       _testMemorySecureStores = <String, InMemorySecureCredentialStore>{};
 
   final ValueNotifier<int> watchHistoryRevision = ValueNotifier<int>(0);
+  final ValueNotifier<int> officialContentRevision = ValueNotifier<int>(0);
+  CmsLibrary? accountLibrary;
+  bool onlineLibraryOnly = false;
+  CmsConfig? _lastOfficialConfig;
+
+  void enableAccountLibrary(
+    CmsAccountSession? account,
+    CmsServiceClient? service,
+    SecureCredentialStore businessStorage,
+    String deviceType,
+  ) {
+    if (onlineLibraryOnly || account == null || service == null) return;
+    onlineLibraryOnly = true;
+    const ownerKey = 'wj_legacy_library_owner_v1';
+    const migratedPrefix = 'wj_legacy_library_ack_v1_';
+    Iterable<(CmsSite, T)> legacyEntries<T>(
+      CmsContentBinding binding,
+      List<T> entries,
+      String Function(T) keyOf,
+    ) sync* {
+      final subscriptions = getSubscriptions();
+      final officialIds = subscriptions
+          .where((sub) => sub.enabled && !sub.isEffectivelyPrivate &&
+              Uri.tryParse(sub.url) == binding.configUrl)
+          .map((sub) => sub.id)
+          .toSet();
+      final matchingLegacyOrigin = subscriptions.isEmpty &&
+          Uri.tryParse(configOrigin) == binding.configUrl;
+      final eligible = <String, CmsSite>{};
+      for (final site in _loadImportedConfig()?.publicSupportedSites ?? const <CmsSite>[]) {
+        final current = accountLibrary?.sourceFor(site.sourceKey);
+        if ((officialIds.contains(site.subscriptionId) ||
+                (matchingLegacyOrigin && site.subscriptionId.isEmpty)) &&
+            current != null && current.sourceApi == site.sourceApi) {
+          eligible[site.key] = site;
+        }
+      }
+      for (final entry in entries) {
+        final site = eligible[keyOf(entry)];
+        if (site != null) yield (site, entry);
+      }
+    }
+
+    final library = CmsLibrary(
+      account: account,
+      service: service,
+      secretStore: businessStorage,
+      deviceType: deviceType,
+      oldFavorites: (binding) =>
+          legacyEntries(binding, _readLegacyFavorites(), (entry) => entry.site),
+      oldHistory: (binding) =>
+          legacyEntries(binding, _readLegacyHistory(), (entry) => entry.site),
+      claimLegacyOwner: (owner) {
+        final saved = _prefs.getString(ownerKey);
+        return saved == null || saved == owner;
+      },
+      persistLegacyOwner: (owner) async {
+        final saved = _prefs.getString(ownerKey);
+        return saved == owner ||
+            (saved == null && await _prefs.setString(ownerKey, owner));
+      },
+      legacyDone: (key) => _prefs.getBool('$migratedPrefix$key') == true,
+      markLegacyDone: (key) => _prefs.setBool('$migratedPrefix$key', true),
+    );
+    accountLibrary = library;
+    library.addListener(() {
+      if (!identical(_lastOfficialConfig, library.officialConfig)) {
+        _lastOfficialConfig = library.officialConfig;
+        _invalidateConfigCache();
+        officialContentRevision.value++;
+      }
+      watchHistoryRevision.value++;
+    });
+    unawaited(library.start());
+  }
   final ValueNotifier<bool> historyCorruptionNotifier = ValueNotifier<bool>(false);
   final ValueNotifier<bool> subscriptionsCorruptionNotifier =
       ValueNotifier<bool>(false);
@@ -1729,6 +1807,7 @@ class StorageService {
   });
 
   CmsConfig? loadSavedConfig() {
+    if (onlineLibraryOnly) return accountLibrary?.officialConfig;
     if (_cachedConfig != null) return _cachedConfig;
     final config = _loadImportedConfig();
     if (config == null) return null;
@@ -2360,7 +2439,7 @@ class StorageService {
   }
   Set<String> _privateSiteKeySet() {
     if (_cachedPrivateKeys != null) return _cachedPrivateKeys!;
-    final cfg = loadSavedConfig();
+    final cfg = onlineLibraryOnly ? _loadImportedConfig() : loadSavedConfig();
     if (cfg == null) {
       _cachedPrivateKeys = const <String>{};
       return _cachedPrivateKeys!;
@@ -2482,6 +2561,11 @@ class StorageService {
   }
 
   List<WatchHistoryEntry> getWatchHistory({bool forPrivate = false}) {
+    if (onlineLibraryOnly) return forPrivate ? const [] : accountLibrary?.history ?? const [];
+    return _readLegacyHistory(forPrivate: forPrivate);
+  }
+
+  List<WatchHistoryEntry> _readLegacyHistory({bool forPrivate = false}) {
     if (!forPrivate && _historyCache != null) return _historyCache!;
     final rawList = _readRawWatchHistory();
     final privKeys = _privateSiteKeySet();
@@ -2577,6 +2661,7 @@ class StorageService {
     bool triggerSync = true,
     bool? syncImmediate,
   }) {
+    if (onlineLibraryOnly) return Future.value();
     return _runSequentialMutation(() async {
       if (_historyCorrupted) {
         return;
@@ -2626,6 +2711,7 @@ class StorageService {
   }
 
   Future<void> removeWatchHistoryItem(String siteKey, String videoId) {
+    if (onlineLibraryOnly) return Future.value();
     return _runSequentialMutation(() async {
       if (_historyCorrupted) return;
       final targetKey = '$siteKey\n$videoId';
@@ -2651,6 +2737,7 @@ class StorageService {
   }
 
   Future<void> clearWatchHistory() {
+    if (onlineLibraryOnly) return accountLibrary?.clearHistory() ?? Future.value();
     return _runSequentialMutation(() async {
       final existing = _allHistoryCache ?? _readRawWatchHistory();
       final now = DateTime.now().millisecondsSinceEpoch;
@@ -2677,6 +2764,11 @@ class StorageService {
   }
 
   List<FavoriteEntry> getFavorites({bool forPrivate = false}) {
+    if (onlineLibraryOnly) return forPrivate ? const [] : accountLibrary?.favorites ?? const [];
+    return _readLegacyFavorites(forPrivate: forPrivate);
+  }
+
+  List<FavoriteEntry> _readLegacyFavorites({bool forPrivate = false}) {
     final storageKey = forPrivate ? keyPrivateFavorites : keyFavorites;
     final raw = _prefs.getString(storageKey) ?? '[]';
     try {
@@ -2699,6 +2791,16 @@ class StorageService {
     String videoId, {
     bool forPrivate = false,
   }) {
+    final library = accountLibrary;
+    if (onlineLibraryOnly) {
+      final sites = library?.officialConfig?.publicSupportedSites ?? const <CmsSite>[];
+      for (final site in sites) {
+        if (site.key == siteKey) {
+          return !forPrivate && library!.isFavorite(site, videoId);
+        }
+      }
+      return false;
+    }
     final effectivePrivate = forPrivate || _privateSiteKeySet().contains(siteKey);
     final target = '$siteKey\n$videoId';
     return getFavorites(forPrivate: effectivePrivate)
@@ -2706,6 +2808,11 @@ class StorageService {
   }
 
   Future<bool> toggleFavorite(CmsSite site, CmsVideo video) {
+    if (onlineLibraryOnly) {
+      final library = accountLibrary;
+      if (library == null) return Future.error(const CmsAccountRequired());
+      return library.toggle(site, video);
+    }
     return _runSequentialMutation(() async {
       final forPrivate =
           site.isEffectivelyPrivate || _privateSiteKeySet().contains(site.key);
@@ -3012,6 +3119,7 @@ class StorageService {
   static const _appearanceBooleans = [keyAmbientGlow, keyShowHeroBanner, keyShowContinueWatching];
 
   String exportBackupJson() {
+    if (onlineLibraryOnly) throw StateError('当前无法导出备份');
     final all = getSubscriptions();
     final public = all.where((s) => !s.isEffectivelyPrivate).map((s) => s.copyWith(rawContent: _publicRawConfig(s.rawContent, s.url))).where((s) => s.rawContent.isNotEmpty).toList();
     final primary = public.isEmpty ? null : public.first;
@@ -3058,8 +3166,10 @@ class StorageService {
         keySkipOutroSec: skipOutroSec,
         keyRepeatMode: repeatMode,
         keySelectedSite: publicSupportedKey(),
-        keyWatchHistory: jsonEncode(getWatchHistory().map((e) => e.toJson()).toList()),
-        keyFavorites: _prefs.getString(keyFavorites) ?? '[]',
+        if (!onlineLibraryOnly)
+          keyWatchHistory: jsonEncode(getWatchHistory().map((e) => e.toJson()).toList()),
+        if (!onlineLibraryOnly)
+          keyFavorites: _prefs.getString(keyFavorites) ?? '[]',
         keySearchHistory: _prefs.getString(keySearchHistory) ?? '[]',
         keyEpisodesDescending: episodesDescending,
         keyPlaySpeed: playSpeed,
@@ -3351,10 +3461,11 @@ class StorageService {
       _credentialCache[keyWebdavPass] ?? _prefs.getString(keyWebdavPass) ?? '';
   bool get webdavAuto => _prefs.getBool(keyWebdavAuto) ?? true;
   bool get webdavSyncSubs => _prefs.getBool(keyWebdavSyncSubs) ?? true;
-  bool get webdavSyncHistory => _prefs.getBool(keyWebdavSyncHistory) ?? true;
+  bool get webdavSyncHistory =>
+      !onlineLibraryOnly && (_prefs.getBool(keyWebdavSyncHistory) ?? true);
   int get syncLastTime => _prefs.getInt(keySyncLastTime) ?? 0;
   String get syncLastStatus => _prefs.getString(keySyncLastStatus) ?? '';
-  bool get isWebdavConfigured => webdavUrl.isNotEmpty;
+  bool get isWebdavConfigured => !onlineLibraryOnly && webdavUrl.isNotEmpty;
 
   String get syncStatusSummary {
     if (!isWebdavConfigured) {

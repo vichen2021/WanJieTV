@@ -751,9 +751,10 @@ public struct TvPlayerView: View {
             video: currentSession.video,
             lineName: line.name,
             episodeName: episode.name,
-            episodeIndex: currentSession.episodeIndex,
             positionMs: pos,
-            durationMs: dur
+            durationMs: dur,
+            memberID: currentSession.libraryMemberID,
+            force: explicitPosMs == nil
         )
     }
 

@@ -259,6 +259,7 @@ final class CloudSyncDialog {
     static void scheduleAutoPush(final MainActivity a, boolean immediate) {
         if (a == null || a.isDestroyed() || a.isFinishing() || a.privateMode || a.prefs == null)
             return;
+        if (CmsLibraryScreen.enabled(a)) return;
         if (!isConfigured(a) || !a.prefs.getBoolean(Prefs.WEBDAV_AUTO, true)) return;
         long delayMs = RUNTIME.tracker.computeDelayMs(System.currentTimeMillis(), immediate);
         final WeakReference<MainActivity> weakAct = new WeakReference<>(a);
@@ -1070,6 +1071,7 @@ final class CloudSyncDialog {
 
     /** Opens the Multi-Device Cloud & LAN Sync configuration dialog. */
     static void show(final MainActivity a, final Runnable onUpdated) {
+        if (CmsLibraryScreen.enabled(a)) return;
         if (a.privateMode) {
             a.notice("隐私空间内的观看记录、收藏与订阅严格仅保存在本机，不会上传到 WebDAV 或通过局域网同步。");
             return;

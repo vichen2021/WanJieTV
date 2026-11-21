@@ -119,6 +119,9 @@ public final class CmsAccountChecks {
         verifyColdLogout();
         verifyExpiredAccessLogout();
         verifyEraseFailure();
+        verifyMemberActions();
+        verifyAppServices();
+        verifyLibrary();
         System.out.println(
                 "CMS account login, registration, rotation, retry, and logout checks passed");
         if (args.length == 1) verifyHttpsFixture(args[0]);
@@ -206,6 +209,100 @@ public final class CmsAccountChecks {
         return result.localErased && result.serverConfirmed;
     }
 
+    private static void verifyMemberActions() throws Exception {
+        TestServer server = new TestServer();
+        MemoryStore store = new MemoryStore();
+        CmsAccountSession session = new CmsAccountSession(
+                new CmsAccountClient("https://cms.example.test", server, null, null), store,
+                "android-mobile");
+        server.next("login", 200, success(tokens("member") + ",\"member\":" + profile()));
+        session.authenticate(false, "tester", "Secret_8", "");
+        server.route("GET", "/api/app/member/profile/profile", 200,
+                success(profile().substring(1, profile().length() - 1)));
+        check(session.loadMemberProfile().memberName.equals("tester"), "extended profile");
+        server.route("PUT", "/api/app/member/profile/profile", 204, "");
+        session.updateProfile("昵称", "", "tester@example.test");
+        JSONObject updated = new JSONObject(server.last.request.toString("UTF-8"));
+        check(updated.getString("nickName").equals("昵称") && updated.getString("portrait").isEmpty(), "profile fields");
+        server.route("PUT", "/api/app/member/profile/password", 204, "");
+        session.changePassword("Secret_8", "New_123", "New_123");
+        check(new JSONObject(server.last.request.toString("UTF-8")).getString("confirmPassword").equals("New_123"),
+                "password confirmation");
+        server.route("POST", "/api/app/feedback", 204, "");
+        session.feedback("播放", "需要更清晰的播放反馈内容", "");
+        JSONObject feedback = new JSONObject(server.last.request.toString("UTF-8"));
+        check(!feedback.has("images") && !feedback.has("contact"), "feedback optional fields");
+        server.next("logout-all", 204, "");
+        check(session.logoutAll() && store.refresh.isEmpty(), "logout all clears after confirmation");
+        check(server.replies.isEmpty(), "expected routes consumed");
+    }
+
+    private static void verifyAppServices() throws Exception {
+        TestServer server = new TestServer();
+        CmsAppServices client = new CmsAppServices(new CmsAccountClient(
+                "https://cms.example.test", server, null, null), "android-tv", 90);
+        server.route("GET", "/api/app/config/init?platform=android-tv&versionCode=90&includeAds=false",
+                200, success("\"navs\":[],\"contentService\":{\"code\":\"default\",\"configPath\":\"/api/app/tvbox/default/config\"}"));
+        check(client.initialization().officialConfig.equals("https://cms.example.test/api/app/tvbox/default/config"),
+                "official profile always uses configured origin");
+        check(server.last.bearer == null, "bootstrap is anonymous");
+        server.route("GET", "/api/app/nav/list", 200,
+                "{\"statusCode\":200,\"succeeded\":true,\"data\":["
+                + "{\"action\":0,\"code\":\"feedback\",\"url\":\"https://example.org\",\"name\":\"外部\"},"
+                + "{\"action\":\"Page\",\"code\":\"feedback\",\"url\":\"/user/feedback\",\"name\":\"意见反馈\"}]}");
+        java.util.List<CmsAppServices.Shortcut> nav = client.navigation();
+        check(nav.size() == 1 && nav.get(0).destination == CmsAppServices.Destination.FEEDBACK,
+                "navigation only activates an allowlisted route");
+        server.route("GET", "/api/app/version/check?platform=android-tv&versionCode=90", 200,
+                success("\"versionCode\":91,\"hasUpdate\":true,\"isForce\":true,\"versionName\":\"2.0\""));
+        check(client.version().required, "version metadata reflects installed version");
+    }
+
+    private static void verifyLibrary() throws Exception {
+        TestServer server = new TestServer();
+        CmsAccountSession session = new CmsAccountSession(
+                new CmsAccountClient("https://cms.example.test", server, null, null), new MemoryStore(),
+                "android-tv");
+        server.next("login", 200, success(tokens("library") + ",\"member\":" + profile()));
+        session.authenticate(false, "tester", "Secret_8", "");
+        CmsLibrary library = session.library();
+        CmsLibrary.Item item = CmsLibrary.Item.of("test-source", "opaque + value");
+        check(CmsLibrary.Item.of("a", "https://private.example/url") == null, "URLs aren't content IDs");
+        String query = "?sourceKey=test-source&itemId=opaque+%2B+value";
+        server.route("GET", "/api/app/member/favorite/check" + query, 200,
+                "{\"statusCode\":200,\"succeeded\":true,\"data\":false}");
+        check(!library.checked(item), "read favorite state");
+        server.route("POST", "/api/app/member/favorite/toggle", 200, success("\"isFavorited\":true"));
+        check(library.setFavorite(item, "样片", true), "explicit favorite write");
+        check(new JSONObject(server.last.request.toString("UTF-8")).getBoolean("isFavorited"),
+                "favorite writes desired state");
+        String id = "439e07e4-6773-43cd-a685-8eaefb1703d5";
+        String row = "{\"id\":\"" + id + "\",\"sourceKey\":\"test-source\",\"itemId\":\"opaque + value\","
+                + "\"vodName\":\"样片\",\"fj\":\"第 1 集\",\"source\":\"线路 A\",\"seek\":40,\"total\":80}";
+        server.route("GET", "/api/app/member/favorite/list?skipCount=0&maxResultCount=20", 200,
+                success("\"totalCount\":1,\"items\":[" + row + "]"));
+        check(library.list(false, 0).rows.size() == 1, "favorite list envelope");
+        server.route("POST", "/api/app/member/history/record", 204, "");
+        library.record(item, "样片", "第 1 集", "线路 A", 40_999, 80_000, "", 0);
+        JSONObject record = new JSONObject(server.last.request.toString("UTF-8"));
+        check(record.getInt("seek") == 40 && record.getInt("total") == 80
+                        && record.getString("playedAt").equals("1970-01-01T00:00:00.000Z"),
+                "history converts to seconds and sends original time");
+        server.route("GET", "/api/app/member/history/last" + query, 200,
+                "{\"statusCode\":200,\"succeeded\":true,\"data\":" + row + "}");
+        check(library.last(item).seekSeconds == 40, "exact history lookup");
+        server.route("GET", "/api/app/member/history/list?skipCount=20&maxResultCount=20", 200,
+                success("\"totalCount\":21,\"items\":[" + row + "]"));
+        check(!library.list(true, 20).more, "history pagination");
+        server.route("DELETE", "/api/app/member/history", 204, "");
+        library.deleteHistory(id);
+        check(new JSONObject(server.last.request.toString("UTF-8")).getJSONArray("ids").getString(0).equals(id),
+                "history uses a single array-shaped deletion request");
+        server.route("DELETE", "/api/app/member/history/clear", 204, "");
+        library.clearHistory();
+        check(server.replies.isEmpty(), "all official library requests executed");
+    }
+
     static void verifyHttpsFixture(String origin) throws Exception {
         CmsAccountClient client = new CmsAccountClient(origin, null, null);
         MemoryStore store = new MemoryStore();
@@ -215,7 +312,33 @@ public final class CmsAccountChecks {
         check(
                 running.authenticate(true, username, password, "原生测试").memberName.equals(username),
                 "HTTPS registration");
-        check(confirmed(running.logout()), "HTTPS first logout");
+        client.registerInstallation(UUID.randomUUID().toString().replace("-", "")
+                + UUID.randomUUID().toString().replace("-", ""), "android-mobile");
+        CmsAppServices publicApp = new CmsAppServices(client, "android-mobile", 89);
+        publicApp.initialization();
+        publicApp.navigation();
+        publicApp.version();
+        running.updateProfile("真实接口测试", "", "native-fixture@example.test");
+        check(running.loadMemberProfile().nickName.equals("真实接口测试"), "HTTPS profile update and reread");
+        running.feedback("", "这是一条原生客户端接口联调反馈", "");
+        CmsLibrary library = running.library();
+        CmsLibrary.Item film = CmsLibrary.Item.of("native-fixture", "sample");
+        check(!library.checked(film) && library.setFavorite(film, "接口测试片", true),
+                "HTTPS favorite check and set");
+        check(library.list(false, 0).rows.size() == 1 && !library.setFavorite(film, "接口测试片", false),
+                "HTTPS favorite list and removal");
+        library.record(film, "接口测试片", "第 1 集", "测试线路", 12000, 81000, "",
+                System.currentTimeMillis());
+        CmsLibrary.Row history = library.last(film);
+        check(history != null && history.seekSeconds == 12 && library.list(true, 0).rows.size() == 1,
+                "HTTPS history record, last, and list");
+        library.deleteHistory(history.recordId);
+        library.clearHistory();
+        check(library.list(true, 0).rows.isEmpty(), "HTTPS history deletion and clear");
+        String changedPassword = "new_" + password;
+        running.changePassword(password, changedPassword, changedPassword);
+        password = changedPassword;
+        check(running.logoutAll(), "HTTPS logout all");
         check(
                 running.authenticate(false, username, password, "").memberName.equals(username),
                 "HTTPS login");
@@ -287,7 +410,11 @@ public final class CmsAccountChecks {
         Runnable onOpen;
 
         void next(String endpoint, int status, String body) {
-            replies.addLast(new Object[] {endpoint, status, body});
+            route(endpoint.equals("profile") ? "GET" : "POST", "/api/app/member/auth/" + endpoint, status, body);
+        }
+
+        void route(String method, String path, int status, String body) {
+            replies.addLast(new Object[] {path, status, body, method});
         }
 
         void offline(String endpoint) {
@@ -300,9 +427,9 @@ public final class CmsAccountChecks {
             Object[] entry = replies.removeFirst();
             check(
                     url.toString()
-                            .equals("https://cms.example.test/api/app/member/auth/" + entry[0]),
+                            .equals("https://cms.example.test" + entry[0]),
                     "request endpoint order and origin");
-            last = new FakeConnection(url, (int) entry[1], (String) entry[2]);
+            last = new FakeConnection(url, (int) entry[1], (String) entry[2], (String) entry[3]);
             return last;
         }
     }
@@ -312,11 +439,13 @@ public final class CmsAccountChecks {
         final byte[] payload;
         final ByteArrayOutputStream request = new ByteArrayOutputStream();
         String bearer;
+        final String method;
 
-        FakeConnection(URL url, int status, String payload) throws IOException {
+        FakeConnection(URL url, int status, String payload, String method) throws IOException {
             super(url);
             this.status = status;
             this.payload = payload.getBytes("UTF-8");
+            this.method = method;
         }
 
         @Override
@@ -324,7 +453,7 @@ public final class CmsAccountChecks {
             check(!getInstanceFollowRedirects(), "redirects off");
             check(
                     getRequestMethod()
-                            .equals(getURL().getPath().endsWith("profile") ? "GET" : "POST"),
+                            .equals(method),
                     "HTTP method");
             bearer = getRequestProperty("Authorization");
             if (status == 0) throw new SocketTimeoutException();

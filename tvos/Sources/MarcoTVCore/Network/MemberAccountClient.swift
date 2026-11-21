@@ -9,6 +9,20 @@ public struct MemberProfile: Decodable, Equatable, Sendable {
     public let nickName: String
     public let groupName: String?
     public let endTime: String?
+    public let email: String?
+    public let portrait: String?
+}
+
+public struct MemberProfileUpdate: Encodable, Sendable {
+    let nickName: String?
+    let portrait: String?
+    let email: String?
+
+    public init(nickName: String? = nil, portrait: String? = nil, email: String? = nil) {
+        self.nickName = nickName
+        self.portrait = portrait
+        self.email = email
+    }
 }
 
 struct MemberTokens: Decodable, Sendable {
@@ -44,7 +58,7 @@ struct MemberSession: Decodable, Sendable {
     private enum CodingKeys: String, CodingKey { case member }
 }
 
-enum MemberAccountError: Error, Equatable {
+public enum MemberAccountError: Error, Equatable {
     case unauthorized
     case expired
     case rejected
@@ -58,6 +72,12 @@ protocol MemberAccountEndpoint: Sendable {
     func refresh(_ token: String) async throws -> MemberTokens
     func profile(_ access: String) async throws -> MemberProfile
     func logout(_ access: String) async throws
+    func initializeGuest(secret: String) async throws
+    func logoutAll(_ access: String) async throws
+    func accountProfile(_ access: String) async throws -> MemberProfile
+    func updateProfile(_ access: String, changes: MemberProfileUpdate) async throws
+    func changePassword(_ access: String, old: String, new: String, confirmation: String) async throws
+    func sendFeedback(_ access: String, content: String, contact: String?) async throws
 }
 
 struct MemberAccountClient: MemberAccountEndpoint {
@@ -100,10 +120,53 @@ struct MemberAccountClient: MemberAccountEndpoint {
     }
 
     func logout(_ access: String) async throws {
-        let response = try await send(.logout, bearer: access)
-        if response.status != 204 {
-            try Self.validate(JSONDecoder().decode(Status.self, from: response.data), for: .logout)
+        try Self.validateEmpty(try await send(.logout, bearer: access), for: .logout)
+    }
+
+    func initializeGuest(secret: String) async throws {
+        guard secret.range(of: #"\A[a-f0-9]{64}\z"#, options: .regularExpression) != nil else {
+            throw MemberAccountError.rejected
         }
+        let body = try JSONEncoder().encode(["installationSecret": secret, "deviceType": "appletv"])
+        let response = try await send(.deviceRegister, body: body)
+        let session: MemberSession = try Self.decode(response, for: .deviceRegister)
+        guard session.tokens.isValid else { throw MemberAccountError.unavailable }
+        // Device initialization does not grant library access to a guest.
+        try? await logout(session.tokens.accessToken)
+    }
+
+    func logoutAll(_ access: String) async throws {
+        try Self.validateEmpty(try await send(.logoutAll, bearer: access), for: .logoutAll)
+    }
+
+    func accountProfile(_ access: String) async throws -> MemberProfile {
+        try Self.decode(try await send(.accountProfile, bearer: access), for: .accountProfile)
+    }
+
+    func updateProfile(_ access: String, changes: MemberProfileUpdate) async throws {
+        try await mutate(.updateProfile, access: access, payload: changes)
+    }
+
+    func changePassword(_ access: String, old: String, new: String, confirmation: String) async throws {
+        try await mutate(.password, access: access, payload: [
+            "oldPassword": old, "newPassword": new, "confirmPassword": confirmation
+        ])
+    }
+
+    func sendFeedback(_ access: String, content: String, contact: String?) async throws {
+        let message = content.trimmingCharacters(in: .whitespacesAndNewlines)
+        let address = contact?.trimmingCharacters(in: .whitespacesAndNewlines) ?? ""
+        guard (10...1000).contains(message.utf16.count), address.utf16.count <= 100 else {
+            throw MemberAccountError.rejected
+        }
+        var fields = ["content": message]
+        if !address.isEmpty { fields["contact"] = address }
+        try await mutate(.feedback, access: access, payload: fields)
+    }
+
+    private func mutate<T: Encodable>(_ action: Action, access: String, payload: T) async throws {
+        let body = try JSONEncoder().encode(payload)
+        try Self.validateEmpty(try await send(action, bearer: access, body: body), for: action)
     }
 
     private func send(_ action: Action, bearer: String? = nil, body: Data? = nil) async throws -> (data: Data, status: Int) {
@@ -113,13 +176,12 @@ struct MemberAccountClient: MemberAccountEndpoint {
     }
 
     func request(_ action: Action, bearer: String? = nil, body: Data? = nil) throws -> URLRequest {
-        guard var request = cms.request(
-            path: "/api/app/member/auth/\(action.rawValue)", method: action == .profile ? "GET" : "POST"
-        ) else { throw MemberAccountError.unavailable }
+        guard var request = cms.request(path: action.path, method: action.method)
+        else { throw MemberAccountError.unavailable }
         switch action {
-        case .login, .register:
+        case .login, .register, .deviceRegister:
             guard bearer == nil else { throw MemberAccountError.rejected }
-        case .refresh, .profile, .logout:
+        default:
             guard let bearer, MemberTokens.isValidBearer(bearer) else { throw MemberAccountError.unauthorized }
             request.setValue("Bearer \(bearer)", forHTTPHeaderField: "Authorization")
         }
@@ -138,7 +200,17 @@ struct MemberAccountClient: MemberAccountEndpoint {
         return try decoder.decode(Payload<T>.self, from: response.data).data
     }
 
+    static func validateEmpty(_ response: (data: Data, status: Int), for action: Action) throws {
+        try validateCode(response.status, for: action)
+        if response.status == 204 { return }
+        try validate(JSONDecoder().decode(Status.self, from: response.data), for: action)
+    }
+
     private static func validate(_ response: Status, for action: Action) throws {
+        // ABP may put a field validation or an incorrect old password in the HTTP-200 envelope.
+        if response.statusCode == 403 && action.acceptsBusinessRejection {
+            throw MemberAccountError.rejected
+        }
         try validateCode(response.statusCode, for: action)
         guard response.succeeded, !response.hasErrors else { throw MemberAccountError.unavailable }
     }
@@ -150,13 +222,42 @@ struct MemberAccountClient: MemberAccountEndpoint {
         case 401, 403:
             throw MemberAccountError.unauthorized
         case 400, 409, 422:
-            throw action == .login || action == .register ? MemberAccountError.rejected : MemberAccountError.unavailable
+            throw action.acceptsBusinessRejection ? MemberAccountError.rejected : MemberAccountError.unavailable
         default:
             throw MemberAccountError.unavailable
         }
     }
 
-    enum Action: String { case login, register, refresh, profile, logout }
+    enum Action: String {
+        case login, register, refresh, profile, logout
+        case logoutAll = "logout-all"
+        case deviceRegister = "device-register"
+        case accountProfile, updateProfile, password, feedback
+
+        var path: String {
+            switch self {
+            case .accountProfile, .updateProfile: return "/api/app/member/profile/profile"
+            case .password: return "/api/app/member/profile/password"
+            case .feedback: return "/api/app/feedback"
+            default: return "/api/app/member/auth/\(rawValue)"
+            }
+        }
+
+        var method: String {
+            switch self {
+            case .profile, .accountProfile: return "GET"
+            case .updateProfile, .password: return "PUT"
+            default: return "POST"
+            }
+        }
+
+        var acceptsBusinessRejection: Bool {
+            switch self {
+            case .login, .register, .deviceRegister, .updateProfile, .password, .feedback: return true
+            default: return false
+            }
+        }
+    }
 
     private struct Credentials: Encodable {
         let memberName: String

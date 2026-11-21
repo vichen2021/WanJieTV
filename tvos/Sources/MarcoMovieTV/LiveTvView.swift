@@ -41,9 +41,6 @@ public struct LiveTvView: View {
 
                 Spacer()
 
-                Text("全屏播放时按遥控器上 / 下方向键即可快速换台")
-                    .font(TvFont.caption)
-                    .foregroundColor(TvTheme.mutedText)
             }
 
             if supportedLives.isEmpty {
@@ -52,13 +49,16 @@ public struct LiveTvView: View {
                     Image(systemName: "tv.slash")
                         .font(.system(size: 48))
                         .foregroundColor(TvTheme.mutedText)
-                    Text("当前订阅中未包含可用的 M3U / TXT 直播源")
+                    Text(appModel.hasManagedContent ? "暂无可观看的直播" : "当前订阅中未包含可用的直播")
                         .font(TvFont.body)
                         .foregroundColor(TvTheme.secondaryText)
-                    Button("扫码推送 M3U 直播源") {
-                        appModel.openLanQrModal()
+                    if appModel.hasManagedContent {
+                        Button("重新加载") { Task { await appModel.loadCmsConfiguration() } }
+                            .buttonStyle(TvPillButtonStyle(prominent: true))
+                    } else {
+                        Button("扫码推送直播") { appModel.openLanQrModal() }
+                            .buttonStyle(TvPillButtonStyle(prominent: true))
                     }
-                    .buttonStyle(TvPillButtonStyle(prominent: true))
                     Spacer()
                 }
                 .frame(maxWidth: .infinity, maxHeight: .infinity)
@@ -73,7 +73,7 @@ public struct LiveTvView: View {
             } else if let err = appModel.liveError {
                 VStack(spacing: 14) {
                     Spacer()
-                    Text("直播列表加载失败：\(err)")
+                    Text(appModel.hasManagedContent ? "暂时无法加载直播" : "直播列表加载失败：\(err)")
                         .font(TvFont.body)
                         .foregroundColor(.orange)
                     Button("重新加载") {

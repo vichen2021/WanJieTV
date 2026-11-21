@@ -11,6 +11,7 @@ class SettingsPane {
   final Color color;
   final List<SettingsPane> children;
   final Widget? content;
+  final VoidCallback? onOpen;
   const SettingsPane(
     this.id,
     this.title,
@@ -21,6 +22,7 @@ class SettingsPane {
     this.sectionGroup = 'default',
     this.children = const [],
     this.content,
+    this.onOpen,
   });
 }
 
@@ -60,6 +62,11 @@ class _IosSettingsPageState extends State<IosSettingsPage> {
   }
 
   void _openRootPane(BuildContext context, SettingsPane entry) {
+    final onOpen = entry.onOpen;
+    if (onOpen != null) {
+      onOpen();
+      return;
+    }
     Navigator.of(context)
         .push<void>(
           buildApplePageRoute<void>(

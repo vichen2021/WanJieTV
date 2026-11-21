@@ -416,6 +416,7 @@ final class MobileShell {
     }
 
     static void showMobileImportDialog(MainActivity a) {
+        if (CmsLibraryScreen.enabled(a)) { a.reloadOfficialContent(); return; }
         LinearLayout panel = a.vertical();
         panel.setPadding(a.dp(4), a.dp(6), a.dp(4), a.dp(4));
 
@@ -2057,6 +2058,14 @@ final class MobileShell {
     }
 
     private void renderEmptyWelcome() {
+        if (CmsLibraryScreen.enabled(a)) {
+            LinearLayout content = a.vertical();
+            content.setPadding(a.dp(22), statusBarHeight() + a.dp(30), a.dp(22), a.dp(100));
+            content.addView(a.text("暂时无法加载内容", 18, MainActivity.WHITE));
+            content.addView(a.navButton("重新加载", "reload-official-content", a::reloadOfficialContent));
+            contentContainer.addView(content);
+            return;
+        }
         ScrollView sv = new ScrollView(a);
         sv.setFillViewport(true);
         sv.setClipToPadding(false);
@@ -2990,6 +2999,10 @@ final class MobileShell {
         final List<LiveCatalog.Source> sources = LiveController.sourcesFor(a);
         if (sources.isEmpty()) {
             page.setPadding(a.dp(24), statusBarHeight() + a.dp(24), a.dp(24), 0);
+            if (CmsLibraryScreen.enabled(a)) {
+                renderCenteredHint(page, "暂无直播频道");
+                return;
+            }
             renderCenteredHint(page, "当前未配置直播源（支持 M3U / TXT / JSON）");
             addMobileActionBtn(
                     page,
@@ -3123,7 +3136,8 @@ final class MobileShell {
                     MobileDetailScreen.bindTouchFeedback(importLiveChip);
                     importLiveChip.setOnClickListener(
                             v -> SourceController.showLiveImportDialog(a));
-                    srcRow.addView(importLiveChip, new LinearLayout.LayoutParams(-2, -2));
+                    if (!CmsLibraryScreen.enabled(a))
+                        srcRow.addView(importLiveChip, new LinearLayout.LayoutParams(-2, -2));
 
                     groupRow.removeAllViews();
                     channelGridCol.removeAllViews();
@@ -3536,11 +3550,15 @@ final class MobileShell {
                         styleLibraryPill(tabFav, favMode);
                         styleLibraryPill(tabDown, downMode);
 
-                        clearBtn.setVisibility(histMode ? View.VISIBLE : View.GONE);
+                        clearBtn.setVisibility(histMode && !CmsLibraryScreen.enabled(a) ? View.VISIBLE : View.GONE);
                         listBody.removeAllViews();
 
                         if (downMode) {
                             MobileDownloads.render(a, listBody);
+                            return;
+                        }
+                        if (CmsLibraryScreen.enabled(a)) {
+                            CmsLibraryScreen.add(a, listBody, !favMode);
                             return;
                         }
                         if (!favMode) {
@@ -3852,6 +3870,7 @@ final class MobileShell {
             body.addView(topNav, new LinearLayout.LayoutParams(-1, -2));
 
             if (settingsSubPage == 1) {
+                if (CmsLibraryScreen.enabled(a)) return;
                 addSectionHeader(body, "配置与直播源导入");
                 addSettingCard(
                         body,

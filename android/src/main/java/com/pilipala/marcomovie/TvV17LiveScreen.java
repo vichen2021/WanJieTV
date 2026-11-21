@@ -17,7 +17,7 @@ final class TvV17LiveScreen {
 
     void show() {
         a.renderPage("电视直播", "");
-        a.addButton(
+        if (!CmsLibraryScreen.enabled(a)) a.addButton(
                 a.body,
                 a.navButton(
                         "导入直播源",
@@ -25,7 +25,8 @@ final class TvV17LiveScreen {
                         () -> SourceController.showLiveImportDialog(a)));
         List<LiveCatalog.Source> sources = LiveController.sourcesFor(a);
         if (sources.isEmpty()) {
-            a.paragraph("暂无直播源。导入 M3U、TXT 或 JSON 后即可浏览频道。");
+            a.paragraph(CmsLibraryScreen.enabled(a) ? "暂无直播频道"
+                    : "暂无直播源。导入 M3U、TXT 或 JSON 后即可浏览频道。");
             return;
         }
         a.gap(a.body, 12);

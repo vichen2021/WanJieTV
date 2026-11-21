@@ -22,6 +22,7 @@ final class TvV17MineScreen {
     void show() {
         a.renderPage("我的", "");
         showActions();
+        if (CmsLibraryScreen.enabled(a)) return;
         a.gap(a.body, 18);
 
         LinearLayout sections = a.row();
@@ -132,7 +133,7 @@ final class TvV17MineScreen {
                     () -> PrivacySpace.openTv(a)),
             a.navButton("同步", "mine-sync", () -> CloudSyncDialog.show(a, null)),
             a.navButton(
-                    "配置与设置",
+                    CmsLibraryScreen.enabled(a) ? "设置" : "配置与设置",
                     "mine-settings",
                     () -> a.open(new MainActivity.Screen(a::settings), true))
         };

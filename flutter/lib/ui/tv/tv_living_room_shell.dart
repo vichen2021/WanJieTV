@@ -11,12 +11,15 @@ import 'package:flutter/services.dart';
 import '../../core/cms_client.dart';
 import '../../core/app_notice_service.dart';
 import '../../core/cms_account.dart';
+import '../../core/cms_service_client.dart';
 import '../../core/models.dart';
 import '../../core/ohos_runtime.dart';
 import '../../core/storage_service.dart';
 import '../apple_theme.dart';
 import '../app_notices.dart';
 import '../app_account.dart';
+import '../app_services.dart';
+import '../app_library.dart';
 import '../cloud_sync_panel.dart';
 import '../netdisk_sheet.dart';
 import '../player_screen.dart';
@@ -32,6 +35,7 @@ class TvLivingRoomShell extends StatefulWidget {
   final CmsClient client;
   final AppNoticeService? notices;
   final CmsAccountSession? account;
+  final CmsServiceClient? services;
 
   const TvLivingRoomShell({
     super.key,
@@ -39,6 +43,7 @@ class TvLivingRoomShell extends StatefulWidget {
     required this.client,
     this.notices,
     this.account,
+    this.services,
   });
 
   @override
@@ -58,6 +63,8 @@ class _TvLivingRoomShellState extends State<TvLivingRoomShell> {
   bool _loadingMore = false;
   String? _homeError;
   int _homeEpoch = 0;
+  bool _refreshingContent = false;
+  bool get _managedContent => widget.storage.onlineLibraryOnly;
 
   // Triple-Up back-to-top state
   int _upPressCount = 0;
@@ -87,6 +94,7 @@ class _TvLivingRoomShellState extends State<TvLivingRoomShell> {
   int _settingsSection = 0;
   final _noticeSettingsFocus = FocusNode(debugLabel: 'Settings announcements');
   final _accountSettingsFocus = FocusNode(debugLabel: 'Settings account');
+  final _serviceSettingsFocus = FocusNode(debugLabel: 'Settings services');
 
   // Dynamic focused-poster ambient tint for `海报色彩氛围联动`
   Color? _focusedPosterTint;
@@ -112,15 +120,19 @@ class _TvLivingRoomShellState extends State<TvLivingRoomShell> {
   @override
   void initState() {
     super.initState();
+    if (widget.storage.onlineLibraryOnly) _librarySegment = -1;
+    widget.storage.officialContentRevision.addListener(_reloadConfigAndFetch);
     _homeScrollController.addListener(_onHomeScroll);
     _reloadConfigAndFetch();
   }
 
   @override
   void dispose() {
+    widget.storage.officialContentRevision.removeListener(_reloadConfigAndFetch);
     _homeScrollController.dispose();
     _noticeSettingsFocus.dispose();
     _accountSettingsFocus.dispose();
+    _serviceSettingsFocus.dispose();
     super.dispose();
   }
 
@@ -402,6 +414,7 @@ class _TvLivingRoomShellState extends State<TvLivingRoomShell> {
   }
 
   Future<void> _showQrSyncDialog() async {
+    if (_managedContent) return;
     await showDialog<void>(
       context: context,
       builder: (_) => TvQrSyncDialog(
@@ -412,6 +425,7 @@ class _TvLivingRoomShellState extends State<TvLivingRoomShell> {
   }
 
   Future<void> _showSitePickerDialog() async {
+    if (_managedContent) return;
     final allSites = _config?.publicSupportedSites ?? const <CmsSite>[];
     final availableCount =
         (_config?.publicAvailableSites ?? const <CmsSite>[]).length;
@@ -602,6 +616,7 @@ class _TvLivingRoomShellState extends State<TvLivingRoomShell> {
   }
 
   Future<void> _showUrlImportDialog() async {
+    if (_managedContent) return;
     final controller = TextEditingController(text: widget.storage.configOrigin);
     await showDialog<void>(
       context: context,
@@ -732,6 +747,7 @@ class _TvLivingRoomShellState extends State<TvLivingRoomShell> {
   }
 
   Future<void> _importLocalConfigOrBackup({required bool isBackup}) async {
+    if (_managedContent) return;
     try {
       String? content;
       if (OhosRuntime.isOhos) {
@@ -778,6 +794,7 @@ class _TvLivingRoomShellState extends State<TvLivingRoomShell> {
   }
 
   Future<void> _exportBackup() async {
+    if (_managedContent) return;
     try {
       final jsonText = widget.storage.exportBackupJson();
       const fileName = 'marco-movie-backup.json';
@@ -825,10 +842,10 @@ class _TvLivingRoomShellState extends State<TvLivingRoomShell> {
     if (event is! KeyDownEvent) {
       return KeyEventResult.ignored;
     }
-    // Menu / F1 opens Site Picker anywhere on main shell
+    // Menu / F1 opens the service panel in managed builds.
     if (event.logicalKey == LogicalKeyboardKey.contextMenu ||
         event.logicalKey == LogicalKeyboardKey.f1) {
-      unawaited(_showSitePickerDialog());
+      unawaited(_managedContent ? _openCmsServices() : _showSitePickerDialog());
       return KeyEventResult.handled;
     }
     if (_tabIndex == 1 && _liveGroups.length > 1) {
@@ -971,7 +988,58 @@ class _TvLivingRoomShellState extends State<TvLivingRoomShell> {
     );
   }
 
+  Future<void> _refreshManagedContent() async {
+    final library = widget.storage.accountLibrary;
+    if (_refreshingContent) return;
+    final revision = widget.storage.officialContentRevision.value;
+    setState(() => _refreshingContent = true);
+    try {
+      await library?.start(refresh: true);
+      if (mounted && widget.storage.officialContentRevision.value == revision) {
+        _reloadConfigAndFetch();
+      }
+    } finally {
+      if (mounted) setState(() => _refreshingContent = false);
+    }
+  }
+
+  Widget _managedContentActions({bool autofocus = false}) => Wrap(
+        spacing: 14,
+        runSpacing: 12,
+        alignment: WrapAlignment.center,
+        children: [
+          TvFocusPill(
+            autofocus: autofocus,
+            prominent: true,
+            onSelect: _refreshManagedContent,
+            child: Text(_refreshingContent ? '正在重新加载…' : '重新加载'),
+          ),
+          if (widget.services != null && widget.account != null)
+            TvFocusPill(
+              onSelect: _openCmsServices,
+              child: const Text('服务与帮助'),
+            ),
+        ],
+      );
+
   Widget _buildHomeView() {
+    if (_activeSite == null && _managedContent) {
+      return Center(
+        child: Column(
+          mainAxisSize: MainAxisSize.min,
+          children: [
+            const MarcoBrandLogo(iconSize: 76, fontSize: 36, stacked: true),
+            const SizedBox(height: 18),
+            const Text(
+              '内容暂未准备好',
+              style: TextStyle(color: TvAmbientColors.secondaryText, fontSize: 17),
+            ),
+            const SizedBox(height: 22),
+            _managedContentActions(autofocus: true),
+          ],
+        ),
+      );
+    }
     if (_activeSite == null) {
       return Center(
         child: Container(
@@ -1105,6 +1173,15 @@ class _TvLivingRoomShellState extends State<TvLivingRoomShell> {
                     ),
                   ),
                 ),
+                if (_managedContent && widget.services != null &&
+                    widget.account != null) ...[
+                  const SizedBox(width: 16),
+                  TvFocusPill(
+                    onSelect: _openCmsServices,
+                    child: const Text('内容服务'),
+                  ),
+                ],
+                if (!_managedContent) ...[
                 const SizedBox(width: 16),
                 TvFocusPill(
                   padding: const EdgeInsets.symmetric(
@@ -1140,6 +1217,7 @@ class _TvLivingRoomShellState extends State<TvLivingRoomShell> {
                     ],
                   ),
                 ),
+                ],
               ],
             ),
           ),
@@ -1219,11 +1297,13 @@ class _TvLivingRoomShellState extends State<TvLivingRoomShell> {
                 mainAxisSize: MainAxisSize.min,
                 children: [
                   Text(
-                    '加载内容失败：$_homeError',
+                    _managedContent ? '暂时无法加载内容' : '加载内容失败：$_homeError',
                     style: const TextStyle(color: Colors.orangeAccent, fontSize: 16),
                   ),
                   const SizedBox(height: 16),
-                  Row(
+                  if (_managedContent)
+                    _managedContentActions()
+                  else Row(
                     mainAxisSize: MainAxisSize.min,
                     children: [
                       TvFocusPill(
@@ -1290,15 +1370,17 @@ class _TvLivingRoomShellState extends State<TvLivingRoomShell> {
               color: TvAmbientColors.mutedText,
             ),
             const SizedBox(height: 14),
-            const Text(
-              '当前配置未包含可用的直播列表',
-              style: TextStyle(
+            Text(
+              _managedContent ? '暂无可观看的直播' : '当前配置未包含可用的直播列表',
+              style: const TextStyle(
                 color: TvAmbientColors.secondaryText,
                 fontSize: 17,
               ),
             ),
             const SizedBox(height: 18),
-            TvFocusPill(
+            if (_managedContent)
+              _managedContentActions()
+            else TvFocusPill(
               prominent: true,
               onSelect: _showQrSyncDialog,
               child: const Text('扫码导入直播源'),
@@ -1419,7 +1501,7 @@ class _TvLivingRoomShellState extends State<TvLivingRoomShell> {
                   ),
                 ],
                 const Spacer(),
-                const Text(
+                if (!_managedContent) const Text(
                   '全屏播放时按遥控器上 / 下方向键即可快速换台',
                   style: TextStyle(
                     color: TvAmbientColors.mutedText,
@@ -1440,7 +1522,7 @@ class _TvLivingRoomShellState extends State<TvLivingRoomShell> {
                           mainAxisSize: MainAxisSize.min,
                           children: [
                             Text(
-                              '直播列表读取失败：$_liveError',
+                              _managedContent ? '暂时无法加载直播' : '直播列表读取失败：$_liveError',
                               style: const TextStyle(color: Colors.orangeAccent),
                             ),
                             const SizedBox(height: 14),
@@ -1588,7 +1670,7 @@ class _TvLivingRoomShellState extends State<TvLivingRoomShell> {
       final prev = siteCounts[site.key];
       siteCounts[site.key] = (site, (prev?.$2 ?? 0) + 1);
     }
-    final filteredResults = _searchSelectedSiteKey == '__all__'
+    final filteredResults = _managedContent || _searchSelectedSiteKey == '__all__'
         ? _searchResults
         : _searchResults
             .where((entry) => entry.$1.key == _searchSelectedSiteKey)
@@ -1619,7 +1701,7 @@ class _TvLivingRoomShellState extends State<TvLivingRoomShell> {
             child: Column(
               crossAxisAlignment: CrossAxisAlignment.start,
               children: [
-                if (_searchResults.isNotEmpty)
+                if (!_managedContent && _searchResults.isNotEmpty)
                   Padding(
                     padding: const EdgeInsets.only(bottom: 18),
                     child: SingleChildScrollView(
@@ -1674,7 +1756,9 @@ class _TvLivingRoomShellState extends State<TvLivingRoomShell> {
                         const CupertinoActivityIndicator(radius: 11),
                         const SizedBox(width: 12),
                         Text(
-                          '正在多站并发搜索「$_searchQuery」…',
+                          _managedContent
+                              ? '正在搜索「$_searchQuery」…'
+                              : '正在多站并发搜索「$_searchQuery」…',
                           style: const TextStyle(
                             color: TvAmbientColors.secondaryText,
                             fontSize: 16,
@@ -1685,19 +1769,21 @@ class _TvLivingRoomShellState extends State<TvLivingRoomShell> {
                   ),
                 Expanded(
                   child: !_searchPerformed
-                      ? const Center(
+                      ? Center(
                           child: Column(
                             mainAxisSize: MainAxisSize.min,
                             children: [
-                              Icon(
+                              const Icon(
                                 CupertinoIcons.search,
                                 size: 48,
                                 color: TvAmbientColors.mutedText,
                               ),
-                              SizedBox(height: 14),
+                              const SizedBox(height: 14),
                               Text(
-                                '在左侧输入关键词或拼音首字母，即可跨全部可用片源并发检索',
-                                style: TextStyle(
+                                _managedContent
+                                    ? '输入关键词或拼音首字母'
+                                    : '在左侧输入关键词或拼音首字母，即可跨全部可用片源并发检索',
+                                style: const TextStyle(
                                   color: TvAmbientColors.secondaryText,
                                   fontSize: 16,
                                 ),
@@ -1728,7 +1814,7 @@ class _TvLivingRoomShellState extends State<TvLivingRoomShell> {
                                 final (site, video) = filteredResults[idx];
                                 return TvFocusablePosterCard(
                                   video: video,
-                                  sourceSubtitle: site.name,
+                                  sourceSubtitle: _managedContent ? '' : site.name,
                                   onFocusGained: () =>
                                       _syncAmbientFromPoster(video.poster),
                                   onSelect: () => _openDetail(site, video),
@@ -1745,6 +1831,34 @@ class _TvLivingRoomShellState extends State<TvLivingRoomShell> {
   }
 
   Widget _buildLibraryView() {
+    if (widget.storage.onlineLibraryOnly) {
+      return Padding(
+        padding: const EdgeInsets.fromLTRB(56, 8, 56, 28),
+        child: Column(crossAxisAlignment: CrossAxisAlignment.start, children: [
+          Wrap(spacing: 12, children: [
+            for (final (index, label) in [(-1, '概览'), (0, '观看历史'), (1, '收藏')])
+              TvFocusPill(
+                selected: _librarySegment == index,
+                onSelect: () => setState(() => _librarySegment = index),
+                child: Text(label, style: const TextStyle(fontSize: 19)),
+              ),
+          ]),
+          Expanded(child: _librarySegment == -1
+            ? AccountLibraryOverview(
+              library: widget.storage.accountLibrary,
+              onShowAll: (history) => setState(() => _librarySegment = history ? 0 : 1),
+              tv: true,
+              onOpen: _openDetail,
+            )
+            : AccountLibraryView(
+              library: widget.storage.accountLibrary,
+              history: _librarySegment == 0,
+              tv: true,
+              onOpen: _openDetail,
+            )),
+        ]),
+      );
+    }
     final history = widget.storage.getWatchHistory();
     final favorites = widget.storage.getFavorites();
     final availableSites = _config?.publicAvailableSites ?? const <CmsSite>[];
@@ -1964,17 +2078,42 @@ class _TvLivingRoomShellState extends State<TvLivingRoomShell> {
     );
   }
 
+  Future<void> _openCmsServices() async {
+    final services = widget.services;
+    final account = widget.account;
+    if (services == null || account == null) return;
+    final notices = widget.notices;
+    await openAppServices(context, services, account: account, tv: true, destinations: {
+      CmsDestination.account: () => openAppAccount(context, account, tv: true),
+      if (notices != null)
+        CmsDestination.notices: () => openAppNotices(context, notices, tv: true),
+      CmsDestination.favorites: () => _openCmsLibrarySection(1),
+      CmsDestination.history: () => _openCmsLibrarySection(0),
+    });
+  }
+
+  void _openCmsLibrarySection(int index) {
+    Navigator.of(context).pop();
+    setState(() {
+      _tabIndex = 3;
+      _librarySegment = index;
+    });
+  }
+
   Widget _buildSettingsView() {
     final notices = widget.notices;
     final account = widget.account;
-    const sections = <(IconData, String)>[
-      (CupertinoIcons.paintbrush_fill, '外观与柔光'),
-      (CupertinoIcons.layers_alt_fill, '订阅与片源'),
-      (CupertinoIcons.cloud_download_fill, '4K 网盘加速'),
-      (CupertinoIcons.cloud_upload_fill, 'WebDAV 云同步'),
-      (CupertinoIcons.slider_horizontal_3, '播放与跳过'),
-      (CupertinoIcons.archivebox_fill, '备份与存储'),
+    final sections = <(int, IconData, String)>[
+      (0, CupertinoIcons.paintbrush_fill, '外观与柔光'),
+      if (!_managedContent) (1, CupertinoIcons.layers_alt_fill, '订阅与片源'),
+      (2, CupertinoIcons.cloud_download_fill, '4K 网盘加速'),
+      if (!_managedContent) (3, CupertinoIcons.cloud_upload_fill, 'WebDAV 云同步'),
+      (4, CupertinoIcons.slider_horizontal_3, '播放与跳过'),
+      (5, CupertinoIcons.archivebox_fill, _managedContent ? '缓存' : '备份与存储'),
     ];
+    final selectedSection = sections.any((section) => section.$1 == _settingsSection)
+        ? _settingsSection
+        : 0;
 
     return Padding(
       padding: const EdgeInsets.fromLTRB(56, 8, 56, 28),
@@ -2024,6 +2163,18 @@ class _TvLivingRoomShellState extends State<TvLivingRoomShell> {
                     padding: const EdgeInsets.symmetric(horizontal: 8),
                     child: Column(
                       children: [
+                        if (widget.services != null && account != null)
+                          _settingsLink(
+                            CupertinoIcons.question_circle,
+                            '服务与帮助',
+                            focusNode: _serviceSettingsFocus,
+                            onSelect: () async {
+                              await _openCmsServices();
+                              if (mounted && _tabIndex == 4) {
+                                _serviceSettingsFocus.requestFocus();
+                              }
+                            },
+                          ),
                         if (account != null)
                           _settingsLink(
                             CupertinoIcons.person_crop_circle,
@@ -2036,12 +2187,12 @@ class _TvLivingRoomShellState extends State<TvLivingRoomShell> {
                               }
                             },
                           ),
-                        for (var i = 0; i < sections.length; i++)
+                        for (final (id, icon, label) in sections)
                           _settingsLink(
-                            sections[i].$1,
-                            sections[i].$2,
-                            selected: _settingsSection == i,
-                            onSelect: () => setState(() => _settingsSection = i),
+                            icon,
+                            label,
+                            selected: selectedSection == id,
+                            onSelect: () => setState(() => _settingsSection = id),
                           ),
                       ],
                     ),
@@ -2072,7 +2223,7 @@ class _TvLivingRoomShellState extends State<TvLivingRoomShell> {
           Expanded(
             child: SingleChildScrollView(
               padding: const EdgeInsets.only(bottom: 24),
-              child: switch (_settingsSection) {
+              child: switch (selectedSection) {
                 0 => _buildSettingsAppearanceSection(),
                 1 => _buildSettingsSourcesSection(),
                 2 => _buildSettingsNetdiskSection(),
@@ -2784,9 +2935,9 @@ class _TvLivingRoomShellState extends State<TvLivingRoomShell> {
   Widget _buildSettingsBackupSection() {
     return _settingsGlassCard(
       children: [
-        const Text(
-          '跨端备份互通（marco-movie-backup）与缓存',
-          style: TextStyle(
+        Text(
+          _managedContent ? '缓存' : '跨端备份互通（marco-movie-backup）与缓存',
+          style: const TextStyle(
             color: Colors.white,
             fontSize: 22,
             fontWeight: FontWeight.w700,
@@ -2805,7 +2956,7 @@ class _TvLivingRoomShellState extends State<TvLivingRoomShell> {
           spacing: 14,
           runSpacing: 14,
           children: [
-            TvFocusPill(
+            if (!_managedContent) TvFocusPill(
               prominent: true,
               padding: const EdgeInsets.symmetric(horizontal: 22, vertical: 12),
               onSelect: _exportBackup,
@@ -2818,7 +2969,7 @@ class _TvLivingRoomShellState extends State<TvLivingRoomShell> {
                 ],
               ),
             ),
-            TvFocusPill(
+            if (!_managedContent) TvFocusPill(
               padding: const EdgeInsets.symmetric(horizontal: 22, vertical: 12),
               onSelect: () => _importLocalConfigOrBackup(isBackup: true),
               child: const Row(
