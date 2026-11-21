@@ -21,6 +21,11 @@ python3 tvos/prepare_tvos.py
 python3 -m unittest discover -s tvos -p "test_*.py"
 ```
 
+Set `WJ_CMS_ORIGIN` in the environment when running `prepare_tvos.py` to
+enable Settings → 公告 in the generated app. Supply a trusted HTTPS origin
+such as `https://cms.example.test`. An absent or invalid origin keeps the
+entry hidden. Regenerate the project before building if the origin changes.
+
 ### 2. Run Core Conformance & Unit Tests (`swift test` on macOS)
 
 ```bash

@@ -9,10 +9,12 @@ import 'package:flutter/material.dart';
 import 'package:flutter/services.dart';
 
 import '../../core/cms_client.dart';
+import '../../core/app_notice_service.dart';
 import '../../core/models.dart';
 import '../../core/ohos_runtime.dart';
 import '../../core/storage_service.dart';
 import '../apple_theme.dart';
+import '../app_notices.dart';
 import '../cloud_sync_panel.dart';
 import '../netdisk_sheet.dart';
 import '../player_screen.dart';
@@ -26,11 +28,13 @@ import 'tv_focus_widgets.dart';
 class TvLivingRoomShell extends StatefulWidget {
   final StorageService storage;
   final CmsClient client;
+  final AppNoticeService? notices;
 
   const TvLivingRoomShell({
     super.key,
     required this.storage,
     required this.client,
+    this.notices,
   });
 
   @override
@@ -77,6 +81,7 @@ class _TvLivingRoomShellState extends State<TvLivingRoomShell> {
 
   // Settings sidebar state (0: 外观与柔光, 1: 订阅与片源, 2: 4K网盘加速, 3: WebDAV云同步, 4: 播放与跳过, 5: 备份与存储)
   int _settingsSection = 0;
+  final _noticeSettingsFocus = FocusNode(debugLabel: 'Settings announcements');
 
   // Dynamic focused-poster ambient tint for `海报色彩氛围联动`
   Color? _focusedPosterTint;
@@ -109,6 +114,7 @@ class _TvLivingRoomShellState extends State<TvLivingRoomShell> {
   @override
   void dispose() {
     _homeScrollController.dispose();
+    _noticeSettingsFocus.dispose();
     super.dispose();
   }
 
@@ -1953,6 +1959,7 @@ class _TvLivingRoomShellState extends State<TvLivingRoomShell> {
   }
 
   Widget _buildSettingsView() {
+    final notices = widget.notices;
     const sections = <(IconData, String)>[
       (CupertinoIcons.paintbrush_fill, '外观与柔光'),
       (CupertinoIcons.layers_alt_fill, '订阅与片源'),
@@ -1972,15 +1979,36 @@ class _TvLivingRoomShellState extends State<TvLivingRoomShell> {
             child: Column(
               crossAxisAlignment: CrossAxisAlignment.start,
               children: [
-                const Padding(
-                  padding: EdgeInsets.fromLTRB(10, 0, 10, 14),
-                  child: Text(
-                    '系统设置',
-                    style: TextStyle(
-                      color: Colors.white,
-                      fontSize: 24,
-                      fontWeight: FontWeight.w700,
-                    ),
+                Padding(
+                  padding: const EdgeInsets.fromLTRB(10, 0, 10, 14),
+                  child: Row(
+                    mainAxisAlignment: MainAxisAlignment.spaceBetween,
+                    children: [
+                      const Text(
+                        '系统设置',
+                        style: TextStyle(
+                          color: Colors.white,
+                          fontSize: 24,
+                          fontWeight: FontWeight.w700,
+                        ),
+                      ),
+                      if (notices != null)
+                        TvFocusPill(
+                          borderRadius: 14,
+                          focusNode: _noticeSettingsFocus,
+                          padding: const EdgeInsets.symmetric(
+                            horizontal: 18,
+                            vertical: 17,
+                          ),
+                          onSelect: () async {
+                            await openAppNotices(context, notices, tv: true);
+                            if (mounted && _tabIndex == 4) {
+                              _noticeSettingsFocus.requestFocus();
+                            }
+                          },
+                          child: const Text('公告', style: TextStyle(fontSize: 18)),
+                        ),
+                    ],
                   ),
                 ),
                 for (var i = 0; i < sections.length; i++)

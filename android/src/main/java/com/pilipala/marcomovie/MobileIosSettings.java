@@ -1438,6 +1438,16 @@ final class MobileIosSettings {
                             brandLp.bottomMargin = a.dp(14);
                             body.addView(brandCard, brandLp);
 
+                            if (NoticeScreen.isConfigured(a))
+                                addActionCapsule(
+                                        a,
+                                        body,
+                                        ICON_INFO,
+                                        COLOR_INDIGO,
+                                        "公告",
+                                        "",
+                                        () -> new NoticeScreen(a).open());
+
                             addActionCapsule(
                                     a,
                                     body,

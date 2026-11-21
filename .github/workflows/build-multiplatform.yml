@@ -34,6 +34,9 @@ concurrency:
   group: ${{ github.workflow }}-${{ github.ref }}
   cancel-in-progress: true
 
+env:
+  WJ_CMS_ORIGIN: ${{ vars.WJ_CMS_ORIGIN }}
+
 jobs:
   verify-and-checks:
     name: Public Guardrails & Offline Java Checks
@@ -81,6 +84,7 @@ jobs:
       - name: Run pure-JVM regression checks
         run: |
           python android/tests/run_checks.py
+          python android/tests/run_cms_notice_checks.py
           python android/tests/run_direct_cms_import_checks.py
           python android/tests/run_global_search_checks.py
           python android/tests/run_scheduling_checks.py
@@ -223,7 +227,7 @@ jobs:
           $editions = Get-Content edition-versions.json -Raw | ConvertFrom-Json
           $version = $editions.windows.versionName
           $buildNum = $editions.windows.buildNumber
-          flutter build windows --release --build-name="$version" --build-number="$buildNum"
+          flutter build windows --release --build-name="$version" --build-number="$buildNum" "--dart-define=WJ_CMS_ORIGIN=$env:WJ_CMS_ORIGIN"
           if ($LASTEXITCODE -ne 0) { exit 1 }
           $releaseDir = "build/windows/x64/runner/Release"
           $env:MARCOMOVIE_TEST_MPV = "$PWD/$releaseDir/libmpv-2.dll"
@@ -282,7 +286,7 @@ jobs:
           flutter test
           VERSION=$(python3 -c "import json; print(json.load(open('edition-versions.json'))['macos']['versionName'])")
           BUILD_NUM=$(python3 -c "import json; print(json.load(open('edition-versions.json'))['macos']['buildNumber'])")
-          flutter build macos --release --build-name="$VERSION" --build-number="$BUILD_NUM"
+          flutter build macos --release --build-name="$VERSION" --build-number="$BUILD_NUM" "--dart-define=WJ_CMS_ORIGIN=$WJ_CMS_ORIGIN"
           APP=$(find "$PWD/build/macos/Build/Products/Release" -maxdepth 1 -name '*.app' -print -quit)
           DYLD_FRAMEWORK_PATH="$APP/Contents/Frameworks" MARCOMOVIE_TEST_MPV="$APP/Contents/Frameworks/Mpv.framework/Mpv" flutter test test/native_cloud_playback_test.dart
           python3 ../scripts/prepare_catpaw_runtime.py --platform macos --destination "$APP/Contents/Frameworks/node"
@@ -379,7 +383,7 @@ jobs:
           flutter test
           VERSION=$(python3 -c "import json; print(json.load(open('edition-versions.json'))['ios']['versionName'])")
           BUILD_NUM=$(python3 -c "import json; print(json.load(open('edition-versions.json'))['ios']['buildNumber'])")
-          if ! flutter build ios --release --no-codesign --build-name="$VERSION" --build-number="$BUILD_NUM" --verbose > build/ios-build.log 2>&1; then
+          if ! flutter build ios --release --no-codesign --build-name="$VERSION" --build-number="$BUILD_NUM" "--dart-define=WJ_CMS_ORIGIN=$WJ_CMS_ORIGIN" --verbose > build/ios-build.log 2>&1; then
             tail -n 160 build/ios-build.log
             exit 1
           fi
@@ -531,7 +535,7 @@ jobs:
           flutter pub get
           VERSION=$(python3 -c "import json; print(json.load(open('edition-versions.json'))['harmonyos']['versionName'])")
           BUILD_NUM=$(python3 -c "import json; print(json.load(open('edition-versions.json'))['harmonyos']['buildNumber'])")
-          if ! flutter build hap --release --target-platform ohos-arm64 --build-name="$VERSION" --build-number="$BUILD_NUM"; then
+          if ! flutter build hap --release --target-platform ohos-arm64 --build-name="$VERSION" --build-number="$BUILD_NUM" "--dart-define=WJ_CMS_ORIGIN=$WJ_CMS_ORIGIN"; then
             HAP_CHECK=$(find ohos/entry/build -name '*.hap' | sort | head -n 1)
             if [ -z "$HAP_CHECK" ] || [ ! -f "$HAP_CHECK" ]; then
               echo "=== Hvigor diagnostic build logs ===" >&2

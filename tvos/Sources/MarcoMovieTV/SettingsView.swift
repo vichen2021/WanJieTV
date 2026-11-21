@@ -1,5 +1,6 @@
 // Copyright (C) 2026 Pilipala. SPDX-License-Identifier: GPL-3.0-only
 
+import Foundation
 import MarcoTVCore
 import SwiftUI
 
@@ -13,6 +14,7 @@ public struct SettingsView: View {
         case webdav = "WebDAV 云同步"
         case playback = "播放与跳过"
         case backup = "备份与存储"
+        case notices = "公告"
 
         var icon: String {
             switch self {
@@ -22,6 +24,7 @@ public struct SettingsView: View {
             case .webdav: return "icloud.and.arrow.up"
             case .playback: return "slider.horizontal.3"
             case .backup: return "externaldrive.fill.badge.checkmark"
+            case .notices: return "bell"
             }
         }
     }
@@ -35,6 +38,8 @@ public struct SettingsView: View {
     @State private var showResetConfirmation = false
 
     private let speedChoices: [Double] = [0.75, 1.0, 1.25, 1.5, 2.0]
+    private static let noticeClient = (Bundle.main.object(forInfoDictionaryKey: "WJ_CMS_ORIGIN") as? String)
+        .flatMap { NoticeClient(origin: $0) }
 
     public init() {}
 
@@ -48,7 +53,7 @@ public struct SettingsView: View {
                     .padding(.horizontal, 10)
                     .padding(.bottom, 6)
 
-                ForEach(SettingsTab.allCases, id: \.rawValue) { item in
+                ForEach(SettingsTab.allCases.filter { $0 != .notices || Self.noticeClient != nil }, id: \.rawValue) { item in
                     let active = selectedSection == item
                     Button {
                         selectedSection = item
@@ -98,6 +103,10 @@ public struct SettingsView: View {
                         playbackPreferencesSection
                     case .backup:
                         backupAndResetSection
+                    case .notices:
+                        if let client = Self.noticeClient {
+                            NoticesView(client: client)
+                        }
                     }
                 }
                 .frame(maxWidth: .infinity, alignment: .leading)

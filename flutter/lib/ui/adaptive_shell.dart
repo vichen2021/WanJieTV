@@ -18,6 +18,7 @@ import 'package:url_launcher/url_launcher.dart';
 import '../core/emby_library.dart';
 import '../core/cms_parser.dart';
 import '../core/app_update.dart';
+import '../core/app_notice_service.dart';
 import '../core/csp_bridge.dart';
 import '../core/download_service.dart';
 import '../core/models.dart';
@@ -27,6 +28,7 @@ import '../core/ohos_runtime.dart';
 import '../core/app_log.dart';
 import '../core/search_source_notice.dart';
 import 'apple_theme.dart';
+import 'app_notices.dart';
 import 'cloud_sync_panel.dart';
 import 'detail_screen.dart';
 import 'ios_settings.dart';
@@ -44,6 +46,7 @@ part 'windows_shell.dart';
 class AdaptiveShell extends StatefulWidget {
   final StorageService storage;
   final CmsClient client;
+  final AppNoticeService? notices;
   @visibleForTesting
   final Future<void> Function(bool value)? onSetPreventCloseForTest;
   @visibleForTesting
@@ -63,6 +66,7 @@ class AdaptiveShell extends StatefulWidget {
     super.key,
     required this.storage,
     required this.client,
+    this.notices,
     this.onSetPreventCloseForTest,
     this.onDestroyWindowForTest,
     this.onCloseHostForTest,
@@ -6262,6 +6266,7 @@ class _AdaptiveShellState extends State<AdaptiveShell>
     }
     final pad = useSidebar ? 28.0 : 16.0;
     final publicSites = _config?.publicSupportedSites ?? const [];
+    final notices = widget.notices;
     return SafeArea(
       bottom: useSidebar,
       child: Align(
@@ -6291,6 +6296,13 @@ class _AdaptiveShellState extends State<AdaptiveShell>
               AppleGroupedSection(
                 header: '核心偏好设置',
                 children: [
+                  if (notices != null)
+                    _buildSettingsQuickActionRow(
+                      icon: CupertinoIcons.bell,
+                      iconBgColor: AppleColors.systemBlue,
+                      title: '公告',
+                      onTap: () => openAppNotices(context, notices),
+                    ),
                   AppleGroupedTile(
                     minHeight: 88,
                     icon: CupertinoIcons.paintbrush_fill,
@@ -6873,7 +6885,18 @@ class _AdaptiveShellState extends State<AdaptiveShell>
     final speedLabel = storage.playSpeed == storage.playSpeed.roundToDouble()
         ? '${storage.playSpeed.toInt()}×'
         : '${storage.playSpeed}×';
+    final notices = widget.notices;
     return [
+      if (notices != null)
+        SettingsPane(
+          'announcements',
+          '公告',
+          '',
+          CupertinoIcons.bell,
+          AppleColors.systemBlue,
+          sectionGroup: 'core',
+          content: AppNoticeList(service: notices),
+        ),
       SettingsPane(
         'appearance',
         '外观',

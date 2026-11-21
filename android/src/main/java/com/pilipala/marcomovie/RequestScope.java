@@ -82,8 +82,7 @@ final class RequestScope {
             scope.check();
             scope.connections.add(connection);
             if (scope.cancelled) {
-                scope.connections.remove(connection);
-                CLOSER.execute(connection::disconnect);
+                if (scope.connections.remove(connection)) CLOSER.execute(connection::disconnect);
                 throw new InterruptedIOException("Request cancelled");
             }
         }
@@ -92,6 +91,11 @@ final class RequestScope {
     static void detach(HttpURLConnection connection) {
         RequestScope scope = CURRENT.get();
         if (scope != null) scope.connections.remove(connection);
+    }
+
+    static void closeAttached(HttpURLConnection connection) {
+        RequestScope scope = CURRENT.get();
+        if (scope == null || scope.connections.remove(connection)) connection.disconnect();
     }
 
     void cancel() {

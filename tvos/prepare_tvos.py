@@ -6,11 +6,14 @@ from __future__ import annotations
 
 import hashlib
 import json
+import os
 from pathlib import Path
 import plistlib
+import re
 import shutil
 import struct
 import sys
+from urllib.parse import urlsplit, urlunsplit
 import zlib
 
 TVOS_DIR = Path(__file__).resolve().parent
@@ -519,6 +522,22 @@ def _pbx_id(tag: str) -> str:
     return hashlib.sha1(f"marco-tvos::{tag}".encode("utf-8")).hexdigest()[:24].upper()
 
 
+def configured_notice_origin() -> str | None:
+    origin = os.environ.get("WJ_CMS_ORIGIN", "").strip()
+    hostname = r"[a-z0-9](?:[a-z0-9-]*[a-z0-9])?"
+    authority = rf"(?:{hostname}(?:\.{hostname})*\.?|\[[a-f0-9:.]+\])(?::[0-9]{{1,5}})?"
+    prefix = "https" + "://"
+    if len(origin) > 1024 or not re.fullmatch(rf"{prefix}{authority}/?", origin, re.ASCII | re.IGNORECASE):
+        return None
+    try:
+        url = urlsplit(origin)
+        if url.port == 0:
+            return None
+    except ValueError:
+        return None
+    return urlunsplit((url.scheme, url.netloc, "", "", ""))
+
+
 def generate_info_plist() -> Path:
     RUNNER_DIR.mkdir(parents=True, exist_ok=True)
     info = {
@@ -545,6 +564,9 @@ def generate_info_plist() -> Path:
             "NSAllowsArbitraryLoads": True,
         },
     }
+    origin = configured_notice_origin()
+    if origin is not None:
+        info["WJ_CMS_ORIGIN"] = origin
     plist_path = RUNNER_DIR / "Info.plist"
     plist_path.write_bytes(plistlib.dumps(info, fmt=plistlib.FMT_XML, sort_keys=False))
     return plist_path

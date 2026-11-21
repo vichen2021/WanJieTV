@@ -89,6 +89,8 @@ final class SettingsScreen {
                 navigation, "数据与备份", "settings-backup-page", this::backup, title.equals("数据与备份"));
         tvCategory(
                 navigation, "关于与更新", "settings-updates", () -> new UpdateScreen(a).show(), false);
+        if (NoticeScreen.isConfigured(a))
+            tvCategory(navigation, "公告", "settings-notices", new NoticeScreen(a)::show, false);
 
         a.body = content;
         TextView section = a.text(title, 23, TvV17Theme.TEXT);
@@ -127,6 +129,10 @@ final class SettingsScreen {
     }
 
     void link(String title, String detail, String key, Runnable action) {
+        link(a.body, title, detail, key, action);
+    }
+
+    View link(LinearLayout parent, String title, String detail, String key, Runnable action) {
         boolean tv = a.isTvDevice();
         LinearLayout row = a.row();
         row.setGravity(Gravity.CENTER_VERTICAL);
@@ -179,7 +185,8 @@ final class SettingsScreen {
         row.setOnClickListener(v -> action.run());
         LinearLayout.LayoutParams size = new LinearLayout.LayoutParams(-1, -2);
         size.bottomMargin = a.dp(14);
-        a.body.addView(row, size);
+        parent.addView(row, size);
+        return row;
     }
 
     void open(Runnable page) {
@@ -196,6 +203,8 @@ final class SettingsScreen {
         link("播放与字幕", "", "settings-playback", () -> open(this::playback));
         link("搜索与数据", "", "settings-data", () -> open(this::data));
         link("软件更新", "", "settings-updates", () -> open(() -> new UpdateScreen(a).show()));
+        if (NoticeScreen.isConfigured(a))
+            link("公告", "", "settings-notices", () -> new NoticeScreen(a).open());
     }
 
     void decoders() {

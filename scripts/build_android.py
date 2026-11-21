@@ -27,6 +27,14 @@ def run(*args, capture=False):
                        stderr=subprocess.STDOUT if capture else None)
     return r.stdout if capture else None
 
+def generate_cms_config(assets):
+    origin = os.environ.get('WJ_CMS_ORIGIN', '')
+    if not re.fullmatch(r'[A-Za-z0-9.:/\[\]-]{1,320}', origin):
+        origin = ''
+    assets.mkdir(parents=True, exist_ok=True)
+    (assets/'wj_cms_origin.txt').write_text(origin, encoding='utf-8')
+    return assets
+
 def main():
     from prepare_python_html import verify as verify_python_html
     verify_python_html()
@@ -98,8 +106,9 @@ def main():
         resource=BUILD/f'dep-res-{i}.zip';run(exe(SDK,'aapt2'),'compile','--dir',folder,'-o',resource);overlays+=['-R',resource]
     generated=BUILD/'generated';generated.mkdir(exist_ok=True)
     for old in generated.rglob('*.java'):old.unlink()
+    cms_assets = generate_cms_config(BUILD/'cms-assets')
     extra=['--extra-packages',':'.join(sorted(set(packages)))] if packages else []
-    run(exe(SDK,'aapt2'),'link','-o',BUILD/'resources.apk','--manifest',SRC/'AndroidManifest.xml','-I',ANDROID,'-A',SRC/'assets','-A',catpaw_tv_assets,'--java',generated,'--auto-add-overlay',*extra,*overlays,'-R',BUILD/'resources.zip')
+    run(exe(SDK,'aapt2'),'link','-o',BUILD/'resources.apk','--manifest',SRC/'AndroidManifest.xml','-I',ANDROID,'-A',SRC/'assets','-A',cms_assets,'-A',catpaw_tv_assets,'--java',generated,'--auto-add-overlay',*extra,*overlays,'-R',BUILD/'resources.zip')
     sources=sorted((SRC/'java').rglob('*.java'))+sorted((ROOT/'shared/java').rglob('*.java'))+sorted(generated.rglob('*.java'))
     run(exe(JDK/'bin','javac'),'-encoding','UTF-8','-source','8','-target','8','-Xlint:-options','-classpath',os.pathsep.join(str(p) for p in [ANDROID,*dependencies]),'-d',BUILD/'classes',*sources)
     with zipfile.ZipFile(BUILD/'classes.jar','w',zipfile.ZIP_DEFLATED) as z:
@@ -133,7 +142,7 @@ def main():
         tv_xml = re.sub(r'android:versionCode="[^"]+"', f'android:versionCode="{tv_version_code}"', tv_xml)
         tv_xml = re.sub(r'android:versionName="[^"]+"', f'android:versionName="{tv_version}"', tv_xml)
         tv_manifest.write_text(tv_xml, encoding='utf-8')
-        run(exe(SDK,'aapt2'),'link','-o',BUILD/'resources.apk','--manifest',tv_manifest,'-I',ANDROID,'-A',SRC/'assets','-A',catpaw_tv_assets,'--auto-add-overlay',*extra,*overlays,'-R',BUILD/'resources.zip')
+        run(exe(SDK,'aapt2'),'link','-o',BUILD/'resources.apk','--manifest',tv_manifest,'-I',ANDROID,'-A',SRC/'assets','-A',cms_assets,'-A',catpaw_tv_assets,'--auto-add-overlay',*extra,*overlays,'-R',BUILD/'resources.zip')
         with zipfile.ZipFile(BUILD/'resources.apk') as source, zipfile.ZipFile(BUILD/'unsigned.apk','w',zipfile.ZIP_DEFLATED) as dest:
             for entry in source.infolist():dest.writestr(entry,source.read(entry.filename))
             for dex in (BUILD/'dex').glob('*.dex'):dest.write(dex,dex.name)
@@ -166,7 +175,7 @@ def main():
     mobile_xml=re.sub(r'android:versionCode="[^"]+"', f'android:versionCode="{mobile_version_code}"', mobile_xml)
     mobile_xml=re.sub(r'android:versionName="[^"]+"', f'android:versionName="{mobile_version}"', mobile_xml)
     mobile_manifest.write_text(mobile_xml,encoding='utf-8')
-    run(exe(SDK,'aapt2'),'link','-o',BUILD/'resources-mobile.apk','--manifest',mobile_manifest,'-I',ANDROID,'-A',SRC/'assets','-A',catpaw_mobile_assets,'--auto-add-overlay',*extra,*overlays,'-R',BUILD/'resources.zip')
+    run(exe(SDK,'aapt2'),'link','-o',BUILD/'resources-mobile.apk','--manifest',mobile_manifest,'-I',ANDROID,'-A',SRC/'assets','-A',cms_assets,'-A',catpaw_mobile_assets,'--auto-add-overlay',*extra,*overlays,'-R',BUILD/'resources.zip')
     with zipfile.ZipFile(BUILD/'resources-mobile.apk') as source, zipfile.ZipFile(BUILD/'unsigned-mobile.apk','w',zipfile.ZIP_DEFLATED) as dest:
         for entry in source.infolist():dest.writestr(entry,source.read(entry.filename))
         for dex in (BUILD/'dex').glob('*.dex'):dest.write(dex,dex.name)

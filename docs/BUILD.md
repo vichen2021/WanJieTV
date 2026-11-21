@@ -2,6 +2,18 @@
 
 当前脚本在 Windows 上验证，需 Python 3、JDK 17、Android SDK Build Tools（建议 35.0.0）。脚本不依赖作者电脑的目录，也不需要影视配置。
 
+## 打包时配置玩界 CMS
+
+公告读取玩界 CMS 的 `/api/app/notice/list`。发行构建通过 `WJ_CMS_ORIGIN` 指定 CMS 的 HTTPS 源地址，例如 `https://cms.example.test`。需要时可以包含端口。留空时客户端隐藏公告入口。
+
+| 客户端 | 配置入口 |
+| --- | --- |
+| Flutter（Windows、macOS、iOS/iPadOS、HarmonyOS NEXT） | 给对应的 `flutter build` 命令添加 `--dart-define=WJ_CMS_ORIGIN=https://cms.example.test`。 |
+| Android 手机/平板、Android TV、Android Lite | 运行 `scripts/build_android.py` 或 `scripts/build_lite.py` 前设置环境变量 `WJ_CMS_ORIGIN`。 |
+| Apple TV | 运行 `tvos/prepare_tvos.py` 前设置环境变量 `WJ_CMS_ORIGIN`，再使用 Xcode 构建。 |
+
+GitHub Actions 的多端构建流程读取同名的仓库变量。
+
 ## 构建 APK
 
 在 PowerShell 中设置你自己的工具目录：

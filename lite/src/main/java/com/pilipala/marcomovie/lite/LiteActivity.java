@@ -89,6 +89,7 @@ public final class LiteActivity extends Activity {
     ScrollView mainScroll;
     LinearLayout page;
     TextView status;
+    LiteNoticeScreen noticeScreen;
     ConfigServer pairing;
     LitePlayer player;
     com.pilipala.emby.EmbyLibrary.Reporter embyReporter;
@@ -357,6 +358,11 @@ public final class LiteActivity extends Activity {
     }
 
     void base(String title) {
+        base(title, true);
+    }
+
+    void base(String title, boolean navigation) {
+        noticeScreen = null;
         homeVisible = false;
         inPlayback = false;
         inCastPlayback = false;
@@ -378,7 +384,12 @@ public final class LiteActivity extends Activity {
         page.setPadding(hPad, dp(14), hPad, dp(28));
         mainScroll.addView(page);
         setContentView(mainScroll);
-        addTopHeader(title);
+        if (navigation) addTopHeader(title);
+        else {
+            TextView heading = text(title, isTvOrLandscape() ? 24 : 20);
+            heading.setTypeface(null, Typeface.BOLD);
+            page.addView(heading);
+        }
         status = text("", 14);
         status.setTextColor(COLOR_MUTED);
         page.addView(status);
@@ -510,7 +521,7 @@ public final class LiteActivity extends Activity {
         return t.length() <= maxChars ? t : t.substring(0, maxChars) + "…";
     }
 
-    void button(String title, final Runnable action) {
+    TextView button(String title, final Runnable action) {
         final TextView b = text(title, 17);
         b.setGravity(Gravity.CENTER);
         b.setFocusable(true);
@@ -531,6 +542,7 @@ public final class LiteActivity extends Activity {
                         action.run();
                     }
                 });
+        return b;
     }
 
     TextView makeActionButton(String title, final boolean primary, final Runnable action) {
@@ -730,6 +742,10 @@ public final class LiteActivity extends Activity {
     }
 
     void home() {
+        home(false);
+    }
+
+    void home(boolean focusNotices) {
         inDetail = false;
         base("玩界影视  Lite");
         homeVisible = true;
@@ -741,6 +757,20 @@ public final class LiteActivity extends Activity {
         LinearLayout quickBar = new LinearLayout(this);
         quickBar.setOrientation(LinearLayout.HORIZONTAL);
         List<View> quickBtns = new ArrayList<View>();
+        TextView noticeEntry = null;
+        if (LiteNoticeScreen.isConfigured(this)) {
+            noticeEntry =
+                    makeActionButton(
+                            "公告",
+                            false,
+                            new Runnable() {
+                                @Override
+                                public void run() {
+                                    new LiteNoticeScreen(LiteActivity.this).show();
+                                }
+                            });
+            quickBtns.add(noticeEntry);
+        }
         quickBtns.add(
                 makeActionButton(
                         "手机扫码配置",
@@ -854,6 +884,7 @@ public final class LiteActivity extends Activity {
                             }));
         }
         addGridViews(page, quickBtns, isTvOrLandscape() ? 3 : 2, 46);
+        if (focusNotices && noticeEntry != null) noticeEntry.requestFocus();
 
         List<LiteStore.HistoryEntry> history = LiteStore.getHistory(this);
         if (!history.isEmpty()) {
@@ -5594,6 +5625,10 @@ public final class LiteActivity extends Activity {
 
     @Override
     public void onBackPressed() {
+        if (noticeScreen != null) {
+            noticeScreen.back();
+            return;
+        }
         if (homeVisible) {
             finish();
             return;

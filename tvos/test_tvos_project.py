@@ -10,6 +10,7 @@ import struct
 import sys
 import tempfile
 import unittest
+from unittest.mock import patch
 import zipfile
 
 TVOS_DIR = Path(__file__).resolve().parent
@@ -238,6 +239,27 @@ class TvOSWorkspaceTests(unittest.TestCase):
         for c_file in sorted((TVOS_DIR / "Sources" / "CQuickJS").glob("*.c")):
             rel_path = f"../{c_file.relative_to(TVOS_DIR).as_posix()}"
             self.assertIn(rel_path, referenced_paths, f"{rel_path} missing from project.pbxproj")
+
+    def test_notice_origin_is_written_only_for_https_root_urls(self) -> None:
+        https = "https" + "://"
+        cases = {
+            "": None,
+            " https://cms.example.test:8443/ ": "https://cms.example.test:8443",
+            f"{https}[::1]:8443": f"{https}[::1]:8443",
+            "http://cms.example.test": None,
+            f"{https}user@cms.example.test": None,
+            "https://cms.example.test/api": None,
+            f"{https}cms.example.test?": None,
+            f"{https}cms.example.test#": None,
+            "https://cms.example.test:65536": None,
+            "https://cms.example.test:": None,
+            f"{https}$(SERVER_HOST)": None,
+        }
+        with tempfile.TemporaryDirectory() as runner, patch.object(prepare_tvos, "RUNNER_DIR", Path(runner)):
+            for value, expected in cases.items():
+                with self.subTest(value=value), patch.object(prepare_tvos.os, "environ", {"WJ_CMS_ORIGIN": value}):
+                    info = plistlib.loads(prepare_tvos.generate_info_plist().read_bytes())
+                    self.assertEqual(info.get("WJ_CMS_ORIGIN"), expected)
 
     def test_swift_files_have_balanced_delimiters_and_imports(self) -> None:
         swift_files = sorted(TVOS_DIR.rglob("*.swift"))

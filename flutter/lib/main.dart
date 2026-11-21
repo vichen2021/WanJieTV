@@ -7,6 +7,7 @@ import 'package:flutter/material.dart';
 import 'package:flutter/services.dart';
 import 'package:media_kit/media_kit.dart';
 import 'core/app_log.dart';
+import 'core/app_notice_service.dart';
 import 'core/cms_client.dart';
 import 'core/download_service.dart';
 import 'core/ohos_runtime.dart';
@@ -93,6 +94,9 @@ class AppScrollBehavior extends MaterialScrollBehavior {
 class MarcoMovieApp extends StatelessWidget {
   final StorageService storage;
   final CmsClient client;
+  static final _notices = AppNoticeService.fromOrigin(
+    const String.fromEnvironment('WJ_CMS_ORIGIN'),
+  );
   static const List<String> _cjkFontFallback = [
     'Microsoft YaHei UI',
     'Microsoft YaHei',
@@ -174,9 +178,17 @@ class MarcoMovieApp extends StatelessWidget {
         valueListenable: OhosRuntime.uiModeRevision,
         builder: (context, _, __) {
           if (OhosRuntime.shouldUseTvUi(storage.tvUiMode)) {
-            return TvLivingRoomShell(storage: storage, client: client);
+            return TvLivingRoomShell(
+              storage: storage,
+              client: client,
+              notices: _notices,
+            );
           }
-          return AdaptiveShell(storage: storage, client: client);
+          return AdaptiveShell(
+            storage: storage,
+            client: client,
+            notices: _notices,
+          );
         },
       ),
     );
