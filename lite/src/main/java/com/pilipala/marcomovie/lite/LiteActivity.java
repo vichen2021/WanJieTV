@@ -90,6 +90,7 @@ public final class LiteActivity extends Activity {
     LinearLayout page;
     TextView status;
     LiteNoticeScreen noticeScreen;
+    boolean accountVisible;
     ConfigServer pairing;
     LitePlayer player;
     com.pilipala.emby.EmbyLibrary.Reporter embyReporter;
@@ -363,6 +364,7 @@ public final class LiteActivity extends Activity {
 
     void base(String title, boolean navigation) {
         noticeScreen = null;
+        accountVisible = false;
         homeVisible = false;
         inPlayback = false;
         inCastPlayback = false;
@@ -746,6 +748,10 @@ public final class LiteActivity extends Activity {
     }
 
     void home(boolean focusNotices) {
+        home(focusNotices, false);
+    }
+
+    private void home(boolean focusNotices, boolean focusAccount) {
         inDetail = false;
         base("玩界影视  Lite");
         homeVisible = true;
@@ -758,7 +764,12 @@ public final class LiteActivity extends Activity {
         quickBar.setOrientation(LinearLayout.HORIZONTAL);
         List<View> quickBtns = new ArrayList<View>();
         TextView noticeEntry = null;
+        TextView accountEntry = null;
         if (LiteNoticeScreen.isConfigured(this)) {
+            accountEntry = makeActionButton("玩界账号", false, new Runnable() {
+                @Override public void run() { LiteCmsAccountScreen.show(LiteActivity.this); }
+            });
+            quickBtns.add(accountEntry);
             noticeEntry =
                     makeActionButton(
                             "公告",
@@ -885,6 +896,7 @@ public final class LiteActivity extends Activity {
         }
         addGridViews(page, quickBtns, isTvOrLandscape() ? 3 : 2, 46);
         if (focusNotices && noticeEntry != null) noticeEntry.requestFocus();
+        if (focusAccount && accountEntry != null) accountEntry.requestFocus();
 
         List<LiteStore.HistoryEntry> history = LiteStore.getHistory(this);
         if (!history.isEmpty()) {
@@ -5625,6 +5637,10 @@ public final class LiteActivity extends Activity {
 
     @Override
     public void onBackPressed() {
+        if (accountVisible) {
+            home(false, true);
+            return;
+        }
         if (noticeScreen != null) {
             noticeScreen.back();
             return;

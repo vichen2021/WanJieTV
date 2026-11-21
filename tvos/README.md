@@ -22,9 +22,10 @@ python3 -m unittest discover -s tvos -p "test_*.py"
 ```
 
 Set `WJ_CMS_ORIGIN` in the environment when running `prepare_tvos.py` to
-enable Settings → 公告 in the generated app. Supply a trusted HTTPS origin
+enable 公告 and 账号 in Settings. Supply a trusted HTTPS origin
 such as `https://cms.example.test`. An absent or invalid origin keeps the
-entry hidden. Regenerate the project before building if the origin changes.
+entries hidden. Regenerate the project before building if the origin changes.
+The TV Keychain stores the CMS refresh token. Account data stays outside app backups.
 
 ### 2. Run Core Conformance & Unit Tests (`swift test` on macOS)
 

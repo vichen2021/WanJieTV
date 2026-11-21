@@ -10,11 +10,13 @@ import 'package:flutter/services.dart';
 
 import '../../core/cms_client.dart';
 import '../../core/app_notice_service.dart';
+import '../../core/cms_account.dart';
 import '../../core/models.dart';
 import '../../core/ohos_runtime.dart';
 import '../../core/storage_service.dart';
 import '../apple_theme.dart';
 import '../app_notices.dart';
+import '../app_account.dart';
 import '../cloud_sync_panel.dart';
 import '../netdisk_sheet.dart';
 import '../player_screen.dart';
@@ -29,12 +31,14 @@ class TvLivingRoomShell extends StatefulWidget {
   final StorageService storage;
   final CmsClient client;
   final AppNoticeService? notices;
+  final CmsAccountSession? account;
 
   const TvLivingRoomShell({
     super.key,
     required this.storage,
     required this.client,
     this.notices,
+    this.account,
   });
 
   @override
@@ -82,6 +86,7 @@ class _TvLivingRoomShellState extends State<TvLivingRoomShell> {
   // Settings sidebar state (0: 外观与柔光, 1: 订阅与片源, 2: 4K网盘加速, 3: WebDAV云同步, 4: 播放与跳过, 5: 备份与存储)
   int _settingsSection = 0;
   final _noticeSettingsFocus = FocusNode(debugLabel: 'Settings announcements');
+  final _accountSettingsFocus = FocusNode(debugLabel: 'Settings account');
 
   // Dynamic focused-poster ambient tint for `海报色彩氛围联动`
   Color? _focusedPosterTint;
@@ -115,6 +120,7 @@ class _TvLivingRoomShellState extends State<TvLivingRoomShell> {
   void dispose() {
     _homeScrollController.dispose();
     _noticeSettingsFocus.dispose();
+    _accountSettingsFocus.dispose();
     super.dispose();
   }
 
@@ -1960,6 +1966,7 @@ class _TvLivingRoomShellState extends State<TvLivingRoomShell> {
 
   Widget _buildSettingsView() {
     final notices = widget.notices;
+    final account = widget.account;
     const sections = <(IconData, String)>[
       (CupertinoIcons.paintbrush_fill, '外观与柔光'),
       (CupertinoIcons.layers_alt_fill, '订阅与片源'),
@@ -2011,32 +2018,35 @@ class _TvLivingRoomShellState extends State<TvLivingRoomShell> {
                     ],
                   ),
                 ),
-                for (var i = 0; i < sections.length; i++)
-                  Padding(
-                    padding: const EdgeInsets.only(bottom: 10),
-                    child: TvFocusPill(
-                      selected: _settingsSection == i,
-                      borderRadius: 14,
-                      padding: const EdgeInsets.symmetric(
-                        horizontal: 18,
-                        vertical: 14,
-                      ),
-                      onSelect: () => setState(() => _settingsSection = i),
-                      child: Row(
-                        children: [
-                          Icon(sections[i].$1, size: 17),
-                          const SizedBox(width: 12),
-                          Expanded(
-                            child: Text(
-                              sections[i].$2,
-                              style: const TextStyle(fontSize: 17),
-                            ),
+                Expanded(
+                  child: SingleChildScrollView(
+                    primary: false,
+                    padding: const EdgeInsets.symmetric(horizontal: 8),
+                    child: Column(
+                      children: [
+                        if (account != null)
+                          _settingsLink(
+                            CupertinoIcons.person_crop_circle,
+                            '玩界账号',
+                            focusNode: _accountSettingsFocus,
+                            onSelect: () async {
+                              await openAppAccount(context, account, tv: true);
+                              if (mounted && _tabIndex == 4) {
+                                _accountSettingsFocus.requestFocus();
+                              }
+                            },
                           ),
-                        ],
-                      ),
+                        for (var i = 0; i < sections.length; i++)
+                          _settingsLink(
+                            sections[i].$1,
+                            sections[i].$2,
+                            selected: _settingsSection == i,
+                            onSelect: () => setState(() => _settingsSection = i),
+                          ),
+                      ],
                     ),
                   ),
-                const Spacer(),
+                ),
                 const Padding(
                   padding: EdgeInsets.fromLTRB(10, 0, 10, 6),
                   child: Column(
@@ -2076,6 +2086,31 @@ class _TvLivingRoomShellState extends State<TvLivingRoomShell> {
       ),
     );
   }
+
+  Widget _settingsLink(
+    IconData icon,
+    String label, {
+    required VoidCallback onSelect,
+    FocusNode? focusNode,
+    bool selected = false,
+  }) =>
+      Padding(
+        padding: const EdgeInsets.only(bottom: 10),
+        child: TvFocusPill(
+          focusNode: focusNode,
+          selected: selected,
+          borderRadius: 14,
+          padding: const EdgeInsets.symmetric(horizontal: 18, vertical: 14),
+          onSelect: onSelect,
+          child: Row(
+            children: [
+              Icon(icon, size: 17),
+              const SizedBox(width: 12),
+              Expanded(child: Text(label, style: const TextStyle(fontSize: 17))),
+            ],
+          ),
+        ),
+      );
 
   Widget _buildSettingsAppearanceSection() {
     final currentTheme = widget.storage.tvAmbientTheme;

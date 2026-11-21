@@ -12,7 +12,7 @@ public final class CmsNoticeConfig {
         return new CmsNoticeClient(origin(context));
     }
 
-    private static String origin(Context context) {
+    public static String origin(Context context) {
         byte[] bytes = new byte[321];
         try {
             InputStream stream = context.getAssets().open("wj_cms_origin.txt");

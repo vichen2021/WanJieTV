@@ -13,62 +13,30 @@ public struct AppNotice: Identifiable, Sendable {
 
 public struct NoticeClient: Sendable {
     private static let maxResults = 10
-    private static let maxResponseBytes = 256 * 1024
-    private static let requestTimeout: TimeInterval = 10
-
     let request: URLRequest
 
     public init?(origin: String) {
-        let value = origin.trimmingCharacters(in: .whitespacesAndNewlines)
-        let hostname = #"[A-Za-z0-9](?:[A-Za-z0-9-]*[A-Za-z0-9])?"#
-        let authority = #"(?:\#(hostname)(?:\.\#(hostname))*\.?|\[[0-9A-Fa-f:.]+\])(?::[0-9]{1,5})?"#
-        guard value.utf8.count <= 1024,
-              value.range(of: #"\A(?i:https)://\#(authority)/?\z"#, options: .regularExpression) != nil,
-              var components = URLComponents(string: value),
-              let host = components.host, !host.isEmpty,
-              components.port.map({ (1...65535).contains($0) }) ?? true
+        guard let cms = CmsHTTPS(origin: origin),
+              let request = cms.request(
+                path: "/api/app/notice/list",
+                query: [URLQueryItem(name: "maxResultCount", value: String(Self.maxResults))]
+              )
         else { return nil }
-
-        components.path = "/api/app/notice/list"
-        components.queryItems = [URLQueryItem(name: "maxResultCount", value: String(Self.maxResults))]
-        guard let url = components.url else { return nil }
-
-        var request = URLRequest(url: url, cachePolicy: .reloadIgnoringLocalCacheData, timeoutInterval: Self.requestTimeout)
-        request.httpMethod = "GET"
-        request.setValue("application/json", forHTTPHeaderField: "Accept")
         self.request = request
     }
 
     public func list() async throws -> [AppNotice] {
-        let configuration = URLSessionConfiguration.ephemeral
-        configuration.timeoutIntervalForRequest = Self.requestTimeout
-        configuration.timeoutIntervalForResource = 15
-        configuration.httpShouldSetCookies = false
-        configuration.httpCookieStorage = nil
-        configuration.urlCredentialStorage = nil
-        configuration.urlCache = nil
-        let session = URLSession(configuration: configuration, delegate: RejectRedirects(), delegateQueue: nil)
-        defer { session.invalidateAndCancel() }
-
-        let (bytes, response) = try await session.bytes(for: request)
-        guard let http = response as? HTTPURLResponse, (200...299).contains(http.statusCode) else {
-            throw Failure.invalidResponse
-        }
-        guard http.expectedContentLength <= Int64(Self.maxResponseBytes) else {
+        do {
+            let response = try await CmsHTTPS.receive(request)
+            guard (200...299).contains(response.status) else { throw Failure.invalidResponse }
+            return try Self.decode(response.data)
+        } catch CmsHTTPS.Failure.responseTooLarge {
             throw Failure.responseTooLarge
         }
-
-        var data = Data()
-        for try await byte in bytes {
-            guard data.count < Self.maxResponseBytes else { throw Failure.responseTooLarge }
-            data.append(byte)
-        }
-        try Task.checkCancellation()
-        return try Self.decode(data)
     }
 
     static func decode(_ data: Data) throws -> [AppNotice] {
-        guard data.count <= maxResponseBytes else { throw Failure.responseTooLarge }
+        guard data.count <= CmsHTTPS.maxResponseBytes else { throw Failure.responseTooLarge }
         let envelope = try JSONDecoder().decode(NoticeEnvelope.self, from: data)
         var seen = Set<UUID>()
         return envelope.items.prefix(maxResults).compactMap { item in
@@ -88,18 +56,6 @@ public struct NoticeClient: Sendable {
     enum Failure: Error, Equatable {
         case invalidResponse
         case responseTooLarge
-    }
-}
-
-private final class RejectRedirects: NSObject, URLSessionTaskDelegate {
-    func urlSession(
-        _ session: URLSession,
-        task: URLSessionTask,
-        willPerformHTTPRedirection response: HTTPURLResponse,
-        newRequest request: URLRequest,
-        completionHandler: @escaping (URLRequest?) -> Void
-    ) {
-        completionHandler(nil)
     }
 }
 

@@ -299,22 +299,25 @@ export class OhosSystemPlugin implements FlutterPlugin, AbilityAware, MethodCall
         }
         case 'secureRead': {
           const key: string = String(this.getArg(call, 'key') ?? '');
-          result.success(await this.handleSecureRead(key));
+          const assetOnly: boolean = this.getArg(call, 'assetOnly') === true;
+          result.success(await this.handleSecureRead(key, assetOnly));
           return;
         }
         case 'secureWrite': {
           const key: string = String(this.getArg(call, 'key') ?? '');
+          const assetOnly: boolean = this.getArg(call, 'assetOnly') === true;
           const rawValue: ESObject = this.getArg(call, 'value');
           if (rawValue === null || rawValue === undefined) {
-            result.success(await this.handleSecureDelete(key));
+            result.success(await this.handleSecureDelete(key, assetOnly));
           } else {
-            result.success(await this.handleSecureWrite(key, String(rawValue)));
+            result.success(await this.handleSecureWrite(key, String(rawValue), assetOnly));
           }
           return;
         }
         case 'secureDelete': {
           const key: string = String(this.getArg(call, 'key') ?? '');
-          result.success(await this.handleSecureDelete(key));
+          const assetOnly: boolean = this.getArg(call, 'assetOnly') === true;
+          result.success(await this.handleSecureDelete(key, assetOnly));
           return;
         }
         case 'pickJsonFile': {
@@ -493,7 +496,7 @@ export class OhosSystemPlugin implements FlutterPlugin, AbilityAware, MethodCall
     return this.encodeUtf8('marco_movie:' + key);
   }
 
-  private async handleSecureRead(key: string): Promise<string | null> {
+  private async handleSecureRead(key: string, assetOnly: boolean): Promise<string | null> {
     if (key.length === 0) {
       return null;
     }
@@ -510,15 +513,14 @@ export class OhosSystemPlugin implements FlutterPlugin, AbilityAware, MethodCall
       }
     } catch (err) {
       const error = err as BusinessError;
-      if (error?.code === ASSET_NOT_FOUND_CODE) {
-        return await this.readSecureFallback(key);
+      if (assetOnly && error?.code !== ASSET_NOT_FOUND_CODE) {
+        throw new Error('Asset Store is unavailable');
       }
-      return await this.readSecureFallback(key);
     }
-    return await this.readSecureFallback(key);
+    return assetOnly ? null : await this.readSecureFallback(key);
   }
 
-  private async handleSecureWrite(key: string, value: string): Promise<boolean> {
+  private async handleSecureWrite(key: string, value: string, assetOnly: boolean): Promise<boolean> {
     if (key.length === 0) {
       return false;
     }
@@ -543,15 +545,16 @@ export class OhosSystemPlugin implements FlutterPlugin, AbilityAware, MethodCall
           throw new Error(String(addError?.message ?? 'AssetStore add failed'));
         }
       }
-      await this.deleteSecureFallback(key);
+      if (!assetOnly) await this.deleteSecureFallback(key);
       return true;
     } catch (_err) {
+      if (assetOnly) throw new Error('Asset Store is unavailable');
       await this.writeSecureFallback(key, value);
       return true;
     }
   }
 
-  private async handleSecureDelete(key: string): Promise<boolean> {
+  private async handleSecureDelete(key: string, assetOnly: boolean): Promise<boolean> {
     if (key.length === 0) {
       return false;
     }
@@ -559,10 +562,14 @@ export class OhosSystemPlugin implements FlutterPlugin, AbilityAware, MethodCall
       const query: asset.AssetMap = new Map();
       query.set(asset.Tag.ALIAS, this.buildAssetAlias(key));
       await asset.remove(query);
-    } catch (_err) {
+    } catch (err) {
+      const error = err as BusinessError;
+      if (assetOnly && error?.code !== ASSET_NOT_FOUND_CODE) {
+        throw new Error('Asset Store is unavailable');
+      }
       // Ignore ASSET_NOT_FOUND or unavailable HUKS on unconfigured emulators.
     }
-    await this.deleteSecureFallback(key);
+    if (!assetOnly) await this.deleteSecureFallback(key);
     return true;
   }
 

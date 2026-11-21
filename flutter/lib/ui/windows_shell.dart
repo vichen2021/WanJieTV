@@ -973,6 +973,7 @@ extension _WindowsShell on _AdaptiveShellState {
   Widget _windowsSettingsPage(double pad) {
     const tabs = ['背景与外观', '首页与排版', '播放', '内容来源', '账号', '同步与备份', '更多设置'];
     final notices = widget.notices;
+    final account = widget.account;
     return Padding(
         padding: EdgeInsets.fromLTRB(pad, 8, pad, 24),
         child: Column(crossAxisAlignment: CrossAxisAlignment.start, children: [
@@ -987,6 +988,15 @@ extension _WindowsShell on _AdaptiveShellState {
             SizedBox(
                 width: 160,
                 child: ListView(children: [
+                  if (account != null)
+                    Padding(
+                      padding: const EdgeInsets.only(bottom: 8),
+                      child: WinButton(
+                        '玩界账号',
+                        icon: CupertinoIcons.person_crop_circle,
+                        onPressed: () => openAppAccount(context, account),
+                      ),
+                    ),
                   if (notices != null)
                     Padding(
                       padding: const EdgeInsets.only(bottom: 8),

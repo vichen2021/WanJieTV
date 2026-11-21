@@ -15,6 +15,7 @@ public struct SettingsView: View {
         case playback = "播放与跳过"
         case backup = "备份与存储"
         case notices = "公告"
+        case account = "账号"
 
         var icon: String {
             switch self {
@@ -25,6 +26,7 @@ public struct SettingsView: View {
             case .playback: return "slider.horizontal.3"
             case .backup: return "externaldrive.fill.badge.checkmark"
             case .notices: return "bell"
+            case .account: return "person.crop.circle"
             }
         }
     }
@@ -41,6 +43,16 @@ public struct SettingsView: View {
     private static let noticeClient = (Bundle.main.object(forInfoDictionaryKey: "WJ_CMS_ORIGIN") as? String)
         .flatMap { NoticeClient(origin: $0) }
 
+    private var availableSections: [SettingsTab] {
+        SettingsTab.allCases.filter { section in
+            switch section {
+            case .notices: return Self.noticeClient != nil
+            case .account: return appModel.memberAccount != nil
+            default: return true
+            }
+        }
+    }
+
     public init() {}
 
     public var body: some View {
@@ -53,7 +65,7 @@ public struct SettingsView: View {
                     .padding(.horizontal, 10)
                     .padding(.bottom, 6)
 
-                ForEach(SettingsTab.allCases.filter { $0 != .notices || Self.noticeClient != nil }, id: \.rawValue) { item in
+                ForEach(availableSections, id: \.rawValue) { item in
                     let active = selectedSection == item
                     Button {
                         selectedSection = item
@@ -107,6 +119,10 @@ public struct SettingsView: View {
                         if let client = Self.noticeClient {
                             NoticesView(client: client)
                         }
+                    case .account:
+                        if let account = appModel.memberAccount {
+                            MemberAccountView(account: account)
+                        }
                     }
                 }
                 .frame(maxWidth: .infinity, alignment: .leading)
@@ -130,14 +146,21 @@ public struct SettingsView: View {
         }
         #endif
         .confirmationDialog(
-            "确认重置全部订阅、收藏、观看历史与云同步凭据？",
+            appModel.memberAccount == nil
+                ? "确认重置全部订阅、收藏、观看历史与云同步凭据？"
+                : "确认重置全部订阅、收藏、观看历史与云同步凭据，并退出当前账号？",
             isPresented: $showResetConfirmation,
             titleVisibility: .visible
         ) {
             Button("确认重置", role: .destructive) {
                 try? appModel.storage.resetAllData()
                 appModel.reloadLocalState()
-                appModel.statusBannerMessage = "已清空本地与钥匙串锚点数据"
+                Task {
+                    let cleared = await appModel.memberAccount?.signOut() ?? true
+                    appModel.statusBannerMessage = cleared
+                        ? "已清空本地与钥匙串锚点数据"
+                        : "已重置本地设置，账号退出未完成"
+                }
             }
             Button("取消", role: .cancel) {}
         }

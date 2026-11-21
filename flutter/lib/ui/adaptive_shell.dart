@@ -19,6 +19,7 @@ import '../core/emby_library.dart';
 import '../core/cms_parser.dart';
 import '../core/app_update.dart';
 import '../core/app_notice_service.dart';
+import '../core/cms_account.dart';
 import '../core/csp_bridge.dart';
 import '../core/download_service.dart';
 import '../core/models.dart';
@@ -29,6 +30,7 @@ import '../core/app_log.dart';
 import '../core/search_source_notice.dart';
 import 'apple_theme.dart';
 import 'app_notices.dart';
+import 'app_account.dart';
 import 'cloud_sync_panel.dart';
 import 'detail_screen.dart';
 import 'ios_settings.dart';
@@ -47,6 +49,7 @@ class AdaptiveShell extends StatefulWidget {
   final StorageService storage;
   final CmsClient client;
   final AppNoticeService? notices;
+  final CmsAccountSession? account;
   @visibleForTesting
   final Future<void> Function(bool value)? onSetPreventCloseForTest;
   @visibleForTesting
@@ -67,6 +70,7 @@ class AdaptiveShell extends StatefulWidget {
     required this.storage,
     required this.client,
     this.notices,
+    this.account,
     this.onSetPreventCloseForTest,
     this.onDestroyWindowForTest,
     this.onCloseHostForTest,
@@ -6267,6 +6271,7 @@ class _AdaptiveShellState extends State<AdaptiveShell>
     final pad = useSidebar ? 28.0 : 16.0;
     final publicSites = _config?.publicSupportedSites ?? const [];
     final notices = widget.notices;
+    final account = widget.account;
     return SafeArea(
       bottom: useSidebar,
       child: Align(
@@ -6296,6 +6301,13 @@ class _AdaptiveShellState extends State<AdaptiveShell>
               AppleGroupedSection(
                 header: '核心偏好设置',
                 children: [
+                  if (account != null)
+                    _buildSettingsQuickActionRow(
+                      icon: CupertinoIcons.person_crop_circle,
+                      iconBgColor: AppleColors.systemBlue,
+                      title: '玩界账号',
+                      onTap: () => openAppAccount(context, account),
+                    ),
                   if (notices != null)
                     _buildSettingsQuickActionRow(
                       icon: CupertinoIcons.bell,
@@ -6886,7 +6898,18 @@ class _AdaptiveShellState extends State<AdaptiveShell>
         ? '${storage.playSpeed.toInt()}×'
         : '${storage.playSpeed}×';
     final notices = widget.notices;
+    final account = widget.account;
     return [
+      if (account != null)
+        SettingsPane(
+          'wj-account',
+          '玩界账号',
+          '',
+          CupertinoIcons.person_crop_circle,
+          AppleColors.systemBlue,
+          sectionGroup: 'core',
+          content: CmsAccountView(account: account),
+        ),
       if (notices != null)
         SettingsPane(
           'announcements',

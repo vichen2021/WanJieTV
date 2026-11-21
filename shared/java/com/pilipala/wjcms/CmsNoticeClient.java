@@ -83,6 +83,10 @@ public final class CmsNoticeClient {
     }
 
     private static URL endpoint(String origin) {
+        return endpoint(origin, "/api/app/notice/list?maxResultCount=" + MAX_NOTICES);
+    }
+
+    static URL endpoint(String origin, String resource) {
         if (origin == null || origin.isEmpty() || origin.length() > 320) return null;
         try {
             URI uri = new URI(origin).parseServerAuthority();
@@ -100,9 +104,9 @@ public final class CmsNoticeClient {
                     || port > 65535) return null;
             return new URL(
                     "https",
-                    uri.getHost(),
-                    port,
-                    "/api/app/notice/list?maxResultCount=" + MAX_NOTICES);
+                    uri.getHost().toLowerCase(java.util.Locale.US),
+                    port == 443 ? -1 : port,
+                    resource);
         } catch (URISyntaxException | IOException invalid) {
             return null;
         }
@@ -135,7 +139,7 @@ public final class CmsNoticeClient {
         }
     }
 
-    private static String readBody(InputStream input) throws IOException {
+    static String readBody(InputStream input) throws IOException {
         ByteArrayOutputStream body = new ByteArrayOutputStream();
         byte[] buffer = new byte[4096];
         long start = System.nanoTime();
@@ -152,21 +156,10 @@ public final class CmsNoticeClient {
     }
 
     static List<Notice> parse(String json) throws IOException, JSONException {
-        JSONTokener tokens = new JSONTokener(json);
-        // Android's JSON parser is recursive. Guard its stack before reading external content.
-        checkDepth(json);
-        Object root = tokens.nextValue();
-        if (!(root instanceof JSONObject) || tokens.nextClean() != 0)
-            throw new IOException("Invalid CMS response");
-        JSONObject envelope = (JSONObject) root;
-        Object status = envelope.opt("statusCode");
+        JSONObject envelope = parseObject(json);
         JSONArray data = envelope.optJSONArray("data");
-        if (!(status instanceof Number)
-                || ((Number) status).doubleValue() != 200
-                || !Boolean.TRUE.equals(envelope.opt("succeeded"))
-                || !envelope.isNull("errors")
-                || data == null
-                || data.length() > MAX_NOTICES) throw new IOException("Invalid CMS notice list");
+        if (!succeeded(envelope) || data == null || data.length() > MAX_NOTICES)
+            throw new IOException("Invalid CMS notice list");
         List<Notice> notices = new ArrayList<>(data.length());
         Set<String> ids = new HashSet<>();
         for (int i = 0; i < data.length(); i++) {
@@ -176,6 +169,24 @@ public final class CmsNoticeClient {
             notices.add(notice);
         }
         return notices;
+    }
+
+    static JSONObject parseObject(String json) throws IOException, JSONException {
+        JSONTokener tokens = new JSONTokener(json);
+        // Android's JSON parser is recursive. Guard its stack before reading external content.
+        checkDepth(json);
+        Object root = tokens.nextValue();
+        if (!(root instanceof JSONObject) || tokens.nextClean() != 0)
+            throw new IOException("Invalid CMS response");
+        return (JSONObject) root;
+    }
+
+    static boolean succeeded(JSONObject envelope) {
+        Object status = envelope.opt("statusCode");
+        return status instanceof Number
+                && ((Number) status).doubleValue() == 200
+                && Boolean.TRUE.equals(envelope.opt("succeeded"))
+                && envelope.isNull("errors");
     }
 
     private static void checkDepth(String json) throws IOException {
@@ -200,7 +211,7 @@ public final class CmsNoticeClient {
         if (quoted || depth != 0) throw new IOException("Incomplete CMS response");
     }
 
-    private static String text(JSONObject item, String property) {
+    static String text(JSONObject item, String property) {
         Object value = item.opt(property);
         return value instanceof String ? ((String) value).trim() : "";
     }

@@ -54,6 +54,7 @@ public final class AppViewModel: ObservableObject {
     public let rangeProxyServer: NetdiskRangeProxyServer
     public let netdiskService: NetdiskService
     public let webdavService: WebDavSyncService
+    public let memberAccount: MemberAccount?
 
     @Published public var selectedTab: LivingRoomTab = .discover
     @Published public private(set) var config = CmsConfig()
@@ -117,8 +118,13 @@ public final class AppViewModel: ObservableObject {
         self.rangeProxyServer = rangeProxyServer
         self.netdiskService = netdiskService
         self.webdavService = WebDavSyncService(storage: storage)
+        self.memberAccount = (Bundle.main.object(forInfoDictionaryKey: "WJ_CMS_ORIGIN") as? String)
+            .flatMap { MemberAccount(origin: $0, keychain: storage.keychain) }
 
         reloadLocalState()
+        if let memberAccount {
+            Task { await memberAccount.restoreIfNeeded() }
+        }
         Task {
             await performSelfHealingStartupIfNeeded()
         }

@@ -832,10 +832,12 @@ public struct TvGlassInputField: View {
                 isSecure: isSecure,
                 onConfirm: {
                     text = draft
+                    if isSecure { draft = "" }
                     showEditor = false
                     onSubmit?()
                 },
                 onCancel: {
+                    if isSecure { draft = "" }
                     showEditor = false
                 }
             )
@@ -849,10 +851,12 @@ public struct TvGlassInputField: View {
                 isSecure: isSecure,
                 onConfirm: {
                     text = draft
+                    if isSecure { draft = "" }
                     showEditor = false
                     onSubmit?()
                 },
                 onCancel: {
+                    if isSecure { draft = "" }
                     showEditor = false
                 }
             )
@@ -877,9 +881,11 @@ private struct TvTextInputModal: View {
                 .font(TvFont.pageTitle)
                 .foregroundColor(.white)
 
-            Text("支持 Siri 遥控器语音听写、iPhone 隔空键盘或屏幕软键盘输入")
-                .font(TvFont.body)
-                .foregroundColor(TvTheme.secondaryText)
+            if !isSecure {
+                Text("支持 Siri 遥控器语音听写、iPhone 隔空键盘或屏幕软键盘输入")
+                    .font(TvFont.body)
+                    .foregroundColor(TvTheme.secondaryText)
+            }
 
             Group {
                 if isSecure {

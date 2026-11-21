@@ -224,6 +224,15 @@ final class MobileIosSettings {
             rootCol.addView(verLabel, new LinearLayout.LayoutParams(-1, -2));
 
             a.gap(rootCol, 22);
+            if (NoticeScreen.isConfigured(a))
+                addActionCapsule(
+                        a,
+                        rootCol,
+                        ICON_INFO,
+                        COLOR_INDIGO,
+                        "玩界账号",
+                        "",
+                        () -> CmsAccountScreen.open(a));
 
             int widthPx = a.windowWidth();
             float density = a.getResources().getDisplayMetrics().density;

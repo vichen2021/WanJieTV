@@ -91,6 +91,13 @@ final class SettingsScreen {
                 navigation, "关于与更新", "settings-updates", () -> new UpdateScreen(a).show(), false);
         if (NoticeScreen.isConfigured(a))
             tvCategory(navigation, "公告", "settings-notices", new NoticeScreen(a)::show, false);
+        if (NoticeScreen.isConfigured(a))
+            tvCategory(
+                    navigation,
+                    "玩界账号",
+                    "settings-wj-account",
+                    () -> CmsAccountScreen.show(a),
+                    title.equals("玩界账号"));
 
         a.body = content;
         TextView section = a.text(title, 23, TvV17Theme.TEXT);
@@ -199,6 +206,8 @@ final class SettingsScreen {
             return;
         }
         page("设置", "");
+        if (NoticeScreen.isConfigured(a))
+            link("玩界账号", "", "settings-wj-account", () -> CmsAccountScreen.open(a));
         link("首页与壁纸", "", "settings-appearance", () -> open(this::appearance));
         link("播放与字幕", "", "settings-playback", () -> open(this::playback));
         link("搜索与数据", "", "settings-data", () -> open(this::data));

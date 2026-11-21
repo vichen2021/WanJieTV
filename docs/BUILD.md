@@ -4,7 +4,7 @@
 
 ## 打包时配置玩界 CMS
 
-公告读取玩界 CMS 的 `/api/app/notice/list`。发行构建通过 `WJ_CMS_ORIGIN` 指定 CMS 的 HTTPS 源地址，例如 `https://cms.example.test`。需要时可以包含端口。留空时客户端隐藏公告入口。
+公告和玩界账号使用玩界 CMS。发行构建通过 `WJ_CMS_ORIGIN` 指定 CMS 的 HTTPS 源地址，例如 `https://cms.example.test`。需要时可以包含端口。留空时客户端隐藏公告和玩界账号入口。
 
 | 客户端 | 配置入口 |
 | --- | --- |

@@ -85,6 +85,7 @@ jobs:
         run: |
           python android/tests/run_checks.py
           python android/tests/run_cms_notice_checks.py
+          python android/tests/run_cms_account_checks.py
           python android/tests/run_direct_cms_import_checks.py
           python android/tests/run_global_search_checks.py
           python android/tests/run_scheduling_checks.py

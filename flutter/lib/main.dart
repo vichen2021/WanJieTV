@@ -8,9 +8,11 @@ import 'package:flutter/services.dart';
 import 'package:media_kit/media_kit.dart';
 import 'core/app_log.dart';
 import 'core/app_notice_service.dart';
+import 'core/cms_account.dart';
 import 'core/cms_client.dart';
 import 'core/download_service.dart';
 import 'core/ohos_runtime.dart';
+import 'core/secure_credential_store.dart';
 import 'core/storage_service.dart';
 import 'ui/adaptive_shell.dart';
 import 'ui/apple_theme.dart';
@@ -94,8 +96,18 @@ class AppScrollBehavior extends MaterialScrollBehavior {
 class MarcoMovieApp extends StatelessWidget {
   final StorageService storage;
   final CmsClient client;
-  static final _notices = AppNoticeService.fromOrigin(
-    const String.fromEnvironment('WJ_CMS_ORIGIN'),
+  static const _cmsOrigin = String.fromEnvironment('WJ_CMS_ORIGIN');
+  static final _notices = AppNoticeService.fromOrigin(_cmsOrigin);
+  static final _account = CmsAccountSession.fromOrigin(
+    _cmsOrigin,
+    deviceType: OhosRuntime.isOhos
+        ? (OhosRuntime.isSmartScreenHardware ? 'harmonyos-tv' : 'harmonyos')
+        : Platform.operatingSystem,
+    storage: DefaultSecureCredentialStore(
+      backend: OhosRuntime.isOhos
+          ? const OhosSecureStorageBackend(assetOnly: true)
+          : const FlutterSecureStorageBackend(),
+    ),
   );
   static const List<String> _cjkFontFallback = [
     'Microsoft YaHei UI',
@@ -182,12 +194,14 @@ class MarcoMovieApp extends StatelessWidget {
               storage: storage,
               client: client,
               notices: _notices,
+              account: _account,
             );
           }
           return AdaptiveShell(
             storage: storage,
             client: client,
             notices: _notices,
+            account: _account,
           );
         },
       ),

@@ -184,7 +184,9 @@ class OhosRuntime {
 
 /// Hardware-backed HarmonyOS NEXT HUKS Asset Store implementation of [SecureStorageBackend].
 class OhosSecureStorageBackend implements SecureStorageBackend {
-  const OhosSecureStorageBackend();
+  final bool assetOnly;
+
+  const OhosSecureStorageBackend({this.assetOnly = false});
 
   static final Map<String, String> _testFallback = <String, String>{};
 
@@ -197,7 +199,7 @@ class OhosSecureStorageBackend implements SecureStorageBackend {
   Future<String?> read(String key) async {
     try {
       return await OhosRuntime.systemChannel
-          .invokeMethod<String>('secureRead', {'key': key});
+          .invokeMethod<String>('secureRead', {'key': key, 'assetOnly': assetOnly});
     } on MissingPluginException {
       if (_isFlutterTest) return _testFallback[key];
       rethrow;
@@ -209,7 +211,7 @@ class OhosSecureStorageBackend implements SecureStorageBackend {
     try {
       await OhosRuntime.systemChannel.invokeMethod<void>(
         'secureWrite',
-        {'key': key, 'value': value},
+        {'key': key, 'value': value, 'assetOnly': assetOnly},
       );
     } on MissingPluginException {
       if (_isFlutterTest) {
@@ -224,7 +226,7 @@ class OhosSecureStorageBackend implements SecureStorageBackend {
   Future<void> delete(String key) async {
     try {
       await OhosRuntime.systemChannel
-          .invokeMethod<void>('secureDelete', {'key': key});
+          .invokeMethod<void>('secureDelete', {'key': key, 'assetOnly': assetOnly});
     } on MissingPluginException {
       if (_isFlutterTest) {
         _testFallback.remove(key);
