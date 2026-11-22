@@ -115,7 +115,8 @@ final class TvV17MineScreen {
         LinearLayout row = a.row();
         row.setTag("mine-actions");
         row.setClipChildren(false);
-        Button[] buttons = {
+        boolean managed = CmsLibraryScreen.enabled(a);
+        Button[] candidates = {
             a.navButton("全部历史", "mine-history", this::openHistory),
             a.navButton(
                     "全部收藏",
@@ -131,12 +132,15 @@ final class TvV17MineScreen {
                     a.privateMode ? "退出隐私空间" : "隐私空间",
                     "mine-private",
                     () -> PrivacySpace.openTv(a)),
-            a.navButton("同步", "mine-sync", () -> CloudSyncDialog.show(a, null)),
+            managed ? null : a.navButton("同步", "mine-sync", () -> CloudSyncDialog.show(a, null)),
             a.navButton(
-                    CmsLibraryScreen.enabled(a) ? "设置" : "配置与设置",
+                    managed ? "设置" : "配置与设置",
                     "mine-settings",
                     () -> a.open(new MainActivity.Screen(a::settings), true))
         };
+        java.util.ArrayList<Button> visible = new java.util.ArrayList<>();
+        for (Button candidate : candidates) if (candidate != null) visible.add(candidate);
+        Button[] buttons = visible.toArray(new Button[0]);
         int widest = a.dp(100);
         int height = a.dp(46);
         for (Button button : buttons) {

@@ -687,6 +687,7 @@ final class DetailScreen {
                             video.lines.get(n).name,
                             "detail-line:" + n,
                             () -> {
+                                if (a.current != null) a.current.selection.selectLine(video.lines.get(index).name);
                                 renderEpisodes(a, site, video, index, 0, panel, null);
                                 View play = a.root.findViewWithTag("detail-play");
                                 if (play instanceof Button) {

@@ -1002,6 +1002,7 @@ final class MobileDetailScreen {
                                                     .get(0));
                             });
                     playBtnWrap.addView(playBtn, new LinearLayout.LayoutParams(-1, a.dp(48)));
+                    if (CmsLibraryScreen.enabled(a)) CmsLibraryScreen.bindResume(a, s, v, playBtn);
 
                     if (remembered != null) {
                         String bmEpTitle = formatPlayEpisodeLabel(remembered.episode, remEpNum);
@@ -1166,6 +1167,7 @@ final class MobileDetailScreen {
                                 a.resolvePlayer(site, video, line, line.episodes.get(targetEpIdx));
                             }
                         });
+                if (CmsLibraryScreen.enabled(a)) CmsLibraryScreen.applyCachedResume(a, site, video, playBtn);
             }
             View topSourceView = a.root.findViewWithTag("detail-source-picker");
             if (topSourceView instanceof TextView) {
@@ -1192,6 +1194,8 @@ final class MobileDetailScreen {
                                             lineIndex,
                                             (dialog, which) -> {
                                                 dialog.dismiss();
+                                                if (a.current != null)
+                                                    a.current.selection.selectLine(video.lines.get(which).name);
                                                 a.prefs
                                                         .edit()
                                                         .putString(
@@ -1930,12 +1934,23 @@ final class MobileDetailScreen {
                                     if (a.isFinishing()
                                             || a.isDestroyed()
                                             || ticket != a.generation) return;
+                                    int line = currentLineIdx;
+                                    int page = currentPageIdx;
+                                    if (a.current != null && a.current.selection.selected) {
+                                        EpisodeSelection selected = a.current.selection;
+                                        for (int i = 0; i < currentVideo.lines.size(); i++)
+                                            if (currentVideo.lines.get(i).name.equals(selected.line)) {
+                                                line = i;
+                                                page = selected.page;
+                                                break;
+                                            }
+                                    }
                                     renderMobileEpisodes(
                                             a,
                                             site,
                                             currentVideo,
-                                            currentLineIdx,
-                                            currentPageIdx,
+                                            line,
+                                            page,
                                             episodePanel,
                                             remembered,
                                             bySeason,

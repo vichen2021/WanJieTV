@@ -3277,7 +3277,7 @@ public final class LiteActivity extends Activity {
         List<View> topActions = new ArrayList<View>();
         topActions.add(
                 makeActionButton(
-                        "搜索此来源",
+                        LiteCmsLibrary.enabled(this) ? "搜索内容" : "搜索此来源",
                         false,
                         new Runnable() {
                             public void run() {
@@ -3286,7 +3286,7 @@ public final class LiteActivity extends Activity {
                         }));
         topActions.add(
                 makeActionButton(
-                        "切换片源",
+                        LiteCmsLibrary.enabled(this) ? "浏览内容" : "切换片源",
                         false,
                         new Runnable() {
                             public void run() {
@@ -4028,7 +4028,8 @@ public final class LiteActivity extends Activity {
         final LiteStore.HistoryEntry savedHist = LiteCmsLibrary.enabled(this)
                 ? LiteCmsLibrary.resume(this, selected, vodId)
                 : LiteStore.findHistory(this, siteKey, vodId);
-        if (activeDetailLine < 0) {
+        final boolean pickResumeLine = activeDetailLine < 0;
+        if (pickResumeLine) {
             activeDetailLine = 0;
             if (savedHist != null && savedHist.lineName.length() > 0) {
                 for (int n = 0; n < names.length; n++) {
@@ -4102,7 +4103,8 @@ public final class LiteActivity extends Activity {
         if (!currentLineEpisodes.isEmpty()) {
             EpisodeItem targetEp = currentLineEpisodes.get(0);
             String playLabel = "▶ 立即播放 · " + targetEp.name;
-            if (savedHist != null && savedHist.epUrl.length() > 0) {
+            if (savedHist != null && (!savedHist.epUrl.isEmpty() || !savedHist.epName.isEmpty())
+                    && (!LiteCmsLibrary.enabled(this) || savedHist.lineName.equals(names[activeDetailLine]))) {
                 for (int i = 0; i < currentLineEpisodes.size(); i++) {
                     EpisodeItem cand = currentLineEpisodes.get(i);
                     if (cand.url.equals(savedHist.epUrl) || cand.name.equals(savedHist.epName)) {
@@ -4118,16 +4120,64 @@ public final class LiteActivity extends Activity {
                 }
             }
             final EpisodeItem resumeEp = targetEp;
-            detailActions.add(
-                    makeActionButton(
+            final EpisodeItem defaultEp = currentLineEpisodes.get(0);
+            final LiteCatalog.Site detailSite = selected;
+            final String cmsOwner = cmsHistoryOwner;
+            final TextView playAction = makeActionButton(
                             playLabel,
                             true,
                             new Runnable() {
                                 public void run() {
-                                    playingEpisodeIndex = resumeEp.originalIndex;
-                                    play(resumeEp.url, resumeEp.name);
+                                    EpisodeItem target = resumeEp;
+                                    if (LiteCmsLibrary.enabled(LiteActivity.this)
+                                            && (!cmsOwner.equals(cmsHistoryOwner)
+                                                    || LiteCmsLibrary.resume(LiteActivity.this, detailSite, vodId) == null)) {
+                                        target = defaultEp;
+                                    }
+                                    playingEpisodeIndex = target.originalIndex;
+                                    play(target.url, target.name);
                                 }
-                            }));
+                            });
+            detailActions.add(playAction);
+            if (LiteCmsLibrary.enabled(this)) {
+                final int originalLine = activeDetailLine;
+                final int detailEpoch = epoch;
+                final String initialLabel = playLabel;
+                LiteCmsLibrary.loadLast(this, LiteCmsLibrary.item(this, detailSite, vodId), new Runnable() {
+                    @Override public void run() {
+                        if (activeDetailLine != originalLine || !initialLabel.contentEquals(playAction.getText())) return;
+                        LiteStore.HistoryEntry remote = LiteCmsLibrary.resume(LiteActivity.this, detailSite, vodId);
+                        if (remote == null) return;
+                        for (int i = 0; i < names.length; i++)
+                            if ((pickResumeLine || i == originalLine) && names[i].equals(remote.lineName)) {
+                            final int line = i;
+                            for (final EpisodeItem episode : parseLineEpisodes(lines[i]))
+                                if (episode.name.equals(remote.epName)) {
+                                    playAction.setText("▶ 续播 · " + episode.name + " (" + formatTime(remote.positionMs) + ")");
+                                    final String resumeOwner = cmsHistoryOwner;
+                                    playAction.setOnClickListener(new View.OnClickListener() {
+                                        @Override public void onClick(View ignored) {
+                                            if (dead || epoch != detailEpoch) return;
+                                            if (!resumeOwner.equals(cmsHistoryOwner)
+                                                    || LiteCmsLibrary.resume(LiteActivity.this, detailSite, vodId) == null) {
+                                                EpisodeItem fallback = currentLineEpisodes.get(0);
+                                                playingEpisodeIndex = fallback.originalIndex;
+                                                play(fallback.url, fallback.name);
+                                                return;
+                                            }
+                                            activeDetailLine = line;
+                                            currentLineEpisodes = parseLineEpisodes(lines[line]);
+                                            playingEpisodeIndex = episode.originalIndex;
+                                            play(episode.url, episode.name);
+                                        }
+                                    });
+                                    return;
+                                }
+                            return;
+                        }
+                    }
+                });
+            }
         }
         final boolean accountLibrary = LiteCmsLibrary.enabled(this);
         final boolean isFav = !accountLibrary && LiteStore.isFavorite(this, siteKey, vodId);
@@ -4199,7 +4249,7 @@ public final class LiteActivity extends Activity {
                         }));
         detailActions.add(
                 makeActionButton(
-                        "跨源换源",
+                        accountLibrary ? "查找其他播放线路" : "跨源换源",
                         false,
                         new Runnable() {
                             public void run() {
@@ -4283,6 +4333,7 @@ public final class LiteActivity extends Activity {
             final EpisodeItem ep = visibleSlice.get(i);
             boolean watched =
                     savedHist != null
+                            && (!accountLibrary || savedHist.lineName.equals(names[activeDetailLine]))
                             && (ep.url.equals(savedHist.epUrl)
                                     || ep.name.equals(savedHist.epName));
             String btnText = (watched ? "▶ " : "") + ep.name;

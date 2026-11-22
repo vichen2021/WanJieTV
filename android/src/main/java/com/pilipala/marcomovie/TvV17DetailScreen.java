@@ -20,8 +20,6 @@ final class TvV17DetailScreen {
 
         void play();
 
-        void favorite();
-
         void synopsis();
     }
 
@@ -32,7 +30,6 @@ final class TvV17DetailScreen {
     final Button favorite;
     final TvScrollView scroll;
     final LinearLayout content;
-    private final MainActivity host;
 
     /**
      * verifiedBackdrop must belong to this exact video, or be null. In its absence the original
@@ -44,13 +41,11 @@ final class TvV17DetailScreen {
             Cms.Site site,
             Cms.Video video,
             String verifiedBackdrop,
-            boolean isFavorite,
             boolean playEnabled,
             String playLabel,
             Actions actions) {
         if (a == null || site == null || video == null || actions == null)
             throw new IllegalArgumentException();
-        host = a;
         view = new FrameLayout(a);
         view.setTag("tv-v17-detail");
         view.setBackgroundColor(0xff10181e);
@@ -128,11 +123,10 @@ final class TvV17DetailScreen {
         buttons.addView(play, new LinearLayout.LayoutParams(-2, a.dp(46)));
         favorite =
                 DetailScreen.glassNavButton(
-                        a, "", "detail-favorite", isFavorite, actions::favorite);
+                        a, "", "detail-favorite", false, () -> {});
         favorite.setOnFocusChangeListener(
                 (v, focused) ->
                         DetailScreen.styleGlassButton(a, favorite, focused, favorite.isSelected()));
-        setFavorite(isFavorite);
         LinearLayout.LayoutParams favoriteLp = new LinearLayout.LayoutParams(-2, a.dp(46));
         favoriteLp.leftMargin = a.dp(8);
         buttons.addView(favorite, favoriteLp);
@@ -153,10 +147,4 @@ final class TvV17DetailScreen {
         content.addView(TvV17EpisodePanel.wrap(a, episodeHost), panelLp);
     }
 
-    void setFavorite(boolean selected) {
-        favorite.setText(selected ? "♥ 已收藏" : "♡ 收藏");
-        favorite.setSelected(selected);
-        favorite.setContentDescription(selected ? "已收藏，点击取消收藏" : "收藏");
-        DetailScreen.styleGlassButton(host, favorite, favorite.hasFocus(), selected);
-    }
 }

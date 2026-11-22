@@ -3491,7 +3491,7 @@ final class MobileShell {
         TextView pageTitle = a.text("片库", 22, Color.WHITE);
         pageTitle.setTypeface(null, Typeface.BOLD);
         titleRow.addView(pageTitle, new LinearLayout.LayoutParams(0, -2, 1));
-        if (!a.privateMode) {
+        if (!a.privateMode && !CmsLibraryScreen.enabled(a)) {
             TextView syncPill = a.text("多端同步", 12, 0xff5ac8fa);
             syncPill.setTypeface(null, Typeface.BOLD);
             syncPill.setTag("library-cloud-sync");

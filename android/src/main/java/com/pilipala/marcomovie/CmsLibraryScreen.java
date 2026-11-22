@@ -10,6 +10,10 @@ import java.io.IOException;
 final class CmsLibraryScreen {
     private CmsLibraryScreen() {}
 
+    private interface ResumeReady {
+        void accept(WatchHistory.Entry bookmark);
+    }
+
     static boolean enabled(MainActivity a) {
         return NoticeScreen.isConfigured(a);
     }
@@ -80,16 +84,86 @@ final class CmsLibraryScreen {
             return;
         }
         favorite(a, account, owner, item, video.title, button, icon, null);
+    }
+
+    static void loadResume(MainActivity a, Cms.Site site, Cms.Video video, TextView anchor,
+            ResumeReady finished) {
+        CmsLibrary.Item item = item(a, site.siteId(), video.id);
+        CmsAccountSession account = CmsAccountScreen.session(a);
+        if (item == null || account == null) return;
+        String owner = account.verifiedMemberId();
+        if (owner.isEmpty()) return;
+        int generation = a.generation;
         CmsAccountSession.enqueue(() -> {
             if (!owner.equals(account.verifiedMemberId())) return;
             try {
                 CmsLibrary.Row row = account.library().last(item);
                 a.ui.post(() -> {
-                    if (!button.isAttachedToWindow() || !owner.equals(account.verifiedMemberId())) return;
+                    if (!anchor.isAttachedToWindow() || generation != a.generation
+                            || !owner.equals(account.verifiedMemberId())) return;
                     a.cmsResume = row;
                     a.cmsResumeOwner = owner;
+                    if (row == null) return;
+                    for (Cms.Line line : video.lines) if (row.line.equals(line.name)) {
+                        for (Cms.Episode episode : line.episodes) if (row.episode.equals(episode.name)) {
+                            WatchHistory.Entry entry = resume(a, site, video, line, episode);
+                            if (entry != null) finished.accept(entry);
+                            return;
+                        }
+                        return;
+                    }
                 });
             } catch (IOException ignored) {}
+        });
+    }
+
+    static void bindResume(MainActivity a, Cms.Site site, Cms.Video video, TextView button) {
+        a.cmsResume = null;
+        a.cmsResumeOwner = "";
+        loadResume(a, site, video, button, entry -> applyResume(a, site, video, button, entry));
+    }
+
+    static void applyCachedResume(MainActivity a, Cms.Site site, Cms.Video video, TextView button) {
+        CmsLibrary.Row row = a.cmsResume;
+        if (row == null) return;
+        for (Cms.Line line : video.lines) if (row.line.equals(line.name)) {
+            for (Cms.Episode episode : line.episodes) if (row.episode.equals(episode.name)) {
+                WatchHistory.Entry entry = resume(a, site, video, line, episode);
+                if (entry != null) applyResume(a, site, video, button, entry);
+                return;
+            }
+            return;
+        }
+    }
+
+    private static void applyResume(MainActivity a, Cms.Site site, Cms.Video video, TextView button,
+            WatchHistory.Entry entry) {
+        EpisodeSelection selection = a.current == null ? null : a.current.selection;
+        if (selection != null && selection.manuallySelected && !entry.line.equals(selection.line)) return;
+        String owner = a.cmsResumeOwner;
+        int generation = a.generation;
+        button.setText("► 继续播放 · " + entry.episode);
+        button.setOnClickListener(v -> {
+            if (a.generation != generation || !button.isAttachedToWindow()) return;
+            CmsAccountSession account = CmsAccountScreen.session(a);
+            CmsLibrary.Row current = a.cmsResume;
+            if (account != null && owner.equals(account.verifiedMemberId())
+                    && owner.equals(a.cmsResumeOwner) && current != null && current.item != null
+                    && current.item.source.equals(site.siteId()) && current.item.id.equals(video.id)
+                    && current.line.equals(entry.line) && current.episode.equals(entry.episode)
+                    && (selection == null || !selection.manuallySelected || entry.line.equals(selection.line))) {
+                a.playBookmark(site, video, entry);
+                return;
+            }
+            Cms.Line fallback = video.lines.get(SourcePreferences.lineIndex(a, video));
+            if (selection != null && selection.manuallySelected) {
+                for (Cms.Line choice : video.lines) if (choice.name.equals(selection.line)) {
+                    fallback = choice;
+                    break;
+                }
+            }
+            a.resumeAt = 0;
+            a.resolvePlayer(site, video, fallback, fallback.episodes.get(0));
         });
     }
 
@@ -116,7 +190,8 @@ final class CmsLibraryScreen {
 
     private static void favorite(MainActivity a, CmsAccountSession account, String owner,
             CmsLibrary.Item item, String title, TextView button, boolean icon, Boolean desired) {
-        button.setEnabled(false);
+        // Keep remote focus on the action while an in-flight request owns the click.
+        button.setOnClickListener(v -> {});
         CmsAccountSession.enqueue(() -> {
             if (!owner.equals(account.verifiedMemberId())) return;
             try {
@@ -126,6 +201,9 @@ final class CmsLibraryScreen {
                     if (!button.isAttachedToWindow() || !owner.equals(account.verifiedMemberId())) return;
                     button.setText(icon ? (current ? "♥" : "♡") : (current ? "♥ 已收藏" : "♡ 加入收藏"));
                     button.setContentDescription(current ? "取消收藏" : "加入收藏");
+                    button.setSelected(current);
+                    if (a.isTvDevice() && !icon && button instanceof android.widget.Button)
+                        DetailScreen.styleGlassButton(a, (android.widget.Button) button, button.hasFocus(), current);
                     button.setEnabled(true);
                     button.setOnClickListener(v -> favorite(a, account, owner, item, title, button, icon, !current));
                 });

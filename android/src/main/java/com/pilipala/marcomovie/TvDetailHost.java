@@ -61,14 +61,6 @@ final class TvDetailHost {
         android.widget.Button pendingFavorite =
                 DetailScreen.glassNavButton(a, "", "detail-favorite", false, () -> {});
         DetailScreen.bindFavoriteAction(a, site, listing, pendingFavorite);
-        pendingFavorite.setOnClickListener(
-                v -> {
-                    if (!valid.get()) return;
-                    boolean selected = DetailScreen.toggleFavorite(a, site, listing);
-                    pendingFavorite.setText(selected ? "♥ 已收藏" : "♡ 加入收藏");
-                    DetailScreen.styleGlassButton(
-                            a, pendingFavorite, pendingFavorite.hasFocus(), selected);
-                });
         a.addButton(a.body, pendingFavorite);
         android.widget.TextView pending = a.text("正在加载影片详情…", 16, MainActivity.MUTED);
         pending.setTag("detail-loading");
@@ -97,17 +89,12 @@ final class TvDetailHost {
                         }
                     final WatchHistory.Entry bookmark = found;
                     if (displayed[0] != null) a.capture();
-                    final TvV17DetailScreen[] current = new TvV17DetailScreen[1];
                     TvV17DetailScreen ui =
                             new TvV17DetailScreen(
                                     a,
                                     site,
                                     video,
                                     null,
-                                    Favorites.contains(
-                                            a.prefs.getString(Prefs.FAVORITES, "[]"),
-                                            site.key,
-                                            video.id),
                                     !video.lines.isEmpty(),
                                     bookmark == null ? "► 开始播放" : "► 继续播放 · " + bookmark.episode,
                                     new TvV17DetailScreen.Actions() {
@@ -127,12 +114,6 @@ final class TvDetailHost {
                                                 a.resolvePlayer(
                                                         site, video, line, line.episodes.get(0));
                                             }
-                                        }
-
-                                        public void favorite() {
-                                            if (!valid.get()) return;
-                                            current[0].setFavorite(
-                                                    DetailScreen.toggleFavorite(a, site, video));
                                         }
 
                                         public void synopsis() {
@@ -159,7 +140,7 @@ final class TvDetailHost {
                     android.widget.TextView status = a.text("", 14, MainActivity.MUTED);
                     status.setTag("detail-loading");
                     ui.content.addView(status, ui.content.indexOfChild(ui.seasonHost));
-                    current[0] = ui;
+                    DetailScreen.bindFavoriteAction(a, site, video, ui.favorite);
                     if (displayed[0] == null) a.root.removeView(a.scroll);
                     else a.root.removeView(displayed[0].view);
                     displayed[0] = ui;
@@ -180,6 +161,7 @@ final class TvDetailHost {
                         DetailScreen.populateTvRelatedSeasons(a, site, video, ui.seasonHost);
                         DetailScreen.renderEpisodes(
                                 a, site, video, selection[0], selection[1], ui.episodeHost, null);
+                        if (CmsLibraryScreen.enabled(a)) CmsLibraryScreen.bindResume(a, site, video, ui.play);
                         if (screen.focus == null || "detail-back".equals(screen.focus))
                             screen.focus = "detail-play";
                     }

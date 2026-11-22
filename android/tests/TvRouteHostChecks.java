@@ -90,6 +90,10 @@ public final class TvRouteHostChecks {
         check(
                 chosen[0] == 1 && chosen[1] == 2,
                 "return preserves independently selected bounded line and page");
+        check(!saved.manuallySelected, "rendering a default line is not explicit user selection");
+        saved.selectLine("B");
+        saved.select("B", 1, 120);
+        check(saved.manuallySelected && "B".equals(saved.line), "sorting preserves the explicit playback line");
         System.out.println("ALL PASS (" + count + " route host checks; no native view/playback)");
     }
 }

@@ -16,7 +16,7 @@ final class LiteCmsLibrary {
 
     static CmsLibrary.Item item(LiteActivity a, LiteCatalog.Site site, String id) {
         if (site == null || !official(a)) return null;
-        return CmsLibrary.Item.of(site.siteId(), id);
+        return CmsLibrary.Item.of(site.sourceKey(), id);
     }
 
     private static boolean official(LiteActivity a) {
@@ -47,7 +47,7 @@ final class LiteCmsLibrary {
     private static LiteCatalog.Site site(LiteActivity a, CmsLibrary.Row row) {
         if (row.item == null || !official(a)) return null;
         for (LiteCatalog.Site source : a.sites)
-            if (source.supported && source.siteId().equals(row.item.source)) return source;
+            if (source.supported && source.sourceKey().equals(row.item.source)) return source;
         return null;
     }
 
@@ -79,13 +79,16 @@ final class LiteCmsLibrary {
             });
         } else {
             change(a, session, owner, item, name, button, null);
-            int ticket = a.epoch;
-            loadLast(a, session, owner, item, ticket);
         }
     }
 
-    private static void loadLast(final LiteActivity a, final CmsAccountSession session,
-            final String owner, final CmsLibrary.Item item, final int ticket) {
+    static void loadLast(final LiteActivity a, final CmsLibrary.Item item,
+            final Runnable showResume) {
+        if (item == null) return;
+        final CmsAccountSession session = LiteCmsAccountScreen.session(a);
+        final String owner = session.verifiedMemberId();
+        if (owner.isEmpty()) return;
+        final int ticket = a.epoch;
         CmsAccountSession.enqueue(new Runnable() {
             @Override public void run() {
                 if (!owner.equals(session.verifiedMemberId())) return;
@@ -96,6 +99,7 @@ final class LiteCmsLibrary {
                             if (!a.dead && a.epoch == ticket && owner.equals(session.verifiedMemberId())) {
                                 a.cmsHistory = row;
                                 a.cmsHistoryOwner = owner;
+                                if (row != null) showResume.run();
                             }
                         }
                     });
@@ -106,7 +110,10 @@ final class LiteCmsLibrary {
 
     private static void change(final LiteActivity a, final CmsAccountSession session, final String owner,
             final CmsLibrary.Item item, final String name, final TextView button, final Boolean desired) {
-        button.setEnabled(false);
+        // Leaving the button enabled keeps its D-pad focus during the request.
+        button.setOnClickListener(new View.OnClickListener() {
+            @Override public void onClick(View v) {}
+        });
         final int ticket = a.epoch;
         CmsAccountSession.enqueue(new Runnable() {
             @Override public void run() {
