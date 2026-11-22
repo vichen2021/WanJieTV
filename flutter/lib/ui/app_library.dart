@@ -292,7 +292,6 @@ class _AccountLibraryViewState extends State<AccountLibraryView> {
           _action('刷新', _loading ? null : _refresh, focus: _firstFocus),
           if (widget.history && _items.isNotEmpty)
             _action('清空', _writing ? null : () => _update(null)),
-          if (lib.mergeFailed) _action('重试旧记录合并', lib.importLegacy),
         ]),
         if (_message != null)
           Padding(padding: const EdgeInsets.all(12), child: Text(_message!)),
@@ -345,14 +344,6 @@ class AccountLibraryOverview extends StatelessWidget {
             return Column(
                 crossAxisAlignment: CrossAxisAlignment.stretch,
                 children: [
-                  if (lib.merging)
-                    const Padding(
-                        padding: EdgeInsets.only(bottom: 16),
-                        child: Text('正在合并旧记录…')),
-                  if (lib.mergeFailed)
-                    Align(
-                        alignment: Alignment.centerLeft,
-                        child: _action('重试旧记录合并', lib.importLegacy)),
                   if (constraints.maxWidth >= 800)
                     Row(
                         crossAxisAlignment: CrossAxisAlignment.start,

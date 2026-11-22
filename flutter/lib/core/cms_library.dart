@@ -1,9 +1,7 @@
 // Copyright (C) 2026 Pilipala. SPDX-License-Identifier: GPL-3.0-only
 import 'dart:async';
-import 'dart:convert';
 import 'dart:math';
 
-import 'package:crypto/crypto.dart';
 import 'package:flutter/foundation.dart';
 
 import 'cms_account.dart';
@@ -59,27 +57,15 @@ class CmsLibrary extends ChangeNotifier {
   final CmsServiceClient service;
   final SecureCredentialStore secretStore;
   final String deviceType;
-  final bool Function(String) claimLegacyOwner;
-  final Iterable<(CmsSite, FavoriteEntry)> Function(CmsContentBinding)
-      oldFavorites;
-  final Iterable<(CmsSite, WatchHistoryEntry)> Function(CmsContentBinding)
-      oldHistory;
-  final bool Function(String) legacyDone;
-  final Future<bool> Function(String) markLegacyDone;
-  final Future<bool> Function(String) persistLegacyOwner;
 
   final Map<(String, String), bool> _favorites = {};
   final Map<(String, String), WatchHistoryEntry> _progress = {};
   List<CmsLibraryEntry> _recentHistory = const [];
   List<CmsLibraryEntry> _recentFavorites = const [];
   String? _accountId;
-  CmsContentBinding? binding;
   CmsConfig? officialConfig;
   bool _initialized = false;
   bool _guestStarted = false;
-  bool _merging = false;
-  bool get merging => _merging;
-  bool mergeFailed = false;
   Future<void>? _starting;
   bool _disposed = false;
 
@@ -88,12 +74,6 @@ class CmsLibrary extends ChangeNotifier {
     required this.service,
     required this.secretStore,
     required this.deviceType,
-    required this.oldFavorites,
-    required this.oldHistory,
-    required this.legacyDone,
-    required this.markLegacyDone,
-    required this.claimLegacyOwner,
-    required this.persistLegacyOwner,
   }) {
     account.addListener(_accountChanged);
   }
@@ -113,7 +93,6 @@ class CmsLibrary extends ChangeNotifier {
       final initial = await service.initialize();
       final official = initial.content;
       if (official == null) {
-        binding = null;
         officialConfig = null;
         _initialized = true;
         _changed();
@@ -125,11 +104,9 @@ class CmsLibrary extends ChangeNotifier {
           subscriptionId: 'wj_official_content',
           defaultName: '玩界内容服务');
       if (_disposed) return;
-      binding = official;
       officialConfig = config;
       _initialized = true;
       _changed();
-      unawaited(importLegacy());
     } on Exception {
       // A future foreground retry can attempt initialization again.
     }
@@ -144,11 +121,9 @@ class CmsLibrary extends ChangeNotifier {
       _progress.clear();
       _recentHistory = const [];
       _recentFavorites = const [];
-      mergeFailed = false;
       _changed();
       if (id != null) {
         unawaited(_refreshRecent());
-        unawaited(importLegacy());
       }
     }
     if (account.state == CmsAccountState.signedOut && !_guestStarted) {
@@ -407,58 +382,6 @@ class CmsLibrary extends ChangeNotifier {
     _progress.clear();
     unawaited(_refreshRecent());
   }
-
-  Future<void> importLegacy() async {
-    final official = binding;
-    final member = _accountId;
-    if (_merging || member == null || official == null) return;
-    final owner = sha256
-        .convert(utf8.encode('${official.configUrl.origin}|$member'))
-        .toString();
-    if (!claimLegacyOwner(owner)) return;
-    final favorites = oldFavorites(official).toList();
-    final progress = oldHistory(official).toList();
-    if (favorites.isEmpty && progress.isEmpty) return;
-    _merging = true;
-    _changed();
-    try {
-      if (!await persistLegacyOwner(owner)) {
-        throw const FormatException('Cannot persist legacy owner');
-      }
-      for (final (site, entry) in favorites) {
-        if (member != _accountId) return;
-        if (!_valid(site.sourceKey, entry.id)) continue;
-        final key = _legacyKey('favorite', site.sourceKey, entry.id);
-        if (legacyDone(key)) continue;
-        await _setFavorite(site.sourceKey, entry.id, entry.title, true);
-        if (!await markLegacyDone(key)) {
-          throw const FormatException('Cannot store confirmed migration state');
-        }
-      }
-      for (final (site, entry) in progress) {
-        if (member != _accountId) return;
-        if (!_valid(site.sourceKey, entry.id) || entry.updated <= 0) continue;
-        final key = _legacyKey('history', site.sourceKey, entry.id);
-        if (legacyDone(key)) continue;
-        await _record(site.sourceKey, entry);
-        if (!await markLegacyDone(key)) {
-          throw const FormatException('Cannot store confirmed migration state');
-        }
-      }
-      if (member == _accountId) {
-        mergeFailed = false;
-        unawaited(_refreshRecent());
-      }
-    } on Exception {
-      if (member == _accountId) mergeFailed = true;
-    } finally {
-      _merging = false;
-      _changed();
-    }
-  }
-
-  String _legacyKey(String type, String source, String id) =>
-      sha256.convert(utf8.encode(jsonEncode([type, source, id]))).toString();
 
   WatchHistoryEntry _watchEntry(CmsSite site, CmsLibraryEntry entry) =>
       WatchHistoryEntry(

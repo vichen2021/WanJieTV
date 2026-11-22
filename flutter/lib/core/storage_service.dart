@@ -134,56 +134,14 @@ class StorageService {
   ) {
     if (onlineLibraryOnly || account == null || service == null) return;
     onlineLibraryOnly = true;
-    const ownerKey = 'wj_legacy_library_owner_v1';
-    const migratedPrefix = 'wj_legacy_library_ack_v1_';
-    Iterable<(CmsSite, T)> legacyEntries<T>(
-      CmsContentBinding binding,
-      List<T> entries,
-      String Function(T) keyOf,
-    ) sync* {
-      final subscriptions = getSubscriptions();
-      final officialIds = subscriptions
-          .where((sub) => sub.enabled && !sub.isEffectivelyPrivate &&
-              Uri.tryParse(sub.url) == binding.configUrl)
-          .map((sub) => sub.id)
-          .toSet();
-      final matchingLegacyOrigin = subscriptions.isEmpty &&
-          Uri.tryParse(configOrigin) == binding.configUrl;
-      final eligible = <String, CmsSite>{};
-      for (final site in _loadImportedConfig()?.publicSupportedSites ?? const <CmsSite>[]) {
-        final current = accountLibrary?.sourceFor(site.sourceKey);
-        if ((officialIds.contains(site.subscriptionId) ||
-                (matchingLegacyOrigin && site.subscriptionId.isEmpty)) &&
-            current != null && current.sourceApi == site.sourceApi) {
-          eligible[site.key] = site;
-        }
-      }
-      for (final entry in entries) {
-        final site = eligible[keyOf(entry)];
-        if (site != null) yield (site, entry);
-      }
-    }
 
+    // Keep legacy records on the device. Their site keys can be reused, and
+    // the stored records carry neither source provenance nor account ownership.
     final library = CmsLibrary(
       account: account,
       service: service,
       secretStore: businessStorage,
       deviceType: deviceType,
-      oldFavorites: (binding) =>
-          legacyEntries(binding, _readLegacyFavorites(), (entry) => entry.site),
-      oldHistory: (binding) =>
-          legacyEntries(binding, _readLegacyHistory(), (entry) => entry.site),
-      claimLegacyOwner: (owner) {
-        final saved = _prefs.getString(ownerKey);
-        return saved == null || saved == owner;
-      },
-      persistLegacyOwner: (owner) async {
-        final saved = _prefs.getString(ownerKey);
-        return saved == owner ||
-            (saved == null && await _prefs.setString(ownerKey, owner));
-      },
-      legacyDone: (key) => _prefs.getBool('$migratedPrefix$key') == true,
-      markLegacyDone: (key) => _prefs.setBool('$migratedPrefix$key', true),
     );
     accountLibrary = library;
     library.addListener(() {

@@ -8,6 +8,8 @@ import 'package:marco_movie/core/cms_library.dart';
 import 'package:marco_movie/core/cms_service_client.dart';
 import 'package:marco_movie/core/models.dart';
 import 'package:marco_movie/core/secure_credential_store.dart';
+import 'package:marco_movie/core/storage_service.dart';
+import 'package:shared_preferences/shared_preferences.dart';
 
 import 'cms_account_test.dart' show ok, tokens;
 
@@ -20,8 +22,125 @@ const _member = {
   'memberName': 'account1',
   'nickName': '旧昵称'
 };
+const _otherMember = {'id': 'other-id', 'memberName': 'account2'};
 
 void main() {
+  TestWidgetsFlutterBinding.ensureInitialized();
+
+  test('library preserves old records when official content reuses a site key',
+      () async {
+    SharedPreferences.setMockInitialValues({});
+    final prefs = await SharedPreferences.getInstance();
+    final files = InMemoryStorageFileStore();
+    final storage = await StorageService.init(fileStore: files);
+    final credentials = InMemorySecureCredentialStore();
+    const officialPath = '/api/app/tvbox/official/config';
+    const officialConfig =
+        '{"sites":[{"key":"official","name":"Official","type":1,"api":"https://player.example/api"}]}';
+    const unrelatedConfig =
+        '{"sites":[{"key":"official","name":"Other","type":1,"api":"https://other.example/api"}]}';
+    final imported = await storage.saveConfig(unrelatedConfig,
+        origin: 'https://other.example/config');
+    final unrelated = imported.publicSupportedSites.single;
+    await storage.toggleFavorite(unrelated, _movie);
+    await storage.upsertWatchHistory(
+      WatchHistoryEntry(
+        site: unrelated.key,
+        id: _movie.id,
+        title: _movie.title,
+        position: 23750,
+        updated: 1767225600000,
+      ),
+      immediate: true,
+      triggerSync: false,
+    );
+    await storage.removeSubscription(unrelated.subscriptionId);
+    await storage.saveConfig(officialConfig, origin: '$_origin$officialPath');
+    final savedFavorites = prefs.getString(StorageService.keyFavorites);
+    final savedHistory = prefs.getString(StorageService.keyWatchHistory);
+    expect(storage.getFavorites().single.id, _movie.id);
+    expect(storage.getWatchHistory().single.id, _movie.id);
+
+    final writes = <String>[];
+    final account = CmsAccountSession.fromOrigin(
+      _origin,
+      deviceType: 'windows',
+      storage: credentials,
+      createClient: () => MockClient((request) async {
+        switch (request.url.path) {
+          case '/api/app/member/auth/login':
+            final name = jsonDecode(request.body)['memberName'];
+            if (name == _otherMember['memberName']) {
+              return ok({...tokens('two'), 'member': _otherMember});
+            }
+            expect(name, _member['memberName']);
+            return ok({...tokens('one'), 'member': _member});
+          case '/api/app/member/auth/profile':
+            return ok(request.headers['authorization'] == 'Bearer access-two'
+                ? _otherMember
+                : _member);
+          case '/api/app/member/favorite/list':
+          case '/api/app/member/history/list':
+            return ok({'items': [], 'totalCount': 0});
+          case '/api/app/member/favorite/toggle':
+            writes.add(request.url.path);
+            return ok({'isFavorited': true});
+          case '/api/app/member/history/record':
+            writes.add(request.url.path);
+            return http.Response('', 204);
+          default:
+            fail('Unexpected member request ${request.url.path}');
+        }
+      }),
+    )!;
+    addTearDown(account.dispose);
+    await account.authenticate(memberName: 'account1', password: 'password1');
+    expect(account.profile?.id, _member['id']);
+    final service = CmsServiceClient.fromOrigin(
+      _origin,
+      platform: 'windows',
+      versionCode: () async => 71,
+      createClient: () => MockClient((request) async {
+        switch (request.url.path) {
+          case '/api/app/config/init':
+            return ok({
+              'contentService': {'code': 'official', 'configPath': officialPath}
+            });
+          case officialPath:
+            return http.Response(officialConfig, 200);
+          case '/api/app/member/auth/device-register':
+            return ok({...tokens('guest'), 'member': _member});
+          default:
+            fail('Unexpected service request ${request.url.path}');
+        }
+      }),
+    )!;
+
+    storage.enableAccountLibrary(account, service, credentials, 'windows');
+    final library = storage.accountLibrary!;
+    addTearDown(library.dispose);
+    await library.start();
+    expect(library.sourceFor(unrelated.sourceKey)?.sourceApi,
+        'https://player.example/api');
+    // Let the background requests to the in-memory fixtures complete.
+    await Future<void>.delayed(Duration.zero);
+    await account.signOutLocally();
+    await account.authenticate(memberName: 'account2', password: 'password2');
+    expect(account.profile?.id, _otherMember['id']);
+    await Future<void>.delayed(Duration.zero);
+
+    expect(writes, isEmpty);
+    expect(prefs.getString(StorageService.keyFavorites), savedFavorites);
+    expect(prefs.getString(StorageService.keyWatchHistory), savedHistory);
+    expect(prefs.getString('wj_legacy_library_owner_v1'), isNull);
+    expect(storage.getFavorites(), isEmpty);
+    expect(storage.getWatchHistory(), isEmpty);
+
+    final reopened = await StorageService.init(fileStore: files);
+    expect(reopened.getFavorites().single.id, _movie.id);
+    expect(reopened.getWatchHistory().single.position, 23750);
+  });
+
   test(
       'profile mutations, all-device logout and feedback use the signed-in CMS session',
       () async {
@@ -246,12 +365,6 @@ void main() {
       service: service,
       secretStore: store,
       deviceType: 'windows',
-      claimLegacyOwner: (_) => true,
-      persistLegacyOwner: (_) async => true,
-      oldFavorites: (_) => [],
-      oldHistory: (_) => [],
-      legacyDone: (_) => false,
-      markLegacyDone: (_) async => true,
     );
     addTearDown(() {
       library.dispose();
