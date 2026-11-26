@@ -1,7 +1,7 @@
 name: marco_movie
 description: Marco Movie cross-platform player for macOS, iOS, iPadOS, Windows, and Android.
 publish_to: "none"
-version: 0.5.33+83
+version: 0.5.35+85
 
 environment:
   sdk: ">=3.3.0 <4.0.0"
@@ -35,11 +35,10 @@ dependencies:
   media_kit: ^1.1.11
   media_kit_video: ^1.2.5
   media_kit_libs_video: ^1.0.5
+  fvp: ^0.40.0
 
 dev_dependencies:
   flutter_test:
-    sdk: flutter
-  integration_test:
     sdk: flutter
   flutter_lints: ^4.0.0
   shared_preferences_platform_interface: ^2.4.2
@@ -48,6 +47,8 @@ flutter:
   uses-material-design: true
   shaders:
     - shaders/glasswork.frag
+    - shaders/player_enter.frag
+    - shaders/aurora.frag
   assets:
     - assets/js-host/module-interop.js
     - assets/js-host/catvod.mjs
@@ -57,3 +58,6 @@ flutter:
     - assets/python-host/
     - assets/logo_mark.png
     - shaders/GLASSWORK-LICENSE.txt
+    - assets/ui-spec/badge-rules.json
+    - assets/demo/
+    - assets/shaders/anime4k/

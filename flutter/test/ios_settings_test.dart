@@ -16,6 +16,7 @@ import 'package:marco_movie/core/cms_client.dart';
 import 'package:marco_movie/core/storage_service.dart';
 import 'package:marco_movie/ui/adaptive_shell.dart';
 import 'package:marco_movie/ui/apple_theme.dart';
+import 'package:marco_movie/ui/ios_liquid_glass.dart';
 import 'package:marco_movie/ui/ios_settings.dart';
 
 void main() {
@@ -135,18 +136,17 @@ void main() {
     expect(find.textContaining('Marco Movie ·'), findsNothing);
     expect(find.byType(IosSettingsGroup), findsWidgets);
 
-    await tapKey(tester, 'settings-category-playback');
-    await capture(tester, 'settings-playback-390');
+    // 0.7.9 IA: playback rows live directly on the root under the 「播放」 group.
+    await tapKey(tester, 'settings-category-episodes');
+    await capture(tester, 'settings-episodes-390');
     expect(find.byType(IosSettingsSubPage), findsOneWidget);
 
-    await tapKey(tester, 'settings-open-episodes');
     await tapKey(tester, 'choice-起播倍速-1.5');
     expect(storage.playSpeed, 1.5);
-    await capture(tester, 'settings-episodes-390');
 
     await tapKey(tester, 'settings-drawer-back');
-    expect(find.byKey(const ValueKey('settings-page-playback')), findsOneWidget);
-    await tapKey(tester, 'settings-open-episodes');
+    expect(find.byKey(const ValueKey('ios-settings-root')), findsOneWidget);
+    await tapKey(tester, 'settings-category-episodes');
     expect(
         tester
             .widget<IosSettingsChoiceTile>(
@@ -156,8 +156,8 @@ void main() {
     expect((await StorageService.init()).playSpeed, 1.5);
 
     await tapKey(tester, 'settings-drawer-back');
-    expect(find.byKey(const ValueKey('settings-open-picture')), findsOneWidget);
-    await tapKey(tester, 'settings-drawer-back');
+    expect(
+        find.byKey(const ValueKey('settings-category-picture')), findsOneWidget);
     expect(find.byKey(const ValueKey('ios-settings-root')), findsOneWidget);
     await tester.pumpWidget(const SizedBox());
   }, variant: TargetPlatformVariant.only(TargetPlatform.iOS));
@@ -193,8 +193,7 @@ void main() {
     expect(find.byKey(const ValueKey('settings-page-sources')), findsOneWidget);
 
     await tapKey(tester, 'settings-drawer-back');
-    await tapKey(tester, 'settings-category-data');
-    await tapKey(tester, 'settings-open-backup');
+    await tapKey(tester, 'settings-category-backup');
     expect(find.byKey(const ValueKey('ios-backup-copy')), findsOneWidget);
     expect(find.byKey(const ValueKey('ios-backup-restore-btn')), findsOneWidget);
     await tester.pumpWidget(const SizedBox());
@@ -265,12 +264,13 @@ void main() {
       await tester.tap(find.text('设置').last);
       await tester.pumpAndSettle();
       await tapKey(tester, 'settings-category-appearance');
-      await tapKey(tester, 'settings-open-glass');
-      await tapKey(tester, 'choice-玻璃预设-solid');
-      expect(storage.glassBlurStrength, 0);
-      await capture(tester, 'settings-glass-${size.width.toInt()}');
+      // Ineffective liquid glass adjustment pane & slider must be removed.
+      expect(find.byKey(const ValueKey('settings-open-glass')), findsNothing);
+      expect(find.byKey(const ValueKey('ios-glass-slider')), findsNothing);
+      await tapKey(tester, 'choice-主题模式-light');
+      expect(storage.appThemeMode, 'light');
+      await capture(tester, 'settings-appearance-${size.width.toInt()}');
       await tapKey(tester, 'settings-drawer-back');
-      await tapKey(tester, 'settings-open-wallpaper');
       expect(tester.takeException(), isNull);
       await tester.pumpWidget(const SizedBox());
     }, variant: TargetPlatformVariant.only(TargetPlatform.iOS));
@@ -281,8 +281,7 @@ void main() {
     final storage = await mount(tester, const Size(390, 844));
     await tester.tap(find.text('设置').last);
     await tester.pumpAndSettle();
-    await tapKey(tester, 'settings-category-playback');
-    await tapKey(tester, 'settings-open-episodes');
+    await tapKey(tester, 'settings-category-episodes');
     await tapKey(tester, 'choice-起播倍速-1.25');
     tester.view.physicalSize = const Size(844, 390);
     await tester.pumpAndSettle();
@@ -290,8 +289,7 @@ void main() {
         find.byKey(const ValueKey('settings-page-episodes')), findsOneWidget);
     expect(storage.playSpeed, 1.25);
     await tapKey(tester, 'settings-drawer-back');
-    expect(
-        find.byKey(const ValueKey('settings-page-playback')), findsOneWidget);
+    expect(find.byKey(const ValueKey('ios-settings-root')), findsOneWidget);
     await tester.pumpWidget(const SizedBox());
   }, variant: TargetPlatformVariant.only(TargetPlatform.iOS));
 
@@ -304,6 +302,10 @@ void main() {
     final listRect =
         tester.getRect(find.byKey(const ValueKey('ios-settings-root')));
     final dockRect = tester.getRect(find.byType(AppleLiquidGlassDock));
+    // Scroll to the end: the last root row must be able to clear the Dock.
+    await tester.drag(
+        find.byKey(const ValueKey('ios-settings-root')), const Offset(0, -3000));
+    await tester.pumpAndSettle();
     final aboutRect =
         tester.getRect(find.byKey(const ValueKey('settings-category-about')));
     expect(listRect.bottom, 844.0);
@@ -329,6 +331,59 @@ void main() {
     expect(find.text('管理线路'), findsOneWidget);
     await tapKey(tester, 'settings-drawer-back');
     expect(tester.takeException(), isNull);
+    await tester.pumpWidget(const SizedBox());
+  }, variant: TargetPlatformVariant.only(TargetPlatform.iOS));
+
+  testWidgets(
+      'iOS 0.7.0 playback engine/HDR/loudness/Anime4K and disk cache/HLS ad settings persist',
+      (tester) async {
+    final storage = await mount(tester, const Size(390, 844));
+    await tester.tap(find.text('设置').last);
+    await tester.pumpAndSettle();
+
+    await tapKey(tester, 'settings-category-picture');
+    expect(find.byType(IosPlaybackEngineSettingsSection), findsOneWidget);
+
+    await tapKey(tester, 'choice-播放内核偏好-mpv');
+    expect(storage.iosPlaybackEngineMode, 'mpv');
+
+    await tapKey(tester, 'choice-HDR 色调映射（MPV 内核）-bt.2446a');
+    expect(storage.iosHdrToneMappingMode, 'bt.2446a');
+
+    await tapKey(tester, 'choice-人声响度增强（4 档）-cinema_vocal');
+    expect(storage.vocalLoudnessPreset, 'cinema_vocal');
+
+    Future<void> tapSwitch(String key) async {
+      final rowFinder = find.byKey(ValueKey(key));
+      await tester.ensureVisible(rowFinder);
+      await tester.pumpAndSettle();
+      final switchFinder = find.descendant(
+        of: rowFinder,
+        matching: find.byType(IosNativeSwitch),
+      );
+      await tester.tap(switchFinder);
+      await tester.pumpAndSettle();
+      expect(tester.takeException(), isNull);
+    }
+
+    await tapSwitch('ios-switch-anime4k-lightweight');
+    expect(storage.iosAnime4kLightweightEnabled, isTrue);
+
+    await tapSwitch('ios-switch-mpv-large-buffer');
+    expect(storage.iosLargeBufferEnabled, isTrue);
+
+    await tapKey(tester, 'settings-drawer-back');
+    await tapKey(tester, 'settings-category-cache');
+
+    expect(find.byKey(const ValueKey('ios-switch-hls-ad-removal')),
+        findsOneWidget);
+    final initialAdRemoval = storage.hlsAdRemovalEnabled;
+    await tapSwitch('ios-switch-hls-ad-removal');
+    expect(storage.hlsAdRemovalEnabled, !initialAdRemoval);
+
+    await tapKey(tester, 'choice-本地媒体落盘缓存上限-512');
+    expect(storage.mediaDiskCacheLimitMb, 512);
+
     await tester.pumpWidget(const SizedBox());
   }, variant: TargetPlatformVariant.only(TargetPlatform.iOS));
 }

@@ -6,9 +6,13 @@ import 'package:flutter/foundation.dart'
 import 'package:flutter/material.dart' show Colors;
 import 'package:flutter/services.dart';
 
+import '../core/danmu/danmu_prefs.dart';
 import '../core/lan_sync_server.dart';
+import '../core/ohos_runtime.dart';
 import '../core/storage_service.dart';
 import 'apple_theme.dart';
+import 'danmu/danmu_settings_sheet.dart';
+import 'ios_liquid_glass.dart';
 import 'ios_settings.dart';
 import 'local_qr_code.dart';
 import 'windows_appearance.dart';
@@ -113,12 +117,17 @@ class _CloudSyncSettingsPanelState extends State<CloudSyncSettingsPanel> {
   bool _autoSync = true;
   bool _syncSubs = true;
   bool _syncHistory = true;
+  bool _syncDanmu = false;
   bool _obscurePass = true;
   bool _syncingWebdav = false;
+  bool _retryingDanmu = false;
   bool _syncingLan = false;
   bool _startingLanServer = false;
   String? _feedbackMessage;
   bool _feedbackIsError = false;
+  String? _danmuFeedbackMessage;
+  bool _danmuFeedbackIsError = false;
+  List<String> _pendingDanmuAuthOrigins = const <String>[];
 
   LanSyncServer? _lanServer;
   List<String> _lanHosts = const [];
@@ -138,10 +147,21 @@ class _CloudSyncSettingsPanelState extends State<CloudSyncSettingsPanel> {
     _autoSync = widget.storage.webdavAuto;
     _syncSubs = widget.storage.webdavSyncSubs;
     _syncHistory = widget.storage.webdavSyncHistory;
+    _syncDanmu = widget.storage.webdavSyncDanmu;
+    _pendingDanmuAuthOrigins = widget.storage.danmuPendingAuthOrigins;
+    widget.storage.danmuSourcesRevision.addListener(_onDanmuRevisionChanged);
+  }
+
+  void _onDanmuRevisionChanged() {
+    if (!mounted) return;
+    setState(() {
+      _pendingDanmuAuthOrigins = widget.storage.danmuPendingAuthOrigins;
+    });
   }
 
   @override
   void dispose() {
+    widget.storage.danmuSourcesRevision.removeListener(_onDanmuRevisionChanged);
     final server = _lanServer;
     _lanServer = null;
     if (server != null) {
@@ -176,6 +196,7 @@ class _CloudSyncSettingsPanelState extends State<CloudSyncSettingsPanel> {
       auto: _autoSync,
       syncSubs: _syncSubs,
       syncHistory: _syncHistory,
+      syncDanmu: _syncDanmu,
     );
     _confirmedUrl = nextUrl;
     _confirmedPass = nextPass;
@@ -190,31 +211,25 @@ class _CloudSyncSettingsPanelState extends State<CloudSyncSettingsPanel> {
       );
 
   Future<bool> _confirmCleartextHttpWarning() async {
-    final confirmed = await showCupertinoDialog<bool>(
-      context: context,
-      builder: (ctx) => CupertinoAlertDialog(
-        title: const Text('明文传输风险提示'),
-        content: const Text(
+    final choice = await showAppleNativeAlert(
+      context,
+      title: '明文传输风险提示',
+      message:
           '您配置的 WebDAV 服务使用未加密的 HTTP 协议（http://），在此模式下账号与应用密码将以明文在网络中传输，可能存在凭据泄露风险。建议使用 HTTPS 协议。\n\n是否确认继续保存？',
+      actions: const [
+        AppleNativeAlertAction(id: 'cancel', title: '取消', isCancel: true),
+        AppleNativeAlertAction(
+          id: 'confirm',
+          title: '已知晓风险，继续保存',
+          isDestructive: true,
         ),
-        actions: [
-          CupertinoDialogAction(
-            onPressed: () => Navigator.of(ctx).pop(false),
-            child: const Text('取消'),
-          ),
-          CupertinoDialogAction(
-            isDestructiveAction: true,
-            onPressed: () => Navigator.of(ctx).pop(true),
-            child: const Text('已知晓风险，继续保存'),
-          ),
-        ],
-      ),
+      ],
     );
-    return confirmed ?? false;
+    return choice == 'confirm';
   }
 
   Future<void> _handleSaveAndWebdavSync() async {
-    if (_syncingWebdav) return;
+    if (_syncingWebdav || _retryingDanmu) return;
     final trimmedUrl = _urlCtrl.text.trim();
     if (trimmedUrl.isEmpty) {
       _notifyNotice('请填写地址', '请先填写 WebDAV 服务器目录或文件地址。', isError: true);
@@ -227,16 +242,60 @@ class _CloudSyncSettingsPanelState extends State<CloudSyncSettingsPanel> {
     setState(() {
       _syncingWebdav = true;
       _feedbackMessage = null;
+      _danmuFeedbackMessage = null;
+      _danmuFeedbackIsError = false;
     });
     try {
       await _saveWebdavFields();
       final res = await widget.storage.syncWithWebdav();
       widget.onSynced?.call(subscriptionsChanged: res.subscriptionsChanged);
-      final subPart = _syncSubs ? ' · 订阅 ${res.subscriptionCount} 个' : '';
-      _notifyNotice(
-        'WebDAV 同步完成',
-        '已合并观看历史 ${res.historyCount} 条 · 收藏 ${res.favoriteCount} 部$subPart。',
-      );
+      if (mounted) {
+        setState(() {
+          _pendingDanmuAuthOrigins = res.danmuPendingAuthOrigins.isNotEmpty
+              ? res.danmuPendingAuthOrigins
+              : widget.storage.danmuPendingAuthOrigins;
+        });
+      }
+      if (res.mainSynced && res.danmuError != null) {
+        final subPart = _syncSubs ? ' · 订阅 ${res.subscriptionCount} 个' : '';
+        if (mounted) {
+          setState(() {
+            _danmuFeedbackMessage = '弹幕源文件同步失败：${res.danmuError}';
+            _danmuFeedbackIsError = true;
+          });
+        }
+        _notifyNotice(
+          '主文件已同步，弹幕源同步失败',
+          '主同步文件已完成：观看历史 ${res.historyCount} 条 · 收藏 ${res.favoriteCount} 部$subPart。',
+        );
+      } else if (!res.mainSynced && res.danmuSynced) {
+        if (mounted) {
+          setState(() {
+            _danmuFeedbackMessage =
+                '弹幕源文件已同步：共 ${res.danmuSourceCount} 个弹幕源（含地址、端口、子路径与优先顺序）。';
+            _danmuFeedbackIsError = false;
+          });
+        }
+        _notifyNotice(
+          'WebDAV 弹幕源同步完成',
+          '已同步弹幕源 ${res.danmuSourceCount} 个。',
+        );
+      } else {
+        final subPart = _syncSubs ? ' · 订阅 ${res.subscriptionCount} 个' : '';
+        final danmuPart =
+            res.danmuSynced ? ' · 弹幕源 ${res.danmuSourceCount} 个' : '';
+        if (res.danmuSynced && mounted) {
+          setState(() {
+            _danmuFeedbackMessage =
+                '弹幕源文件已同步：共 ${res.danmuSourceCount} 个弹幕源。';
+            _danmuFeedbackIsError = false;
+          });
+        }
+        _notifyNotice(
+          'WebDAV 同步完成',
+          '已合并观看历史 ${res.historyCount} 条 · 收藏 ${res.favoriteCount} 部$subPart$danmuPart。',
+        );
+      }
     } catch (e) {
       final msg = e is FormatException ? e.message : e.toString();
       _notifyNotice('WebDAV 同步未完成', msg, isError: true);
@@ -245,6 +304,64 @@ class _CloudSyncSettingsPanelState extends State<CloudSyncSettingsPanel> {
         setState(() => _syncingWebdav = false);
       }
     }
+  }
+
+  Future<void> _handleRetryDanmuSync() async {
+    if (_syncingWebdav ||
+        _retryingDanmu ||
+        !_syncDanmu ||
+        !widget.storage.webdavSyncDanmu) {
+      return;
+    }
+    setState(() {
+      _retryingDanmu = true;
+    });
+    try {
+      final res = await widget.storage.syncDanmuSourcesWithWebdav();
+      widget.onSynced?.call(subscriptionsChanged: false);
+      if (mounted) {
+        setState(() {
+          _danmuFeedbackMessage =
+              '弹幕源文件重试成功：已同步 ${res.sourceCount} 个弹幕源。';
+          _danmuFeedbackIsError = false;
+          _pendingDanmuAuthOrigins = res.pendingAuthOrigins.isNotEmpty
+              ? res.pendingAuthOrigins
+              : widget.storage.danmuPendingAuthOrigins;
+        });
+      }
+      widget.onNotice?.call(
+        '弹幕源同步完成',
+        '弹幕源文件重试成功：已同步 ${res.sourceCount} 个弹幕源。',
+      );
+    } catch (e) {
+      final msg = e is FormatException ? e.message : e.toString();
+      if (mounted) {
+        setState(() {
+          _danmuFeedbackMessage = '弹幕源文件同步失败：$msg';
+          _danmuFeedbackIsError = true;
+        });
+      }
+      widget.onNotice?.call('弹幕源同步失败', msg);
+    } finally {
+      if (mounted) {
+        setState(() => _retryingDanmu = false);
+      }
+    }
+  }
+
+  Future<void> _openDanmuSettingsForCredentials() async {
+    if (OhosRuntime.isOhos) return;
+    final current = await DanmuPrefs.load();
+    if (!mounted) return;
+    await DanmuSettingsSheet.show(
+      context,
+      initialSettings: current,
+      onChanged: (_) {},
+    );
+    if (!mounted) return;
+    setState(() {
+      _pendingDanmuAuthOrigins = widget.storage.danmuPendingAuthOrigins;
+    });
   }
 
   Future<void> _handleSaveOnly() async {
@@ -270,6 +387,8 @@ class _CloudSyncSettingsPanelState extends State<CloudSyncSettingsPanel> {
         pass: '',
         auto: _autoSync,
         syncSubs: _syncSubs,
+        syncHistory: _syncHistory,
+        syncDanmu: _syncDanmu,
       );
       _urlCtrl.clear();
       _userCtrl.clear();
@@ -382,10 +501,8 @@ class _CloudSyncSettingsPanelState extends State<CloudSyncSettingsPanel> {
           Text(
             label,
             style: TextStyle(
-              color: usesWindowsAppearance(context)
-                  ? settingsMuted(context)
-                  : const Color(0x99EBEBF5),
-              fontSize: 12.5,
+              color: settingsMuted(context),
+              fontSize: 13.5,
               fontWeight: FontWeight.w500,
             ),
           ),
@@ -404,6 +521,23 @@ class _CloudSyncSettingsPanelState extends State<CloudSyncSettingsPanel> {
     Widget? suffix,
     TextInputType? keyboardType,
   }) {
+    final palette = ApplePalette.of(context);
+    final isWin = usesWindowsAppearance(context);
+    final isDark = palette.isDark;
+    final textColor = isWin ? winInk(context) : palette.labelPrimary;
+    final hintColor = isWin
+        ? winMuted(context)
+        : (isDark
+            ? const Color(0xFF9E9EA8)
+            : const Color(0xFF6B7280));
+    final fillColor = isWin
+        ? winMuted(context).withValues(alpha: .08)
+        : (isDark ? const Color(0xFF2C2C2E) : const Color(0xFFF3F5F8));
+    final borderColor = isWin
+        ? winMuted(context).withValues(alpha: .22)
+        : (isDark
+            ? Colors.white.withValues(alpha: 0.16)
+            : const Color(0xFFCBD5E1));
     return TextSelectionMouseGuard(
       child: CupertinoTextField(
         key: fieldKey,
@@ -415,21 +549,26 @@ class _CloudSyncSettingsPanelState extends State<CloudSyncSettingsPanel> {
         enableSuggestions: false,
         smartQuotesType: SmartQuotesType.disabled,
         smartDashesType: SmartDashesType.disabled,
-        padding: const EdgeInsets.symmetric(horizontal: 12, vertical: 10),
+        cursorColor: AppleColors.systemBlue,
+        padding: const EdgeInsets.symmetric(horizontal: 12, vertical: 11),
         placeholderStyle: TextStyle(
-          color: settingsMuted(context),
+          color: hintColor,
           fontSize: 14,
+          fontWeight: FontWeight.w400,
         ),
         style: TextStyle(
-          color: settingsInk(context),
-          fontSize: 14.5,
+          color: textColor,
+          fontSize: 15,
+          fontWeight: FontWeight.w500,
         ),
         suffix: suffix,
         decoration: BoxDecoration(
-          color: usesWindowsAppearance(context)
-              ? winMuted(context).withValues(alpha: .08)
-              : const Color(0xFF2C2C2E),
+          color: fillColor,
           borderRadius: BorderRadius.circular(10),
+          border: Border.all(
+            color: borderColor,
+            width: 0.9,
+          ),
         ),
       ),
     );
@@ -437,6 +576,8 @@ class _CloudSyncSettingsPanelState extends State<CloudSyncSettingsPanel> {
 
   @override
   Widget build(BuildContext context) {
+    final isMacOs =
+        defaultTargetPlatform == TargetPlatform.macOS && !OhosRuntime.isOhos;
     final activeServer =
         (_lanServer != null && !_lanServer!.isExpired) ? _lanServer : null;
     final currentHost = _lanHosts.isNotEmpty
@@ -466,6 +607,7 @@ class _CloudSyncSettingsPanelState extends State<CloudSyncSettingsPanel> {
         if (_feedbackMessage != null && _feedbackMessage!.isNotEmpty) ...[
           const SizedBox(height: 14),
           Container(
+            key: const ValueKey('sync-main-feedback'),
             padding: const EdgeInsets.symmetric(horizontal: 14, vertical: 11),
             decoration: BoxDecoration(
               color: _feedbackIsError
@@ -491,18 +633,136 @@ class _CloudSyncSettingsPanelState extends State<CloudSyncSettingsPanel> {
             ),
           ),
         ],
+        if (isMacOs &&
+            _danmuFeedbackMessage != null &&
+            _danmuFeedbackMessage!.isNotEmpty) ...[
+          const SizedBox(height: 10),
+          Container(
+            key: const ValueKey('sync-danmu-feedback'),
+            padding: const EdgeInsets.symmetric(horizontal: 14, vertical: 11),
+            decoration: BoxDecoration(
+              color: _danmuFeedbackIsError
+                  ? const Color(0x28FF453A)
+                  : const Color(0x2430D158),
+              borderRadius: BorderRadius.circular(12),
+              border: Border.all(
+                color: _danmuFeedbackIsError
+                    ? const Color(0x66FF453A)
+                    : const Color(0x6630D158),
+                width: 0.6,
+              ),
+            ),
+            child: Column(
+              crossAxisAlignment: CrossAxisAlignment.start,
+              children: [
+                Text(
+                  _danmuFeedbackMessage!,
+                  style: TextStyle(
+                    color: _danmuFeedbackIsError
+                        ? const Color(0xFFFF6961)
+                        : const Color(0xFF30D158),
+                    fontSize: 13,
+                    height: 1.4,
+                  ),
+                ),
+                if (_danmuFeedbackIsError && _syncDanmu) ...[
+                  const SizedBox(height: 8),
+                  CupertinoButton(
+                    key: const ValueKey('sync-retry-danmu-btn'),
+                    padding: const EdgeInsets.symmetric(
+                      horizontal: 12,
+                      vertical: 6,
+                    ),
+                    minimumSize: const Size(0, 30),
+                    color: const Color(0x38FF453A),
+                    borderRadius: BorderRadius.circular(8),
+                    onPressed: _retryingDanmu ? null : _handleRetryDanmuSync,
+                    child: Text(
+                      _retryingDanmu ? '正在重试弹幕源同步…' : '重试弹幕源同步',
+                      style: const TextStyle(
+                        color: Colors.white,
+                        fontSize: 12.5,
+                        fontWeight: FontWeight.w600,
+                      ),
+                    ),
+                  ),
+                ],
+              ],
+            ),
+          ),
+        ],
+        if (isMacOs && _pendingDanmuAuthOrigins.isNotEmpty) ...[
+          const SizedBox(height: 10),
+          Container(
+            key: const ValueKey('sync-danmu-auth-prompt'),
+            padding: const EdgeInsets.symmetric(horizontal: 14, vertical: 11),
+            decoration: BoxDecoration(
+              color: const Color(0x28FF9F0A),
+              borderRadius: BorderRadius.circular(12),
+              border: Border.all(
+                color: const Color(0x66FF9F0A),
+                width: 0.6,
+              ),
+            ),
+            child: Column(
+              crossAxisAlignment: CrossAxisAlignment.start,
+              children: [
+                const Text(
+                  '已恢复需要认证的弹幕源，请补录本机凭据',
+                  style: TextStyle(
+                    color: Color(0xFFFFD60A),
+                    fontSize: 13.5,
+                    fontWeight: FontWeight.w600,
+                  ),
+                ),
+                const SizedBox(height: 4),
+                Text(
+                  '地址与备用顺序已从 WebDAV 同步，App ID / Secret 仅留在各自设备：${_pendingDanmuAuthOrigins.join('、')}',
+                  style: TextStyle(
+                    color: settingsInk(context),
+                    fontSize: 12.5,
+                    height: 1.4,
+                  ),
+                ),
+                const SizedBox(height: 8),
+                CupertinoButton(
+                  key: const ValueKey('sync-danmu-open-settings-btn'),
+                  padding: const EdgeInsets.symmetric(
+                    horizontal: 12,
+                    vertical: 6,
+                  ),
+                  minimumSize: const Size(0, 30),
+                  color: const Color(0x40FF9F0A),
+                  borderRadius: BorderRadius.circular(8),
+                  onPressed: _openDanmuSettingsForCredentials,
+                  child: const Text(
+                    '前往弹幕设置补录 / 关联凭据',
+                    style: TextStyle(
+                      color: Colors.white,
+                      fontSize: 12.5,
+                      fontWeight: FontWeight.w600,
+                    ),
+                  ),
+                ),
+              ],
+            ),
+          ),
+        ],
         const SizedBox(height: 20),
         IosSettingsGroup(
           header: '同步范围与自动化',
-          footer:
-              '开启「同时同步我的订阅源配置」后，新手机、平板、电脑或电视连上同一账号或局域网即可一步拉取公开订阅源、观看历史与收藏；关闭时也不会覆盖云端已有订阅。',
+          footer: isMacOs
+              ? '「同步弹幕源」可单独开启，使用同目录派生文件（如 family.json 对应 family.danmu.json），旧设备同步视频源时不会覆盖弹幕源；App ID / Secret 始终仅留在各自设备。'
+              : '关闭「同时同步观看历史与收藏」后，可仅在家庭设备之间共享订阅源；或关闭订阅源同步，仅同步个人观看记录。',
           children: [
             IosSettingsSwitchRow(
               key: const ValueKey('sync-switch-auto'),
               icon: CupertinoIcons.arrow_2_circlepath,
               iconColor: AppleColors.systemGreen,
               title: '自动云同步',
-              subtitle: '启动时静默拉取最新进度，播放进度、收藏与订阅变更自动同步',
+              subtitle: isMacOs
+                  ? '启动时静默拉取最新进度，播放进度、收藏、订阅与弹幕源变更自动同步'
+                  : '启动时静默拉取最新进度，播放进度、收藏或订阅变更自动上传',
               value: _autoSync,
               onChanged: (v) async {
                 final prev = _autoSync;
@@ -515,6 +775,7 @@ class _CloudSyncSettingsPanelState extends State<CloudSyncSettingsPanel> {
                     auto: v,
                     syncSubs: _syncSubs,
                     syncHistory: _syncHistory,
+                    syncDanmu: isMacOs ? _syncDanmu : false,
                   );
                   widget.onSynced?.call(subscriptionsChanged: false);
                 } catch (e) {
@@ -531,12 +792,11 @@ class _CloudSyncSettingsPanelState extends State<CloudSyncSettingsPanel> {
               icon: CupertinoIcons.layers_alt_fill,
               iconColor: AppleColors.systemPurple,
               title: '同时同步我的订阅源配置',
-              subtitle: '同步公开点播/直播订阅源（自动排除隐私分组与本机文件包）',
               value: _syncSubs,
               onChanged: (v) async {
                 setState(() => _syncSubs = v);
                 await widget.storage.setWebdavSyncSubs(v);
-                if (!v && !_syncHistory) {
+                if (!v && !_syncHistory && !(isMacOs && _syncDanmu)) {
                   setState(() => _syncHistory = true);
                   await widget.storage.setWebdavSyncHistory(true);
                 }
@@ -548,24 +808,50 @@ class _CloudSyncSettingsPanelState extends State<CloudSyncSettingsPanel> {
               icon: CupertinoIcons.clock_fill,
               iconColor: AppleColors.systemBlue,
               title: '同时同步观看历史与收藏',
-              subtitle: '关闭后仅同步订阅源配置，方便与家人共享片源但隔离各自观看记录',
+              subtitle: '关闭后仅同步已开启的订阅源或弹幕源，方便隔离各自观看记录',
               value: _syncHistory,
               onChanged: (v) async {
                 setState(() => _syncHistory = v);
                 await widget.storage.setWebdavSyncHistory(v);
-                if (!v && !_syncSubs) {
+                if (!v && !_syncSubs && !(isMacOs && _syncDanmu)) {
                   setState(() => _syncSubs = true);
                   await widget.storage.setWebdavSyncSubs(true);
                 }
                 widget.onSynced?.call(subscriptionsChanged: false);
               },
             ),
+            if (isMacOs)
+              IosSettingsSwitchRow(
+                key: const ValueKey('sync-switch-danmu'),
+                icon: CupertinoIcons.chat_bubble_2_fill,
+                iconColor: AppleColors.systemOrange,
+                title: '同步弹幕源',
+                subtitle: '同步弹幕服务地址、端口、子路径与备用源顺序（可单独开启，不含本机 App ID / Secret）',
+                value: _syncDanmu,
+                onChanged: (v) async {
+                  setState(() {
+                    _syncDanmu = v;
+                    if (!v) {
+                      _danmuFeedbackMessage = null;
+                      _danmuFeedbackIsError = false;
+                    }
+                  });
+                  await widget.storage.setWebdavSyncDanmu(v);
+                  if (!v && !_syncSubs && !_syncHistory) {
+                    setState(() => _syncHistory = true);
+                    await widget.storage.setWebdavSyncHistory(true);
+                  }
+                  widget.onSynced?.call(subscriptionsChanged: false);
+                },
+              ),
           ],
         ),
         const SizedBox(height: 20),
         IosSettingsGroup(
           header: 'WebDAV 私有云同步（坚果云 / NAS / Alist / Nextcloud）',
-          footer: '填写目录地址即可自动读写 marco-movie-sync.json；坚果云等服务请使用「应用专用密码」。',
+          footer: isMacOs
+              ? '填写目录地址即可自动读写 marco-movie-sync.json；开启「同步弹幕源」时会在同目录生成派生文件（例如 family.json 对应 family.danmu.json）；坚果云等服务请使用「应用专用密码」。'
+              : '填写目录地址即可自动读写 marco-movie-sync.json；坚果云等服务请使用「应用专用密码」。',
           dividerIndent: 16,
           children: [
             _buildFieldRow(
@@ -601,7 +887,7 @@ class _CloudSyncSettingsPanelState extends State<CloudSyncSettingsPanel> {
                         ? CupertinoIcons.eye_slash_fill
                         : CupertinoIcons.eye_fill,
                     size: 17,
-                    color: const Color(0x99EBEBF5),
+                    color: settingsMuted(context),
                   ),
                 ),
               ),
@@ -647,9 +933,7 @@ class _CloudSyncSettingsPanelState extends State<CloudSyncSettingsPanel> {
                   ? AppleColors.systemOrange
                   : AppleColors.systemTeal,
               title: activeServer != null ? '关闭本机局域网接收码' : '开启本机局域网接收码（5 分钟有效）',
-              subtitle: activeServer != null
-                  ? '接收服务运行中：$receiverUrl'
-                  : '生成本机局域网二维码与同步地址供其他设备连接',
+              subtitle: activeServer != null ? '接收服务运行中：$receiverUrl' : null,
               trailing: _startingLanServer
                   ? const CupertinoActivityIndicator(radius: 9)
                   : null,
@@ -676,8 +960,10 @@ class _CloudSyncSettingsPanelState extends State<CloudSyncSettingsPanel> {
                       receiverUrl,
                       textAlign: TextAlign.center,
                       style: TextStyle(
-                        color: AppleColors.systemCyan,
-                        fontSize: 13,
+                        color: ApplePalette.isDarkOf(context)
+                            ? AppleColors.systemCyan
+                            : AppleColors.systemBlue,
+                        fontSize: 13.5,
                         fontWeight: FontWeight.w600,
                       ),
                     ),
@@ -697,14 +983,18 @@ class _CloudSyncSettingsPanelState extends State<CloudSyncSettingsPanel> {
                               minimumSize: const Size(0, 28),
                               color: i == _selectedLanHostIndex
                                   ? AppleColors.systemBlue
-                                  : const Color(0xFF2C2C2E),
+                                  : (ApplePalette.isDarkOf(context)
+                                      ? const Color(0xFF2C2C2E)
+                                      : ApplePalette.of(context).fill),
                               borderRadius: BorderRadius.circular(999),
                               onPressed: () =>
                                   setState(() => _selectedLanHostIndex = i),
                               child: Text(
                                 _lanHosts[i],
                                 style: TextStyle(
-                                  color: Colors.white,
+                                  color: i == _selectedLanHostIndex
+                                      ? Colors.white
+                                      : ApplePalette.of(context).labelPrimary,
                                   fontSize: 12,
                                 ),
                               ),
@@ -719,7 +1009,9 @@ class _CloudSyncSettingsPanelState extends State<CloudSyncSettingsPanel> {
                         vertical: 7,
                       ),
                       minimumSize: const Size(0, 32),
-                      color: const Color(0xFF2C2C2E),
+                      color: ApplePalette.isDarkOf(context)
+                          ? const Color(0xFF2C2C2E)
+                          : ApplePalette.of(context).fill,
                       borderRadius: BorderRadius.circular(999),
                       onPressed: () {
                         Clipboard.setData(ClipboardData(text: receiverUrl));

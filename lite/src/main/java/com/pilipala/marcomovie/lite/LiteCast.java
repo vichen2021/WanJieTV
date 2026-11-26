@@ -134,7 +134,7 @@ public final class LiteCast implements Closeable {
         this.deviceUuid = cleanUuid.length() > 0 ? cleanUuid : UUID.randomUUID().toString();
         this.friendlyName =
                 friendlyName == null || friendlyName.trim().length() == 0
-                        ? "玩界影视 Lite 电视端"
+                        ? "Marco Movie Lite 电视端"
                         : friendlyName.trim();
         this.lanIp = lanIp == null ? "" : lanIp.trim();
         this.bridge = bridge;
@@ -1044,8 +1044,8 @@ public final class LiteCast implements Closeable {
                 + NT_RENDERER
                 + "</deviceType><friendlyName>"
                 + escapeXml(friendlyName)
-                + "</friendlyName><manufacturer>玩界影视</manufacturer>"
-                + "<modelName>玩界影视 Lite</modelName><UDN>uuid:"
+                + "</friendlyName><manufacturer>Marco Movie</manufacturer>"
+                + "<modelName>Marco Movie Lite</modelName><UDN>uuid:"
                 + escapeXml(deviceUuid)
                 + "</UDN><serviceList>"
                 + "<service><serviceType>"

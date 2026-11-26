@@ -11,13 +11,17 @@ import 'package:qr/qr.dart';
 import 'package:share_plus/share_plus.dart';
 import 'package:url_launcher/url_launcher.dart';
 
+import '../core/config_center_bridge.dart';
+import '../core/models.dart';
 import '../core/netdisk_service.dart';
 import '../core/netdisk_session.dart';
 import '../core/storage_service.dart';
 import '../core/quark_account.dart';
 import 'apple_theme.dart';
+import 'ios_liquid_glass.dart';
 import 'ios_settings.dart';
 import 'local_qr_code.dart';
+import 'motion/ios27_springs.dart';
 import 'quark_library_sheet.dart';
 import 'windows_appearance.dart';
 
@@ -25,8 +29,9 @@ const MethodChannel netdiskAuthChannel = MethodChannel(
   'marco_movie/netdisk_auth',
 );
 
-/// Opens the Apple-styled Netdisk QR Code Login & Account Management sheet
-/// matching Android TV's `🗂我的云盘┃配置` (`我的夸父 / 我的优汐 / 我的嘟嘟 / 我的阿狸`).
+/// Opens the unified Multi-Source Config Center (`配置中心`) supporting direct
+/// reading & single-scan cross-source sync across WEX / OK / FTY / MyDrive /
+/// CatPaw / PanConfig cloud drive sources.
 Future<void> showNetdiskAccountSheet(
   BuildContext context,
   StorageService storage, {
@@ -34,44 +39,64 @@ Future<void> showNetdiskAccountSheet(
   VoidCallback? onChanged,
   NetdiskService? service,
   String iosBackLabel = '返回',
+  List<CmsSite> sites = const <CmsSite>[],
+  String activeGroup = '',
+  VoidCallback? onOpenCatPawSettings,
+  Future<void> Function()? onOpenAddLibrary,
+  Future<void> Function()? onOpenSubscriptionManager,
+  void Function(SubscriptionEntry sub)? onOpenLibrarySubscription,
+  Future<void> Function(SubscriptionEntry sub)? onRemoveLibrarySubscription,
+  String initialFocus = 'overview',
 }) async {
   if (usesWindowsAppearance(context)) {
     await Navigator.of(context).push<void>(buildApplePageRoute<void>(
         builder: (_) => WinSettingsScaffold(
-            title: '网盘账号',
-            subtitle: '管理影视线路使用的账号与解析顺序。',
+            title: '配置中心',
+            subtitle: '多源网盘配置互通，一次扫码即可在所有兼容片源中通用。',
             child: _NetdiskAccountSheet(
                 storage: storage,
                 initialDriveKey: initialDriveKey,
                 onChanged: onChanged,
-                service: service))));
+                service: service,
+                sites: sites,
+                activeGroup: activeGroup,
+                onOpenCatPawSettings: onOpenCatPawSettings))));
     return;
   }
   if (defaultTargetPlatform == TargetPlatform.iOS) {
     await Navigator.of(context).push<void>(
       buildApplePageRoute<void>(
-        builder: (_) => IosSettingsScaffold(
-          title: '我的云盘',
-          backLabel: iosBackLabel,
-          body: _NetdiskAccountSheet(
-            storage: storage,
-            initialDriveKey: initialDriveKey,
-            onChanged: onChanged,
-            service: service,
-          ),
+        builder: (_) => _NetdiskAccountSheet(
+          storage: storage,
+          initialDriveKey: initialDriveKey,
+          onChanged: onChanged,
+          service: service,
+          embedInIosScaffold: true,
+          iosBackLabel: iosBackLabel,
+          sites: sites,
+          activeGroup: activeGroup,
+          onOpenCatPawSettings: onOpenCatPawSettings,
+          onOpenAddLibrary: onOpenAddLibrary,
+          onOpenSubscriptionManager: onOpenSubscriptionManager,
+          onOpenLibrarySubscription: onOpenLibrarySubscription,
+          onRemoveLibrarySubscription: onRemoveLibrarySubscription,
+          initialFocus: initialFocus,
         ),
       ),
     );
     return;
   }
-  await showAppleModalSheet<void>(
+  await showIos27LiquidSheet<void>(
     context: context,
-    title: '我的云盘 · 扫码与账号配置',
+    title: '配置中心 · 多源扫码与账号',
     builder: (ctx) => _NetdiskAccountSheet(
       storage: storage,
       initialDriveKey: initialDriveKey,
       onChanged: onChanged,
       service: service,
+      sites: sites,
+      activeGroup: activeGroup,
+      onOpenCatPawSettings: onOpenCatPawSettings,
     ),
   );
 }
@@ -81,12 +106,32 @@ class _NetdiskAccountSheet extends StatefulWidget {
   final String? initialDriveKey;
   final VoidCallback? onChanged;
   final NetdiskService? service;
+  final bool embedInIosScaffold;
+  final String iosBackLabel;
+  final List<CmsSite> sites;
+  final String activeGroup;
+  final VoidCallback? onOpenCatPawSettings;
+  final Future<void> Function()? onOpenAddLibrary;
+  final Future<void> Function()? onOpenSubscriptionManager;
+  final void Function(SubscriptionEntry sub)? onOpenLibrarySubscription;
+  final Future<void> Function(SubscriptionEntry sub)? onRemoveLibrarySubscription;
+  final String initialFocus;
 
   const _NetdiskAccountSheet({
     required this.storage,
     this.initialDriveKey,
     this.onChanged,
     this.service,
+    this.embedInIosScaffold = false,
+    this.iosBackLabel = '返回',
+    this.sites = const <CmsSite>[],
+    this.activeGroup = '',
+    this.onOpenCatPawSettings,
+    this.onOpenAddLibrary,
+    this.onOpenSubscriptionManager,
+    this.onOpenLibrarySubscription,
+    this.onRemoveLibrarySubscription,
+    this.initialFocus = 'overview',
   });
 
   @override
@@ -106,6 +151,9 @@ class _NetdiskAccountSheetState extends State<_NetdiskAccountSheet>
   int? _pollingAttempt;
   bool _foreground = true;
   bool _resumedImmediateRetry = false;
+  int _selectedDriveFilter = 0;
+  bool _syncingCenters = false;
+  ConfigCenterSyncReport? _syncReport;
 
   @override
   void initState() {
@@ -113,12 +161,42 @@ class _NetdiskAccountSheetState extends State<_NetdiskAccountSheet>
     WidgetsBinding.instance.addObserver(this);
     _foreground = WidgetsBinding.instance.lifecycleState == null ||
         WidgetsBinding.instance.lifecycleState == AppLifecycleState.resumed;
+    unawaited(_syncAllConfigCenters(pullFromExternal: true, pushToExternal: true));
     if (widget.initialDriveKey != null && widget.initialDriveKey!.isNotEmpty) {
       WidgetsBinding.instance.addPostFrameCallback((_) {
         if (mounted) {
           _startQrLogin(widget.initialDriveKey!);
         }
       });
+    }
+  }
+
+  Future<void> _syncAllConfigCenters({
+    bool pullFromExternal = true,
+    bool pushToExternal = true,
+    bool overwriteExisting = false,
+  }) async {
+    if (_syncingCenters) return;
+    if (mounted) setState(() => _syncingCenters = true);
+    try {
+      final report = await ConfigCenterBridge.syncAll(
+        storage: widget.storage,
+        sites: widget.sites,
+        activeGroup: widget.activeGroup,
+        pullFromExternal: pullFromExternal,
+        pushToExternal: pushToExternal,
+        overwriteExisting: overwriteExisting,
+      );
+      if (!mounted) return;
+      setState(() {
+        _syncReport = report;
+        _syncingCenters = false;
+      });
+      if (report.importedDrives.isNotEmpty || report.updatedDriveOrder) {
+        widget.onChanged?.call();
+      }
+    } catch (_) {
+      if (mounted) setState(() => _syncingCenters = false);
     }
   }
 
@@ -217,9 +295,19 @@ class _NetdiskAccountSheetState extends State<_NetdiskAccountSheet>
           setState(() => _qrStatusText = '账户验证未完成，请刷新二维码重试');
           return;
         }
-        await widget.storage.setNetdiskCredential(
-          session.driveKey,
-          res.credential,
+        try {
+          await widget.storage.setNetdiskCredential(
+            session.driveKey,
+            res.credential,
+          );
+        } catch (e) {
+          if (!current()) return;
+          final reason = e is FormatException ? e.message : '系统安全存储暂不可用';
+          setState(() => _qrStatusText = '登录已确认，但凭据保存失败：$reason');
+          return;
+        }
+        unawaited(
+          _syncAllConfigCenters(pullFromExternal: false, pushToExternal: true),
         );
         if (!current()) return;
         widget.onChanged?.call();
@@ -413,7 +501,17 @@ class _NetdiskAccountSheetState extends State<_NetdiskAccountSheet>
           rawCredential,
         );
         if (!mounted || attemptAtStart != _qrAttempt) return true;
-        await widget.storage.setNetdiskCredential(drive.key, verified);
+        try {
+          await widget.storage.setNetdiskCredential(drive.key, verified);
+        } catch (e) {
+          if (mounted && attemptAtStart == _qrAttempt) {
+            final reason = e is FormatException ? e.message : '系统安全存储暂不可用';
+            setState(() {
+              _qrStatusText = '${drive.providerName}凭据保存失败：$reason';
+            });
+          }
+          return true;
+        }
         if (!mounted || attemptAtStart != _qrAttempt) return true;
         widget.onChanged?.call();
         setState(_cancelQr);
@@ -511,108 +609,142 @@ class _NetdiskAccountSheetState extends State<_NetdiskAccountSheet>
     );
     var saving = false;
     var error = '';
-    await showDialog<void>(
-      context: context,
-      builder: (ctx) => StatefulBuilder(
-        builder: (ctx, update) => Dialog(
-          backgroundColor: Colors.transparent,
-          child: AppleGlassSurface(
-            padding: const EdgeInsets.all(22),
-            borderRadius: BorderRadius.circular(26),
-            child: TextSelectionMouseGuard(
-              child: SingleChildScrollView(
-                child: Column(
-                  mainAxisSize: MainAxisSize.min,
-                  crossAxisAlignment: CrossAxisAlignment.start,
-                  children: [
-                    Text(
-                      '${drive.providerName} · 账号配置',
-                      style: const TextStyle(
-                        fontSize: 19,
-                        fontWeight: FontWeight.w700,
-                      ),
-                    ),
-                    const SizedBox(height: 14),
-                    TextSelectionMouseGuard(
-                      child: TextField(
-                        controller: controller,
-                        maxLines: 3,
-                        autocorrect: false,
-                        enableSuggestions: false,
-                        decoration: const InputDecoration(
-                          hintText: '粘贴 Cookie 或 Token…',
-                        ),
-                      ),
-                    ),
-                    if (error.isNotEmpty) ...[
-                      const SizedBox(height: 10),
-                      Text(
-                        error,
-                        style: const TextStyle(color: AppleColors.systemRed),
-                      ),
-                    ],
-                    const SizedBox(height: 18),
-                    Wrap(
-                      spacing: 12,
-                      runSpacing: 10,
-                      children: [
-                        AppleCapsuleButton(
-                          label: '取消',
-                          compact: true,
-                          onPressed: () => Navigator.of(ctx).pop(),
-                        ),
-                        AppleCapsuleButton(
-                          label: saving
-                              ? '正在验证…'
-                              : driveKey == 'quark'
-                                  ? '验证并保存'
-                                  : '保存配置',
-                          primary: true,
-                          compact: true,
-                          onPressed: () async {
-                            if (saving) return;
-                            update(() {
-                              saving = true;
-                              error = '';
-                            });
-                            try {
-                              var credential = controller.text.trim();
-                              if (driveKey == 'quark' &&
-                                  credential.isNotEmpty) {
-                                credential = (await widget.storage.quarkAccounts
-                                        .validateCredential(credential))
-                                    .toCredential();
-                              }
-                              if (!mounted ||
-                                  !ctx.mounted ||
-                                  ModalRoute.of(ctx)?.isCurrent == false)
-                                return;
-                              await widget.storage.setNetdiskCredential(
-                                driveKey,
-                                credential,
-                              );
-                              widget.onChanged?.call();
-                              if (ctx.mounted) Navigator.of(ctx).pop();
-                              if (mounted) setState(() {});
-                            } catch (_) {
-                              if (ctx.mounted)
-                                update(() {
-                                  saving = false;
-                                  error = '账户验证失败，请检查凭据或重新扫码';
-                                });
-                            }
-                          },
-                        ),
-                      ],
-                    ),
-                  ],
+    Widget buildManualForm(BuildContext ctx, StateSetter update) => Padding(
+      padding: const EdgeInsets.fromLTRB(20, 16, 20, 22),
+      child: TextSelectionMouseGuard(
+        child: SingleChildScrollView(
+          child: Column(
+            mainAxisSize: MainAxisSize.min,
+            crossAxisAlignment: CrossAxisAlignment.start,
+            children: [
+              if (usesWindowsAppearance(ctx)) ...[
+                Text(
+                  '${drive.providerName} · 账号配置',
+                  style: const TextStyle(
+                    fontSize: 19,
+                    fontWeight: FontWeight.w700,
+                  ),
+                ),
+                const SizedBox(height: 14),
+              ],
+              TextSelectionMouseGuard(
+                child: TextField(
+                  controller: controller,
+                  maxLines: 3,
+                  autocorrect: false,
+                  enableSuggestions: false,
+                  decoration: const InputDecoration(
+                    hintText: '粘贴 Cookie 或 Token…',
+                  ),
                 ),
               ),
-            ),
+              if (error.isNotEmpty) ...[
+                const SizedBox(height: 10),
+                Text(
+                  error,
+                  style: const TextStyle(color: AppleColors.systemRed),
+                ),
+              ],
+              const SizedBox(height: 18),
+              Wrap(
+                spacing: 12,
+                runSpacing: 10,
+                children: [
+                  AppleCapsuleButton(
+                    label: '取消',
+                    compact: true,
+                    onPressed: () => Navigator.of(ctx).pop(),
+                  ),
+                  AppleCapsuleButton(
+                    label: saving
+                        ? '正在验证…'
+                        : driveKey == 'quark'
+                            ? '验证并保存'
+                            : '保存配置',
+                    primary: true,
+                    compact: true,
+                    onPressed: () async {
+                      if (saving) return;
+                      update(() {
+                        saving = true;
+                        error = '';
+                      });
+                      try {
+                        var credential = controller.text.trim();
+                        if (driveKey == 'quark' && credential.isNotEmpty) {
+                          credential = (await widget.storage.quarkAccounts
+                                  .validateCredential(credential))
+                              .toCredential();
+                        }
+                        if (!mounted ||
+                            !ctx.mounted ||
+                            ModalRoute.of(ctx)?.isCurrent == false) return;
+                        try {
+                          await widget.storage.setNetdiskCredential(
+                            driveKey,
+                            credential,
+                          );
+                        } catch (e) {
+                          if (ctx.mounted) {
+                            final reason =
+                                e is FormatException ? e.message : '系统安全存储暂不可用';
+                            update(() {
+                              saving = false;
+                              error = '凭据保存失败：$reason';
+                            });
+                          }
+                          return;
+                        }
+                        unawaited(
+                          _syncAllConfigCenters(
+                            pullFromExternal: false,
+                            pushToExternal: true,
+                          ),
+                        );
+                        widget.onChanged?.call();
+                        if (ctx.mounted) Navigator.of(ctx).pop();
+                        if (mounted) setState(() {});
+                      } catch (_) {
+                        if (ctx.mounted) {
+                          update(() {
+                            saving = false;
+                            error = '账户验证失败，请检查凭据或重新扫码';
+                          });
+                        }
+                      }
+                    },
+                  ),
+                ],
+              ),
+            ],
           ),
         ),
       ),
     );
+    if (usesWindowsAppearance(context)) {
+      await showDialog<void>(
+        context: context,
+        builder: (ctx) => StatefulBuilder(
+          builder: (ctx, update) => Dialog(
+            backgroundColor: Colors.transparent,
+            child: AppleGlassSurface(
+              padding: const EdgeInsets.all(2),
+              borderRadius: BorderRadius.circular(26),
+              child: buildManualForm(ctx, update),
+            ),
+          ),
+        ),
+      );
+    } else {
+      await showIos27LiquidSheet<void>(
+        context: context,
+        title: '${drive.providerName} · 账号配置',
+        maxWidth: 460,
+        builder: (ctx) => StatefulBuilder(
+          builder: (ctx, update) => buildManualForm(ctx, update),
+        ),
+      );
+    }
     // Dialog exit animations may still use its controller on this frame.
     await Future<void>.delayed(const Duration(milliseconds: 300));
     controller.dispose();
@@ -624,6 +756,9 @@ class _NetdiskAccountSheetState extends State<_NetdiskAccountSheet>
       final first = current.removeAt(0);
       current.add(first);
       await widget.storage.setDriveOrder(current);
+      unawaited(
+        _syncAllConfigCenters(pullFromExternal: false, pushToExternal: true),
+      );
       widget.onChanged?.call();
       if (mounted) setState(() {});
     }
@@ -714,70 +849,561 @@ class _NetdiskAccountSheetState extends State<_NetdiskAccountSheet>
             ],
           ]);
     }
-    return SingleChildScrollView(
-      key: const ValueKey('netdisk-account-sheet'),
-      padding: const EdgeInsets.fromLTRB(20, 12, 20, 28),
+    final palette = ApplePalette.of(context);
+    final useNativeIos26 = IosLiquidGlassBridge.isAvailable;
+    final safeBottom = MediaQuery.paddingOf(context).bottom;
+    final detectedCenters = _syncReport?.detectedCenters ??
+        ConfigCenterBridge.detectConfigCenters(
+          widget.sites,
+          activeGroup: widget.activeGroup,
+        );
+    final syncSummaryText = _syncReport?.summaryZh ??
+        (detectedCenters.isNotEmpty
+            ? '已自动兼容 ${detectedCenters.length} 个片源配置中心，一次扫码全源通用'
+            : '兼容 WEX / OK / FTY / CatPaw 等多种源配置中心，一次扫码全源通用');
+    final bannerCard = AppleSettingsGlassCard(
+      padding: const EdgeInsets.symmetric(horizontal: 15, vertical: 13),
+      borderRadius: BorderRadius.circular(18),
       child: Column(
-        mainAxisSize: MainAxisSize.min,
+        crossAxisAlignment: CrossAxisAlignment.start,
         children: [
-          // Priority Order Banner (matches TV's `盘序: 夸父>优汐>嘟嘟>阿狸`)
-          AppleGlassSurface(
-            padding: const EdgeInsets.symmetric(horizontal: 15, vertical: 12),
-            borderRadius: BorderRadius.circular(18),
-            color: const Color(0x9926262E),
-            child: Column(
-              crossAxisAlignment: CrossAxisAlignment.start,
-              children: [
-                Row(
-                  children: [
-                    const Icon(
-                      CupertinoIcons.arrow_up_arrow_down_circle_fill,
-                      color: AppleColors.systemBlue,
-                      size: 19,
-                    ),
-                    const SizedBox(width: 8),
-                    Expanded(
-                      child: Text(
-                        '盘序优先：$orderLabels',
-                        maxLines: 1,
-                        overflow: TextOverflow.ellipsis,
-                        style: const TextStyle(
-                          color: Colors.white,
-                          fontSize: 13.5,
-                          fontWeight: FontWeight.w700,
-                        ),
-                      ),
-                    ),
-                    const SizedBox(width: 8),
-                    AppleCapsuleButton(
-                      icon: CupertinoIcons.refresh,
-                      label: '切换盘序',
-                      compact: true,
-                      onPressed: _rotateDriveOrder,
-                    ),
-                  ],
+          Row(
+            children: [
+              const Icon(
+                CupertinoIcons.arrow_up_arrow_down_circle_fill,
+                color: AppleColors.systemBlue,
+                size: 19,
+              ),
+              const SizedBox(width: 8),
+              Expanded(
+                child: Text(
+                  '盘序优先：$orderLabels',
+                  maxLines: 1,
+                  overflow: TextOverflow.ellipsis,
+                  style: TextStyle(
+                    color: palette.labelPrimary,
+                    fontSize: 13.5,
+                    fontWeight: FontWeight.w700,
+                  ),
                 ),
-                const SizedBox(height: 6),
-                const Text(
-                  '与电视端「🗂我的云盘┃配置」保持一致，支持优汐智1 / 夸父智1 / 嘟嘟无限2 / 阿狸原画',
-                  style: TextStyle(color: Color(0x99EBEBF5), fontSize: 11.5),
+              ),
+              if (!widget.embedInIosScaffold || !useNativeIos26) ...[
+                const SizedBox(width: 8),
+                AppleCapsuleButton(
+                  icon: CupertinoIcons.refresh,
+                  label: '切换盘序',
+                  compact: true,
+                  useBackdrop: false,
+                  onPressed: _rotateDriveOrder,
                 ),
               ],
+            ],
+          ),
+          const SizedBox(height: 8),
+          Text(
+            syncSummaryText,
+            style: TextStyle(
+              color: palette.labelSecondary,
+              fontSize: 12,
+              height: 1.35,
             ),
           ),
-          const SizedBox(height: 14),
-
-          // Active QR Code Scanner Box if a drive is selected
-          if (_activeQrDriveKey != null) ...[
-            _buildQrScannerCard(_driveByKey(_activeQrDriveKey!)),
-            const SizedBox(height: 16),
+          if (detectedCenters.isNotEmpty) ...[
+            const SizedBox(height: 8),
+            Wrap(
+              spacing: 6,
+              runSpacing: 6,
+              children: [
+                for (final center in detectedCenters.take(4))
+                  Container(
+                    padding: const EdgeInsets.symmetric(
+                      horizontal: 9,
+                      vertical: 4,
+                    ),
+                    decoration: BoxDecoration(
+                      color: AppleColors.systemBlue
+                          .withValues(alpha: palette.isDark ? 0.22 : 0.10),
+                      borderRadius: BorderRadius.circular(999),
+                    ),
+                    child: Text(
+                      center.displayName,
+                      maxLines: 1,
+                      overflow: TextOverflow.ellipsis,
+                      style: TextStyle(
+                        color: palette.isDark
+                            ? const Color(0xFF7DC8FF)
+                            : AppleColors.systemBlue,
+                        fontSize: 11.5,
+                        fontWeight: FontWeight.w600,
+                      ),
+                    ),
+                  ),
+              ],
+            ),
           ],
+          const SizedBox(height: 10),
+          Wrap(
+            spacing: 8,
+            runSpacing: 8,
+            children: [
+              AppleCapsuleButton(
+                key: const ValueKey('config-center-sync-all-btn'),
+                icon: CupertinoIcons.arrow_2_circlepath,
+                label: _syncingCenters ? '正在同步…' : '读取并同步全部源',
+                compact: true,
+                useBackdrop: false,
+                onPressed: _syncingCenters
+                    ? null
+                    : () => _syncAllConfigCenters(
+                          pullFromExternal: true,
+                          pushToExternal: true,
+                        ),
+              ),
+              if (widget.onOpenCatPawSettings != null)
+                AppleCapsuleButton(
+                  key: const ValueKey('config-center-open-catpaw-btn'),
+                  icon: CupertinoIcons.slider_horizontal_3,
+                  label: 'CatPaw 本机配置',
+                  compact: true,
+                  useBackdrop: false,
+                  onPressed: widget.onOpenCatPawSettings,
+                ),
+            ],
+          ),
+        ],
+      ),
+    );
 
-          // 4 Netdisk Drives List
-          for (final drive in NetdiskService.drives) ...[
-            _buildDriveTile(drive),
-            const SizedBox(height: 10),
+    final showUnifiedManagement = widget.embedInIosScaffold &&
+        (widget.onOpenAddLibrary != null ||
+            widget.onOpenSubscriptionManager != null);
+    final Widget? unifiedManagementCard = showUnifiedManagement
+        ? _buildIosUnifiedManagementCard(palette)
+        : null;
+
+    final scrollList = RepaintBoundary(
+      child: SingleChildScrollView(
+        padding: EdgeInsets.fromLTRB(
+          20,
+          useNativeIos26 ? 2 : 12,
+          20,
+          (widget.embedInIosScaffold ? safeBottom : 0) + 28,
+        ),
+        child: Column(
+          mainAxisSize: MainAxisSize.min,
+          children: [
+            if (unifiedManagementCard != null &&
+                widget.initialFocus != 'netdisk') ...[
+              unifiedManagementCard,
+              const SizedBox(height: 14),
+            ],
+            bannerCard,
+            const SizedBox(height: 14),
+            // Active QR Code Scanner Box if a drive is selected
+            if (_activeQrDriveKey != null) ...[
+              _buildQrScannerCard(_driveByKey(_activeQrDriveKey!)),
+              const SizedBox(height: 16),
+            ],
+            // 4 Netdisk Drives List (filtered when a specific drive segment is active on iOS 26+)
+            for (var i = 0; i < NetdiskService.drives.length; i++)
+              if (_selectedDriveFilter == 0 || _selectedDriveFilter == i + 1) ...[
+                _buildDriveTile(NetdiskService.drives[i]),
+                const SizedBox(height: 10),
+              ],
+            if (unifiedManagementCard != null &&
+                widget.initialFocus == 'netdisk') ...[
+              const SizedBox(height: 4),
+              unifiedManagementCard,
+            ],
           ],
+        ),
+      ),
+    );
+
+    final Widget bodyContent = useNativeIos26
+        ? Column(
+            key: const ValueKey('netdisk-account-sheet'),
+            mainAxisSize: MainAxisSize.min,
+            crossAxisAlignment: CrossAxisAlignment.stretch,
+            children: [
+              // Keep native UISegmentedControl pinned outside the scroll view & away from
+              // any BackdropFilter; matching 36pt fallback prevents layout shift during push.
+              Padding(
+                padding: const EdgeInsets.fromLTRB(20, 8, 20, 10),
+                child: IosNativeSegmentedControl(
+                  segments: const ['全部', '夸克', 'UC', '百度', '阿狸'],
+                  selectedIndex: _selectedDriveFilter,
+                  height: 36,
+                  onChanged: (idx) => setState(() => _selectedDriveFilter = idx),
+                  fallback: _buildFallbackDriveSegments(),
+                ),
+              ),
+              Flexible(child: scrollList),
+            ],
+          )
+        : KeyedSubtree(
+            key: const ValueKey('netdisk-account-sheet'),
+            child: scrollList,
+          );
+
+    if (widget.embedInIosScaffold) {
+      return IosSettingsScaffold(
+        title: '配置中心',
+        backLabel: widget.iosBackLabel,
+        trailing: useNativeIos26
+            ? IosNativeGlassButton(
+                style: 'capsule',
+                symbol: 'arrow.triangle.2.circlepath',
+                label: '切换盘序',
+                symbolSize: 13,
+                height: 36,
+                maxWidth: 132,
+                accessibilityLabel: '切换盘序',
+                onTap: _rotateDriveOrder,
+                fallback: AppleCapsuleButton(
+                  icon: CupertinoIcons.refresh,
+                  label: '切换盘序',
+                  compact: true,
+                  useBackdrop: false,
+                  onPressed: _rotateDriveOrder,
+                ),
+              )
+            : null,
+        body: bodyContent,
+      );
+    }
+    return bodyContent;
+  }
+
+  static bool _isResourceLibrarySub(SubscriptionEntry sub) {
+    final u = sub.url.trim().toLowerCase();
+    final id = sub.id.trim().toLowerCase();
+    final fmt = sub.format.trim().toLowerCase();
+    return u.startsWith('emby://') ||
+        u.startsWith('jellyfin://') ||
+        u.startsWith('plex://') ||
+        u.startsWith('webdav') ||
+        u.startsWith('alist://') ||
+        u.startsWith('smb') ||
+        u.startsWith('local') ||
+        u.startsWith('cloudlib://') ||
+        id.startsWith('emby_') ||
+        id.startsWith('jellyfin_') ||
+        id.startsWith('plex_') ||
+        id.startsWith('webdavlib_') ||
+        id.startsWith('alist_') ||
+        id.startsWith('smbnas_') ||
+        id.startsWith('localfile_') ||
+        id.startsWith('cloudlib_') ||
+        const {
+          'emby',
+          'jellyfin',
+          'plex',
+          'webdav',
+          'alist',
+          'smb',
+          'local',
+          'clouddrive',
+        }.contains(fmt);
+  }
+
+  static String _resourceLibraryBadge(SubscriptionEntry sub) {
+    final id = sub.id.trim().toLowerCase();
+    final fmt = sub.format.trim().toLowerCase();
+    if (id.startsWith('emby_') || fmt == 'emby') return 'Emby';
+    if (id.startsWith('jellyfin_') || fmt == 'jellyfin') return 'Jellyfin';
+    if (id.startsWith('plex_') || fmt == 'plex') return 'Plex';
+    if (id.startsWith('webdavlib_') || fmt == 'webdav') return 'WebDAV';
+    if (id.startsWith('alist_') || fmt == 'alist') return 'AList / OpenList';
+    if (id.startsWith('smbnas_') || fmt == 'smb') return 'SMB';
+    if (id.startsWith('localfile_') || fmt == 'local') return '当前设备';
+    if (id.startsWith('cloudlib_') || fmt == 'clouddrive') return '个人网盘';
+    return '资源库';
+  }
+
+  Widget _buildIosUnifiedManagementCard(ApplePalette palette) {
+    final subs = widget.storage.getSubscriptions();
+    final libraries = subs.where(_isResourceLibrarySub).toList();
+    final feedSubs = subs.where((s) => !_isResourceLibrarySub(s)).toList();
+    final groupSet = <String>{
+      for (final s in subs)
+        if (s.group.trim().isNotEmpty) s.group.trim(),
+    };
+
+    return AppleSettingsGlassCard(
+      key: const ValueKey('config-center-unified-management-card'),
+      padding: const EdgeInsets.fromLTRB(15, 14, 15, 14),
+      borderRadius: BorderRadius.circular(18),
+      child: Column(
+        crossAxisAlignment: CrossAxisAlignment.start,
+        children: [
+          Row(
+            children: [
+              const Icon(
+                CupertinoIcons.square_grid_2x2_fill,
+                color: AppleColors.systemBlue,
+                size: 18,
+              ),
+              const SizedBox(width: 8),
+              Expanded(
+                child: Text(
+                  '资源库与订阅管理',
+                  style: TextStyle(
+                    color: palette.labelPrimary,
+                    fontSize: 15,
+                    fontWeight: FontWeight.w700,
+                  ),
+                ),
+              ),
+            ],
+          ),
+          const SizedBox(height: 6),
+          Text(
+            '已添加 ${libraries.length} 个资源库 · ${feedSubs.length} 条订阅${groupSet.isNotEmpty ? '（${groupSet.length} 个分组）' : ''}',
+            style: TextStyle(
+              color: palette.labelSecondary,
+              fontSize: 12.5,
+            ),
+          ),
+          const SizedBox(height: 12),
+          Wrap(
+            spacing: 8,
+            runSpacing: 8,
+            children: [
+              if (widget.onOpenAddLibrary != null)
+                AppleCapsuleButton(
+                  key: const ValueKey('config-center-add-library-btn'),
+                  icon: CupertinoIcons.plus_circle_fill,
+                  label: '添加资源库',
+                  primary: true,
+                  compact: true,
+                  useBackdrop: false,
+                  onPressed: () async {
+                    await widget.onOpenAddLibrary!.call();
+                    if (mounted) setState(() {});
+                  },
+                ),
+              if (widget.onOpenSubscriptionManager != null)
+                AppleCapsuleButton(
+                  key: const ValueKey('config-center-manage-subs-btn'),
+                  icon: CupertinoIcons.square_stack_3d_up_fill,
+                  label: '管理订阅与分组',
+                  compact: true,
+                  useBackdrop: false,
+                  onPressed: () async {
+                    await widget.onOpenSubscriptionManager!.call();
+                    if (mounted) setState(() {});
+                  },
+                ),
+            ],
+          ),
+          if (libraries.isNotEmpty) ...[
+            const SizedBox(height: 12),
+            Text(
+              '已添加资源库',
+              style: TextStyle(
+                color: palette.labelSecondary,
+                fontSize: 12,
+                fontWeight: FontWeight.w600,
+              ),
+            ),
+            const SizedBox(height: 6),
+            for (final lib in libraries)
+              Padding(
+                padding: const EdgeInsets.only(bottom: 6),
+                child: Container(
+                  padding: const EdgeInsets.symmetric(
+                    horizontal: 11,
+                    vertical: 8,
+                  ),
+                  decoration: BoxDecoration(
+                    color: palette.isDark
+                        ? Colors.white.withValues(alpha: 0.06)
+                        : Colors.black.withValues(alpha: 0.04),
+                    borderRadius: BorderRadius.circular(12),
+                  ),
+                  child: Row(
+                    children: [
+                      Expanded(
+                        child: GestureDetector(
+                          behavior: HitTestBehavior.opaque,
+                          onTap: widget.onOpenLibrarySubscription == null
+                              ? null
+                              : () {
+                                  Navigator.of(context).pop();
+                                  widget.onOpenLibrarySubscription!(lib);
+                                },
+                          child: Column(
+                            crossAxisAlignment: CrossAxisAlignment.start,
+                            children: [
+                              Text(
+                                lib.name.trim().isEmpty
+                                    ? _resourceLibraryBadge(lib)
+                                    : lib.name.trim(),
+                                maxLines: 1,
+                                overflow: TextOverflow.ellipsis,
+                                style: TextStyle(
+                                  color: palette.labelPrimary,
+                                  fontSize: 13.5,
+                                  fontWeight: FontWeight.w600,
+                                ),
+                              ),
+                              const SizedBox(height: 2),
+                              Text(
+                                _resourceLibraryBadge(lib),
+                                style: TextStyle(
+                                  color: palette.labelSecondary,
+                                  fontSize: 11.5,
+                                ),
+                              ),
+                            ],
+                          ),
+                        ),
+                      ),
+                      if (widget.onOpenLibrarySubscription != null)
+                        Semantics(
+                          button: true,
+                          label: '打开 ${lib.name}',
+                          child: GestureDetector(
+                            behavior: HitTestBehavior.opaque,
+                            onTap: () {
+                              Navigator.of(context).pop();
+                              widget.onOpenLibrarySubscription!(lib);
+                            },
+                            child: const Padding(
+                              padding: EdgeInsets.symmetric(
+                                horizontal: 8,
+                                vertical: 6,
+                              ),
+                              child: Text(
+                                '打开',
+                                style: TextStyle(
+                                  color: AppleColors.systemBlue,
+                                  fontSize: 12.5,
+                                  fontWeight: FontWeight.w600,
+                                ),
+                              ),
+                            ),
+                          ),
+                        ),
+                      if (widget.onRemoveLibrarySubscription != null)
+                        Semantics(
+                          button: true,
+                          label: '移除 ${lib.name}',
+                          child: GestureDetector(
+                            behavior: HitTestBehavior.opaque,
+                            onTap: () async {
+                              final confirmed = await showCupertinoDialog<bool>(
+                                context: context,
+                                builder: (dialogCtx) => CupertinoAlertDialog(
+                                  title: Text('移除「${lib.name}」？'),
+                                  content: const Text(
+                                    '移除后可随时重新添加，本地收藏与观看历史不受影响。',
+                                  ),
+                                  actions: [
+                                    CupertinoDialogAction(
+                                      onPressed: () =>
+                                          Navigator.of(dialogCtx).pop(false),
+                                      child: const Text('取消'),
+                                    ),
+                                    CupertinoDialogAction(
+                                      isDestructiveAction: true,
+                                      onPressed: () =>
+                                          Navigator.of(dialogCtx).pop(true),
+                                      child: const Text('移除'),
+                                    ),
+                                  ],
+                                ),
+                              );
+                              if (confirmed != true || !mounted) return;
+                              await widget.onRemoveLibrarySubscription!(lib);
+                              if (mounted) setState(() {});
+                            },
+                            child: const Padding(
+                              padding: EdgeInsets.symmetric(
+                                horizontal: 6,
+                                vertical: 6,
+                              ),
+                              child: Icon(
+                                CupertinoIcons.trash,
+                                size: 15,
+                                color: AppleColors.systemRed,
+                              ),
+                            ),
+                          ),
+                        ),
+                    ],
+                  ),
+                ),
+              ),
+          ],
+        ],
+      ),
+    );
+  }
+
+  Widget _buildFallbackDriveSegments() {
+    const labels = ['全部', '夸克', 'UC', '百度', '阿里'];
+    final palette = ApplePalette.of(context);
+    final isDark = palette.isDark;
+    return Container(
+      height: 36,
+      padding: const EdgeInsets.all(2.5),
+      decoration: BoxDecoration(
+        color: isDark ? const Color(0xFF1C1C22) : const Color(0x14111318),
+        borderRadius: BorderRadius.circular(18),
+        border: Border.all(
+          color: isDark
+              ? Colors.white.withValues(alpha: 0.08)
+              : Colors.black.withValues(alpha: 0.06),
+          width: 0.6,
+        ),
+      ),
+      child: Row(
+        children: [
+          for (var i = 0; i < labels.length; i++)
+            Expanded(
+              child: Ios27Pressable(
+                pressedScale: Ios27Spring.pressSwellScale,
+                borderRadius: 15.5,
+                onTap: () => setState(() => _selectedDriveFilter = i),
+                child: AnimatedContainer(
+                  duration: Ios27ConcentricGeometry.isReduceMotion(context)
+                      ? Ios27ConcentricGeometry.reducedMotionDuration
+                      : Ios27Spring.snappy.nominalDuration,
+                  curve: Ios27Spring.snappy.curve,
+                  alignment: Alignment.center,
+                  decoration: i == _selectedDriveFilter
+                      ? BoxDecoration(
+                          color: isDark
+                              ? const Color(0xFF484852)
+                              : palette.groupedPrimary,
+                          borderRadius: BorderRadius.circular(15.5),
+                          boxShadow: isDark
+                              ? null
+                              : const [
+                                  BoxShadow(
+                                    color: Color(0x140F172A),
+                                    blurRadius: 4,
+                                    offset: Offset(0, 1),
+                                  ),
+                                ],
+                        )
+                      : null,
+                  child: Text(
+                    labels[i],
+                    maxLines: 1,
+                    style: TextStyle(
+                      color: i == _selectedDriveFilter
+                          ? palette.labelPrimary
+                          : palette.labelSecondary,
+                      fontSize: 13,
+                      fontWeight: FontWeight.w600,
+                    ),
+                  ),
+                ),
+              ),
+            ),
         ],
       ),
     );
@@ -785,25 +1411,43 @@ class _NetdiskAccountSheetState extends State<_NetdiskAccountSheet>
 
   Widget _buildQrScannerCard(NetdiskDriveInfo drive) {
     final qrData = _qrSession?.qrContent ?? '';
+    final palette = ApplePalette.of(context);
+    final isDark = palette.isDark;
 
     return Container(
       key: ValueKey('netdisk-qr-card-${drive.key}'),
-      padding: EdgeInsets.all(18),
+      padding: const EdgeInsets.all(18),
       decoration: BoxDecoration(
         color: usesWindowsAppearance(context) ? winMuted(context).withValues(alpha: .06) : null,
-        gradient: usesWindowsAppearance(context) ? null : LinearGradient(
-          begin: Alignment.topLeft,
-          end: Alignment.bottomRight,
-          colors: [
-            Color(0xFF0A84FF).withValues(alpha: 0.22),
-            Color(0xFF1C1C1E).withValues(alpha: 0.92),
-          ],
-        ),
+        gradient: usesWindowsAppearance(context)
+            ? null
+            : LinearGradient(
+                begin: Alignment.topLeft,
+                end: Alignment.bottomRight,
+                colors: isDark
+                    ? [
+                        const Color(0xFF0A84FF).withValues(alpha: 0.22),
+                        const Color(0xFF1C1C1E).withValues(alpha: 0.92),
+                      ]
+                    : [
+                        const Color(0xFFEAF3FF),
+                        palette.groupedPrimary,
+                      ],
+              ),
         borderRadius: BorderRadius.circular(20),
         border: Border.all(
-          color: Color(0xFF0A84FF).withValues(alpha: 0.45),
+          color: const Color(0xFF0A84FF).withValues(alpha: isDark ? 0.45 : 0.30),
           width: 1,
         ),
+        boxShadow: isDark
+            ? null
+            : const [
+                BoxShadow(
+                  color: Color(0x100F172A),
+                  blurRadius: 14,
+                  offset: Offset(0, 4),
+                ),
+              ],
       ),
       child: Column(
         children: [
@@ -813,10 +1457,10 @@ class _NetdiskAccountSheetState extends State<_NetdiskAccountSheet>
                 CupertinoIcons.qrcode_viewfinder,
                 color: usesWindowsAppearance(context)
                     ? winInk(context)
-                    : Color(0xFF5AC8FA),
+                    : (isDark ? const Color(0xFF5AC8FA) : palette.accent),
                 size: 22,
               ),
-              SizedBox(width: 8),
+              const SizedBox(width: 8),
               Expanded(
                 child: Text(
                   '${drive.tvAlias}（${drive.providerName}）扫码登录',
@@ -836,7 +1480,7 @@ class _NetdiskAccountSheetState extends State<_NetdiskAccountSheet>
                   style: TextStyle(
                     color: usesWindowsAppearance(context)
                         ? winInk(context)
-                        : Color(0xFF5AC8FA),
+                        : (isDark ? const Color(0xFF5AC8FA) : palette.accent),
                     fontSize: 13,
                     fontWeight: FontWeight.w600,
                   ),
@@ -909,6 +1553,7 @@ class _NetdiskAccountSheetState extends State<_NetdiskAccountSheet>
                 icon: CupertinoIcons.arrow_clockwise,
                 label: '刷新二维码',
                 compact: true,
+                useBackdrop: false,
                 onPressed: () => _startQrLogin(drive.key),
               ),
               AppleCapsuleButton(
@@ -916,6 +1561,7 @@ class _NetdiskAccountSheetState extends State<_NetdiskAccountSheet>
                 icon: CupertinoIcons.arrow_up_right_square,
                 label: '本机跳转授权',
                 compact: true,
+                useBackdrop: false,
                 onPressed: () => _openSameDeviceAuth(drive, qrData),
               ),
               if (drive.key == 'ali')
@@ -924,18 +1570,21 @@ class _NetdiskAccountSheetState extends State<_NetdiskAccountSheet>
                   icon: CupertinoIcons.viewfinder,
                   label: 'App相册扫码',
                   compact: true,
+                  useBackdrop: false,
                   onPressed: () => _shareQrAndOpenAliApp(qrData, drive),
                 ),
               AppleCapsuleButton(
                 icon: CupertinoIcons.square_arrow_up,
                 label: '保存/分享二维码',
                 compact: true,
+                useBackdrop: false,
                 onPressed: () => _shareQrImage(qrData, drive),
               ),
               AppleCapsuleButton(
                 icon: CupertinoIcons.doc_on_clipboard,
                 label: '复制授权链接',
                 compact: true,
+                useBackdrop: false,
                 onPressed: () {
                   if (qrData.isEmpty) return;
                   Clipboard.setData(ClipboardData(text: qrData));
@@ -954,31 +1603,53 @@ class _NetdiskAccountSheetState extends State<_NetdiskAccountSheet>
   Widget _buildDriveTile(NetdiskDriveInfo drive) {
     final loggedIn = widget.storage.isNetdiskLoggedIn(drive.key);
     final isScanning = _activeQrDriveKey == drive.key;
+    final palette = ApplePalette.of(context);
+    final isDark = palette.isDark;
+    final statusGreen = isDark ? const Color(0xFF30D158) : const Color(0xFF169641);
 
     return Container(
       key: ValueKey('netdisk-tile-${drive.key}'),
       padding: const EdgeInsets.fromLTRB(14, 13, 14, 12),
       decoration: BoxDecoration(
-        gradient: LinearGradient(
-          begin: Alignment.topLeft,
-          end: Alignment.bottomRight,
-          colors: isScanning
-              ? [
-                  const Color(0xFF0A84FF).withValues(alpha: 0.22),
-                  const Color(0xFF20222C).withValues(alpha: 0.78),
-                ]
-              : [
-                  const Color(0xFF2E2E36).withValues(alpha: 0.68),
-                  const Color(0xFF1E1E24).withValues(alpha: 0.68),
-                ],
-        ),
+        gradient: isDark
+            ? LinearGradient(
+                begin: Alignment.topLeft,
+                end: Alignment.bottomRight,
+                colors: isScanning
+                    ? [
+                        const Color(0xFF0A84FF).withValues(alpha: 0.22),
+                        const Color(0xFF20222C).withValues(alpha: 0.78),
+                      ]
+                    : [
+                        const Color(0xFF2E2E36).withValues(alpha: 0.68),
+                        const Color(0xFF1E1E24).withValues(alpha: 0.68),
+                      ],
+              )
+            : LinearGradient(
+                begin: Alignment.topLeft,
+                end: Alignment.bottomRight,
+                colors: isScanning
+                    ? const [Color(0xFFEAF3FF), Color(0xFFF6F9FF)]
+                    : [palette.groupedPrimary, const Color(0xFFF3F5FA)],
+              ),
         borderRadius: BorderRadius.circular(18),
         border: Border.all(
           color: loggedIn
-              ? const Color(0xFF30D158).withValues(alpha: 0.48)
-              : Colors.white.withValues(alpha: 0.14),
-          width: 0.7,
+              ? statusGreen.withValues(alpha: isDark ? 0.48 : 0.34)
+              : (isDark
+                  ? Colors.white.withValues(alpha: 0.14)
+                  : Colors.black.withValues(alpha: 0.075)),
+          width: isDark ? 0.7 : 0.85,
         ),
+        boxShadow: isDark
+            ? null
+            : const [
+                BoxShadow(
+                  color: Color(0x0E0F172A),
+                  blurRadius: 12,
+                  offset: Offset(0, 4),
+                ),
+              ],
       ),
       child: Column(
         crossAxisAlignment: CrossAxisAlignment.start,
@@ -990,15 +1661,15 @@ class _NetdiskAccountSheetState extends State<_NetdiskAccountSheet>
                 height: 40,
                 decoration: BoxDecoration(
                   color: loggedIn
-                      ? const Color(0xFF30D158).withValues(alpha: 0.18)
-                      : const Color(0xFF0A84FF).withValues(alpha: 0.18),
+                      ? statusGreen.withValues(alpha: isDark ? 0.18 : 0.13)
+                      : palette.accent.withValues(alpha: isDark ? 0.18 : 0.12),
                   borderRadius: BorderRadius.circular(11),
                 ),
                 child: Icon(
                   loggedIn ? CupertinoIcons.cloud_fill : CupertinoIcons.qrcode,
                   color: loggedIn
-                      ? const Color(0xFF30D158)
-                      : const Color(0xFF5AC8FA),
+                      ? statusGreen
+                      : (isDark ? const Color(0xFF5AC8FA) : palette.accent),
                   size: 20,
                 ),
               ),
@@ -1011,8 +1682,8 @@ class _NetdiskAccountSheetState extends State<_NetdiskAccountSheet>
                       children: [
                         Text(
                           drive.tvAlias,
-                          style: const TextStyle(
-                            color: Colors.white,
+                          style: TextStyle(
+                            color: palette.labelPrimary,
                             fontSize: 15,
                             fontWeight: FontWeight.w700,
                           ),
@@ -1023,8 +1694,8 @@ class _NetdiskAccountSheetState extends State<_NetdiskAccountSheet>
                             drive.providerName,
                             maxLines: 1,
                             overflow: TextOverflow.ellipsis,
-                            style: const TextStyle(
-                              color: Color(0x99EBEBF5),
+                            style: TextStyle(
+                              color: palette.labelSecondary,
                               fontSize: 12,
                               fontWeight: FontWeight.w500,
                             ),
@@ -1037,8 +1708,8 @@ class _NetdiskAccountSheetState extends State<_NetdiskAccountSheet>
                       '对应线路：${drive.lineBadges.join(" / ")}',
                       maxLines: 1,
                       overflow: TextOverflow.ellipsis,
-                      style: const TextStyle(
-                        color: Color(0xB3EBEBF5),
+                      style: TextStyle(
+                        color: palette.labelSecondary,
                         fontSize: 12,
                       ),
                     ),
@@ -1048,29 +1719,31 @@ class _NetdiskAccountSheetState extends State<_NetdiskAccountSheet>
               const SizedBox(width: 8),
               Container(
                 padding: const EdgeInsets.symmetric(
-                  horizontal: 8,
+                  horizontal: 8.5,
                   vertical: 3.5,
                 ),
                 decoration: BoxDecoration(
                   color: loggedIn
-                      ? const Color(0xFF30D158).withValues(alpha: 0.20)
-                      : const Color(0xFF3A3A42).withValues(alpha: 0.65),
+                      ? statusGreen.withValues(alpha: isDark ? 0.20 : 0.13)
+                      : (isDark
+                          ? const Color(0xFF3A3A42).withValues(alpha: 0.65)
+                          : palette.fill),
                   borderRadius: BorderRadius.circular(999),
                   border: Border.all(
                     color: loggedIn
-                        ? const Color(0xFF30D158).withValues(alpha: 0.45)
-                        : Colors.white.withValues(alpha: 0.14),
-                    width: 0.5,
+                        ? statusGreen.withValues(alpha: isDark ? 0.45 : 0.35)
+                        : (isDark
+                            ? Colors.white.withValues(alpha: 0.14)
+                            : Colors.black.withValues(alpha: 0.08)),
+                    width: 0.6,
                   ),
                 ),
                 child: Text(
                   loggedIn ? (drive.key == 'quark' ? '已登录' : '已配置') : '未登录',
                   style: TextStyle(
-                    color: loggedIn
-                        ? const Color(0xFF30D158)
-                        : const Color(0x99EBEBF5),
+                    color: loggedIn ? statusGreen : palette.labelSecondary,
                     fontSize: 11,
-                    fontWeight: FontWeight.w600,
+                    fontWeight: FontWeight.w700,
                   ),
                 ),
               ),
@@ -1084,6 +1757,7 @@ class _NetdiskAccountSheetState extends State<_NetdiskAccountSheet>
               icon: CupertinoIcons.folder,
               label: '浏览网盘视频',
               compact: true,
+              useBackdrop: false,
               onPressed: () {
                 setState(_cancelQr);
                 showQuarkLibrarySheet(context, widget.storage);
@@ -1091,7 +1765,7 @@ class _NetdiskAccountSheetState extends State<_NetdiskAccountSheet>
             ),
           ],
           const SizedBox(height: 10),
-          Container(height: 0.5, color: Colors.white.withValues(alpha: 0.10)),
+          Container(height: 0.5, color: palette.separator),
           const SizedBox(height: 10),
           Row(
             children: [
@@ -1102,6 +1776,7 @@ class _NetdiskAccountSheetState extends State<_NetdiskAccountSheet>
                   label: loggedIn ? '重新扫码' : '扫码登录',
                   primary: !loggedIn,
                   compact: true,
+                  useBackdrop: false,
                   onPressed: () => _startQrLogin(drive.key),
                 ),
               ),
@@ -1111,6 +1786,7 @@ class _NetdiskAccountSheetState extends State<_NetdiskAccountSheet>
                   icon: CupertinoIcons.pencil,
                   label: '手动配置 Token',
                   compact: true,
+                  useBackdrop: false,
                   onPressed: () => _showManualInputDialog(drive.key),
                 ),
               ),
@@ -1121,6 +1797,7 @@ class _NetdiskAccountSheetState extends State<_NetdiskAccountSheet>
                   label: '退出',
                   destructive: true,
                   compact: true,
+                  useBackdrop: false,
                   onPressed: () async {
                     setState(_cancelQr);
                     try {

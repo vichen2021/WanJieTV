@@ -200,7 +200,7 @@ class LiveCatalogParser {
           decoded.startsWith('{') ||
           decoded.startsWith('[') ||
           RegExp(
-            r'(?:^|\n)[^\r\n,]+,\s*(?:https?|rtmps?|rtsp)://',
+            r'(?:^|\n)[^\r\n,]+,\s*(?:https?|rtmps?|rtsps?|rtp|udp|mmsh?|mmst)://',
             caseSensitive: false,
           ).hasMatch(decoded)) {
         return decoded;
@@ -260,14 +260,26 @@ class LiveCatalogParser {
           !value.startsWith('./') &&
           !value.startsWith('../') &&
           !RegExp(
-            r'^[^\s?#]+\.(?:m3u8?|mp4|mkv|ts|flv|mp3|aac)(?:[?#]|$)',
+            r'^[^\s?#]+\.(?:m3u8?|mp4|mkv|ts|flv|smil|mp3|aac)(?:[?#]|$)',
             caseSensitive: false,
           ).hasMatch(value))
         return;
       final url = absolute(value);
       final uri = Uri.tryParse(url);
       if (uri == null ||
-          !['http', 'https', 'rtmp', 'rtsp'].contains(uri.scheme) ||
+          !const [
+            'http',
+            'https',
+            'rtmp',
+            'rtmps',
+            'rtsp',
+            'rtsps',
+            'rtp',
+            'udp',
+            'mms',
+            'mmsh',
+            'mmst',
+          ].contains(uri.scheme.toLowerCase()) ||
           uri.host.isEmpty)
         return;
       final g = group.trim().isEmpty ? '默认频道' : group.trim();
@@ -298,7 +310,10 @@ class LiveCatalogParser {
     }
 
     List<String> splitUrls(String value) => value.split(
-      RegExp(r'#(?=(?:https?|rtmps?|rtsp)://)', caseSensitive: false),
+      RegExp(
+        r'#(?=(?:https?|rtmps?|rtsps?|rtp|udp|mmsh?|mmst)://)',
+        caseSensitive: false,
+      ),
     );
     void jsonItem(
       dynamic item,
@@ -414,6 +429,27 @@ class LiveCatalogParser {
           m3uGroup = attrs['group-title'] ?? '直播频道';
           logo = attrs['tvg-logo'] ?? '';
           pendingHeaders = {};
+          const attrHeaderMap = <String, String>{
+            'http-user-agent': 'User-Agent',
+            'user-agent': 'User-Agent',
+            'ua': 'User-Agent',
+            'http-referrer': 'Referer',
+            'http-referer': 'Referer',
+            'referrer': 'Referer',
+            'referer': 'Referer',
+            'http-origin': 'Origin',
+            'origin': 'Origin',
+            'http-cookie': 'Cookie',
+            'cookie': 'Cookie',
+          };
+          for (final entry in attrHeaderMap.entries) {
+            final val = attrs[entry.key]?.trim() ?? '';
+            if (val.isNotEmpty &&
+                !RegExp(r'[\r\n]').hasMatch(val) &&
+                !pendingHeaders.containsKey(entry.value)) {
+              pendingHeaders[entry.value] = val;
+            }
+          }
           continue;
         }
         if (line.startsWith('#EXTVLCOPT:') && title.isNotEmpty) {
@@ -425,8 +461,30 @@ class LiveCatalogParser {
               'http-referrer': 'Referer',
               'http-referer': 'Referer',
               'http-origin': 'Origin',
-            }[option.substring(0, equals).toLowerCase()];
-            if (key != null) pendingHeaders[key] = option.substring(equals + 1);
+              'http-cookie': 'Cookie',
+            }[option.substring(0, equals).trim().toLowerCase()];
+            final val = option.substring(equals + 1).trim();
+            if (key != null && val.isNotEmpty && !RegExp(r'[\r\n]').hasMatch(val)) {
+              pendingHeaders[key] = val;
+            }
+          }
+          continue;
+        }
+        if (line.startsWith('#KODIPROP:') && title.isNotEmpty) {
+          final prop = line.substring('#KODIPROP:'.length);
+          final equals = prop.indexOf('=');
+          if (equals > 0) {
+            final propName = prop.substring(0, equals).trim().toLowerCase();
+            final propVal = prop.substring(equals + 1).trim();
+            if (propName == 'inputstream.adaptive.stream_headers' &&
+                propVal.isNotEmpty) {
+              try {
+                final parsed = Uri.splitQueryString(propVal);
+                pendingHeaders = merge([pendingHeaders, parsed]);
+              } on FormatException {
+                // Ignore malformed Kodi header query strings.
+              }
+            }
           }
           continue;
         }

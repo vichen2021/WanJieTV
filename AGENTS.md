@@ -1,55 +1,39 @@
-# MarcoMovie 二次开发分支约定
+# Marco Movie 仓库开发规范
 
-用户于 2026-11-20 确定以下规则，适用于本仓库后续工作。
+## Android 电视端与手机端彻底分离规则（强制）
 
-- `main`：上游同步分支，跟踪原作者仓库的 `upstream/main`，用于获取 MarcoMovie 更新；不直接提交玩界二次开发改动。
-- `wj`：长期二次开发分支，承载玩界功能、接口迁移及项目配置，并通过合并 `main` 接收上游更新。
-- 日常开发默认使用 `wj`；其他临时功能分支应从 `wj` 创建，完成后合入 `wj`。
-- 打包、验收和上线均以 `wj` 的确定提交为依据，发布标签指向该提交，并记录对应 commit；不能用 `main` 的构建替代玩界发布包。
-- 保留上游历史：`main` 使用快进更新；在 `wj` 合并 `main` 并解决冲突，不把二开分支重置为上游版本。
+`android-tv/` 与 `android-mobile/` 是两个**完全独立、互不同步、各自演进**的原生 Android 工程，严禁再合并回单一 `android/` 目录：
 
-## 获取与接收上游更新
+1. **目录边界（各做各的，绝不互同步）**：
+   - **Android 电视端（TV / 盒子）**：仅修改 `android-tv/`，版本清单位于 `android-tv/edition-versions.json`，构建脚本为 `scripts/build_android_tv.py`（仅编打 32 位 `armeabi-v7a`），测试位于 `android-tv/tests/`。
+   - **Android 手机 / 平板端**：仅修改 `android-mobile/`，版本清单位于 `android-mobile/edition-versions.json`，构建脚本为 `scripts/build_android_mobile.py`（编打 `armeabi-v7a` + `arm64-v8a`），测试位于 `android-mobile/tests/`。
+   - **Android Lite（API 14+）**：位于 `lite/`，版本清单位于 `lite/edition-versions.json`，构建脚本为 `scripts/build_lite.py`。
+   - **禁止跨端同步**：除非用户明确提出「同时改两端」，否则修改 `android-tv/` 时不得顺带改动 `android-mobile/`，修改 `android-mobile/` 时也不得顺带改动 `android-tv/`。两端 UI、交互、设置项、功能节奏与版本号完全各自独立。
 
-先确认工作区改动已妥善保存，再在仓库根目录执行：
+2. **包名、签名与更新隔离**：
+   - 电视端与手机端**保持包名 `com.pilipala.marcomovie` 与原正式签名不变**（保证现有电视与手机老用户可无缝覆盖升级且不丢失本地配置与收藏）。
+   - 两端通过 `AndroidManifest.xml` 中的 `com.pilipala.marcomovie.EDITION`（`tv` / `mobile`）与独立更新通道（`updates/android-tv.json` / `updates/android-mobile.json`）严格隔离，严禁混发或跨通道覆盖。
 
-```powershell
-git fetch upstream
-git switch main
-git merge --ff-only upstream/main
-git switch wj
-git merge main
-```
+3. **跨平台公共层约束**：
+   - `shared/script-host/`（`python-host` / `js-host` / `python-native`）服务于 Flutter / iOS 与跨平台单测；`android-tv/src/main/assets/` 与 `android-mobile/src/main/assets/` 各自保留独立副本，互不耦合。
+   - 改动 `shared/java/` 时必须保持 API 14+ 兼容（因为 `lite/` 也编译 `shared/java/`），且仅放真正跨端通用的底层修复。
 
-合并后运行与改动有关的各端检查，再从 `wj` 打包验收。
+4. **独立验证命令**：
+   - TV 端：`python -X utf8 scripts/build_android_tv.py` + `android-tv/tests/run_*.py`
+   - 手机端：`python -X utf8 scripts/build_android_mobile.py` + `android-mobile/tests/run_*.py`
+   - 通用守卫：`python -X utf8 scripts/check_public_content.py`、`python -X utf8 scripts/sync_readme_versions.py --check`
 
-`origin` 是玩界 fork `https://github.com/vichen2021/WanJieTV.git`，`upstream` 是原作者仓库 `https://github.com/Pilipala9919/MarcoMovie.git`。二开分支推送到 `origin`。配置玩界正式发布时，以 `wj` 为发布分支。
+## macOS 桌面端独立目录规则（强制）
 
-## 产品显示名称
+`macos/` 是**独立于 `flutter/` 的 macOS 桌面端工程目录**，与 `flutter/`（iOS / iPadOS / Windows / HarmonyOS）彻底解耦、各自演进、严禁互同步：
 
-- `wj` 的软件显示名、窗口标题和界面品牌文字统一为 **玩界影视**；Lite 发行版保留 `Lite` 后缀。
-- 平台重建时通过 `flutter/prepare_platform.py`、`tvos/prepare_tvos.py` 和各原生平台资源保留名称；Windows 安装器使用 `scripts/windows_installer.iss`。
-- 改显示名不改包标识、签名、存储目录、备份协议、上游更新资源标识或原作者版权信息，避免影响已有数据与安装升级。
+1. **目录与版本边界**：
+   - **macOS 桌面端**：仅修改 `macos/`，版本清单位于 `macos/edition-versions.json`，CI 构建由 `.github/workflows/build-multiplatform.yml` 的 `build-macos` 任务驱动（`working-directory: macos`），更新通道为 `updates/macos.json`。
+   - **其他 Flutter 端（iOS / Windows / HarmonyOS）**：位于 `flutter/`，版本清单位于 `flutter/edition-versions.json`。
+   - **禁止跨端同步**：除非用户明确要求「同时改动 macOS 与其他 Flutter 端」，否则修改 `flutter/` 时不得顺带修改 `macos/`，修改 `macos/` 时也不得顺带修改 `flutter/`。
 
-## 面向用户的内容服务边界
-
-用户于 2026-11-21 明确要求：不透露用户可自定义 TVBox 片源。
-
-- 普通用户页面、设置、公告、帮助、反馈、空态、异常、弹窗及可访问性文字统一使用“内容服务”“播放服务”“重新加载”“播放帮助”等表达。
-- 不提供添加或编辑片源、订阅、配置 URL / JSON、文件导入、剪贴板读取、扫码或局域网配置快传等前台入口，也不暗示这些能力。
-- 收藏、历史、同步、退出与换号只展示当前账户数据与状态；后台内部保留 TVBox 配置管理与受控分发，视频来源身份映射与凭据隔离规则继续有效。
-- 详见 `PRODUCT.md` 和 `DESIGN.md`。原型变更不代表全部正式客户端已落实，上线前须逐端验收。
-
-## 收藏、观看记录与已有数据合并
-
-- 用户于 2026-11-21 明确：只允许登录后的在线收藏，移除本机收藏和本机历史功能；游客不创建个人记录，离线不写入或取消收藏。
-- 登录后自动合并已有本地旧收藏和历史，移除本机页签、范围切换及独立本机记录入口。最近两项预览仅使用当前账户，游客提示登录。
-- 合并须验证归属、按稳定影片身份去重、逐项确认并支持幂等重试；历史按观看时间和版本处理，不按最大播放秒数覆盖。服务器确认前保留源数据，已归属其他账户的记录不随换号转移。
-- 现有列表和 toggle 接口不代表已有完整合并能力，需补契约；未映射或未完成条目暂停账户操作，不以本机模式回退。退出和换号终止旧账户任务并隐藏缓存。
-
-## 普通用户界面的文案精简
-
-- 用户于 2026-11-21 明确：移除常驻的流程、数据归属、同步范围和实现说明，举一反三应用到收藏、历史、详情及其他业务页。保留实际状态、错误恢复、表单与隐私告知和危险操作确认。
-- 观看历史单条删除用垃圾桶图标，取消收藏用心形图标，清空按钮只显示“清空”；图标保留读屏名称、至少 44px 点击区域与电视可见焦点。默认页面不再设置重复的管理或说明卡片。
-
-- 文案精简须覆盖共享外壳、全部状态、弹窗和操作反馈：侧栏不加重复分组小标题，业务菜单不加说明副标题；移除常驻的正式账号、资料已更新、刚刚更新及 TV / Lite 遥控和滚动说明。演示、原型、接口实现文案只置于设备外的评审说明。保留实际数据、必要错误、表单、隐私及危险确认。
-- 当前 HTML 业务原型的深蓝配色和部分导航未逐端复刻 App，不可作为现有 UI 或最终视觉验收依据。正式页面以各端当前代码、截图和主题设置为准。
+2. **独立验证命令**：
+   - macOS Runner 回归：`python -X utf8 -m unittest discover -s macos -p "test_*.py"`
+   - macOS Dart 分析与测试：在 `macos/` 下运行 `flutter pub get`、`flutter analyze --no-fatal-infos --no-fatal-warnings`、`flutter test`
+   - macOS 成品验包：`python -X utf8 scripts/verify_macos_candidate.py --app <MarcoMovie.app> --flutter-dir macos`
+   - 通用守卫：`python -X utf8 scripts/check_public_content.py`、`python -X utf8 scripts/sync_readme_versions.py --check`、`python -X utf8 scripts/test_readme_sync.py`

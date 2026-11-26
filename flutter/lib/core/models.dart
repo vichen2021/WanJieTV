@@ -1,8 +1,13 @@
 /// Core domain models shared across macOS, iOS, iPadOS, Windows, and Android backup schemas.
 library;
 
+import 'dart:convert';
+
+import 'package:crypto/crypto.dart';
+
 import 'csp_bridge.dart';
 import 'live_catalog_parser.dart';
+import 'spider_plugin_registry.dart';
 
 class CmsDepot {
   final String name;
@@ -321,14 +326,41 @@ class CmsSite {
   /// Supports standard JSON/XML CMS (`type` 0 or 1), remote HTTP spider endpoints (`type` 4),
   /// M3U/TXT VOD playlists (`m3u_vod://`), and TVBox `csp_*` / `.js` spider sites via `CspBridge`.
   bool get isEmby => api.startsWith('emby://account/');
+  bool get isExternalMediaLibrary =>
+      api.startsWith('jellyfin://account/') ||
+      api.startsWith('plex://account/') ||
+      api.startsWith('webdavlib://account/') ||
+      api.startsWith('alist://account/') ||
+      api.startsWith('smbnas://account/') ||
+      api.startsWith('localfile://account/') ||
+      api.startsWith('cloudlib://account/');
   bool get isCatPaw => api.startsWith('catpaw://');
+  bool get usesAdapterPack =>
+      key != 'mydrive' &&
+      !isExtTooLarge &&
+      (type == 3 || isScriptOrJarApi) &&
+      !CspBridge.hasAdapter(this) &&
+      SpiderPluginRegistry.instance.matchAdapterRule(this) != null;
+
+  bool get usesSpiderGateway =>
+      key != 'mydrive' &&
+      !isExtTooLarge &&
+      (type == 3 || isScriptOrJarApi) &&
+      !CspBridge.hasAdapter(this) &&
+      SpiderPluginRegistry.instance.matchAdapterRule(this) == null &&
+      SpiderPluginRegistry.instance.canGatewayHandle(this);
+
   bool get canBrowse =>
       key != 'mydrive' &&
       (isEmby ||
+          isExternalMediaLibrary ||
           isCatPaw ||
           (type == 4 && isHttpApi) ||
           (isScriptOrJarApi
-              ? CspBridge.hasAdapter(this)
+              ? (CspBridge.hasAdapter(this) ||
+                    SpiderPluginRegistry.instance.hasPluginOrGatewaySupport(
+                      this,
+                    ))
               : isM3uVodApi ||
                     ((isHttpApi || isScriptOrJarApi) &&
                         (type == 0 ||
@@ -346,10 +378,16 @@ class CmsSite {
     if (key == 'mydrive') {
       return statusUnsupportedType;
     }
-    if ((type == 3 || isScriptOrJarApi) && CspBridge.hasAdapter(this)) {
+    if ((type == 3 || isScriptOrJarApi) &&
+        (CspBridge.hasAdapter(this) ||
+            SpiderPluginRegistry.instance.hasPluginOrGatewaySupport(this))) {
       return statusOk;
     }
-    if (isEmby || isCatPaw || isM3uVodApi || (type == 4 && isHttpApi)) {
+    if (isEmby ||
+        isExternalMediaLibrary ||
+        isCatPaw ||
+        isM3uVodApi ||
+        (type == 4 && isHttpApi)) {
       return statusOk;
     }
     if ((type == 3 || isScriptOrJarApi) && CspBridge.isNetdiskSite(this)) {
@@ -676,19 +714,151 @@ class CmsParse {
   });
 }
 
+class CmsSniffRule {
+  final String name;
+  final List<String> hosts;
+  final List<String> regex;
+  final List<String> exclude;
+  final String script;
+  final String click;
+
+  const CmsSniffRule({
+    this.name = '',
+    this.hosts = const [],
+    this.regex = const [],
+    this.exclude = const [],
+    this.script = '',
+    this.click = '',
+  });
+
+  bool get isEmpty =>
+      name.trim().isEmpty &&
+      hosts.isEmpty &&
+      regex.isEmpty &&
+      exclude.isEmpty &&
+      script.trim().isEmpty &&
+      click.trim().isEmpty;
+
+  String get effectiveScript =>
+      click.trim().isNotEmpty ? click.trim() : script.trim();
+
+  String get combinedClickScript {
+    final s = script.trim();
+    final c = click.trim();
+    final normalizedClick = c.isEmpty ? '' : _normalizeClickSnippet(c);
+    if (s.isNotEmpty && normalizedClick.isNotEmpty) {
+      return s == normalizedClick ? s : '$s\n$normalizedClick';
+    }
+    return s.isNotEmpty ? s : normalizedClick;
+  }
+
+  static String _normalizeClickSnippet(String raw) {
+    final trimmed = raw.trim();
+    if (trimmed.isEmpty) return '';
+    final looksLikeJs = trimmed.contains('(') ||
+        trimmed.contains(';') ||
+        trimmed.contains('=') ||
+        trimmed.contains('{') ||
+        trimmed.contains('=>') ||
+        trimmed.contains('\n');
+    if (looksLikeJs) return trimmed;
+    final quoted = jsonEncode(trimmed);
+    return 'try{var _el=document.querySelector($quoted);if(_el)_el.click();}catch(_){}';
+  }
+
+  bool matchesHost(String host) {
+    final normalizedHost = host.trim().toLowerCase();
+    if (normalizedHost.isEmpty || hosts.isEmpty) return false;
+    for (final rawPattern in hosts) {
+      final pattern = rawPattern.trim().toLowerCase();
+      if (pattern.isEmpty) continue;
+      if (pattern == '*') return true;
+      if (pattern.startsWith('*.')) {
+        final suffix = pattern.substring(2);
+        if (suffix.isNotEmpty &&
+            (normalizedHost == suffix || normalizedHost.endsWith('.$suffix'))) {
+          return true;
+        }
+        continue;
+      }
+      if (pattern.startsWith('.')) {
+        final suffix = pattern.substring(1);
+        if (suffix.isNotEmpty &&
+            (normalizedHost == suffix || normalizedHost.endsWith('.$suffix'))) {
+          return true;
+        }
+        continue;
+      }
+      if (pattern.contains('*')) {
+        final escaped = RegExp.escape(pattern).replaceAll(r'\*', '.*');
+        if (RegExp('^$escaped\$', caseSensitive: false).hasMatch(normalizedHost)) {
+          return true;
+        }
+        continue;
+      }
+      if (normalizedHost == pattern || normalizedHost.endsWith('.$pattern')) {
+        return true;
+      }
+    }
+    return false;
+  }
+
+  static List<String> _stringList(dynamic raw) {
+    if (raw is List) {
+      return List<String>.unmodifiable(
+        raw
+            .map((e) => (e ?? '').toString().trim())
+            .where((s) => s.isNotEmpty),
+      );
+    }
+    if (raw is String) {
+      final trimmed = raw.trim();
+      if (trimmed.isEmpty) return const [];
+      return List<String>.unmodifiable([trimmed]);
+    }
+    return const [];
+  }
+
+  Map<String, dynamic> toJson() => {
+        if (name.isNotEmpty) 'name': name,
+        if (hosts.isNotEmpty) 'hosts': hosts,
+        if (regex.isNotEmpty) 'regex': regex,
+        if (exclude.isNotEmpty) 'exclude': exclude,
+        if (script.isNotEmpty) 'script': script,
+        if (click.isNotEmpty) 'click': click,
+      };
+
+  factory CmsSniffRule.fromJson(Map<String, dynamic> json) {
+    return CmsSniffRule(
+      name: (json['name'] ?? '').toString().trim(),
+      hosts: _stringList(json['hosts'] ?? json['host']),
+      regex: _stringList(json['regex']),
+      exclude: _stringList(json['exclude'] ?? json['excludes']),
+      script: (json['script'] ?? '').toString().trim(),
+      click: (json['click'] ?? '').toString().trim(),
+    );
+  }
+}
+
 class CmsConfig {
   final List<CmsSite> sites;
   final List<LiveSource> lives;
   final List<CmsDepot> depots;
   final List<CmsParse> parses;
+  final List<CmsSniffRule> rules;
+  final List<String> ads;
   final String spider;
   const CmsConfig({
     this.sites = const [],
     this.lives = const [],
     this.depots = const [],
     this.parses = const [],
+    this.rules = const [],
+    this.ads = const [],
     this.spider = '',
   });
+  List<CmsSniffRule> sniffRulesForHost(String host) =>
+      rules.where((r) => r.matchesHost(host)).toList(growable: false);
   List<CmsSite> get supportedSites => List<CmsSite>.unmodifiable(sites);
   List<CmsSite> get publicSupportedSites => sites
       .where((s) => !s.isEffectivelyPrivate)
@@ -760,6 +930,22 @@ class CmsEpisode {
   /// Short-lived quality choices returned for one episode; not saved in history.
   final List<CmsEpisode> variants;
   final String externalAudioUrl;
+
+  /// Optional structured source metadata (e.g. Emby ParentIndexNumber / IndexNumber / ItemId)
+  /// and optional file/container metadata hints used by unified episode recognition.
+  final int? sourceSeasonNumber;
+  final int? sourceEpisodeNumber;
+  final String sourceItemId;
+  final String originalFileName;
+  final String directoryPath;
+  final Map<String, String> containerTags;
+
+  /// True when [name] was synthetically generated by the app (e.g. `第 1 集`
+  /// or `正片` from a CMS entry whose upstream label was empty). Generated
+  /// labels are for display only and must never be parsed as episode-number
+  /// evidence.
+  final bool nameIsGenerated;
+
   const CmsEpisode({
     required this.name,
     required this.url,
@@ -767,6 +953,13 @@ class CmsEpisode {
     this.playbackSession = const {},
     this.variants = const [],
     this.externalAudioUrl = '',
+    this.sourceSeasonNumber,
+    this.sourceEpisodeNumber,
+    this.sourceItemId = '',
+    this.originalFileName = '',
+    this.directoryPath = '',
+    this.containerTags = const {},
+    this.nameIsGenerated = false,
   });
   String? get cloudProvider {
     final uri = Uri.tryParse(url);
@@ -778,8 +971,22 @@ class CmsEpisode {
   }
 
   bool get isScriptEpisode => url.startsWith('mmjs://play?');
+  bool get isGatewayEpisode => url.startsWith('mmgw://play?');
   bool get needsSourceResolution =>
-      isScriptEpisode || url.startsWith('mmcloud://') || url.startsWith('mmemby://play?') || url.startsWith('mmpaw://play?') || url.startsWith('mmt4://play?') || url.startsWith('mmquark://owned?') || url.startsWith('mmwogg://quark?');
+      isScriptEpisode ||
+      isGatewayEpisode ||
+      url.startsWith('mmcloud://') ||
+      url.startsWith('mmemby://play?') ||
+      url.startsWith('mmjellyfin://play?') ||
+      url.startsWith('mmplex://play?') ||
+      url.startsWith('mmwebdav://play?') ||
+      url.startsWith('mmalist://play?') ||
+      url.startsWith('mmsmb://play?') ||
+      url.startsWith('mmlocal://play?') ||
+      url.startsWith('mmpaw://play?') ||
+      url.startsWith('mmt4://play?') ||
+      url.startsWith('mmquark://owned?') ||
+      url.startsWith('mmwogg://quark?');
 
   /// Whether [url] points to an already-downloaded local file (offline playback).
   bool get isLocalFile {
@@ -821,9 +1028,10 @@ class CmsEpisode {
 }
 
 class CmsLine {
+  final String id;
   final String name;
   final List<CmsEpisode> episodes;
-  const CmsLine({required this.name, required this.episodes});
+  const CmsLine({this.id = '', required this.name, required this.episodes});
 }
 
 class CmsVideo {
@@ -868,38 +1076,413 @@ class CmsListing {
     this.sourceFiltered = false});
 }
 
+enum LiveStreamHealth {
+  unknown,
+  fast,
+  smooth,
+  slow,
+  unreachable,
+}
+
+class StandaloneLiveSource {
+  final String id;
+  final String name;
+  final String url;
+  final String inlineContent;
+  final String userAgent;
+  final String logoTemplate;
+  final bool autoCategorize;
+  final bool enabled;
+  final int updatedAt;
+
+  const StandaloneLiveSource({
+    required this.id,
+    required this.name,
+    this.url = '',
+    this.inlineContent = '',
+    this.userAgent = '',
+    this.logoTemplate = '',
+    this.autoCategorize = true,
+    this.enabled = true,
+    this.updatedAt = 0,
+  });
+
+  LiveSource toLiveSource() {
+    final trimmedUa = userAgent.trim();
+    return LiveSource(
+      name: name.trim().isEmpty ? '自建直播源' : name.trim(),
+      url: url.trim(),
+      headers: trimmedUa.isNotEmpty ? {'User-Agent': trimmedUa} : const {},
+      group: '电视直播',
+      subscriptionId: 'standalone_live:$id',
+      origin: url.trim(),
+      inlineContent: inlineContent,
+    );
+  }
+
+  StandaloneLiveSource copyWith({
+    String? id,
+    String? name,
+    String? url,
+    String? inlineContent,
+    String? userAgent,
+    String? logoTemplate,
+    bool? autoCategorize,
+    bool? enabled,
+    int? updatedAt,
+  }) {
+    return StandaloneLiveSource(
+      id: id ?? this.id,
+      name: name ?? this.name,
+      url: url ?? this.url,
+      inlineContent: inlineContent ?? this.inlineContent,
+      userAgent: userAgent ?? this.userAgent,
+      logoTemplate: logoTemplate ?? this.logoTemplate,
+      autoCategorize: autoCategorize ?? this.autoCategorize,
+      enabled: enabled ?? this.enabled,
+      updatedAt: updatedAt ?? this.updatedAt,
+    );
+  }
+
+  Map<String, dynamic> toJson() => {
+        'id': id,
+        'name': name,
+        'url': url,
+        if (inlineContent.isNotEmpty) 'inlineContent': inlineContent,
+        if (userAgent.isNotEmpty) 'userAgent': userAgent,
+        if (logoTemplate.isNotEmpty) 'logoTemplate': logoTemplate,
+        'autoCategorize': autoCategorize,
+        'enabled': enabled,
+        'updatedAt': updatedAt,
+      };
+
+  static StandaloneLiveSource? fromJson(dynamic raw) {
+    if (raw is! Map) return null;
+    final id = (raw['id'] ?? '').toString().trim();
+    final name = (raw['name'] ?? '').toString().trim();
+    final url = (raw['url'] ?? '').toString().trim();
+    final inlineContent = (raw['inlineContent'] ?? '').toString();
+    if (id.isEmpty || (url.isEmpty && inlineContent.trim().isEmpty)) {
+      return null;
+    }
+    return StandaloneLiveSource(
+      id: id,
+      name: name.isEmpty ? '自建直播源' : name,
+      url: url,
+      inlineContent: inlineContent,
+      userAgent: (raw['userAgent'] ?? '').toString().trim(),
+      logoTemplate: (raw['logoTemplate'] ?? '').toString().trim(),
+      autoCategorize: raw['autoCategorize'] != false,
+      enabled: raw['enabled'] != false,
+      updatedAt: (raw['updatedAt'] as num?)?.toInt() ?? 0,
+    );
+  }
+}
+
 class LiveChannel {
   final String name;
   final String group;
   final List<String> urls;
   final String logo;
   final List<CmsEpisode> streams;
+  final LiveStreamHealth health;
+  final int? latencyMs;
+  final int? reachableCount;
   const LiveChannel({
     required this.name,
     required this.group,
     required this.urls,
     this.logo = '',
     this.streams = const [],
+    this.health = LiveStreamHealth.unknown,
+    this.latencyMs,
+    this.reachableCount,
   });
   List<CmsEpisode> get episodes => streams.isNotEmpty ? streams : [
     for (var i = 0; i < urls.length; i++)
       CmsEpisode(name: '线路 ${i + 1}', url: urls[i]),
   ];
+
+  LiveChannel copyWith({
+    String? name,
+    String? group,
+    List<String>? urls,
+    String? logo,
+    List<CmsEpisode>? streams,
+    LiveStreamHealth? health,
+    int? latencyMs,
+    bool clearLatency = false,
+    int? reachableCount,
+    bool clearReachableCount = false,
+  }) {
+    return LiveChannel(
+      name: name ?? this.name,
+      group: group ?? this.group,
+      urls: urls ?? this.urls,
+      logo: logo ?? this.logo,
+      streams: streams ?? this.streams,
+      health: health ?? this.health,
+      latencyMs: clearLatency ? null : (latencyMs ?? this.latencyMs),
+      reachableCount: clearReachableCount
+          ? null
+          : (reachableCount ?? this.reachableCount),
+    );
+  }
+
+  Map<String, dynamic> toJson() => {
+        'name': name,
+        'group': group,
+        'urls': urls,
+        if (logo.isNotEmpty) 'logo': logo,
+        if (streams.isNotEmpty)
+          'streams': [
+            for (final s in streams)
+              {
+                'name': s.name,
+                'url': s.url,
+                if (s.headers.isNotEmpty) 'headers': s.headers,
+              },
+          ],
+        if (health != LiveStreamHealth.unknown) 'health': health.name,
+        if (latencyMs != null) 'latencyMs': latencyMs,
+        if (reachableCount != null) 'reachableCount': reachableCount,
+      };
+
+  static LiveChannel? fromJson(dynamic raw) {
+    if (raw is! Map) return null;
+    final name = (raw['name'] ?? '').toString().trim();
+    final group = (raw['group'] ?? '').toString().trim();
+    final urlsRaw = raw['urls'];
+    final urls = urlsRaw is List
+        ? urlsRaw.map((e) => e.toString()).where((e) => e.isNotEmpty).toList()
+        : <String>[];
+    final streamsRaw = raw['streams'];
+    final streams = <CmsEpisode>[];
+    if (streamsRaw is List) {
+      for (final item in streamsRaw.whereType<Map>()) {
+        final u = (item['url'] ?? '').toString().trim();
+        if (u.isEmpty) continue;
+        final hRaw = item['headers'];
+        final headers = hRaw is Map
+            ? hRaw.map((k, v) => MapEntry(k.toString(), v.toString()))
+            : const <String, String>{};
+        streams.add(CmsEpisode(
+          name: (item['name'] ?? '线路 ${streams.length + 1}').toString(),
+          url: u,
+          headers: headers,
+        ));
+      }
+    }
+    if (name.isEmpty || (urls.isEmpty && streams.isEmpty)) return null;
+    final healthStr = (raw['health'] ?? '').toString();
+    final health = LiveStreamHealth.values.firstWhere(
+      (h) => h.name == healthStr,
+      orElse: () => LiveStreamHealth.unknown,
+    );
+    return LiveChannel(
+      name: name,
+      group: group.isEmpty ? '综合频道' : group,
+      urls: urls.isNotEmpty ? urls : streams.map((s) => s.url).toList(),
+      logo: (raw['logo'] ?? '').toString(),
+      streams: streams,
+      health: health,
+      latencyMs: (raw['latencyMs'] as num?)?.toInt(),
+      reachableCount: (raw['reachableCount'] as num?)?.toInt(),
+    );
+  }
 }
 
 class LiveGroup {
   final String name;
   final List<LiveChannel> channels;
   const LiveGroup({required this.name, required this.channels});
+
+  Map<String, dynamic> toJson() => {
+        'name': name,
+        'channels': [for (final ch in channels) ch.toJson()],
+      };
+
+  static LiveGroup? fromJson(dynamic raw) {
+    if (raw is! Map) return null;
+    final name = (raw['name'] ?? '').toString().trim();
+    final chRaw = raw['channels'];
+    if (name.isEmpty || chRaw is! List) return null;
+    final channels = <LiveChannel>[];
+    for (final item in chRaw) {
+      final parsed = LiveChannel.fromJson(item);
+      if (parsed != null) channels.add(parsed);
+    }
+    if (channels.isEmpty) return null;
+    return LiveGroup(name: name, channels: channels);
+  }
 }
 
 class WatchHistoryEntry {
+  /// Prefix for opaque, non-streamable, credential-free media identity tokens.
+  static const String mediaIdPrefix = 'mid:v1:';
+
+  /// Query parameters that identify a media item without carrying temporary
+  /// auth tokens, signatures, cookies, or expirations.
+  static const Set<String> _safeIdentityQueryKeys = <String>{
+    'id',
+    'fid',
+    'file_id',
+    'fileid',
+    'vid',
+    'item_id',
+    'itemid',
+    'share_id',
+    'shareid',
+    'fs_id',
+    'fsid',
+    'path',
+    'name',
+    'ep',
+    'episode',
+    'sid',
+    'v',
+    'p',
+    'cid',
+    'bvid',
+    'aid',
+    'playid',
+    'media_id',
+    'mediaid',
+    'file',
+    'dir',
+    'folder',
+    'drive_id',
+    'driveid',
+    'pan_id',
+    'panid',
+    'uk',
+    'surl',
+    'pwd_id',
+    'vod_id',
+    'nid',
+    'part',
+    'part_id',
+    'partid',
+    'ratingkey',
+    'rating_key',
+    'episode_id',
+    'episodeid',
+    'stream_id',
+    'streamid',
+    'asset_id',
+    'assetid',
+    'provider',
+    'drive',
+    'ref',
+    'account',
+    'fids',
+    'channel_id',
+    'channelid',
+  };
+
+  static final RegExp _canonicalMediaIdRe = RegExp(r'^mid:v1:[0-9a-f]{32}$');
+
+  /// Returns true ONLY for strictly canonical `mid:v1:<32 lowercase hex>` tokens.
+  static bool isCanonicalMediaId(String value) =>
+      _canonicalMediaIdRe.hasMatch(value.trim());
+
+  /// Normalizes any supplied media identifier (canonical token OR raw/signed URL
+  /// injected by an external backup/sync payload) into a canonical `mid:v1:` hash.
+  static String normalizeMediaId(String raw) {
+    final trimmed = raw.trim();
+    if (trimmed.isEmpty) return '';
+    if (isCanonicalMediaId(trimmed)) return trimmed;
+    return mediaIdentityForUrl(trimmed);
+  }
+
+  /// Derives a deterministic, non-streamable, credential-free identity hash
+  /// from an episode playback URL (or returns an already-canonical `mid:v1:`
+  /// token unchanged). Strips userInfo, fragments, and all non-allowlisted
+  /// query parameters (such as signed tokens/expirations) before hashing so
+  /// history/backups/sync never export usable playback credentials while still
+  /// distinguishing same-named files accurately across token rotations.
+  static String mediaIdentityForUrl(String rawUrl) {
+    final trimmed = rawUrl.trim();
+    if (trimmed.isEmpty) return '';
+    if (isCanonicalMediaId(trimmed)) return trimmed;
+
+    String canonical = trimmed;
+    final uri = Uri.tryParse(trimmed);
+    if (uri != null && uri.scheme.isNotEmpty) {
+      final scheme = uri.scheme.toLowerCase();
+      final host = uri.host.toLowerCase();
+      final hasExplicitPort = uri.hasPort &&
+          !((scheme == 'http' && uri.port == 80) ||
+              (scheme == 'https' && uri.port == 443));
+      final keptQuery = <String, List<String>>{};
+      if (uri.hasQuery) {
+        final entries = uri.queryParametersAll.entries.toList()
+          ..sort((a, b) => a.key.toLowerCase().compareTo(b.key.toLowerCase()));
+        for (final entry in entries) {
+          final lowerKey = entry.key.toLowerCase();
+          if (_safeIdentityQueryKeys.contains(lowerKey)) {
+            keptQuery[lowerKey] = entry.value;
+          }
+        }
+      }
+      final buf = StringBuffer()
+        ..write(scheme)
+        ..write(':');
+      if (uri.hasAuthority) {
+        buf.write('//');
+        buf.write(host);
+        if (hasExplicitPort) {
+          buf.write(':${uri.port}');
+        }
+      }
+      buf.write(uri.path);
+      if (keptQuery.isNotEmpty) {
+        buf.write('?');
+        var first = true;
+        for (final entry in keptQuery.entries) {
+          for (final val in entry.value) {
+            if (!first) buf.write('&');
+            first = false;
+            buf.write('${Uri.encodeQueryComponent(entry.key)}=${Uri.encodeQueryComponent(val)}');
+          }
+        }
+      }
+      canonical = buf.toString();
+    } else {
+      // Non-URI provider tokens: strip obvious secret key-value segments before hashing.
+      canonical = trimmed.replaceAll(
+        RegExp(
+          r'([?&|;\s])(token|sign|sig|signature|auth|auth_key|access_token|secret|pass|password|pwd|cookie|session|expires|expire|exp|key|api_key|apikey)=[^&|;\s]*',
+          caseSensitive: false,
+        ),
+        r'$1',
+      );
+    }
+
+    final digest = sha256.convert(utf8.encode(canonical)).toString();
+    return '$mediaIdPrefix${digest.substring(0, 32)}';
+  }
+
+  /// Checks whether a stored non-streamable media ID (or legacy raw URL)
+  /// matches [candidateEpisodeUrl].
+  static bool matchesEpisodeUrl(
+    String storedIdOrUrl,
+    String candidateEpisodeUrl,
+  ) {
+    final storedId = mediaIdentityForUrl(storedIdOrUrl);
+    final candidateId = mediaIdentityForUrl(candidateEpisodeUrl);
+    return storedId.isNotEmpty && storedId == candidateId;
+  }
+
   final String site;
   final String id;
   final String title;
   final String poster;
   final String line;
+  final String lineId;
   final String episode;
+  final String episodeUrl;
+  final String episodeMediaId;
   final int index;
   final int position;
   final int duration;
@@ -910,12 +1493,23 @@ class WatchHistoryEntry {
     required this.title,
     this.poster = '',
     this.line = '',
+    this.lineId = '',
     this.episode = '',
+    this.episodeUrl = '',
+    this.episodeMediaId = '',
     this.index = 0,
     this.position = 0,
     this.duration = 0,
     this.updated = 0,
   });
+
+  /// Stable non-streamable identity for matching duplicate-named files.
+  String get effectiveMediaId {
+    final cleanId = episodeMediaId.trim();
+    if (cleanId.isNotEmpty) return normalizeMediaId(cleanId);
+    return mediaIdentityForUrl(episodeUrl);
+  }
+
   String get key => '$site\n$id';
   bool get complete =>
       duration >= 60000 &&
@@ -926,34 +1520,137 @@ class WatchHistoryEntry {
     return (position / duration).clamp(0.0, 1.0);
   }
 
-  Map<String, dynamic> toJson() => {
-    'site': site,
-    'id': id,
-    'title': title,
-    'poster': poster,
-    'line': line,
-    'episode': episode,
-    'index': index,
-    'position': position < 0 ? 0 : position,
-    'duration': duration < 0 ? 0 : duration,
-    'updated': updated,
-  };
+  Map<String, dynamic> toJson() {
+    final mediaId = effectiveMediaId;
+    return {
+      'site': site,
+      'id': id,
+      'title': title,
+      'poster': poster,
+      'line': line,
+      if (lineId.isNotEmpty) 'lineId': lineId,
+      'episode': episode,
+      if (mediaId.isNotEmpty) 'episodeMediaId': mediaId,
+      'index': index,
+      'position': position < 0 ? 0 : position,
+      'duration': duration < 0 ? 0 : duration,
+      'updated': updated,
+    };
+  }
+
   factory WatchHistoryEntry.fromJson(Map<String, dynamic> json) {
     final pos = (json['position'] as num?)?.toInt() ?? 0;
     final dur = (json['duration'] as num?)?.toInt() ?? 0;
+    final storedMediaId = (json['episodeMediaId'] ?? '').toString().trim();
+    final legacyRawUrl = (json['episodeUrl'] ?? '').toString().trim();
+    final migratedMediaId = storedMediaId.isNotEmpty
+        ? normalizeMediaId(storedMediaId)
+        : mediaIdentityForUrl(legacyRawUrl);
     return WatchHistoryEntry(
       site: (json['site'] ?? '').toString(),
       id: (json['id'] ?? '').toString(),
       title: (json['title'] ?? '').toString(),
       poster: (json['poster'] ?? '').toString(),
       line: (json['line'] ?? '').toString(),
+      lineId: (json['lineId'] ?? '').toString(),
       episode: (json['episode'] ?? '').toString(),
+      episodeMediaId: migratedMediaId,
       index: (json['index'] as num?)?.toInt() ?? 0,
       position: pos < 0 ? 0 : pos,
       duration: dur < 0 ? 0 : dur,
       updated: (json['updated'] as num?)?.toInt() ?? 0,
     );
   }
+}
+
+/// Strictly resolves `(lineIndex, episodeIndex)` for an iOS watch-history
+/// bookmark without ever guessing across duplicate-named lines or
+/// duplicate-named files. Used uniformly by DetailScreen (white marker,
+/// primary resume button, auto-scroll alignment) and PlayerScreen (resume
+/// progress lookup) so all three share one exact file identity.
+(int, int)? resolveIosWatchHistoryTarget(
+  CmsVideo video,
+  WatchHistoryEntry bookmark,
+) {
+  final lines = video.lines;
+  if (lines.isEmpty) return null;
+
+  final cleanLineId = bookmark.lineId.trim();
+  final cleanMediaId = bookmark.effectiveMediaId;
+  final cleanLineName = bookmark.line.trim();
+  final cleanEpName = bookmark.episode.trim();
+
+  int? lineIdx;
+  if (cleanLineId.isNotEmpty) {
+    final idMatches = <int>[
+      for (int i = 0; i < lines.length; i++)
+        if (lines[i].id.trim() == cleanLineId) i,
+    ];
+    if (idMatches.length == 1) {
+      lineIdx = idMatches.first;
+    } else if (idMatches.length > 1 && cleanMediaId.isNotEmpty) {
+      final narrowed = idMatches
+          .where((i) => lines[i].episodes.any(
+              (e) => WatchHistoryEntry.matchesEpisodeUrl(cleanMediaId, e.url)))
+          .toList();
+      if (narrowed.length == 1) lineIdx = narrowed.first;
+    }
+  } else if (cleanMediaId.isNotEmpty) {
+    final urlMatches = <int>[
+      for (int i = 0; i < lines.length; i++)
+        if ((cleanLineName.isEmpty || lines[i].name.trim() == cleanLineName) &&
+            lines[i].episodes.any(
+                (e) => WatchHistoryEntry.matchesEpisodeUrl(cleanMediaId, e.url)))
+          i,
+    ];
+    if (urlMatches.length == 1) lineIdx = urlMatches.first;
+  } else if (cleanLineName.isNotEmpty) {
+    final nameMatches = <int>[
+      for (int i = 0; i < lines.length; i++)
+        if (lines[i].name.trim() == cleanLineName) i,
+    ];
+    if (nameMatches.length == 1) lineIdx = nameMatches.first;
+  }
+
+  if (lineIdx == null) return null;
+  final line = lines[lineIdx];
+  if (line.episodes.isEmpty) return null;
+
+  if (cleanMediaId.isNotEmpty) {
+    final epMatches = <int>[
+      for (int i = 0; i < line.episodes.length; i++)
+        if (WatchHistoryEntry.matchesEpisodeUrl(
+          cleanMediaId,
+          line.episodes[i].url,
+        ))
+          i,
+    ];
+    if (epMatches.isEmpty) return null;
+    if (epMatches.length == 1) return (lineIdx, epMatches.first);
+    if (epMatches.contains(bookmark.index) &&
+        (cleanEpName.isEmpty ||
+            line.episodes[bookmark.index].name.trim() == cleanEpName)) {
+      return (lineIdx, bookmark.index);
+    }
+    if (cleanEpName.isNotEmpty) {
+      final narrowed = epMatches
+          .where((i) => line.episodes[i].name.trim() == cleanEpName)
+          .toList();
+      if (narrowed.length == 1) return (lineIdx, narrowed.first);
+    }
+    return null;
+  }
+
+  if (cleanEpName.isNotEmpty) {
+    final nameMatches = <int>[
+      for (int i = 0; i < line.episodes.length; i++)
+        if (line.episodes[i].name.trim() == cleanEpName) i,
+    ];
+    if (nameMatches.length == 1) return (lineIdx, nameMatches.first);
+    return null;
+  }
+
+  return null;
 }
 
 class FavoriteEntry {

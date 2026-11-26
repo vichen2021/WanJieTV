@@ -31,8 +31,30 @@ class _RecoverableLoopbackException implements Exception {
 /// Stable subscriptions reference verified local bytes, never an ephemeral port.
 class CatPawHost {
   static CatPawHost instance = CatPawHost();
+  static final Map<String, String> _permissionFlagCache = <String, String>{};
   final Future<Directory> Function()? directory;
   final String? executable;
+
+  static Future<String> _resolvePermissionFlag(String nodePath) async {
+    final cached = _permissionFlagCache[nodePath];
+    if (cached != null) return cached;
+    var flag = '--experimental-permission';
+    try {
+      final result = await Process.run(
+        nodePath,
+        const ['-v'],
+      ).timeout(const Duration(seconds: 3));
+      if (result.exitCode == 0) {
+        final match = RegExp(r'v?(\d+)\.').firstMatch('${result.stdout}');
+        final major = match != null ? int.tryParse(match.group(1)!) : null;
+        if (major != null && major >= 24) {
+          flag = '--permission';
+        }
+      }
+    } catch (_) {}
+    _permissionFlagCache[nodePath] = flag;
+    return flag;
+  }
   final String? bootstrap;
   final bool? useEmbeddedRuntime;
   CatPawHost({
@@ -353,11 +375,12 @@ class CatPawHost {
         'TEMP': root.path,
         'TMP': root.path,
       };
+      final permissionFlag = await _resolvePermissionFlag(node);
       final process = await Process.start(
         node,
         [
           if (Platform.isMacOS) '--jitless',
-          '--experimental-permission',
+          permissionFlag,
           '--allow-worker',
           '--allow-fs-read=${root.path}',
           '--allow-fs-write=${root.path}',
@@ -491,48 +514,182 @@ class CatPawHost {
     await _writeAtomic(File('${root.path}/drpy-assets.json'), manifestBytes);
   }
 
-  Future<void> _syncNetdiskConfig(Directory root) async {
+  Future<int> _syncNetdiskConfig(
+    Directory root, {
+    StorageService? storageOverride,
+  }) async {
+    var syncedFiles = 0;
     try {
-      final prefs = await SharedPreferences.getInstance();
-      final storage = StorageService(prefs);
+      final storage =
+          storageOverride ?? StorageService(await SharedPreferences.getInstance());
       final quarkCookie = QuarkAccountSession.tryParseCredential(
-          storage.getNetdiskCred('quark'))?.cookie ?? '';
+              storage.getNetdiskCred('quark'))
+          ?.cookie ??
+          '';
       final ucCookie = storage.isNetdiskLoggedIn('uc')
-          ? storage.getNetdiskCred('uc') : '';
+          ? storage.getNetdiskCred('uc')
+          : '';
       final baiduCookie = storage.isNetdiskLoggedIn('baidu')
-          ? storage.getNetdiskCred('baidu') : '';
+          ? storage.getNetdiskCred('baidu')
+          : '';
+      final aliToken = storage.isNetdiskLoggedIn('ali')
+          ? storage.getNetdiskCred('ali')
+          : '';
+      final order = storage.driveOrder;
       final cfgFile = File('${root.path}/wexfnwconfig.json');
-      if (quarkCookie.isEmpty && ucCookie.isEmpty && baiduCookie.isEmpty && !await cfgFile.exists()) {
-        return;
+      if (quarkCookie.isEmpty &&
+          ucCookie.isEmpty &&
+          baiduCookie.isEmpty &&
+          aliToken.isEmpty &&
+          !await cfgFile.exists()) {
+        return 0;
       }
       final payload = jsonEncode({
         'pan': {
           'quark': {'cookie': quarkCookie},
           'uc': {'cookie': ucCookie},
           'baidu': {'cookie': baiduCookie},
+          'ali': {'token': aliToken, 'cookie': aliToken},
         },
+        'order': order,
+        'panOrder': order.join(','),
       });
-      if (_lastSyncedPanJson == payload && await cfgFile.exists()) return;
-      await _writeAtomic(cfgFile, utf8.encode('$payload\n'));
-      _lastSyncedPanJson = payload;
+      final samePayload =
+          _lastSyncedPanJson == payload && await cfgFile.exists();
+      if (!samePayload) {
+        await _writeAtomic(cfgFile, utf8.encode('$payload\n'));
+        syncedFiles++;
+        await _writeAtomic(
+          File('${root.path}/config_center.json'),
+          utf8.encode('$payload\n'),
+        );
+        await _writeCompatCredFiles(
+          root,
+          quarkCookie: quarkCookie,
+          ucCookie: ucCookie,
+          baiduCookie: baiduCookie,
+          aliToken: aliToken,
+          order: order,
+        );
+        _lastSyncedPanJson = payload;
+      }
       await for (final entity in root.list(followLinks: false)) {
         if (entity is Directory) {
           final stateDir = Directory('${entity.path}/state');
           if (await stateDir.exists()) {
             await _writeAtomic(
-                File('${stateDir.path}/wexfnwconfig.json'), utf8.encode('$payload\n'));
+              File('${stateDir.path}/wexfnwconfig.json'),
+              utf8.encode('$payload\n'),
+            );
+            await _writeAtomic(
+              File('${stateDir.path}/config_center.json'),
+              utf8.encode('$payload\n'),
+            );
+            syncedFiles++;
           }
         }
       }
     } catch (_) {}
+    return syncedFiles;
   }
 
-  /// Immediately updates or clears `wexfnwconfig.json` when the user logs into
-  /// or logs out of a cloud drive while the local CatPaw runtime directory exists.
+  Future<void> _writeCompatCredFiles(
+    Directory dir, {
+    required String quarkCookie,
+    required String ucCookie,
+    required String baiduCookie,
+    required String aliToken,
+    required List<String> order,
+  }) async {
+    Future<void> writeOrClean(String name, String value) async {
+      final f = File('${dir.path}/$name');
+      if (value.isEmpty) {
+        if (await f.exists()) {
+          await f.delete();
+        }
+      } else {
+        await _writeAtomic(f, utf8.encode(value));
+      }
+    }
+
+    await writeOrClean('quark_cookie.txt', quarkCookie);
+    await writeOrClean('uc_cookie.txt', ucCookie);
+    await writeOrClean('baidu_cookie.txt', baiduCookie);
+    await writeOrClean('ali_token.txt', aliToken);
+    await writeOrClean('pan_order.txt', order.join(','));
+  }
+
+  /// Reads any existing pan credentials stored by CatPaw / WEX / OK / FTY
+  /// local config centers inside the shared runtime directory.
+  Future<Map<String, dynamic>> readExternalPanCredentials() async {
+    final merged = <String, dynamic>{};
+    try {
+      final root = _root ?? await _storage();
+      final candidateFiles = <File>[
+        File('${root.path}/wexfnwconfig.json'),
+        File('${root.path}/config_center.json'),
+      ];
+      if (await root.exists()) {
+        await for (final entity in root.list(followLinks: false)) {
+          if (entity is Directory) {
+            candidateFiles.add(File('${entity.path}/state/wexfnwconfig.json'));
+            candidateFiles.add(File('${entity.path}/state/config_center.json'));
+          }
+        }
+      }
+      for (final file in candidateFiles) {
+        if (!await file.exists()) continue;
+        try {
+          final decoded = jsonDecode(await file.readAsString());
+          if (decoded is Map<String, dynamic>) {
+            final pan = decoded['pan'];
+            if (pan is Map) {
+              final targetPan = (merged['pan'] as Map<String, dynamic>?) ??
+                  <String, dynamic>{};
+              for (final e in pan.entries) {
+                final key = e.key.toString();
+                if (!targetPan.containsKey(key) && e.value != null) {
+                  targetPan[key] = e.value;
+                }
+              }
+              merged['pan'] = targetPan;
+            }
+            if (!merged.containsKey('order') && decoded['order'] != null) {
+              merged['order'] = decoded['order'];
+            }
+          }
+        } catch (_) {}
+      }
+      Future<void> readCompatFile(String filename, String key) async {
+        if (merged.containsKey(key)) return;
+        final f = File('${root.path}/$filename');
+        if (!await f.exists()) return;
+        final text = (await f.readAsString()).trim();
+        if (text.isNotEmpty) merged[key] = text;
+      }
+
+      await readCompatFile('quark_cookie.txt', 'quark_cookie');
+      await readCompatFile('uc_cookie.txt', 'uc_cookie');
+      await readCompatFile('baidu_cookie.txt', 'baidu_cookie');
+      await readCompatFile('ali_token.txt', 'ali_token');
+      await readCompatFile('pan_order.txt', 'pan_order');
+    } catch (_) {}
+    return merged;
+  }
+
+  /// Immediately updates or clears `wexfnwconfig.json` & multi-source Config
+  /// Center files when the user logs into or logs out of a cloud drive.
   Future<void> syncNetdiskConfig() async {
     final root = _root;
     if (root == null) return;
     await _syncNetdiskConfig(root);
+  }
+
+  /// Ensures the shared runtime directory exists and broadcasts [storage]
+  /// credentials to all compatible CatPaw / WEX / OK / FTY config files.
+  Future<int> syncNetdiskConfigWithStorage(StorageService storage) async {
+    final root = _root ?? await _storage();
+    return _syncNetdiskConfig(root, storageOverride: storage);
   }
 
   static Future<void> _writeAtomic(File file, List<int> bytes) async {
@@ -1089,6 +1246,41 @@ class CatPawHost {
     return jsonEncode({'sites': sites});
   }
 
+  static bool _hasTraversalSegment(String rawAddress, Uri uri) {
+    final schemeEnd = rawAddress.indexOf('://');
+    if (schemeEnd < 0) return true;
+    final afterAuth = rawAddress.indexOf('/', schemeEnd + 3);
+    final rawTail = afterAuth < 0 ? '' : rawAddress.substring(afterAuth);
+    final queryOrFrag = rawTail.indexOf(RegExp(r'[?#]'));
+    final rawPath = queryOrFrag < 0 ? rawTail : rawTail.substring(0, queryOrFrag);
+    for (final candidatePath in [rawPath, uri.path]) {
+      if (RegExp(r'[\x00-\x1f\x7f\\]').hasMatch(candidatePath) ||
+          RegExp(r'%00|%5c', caseSensitive: false).hasMatch(candidatePath)) {
+        return true;
+      }
+      for (final rawSeg in candidatePath.split('/')) {
+        if (rawSeg == '.' || rawSeg == '..') return true;
+        String decoded;
+        try {
+          decoded = Uri.decodeComponent(rawSeg);
+        } catch (_) {
+          return true;
+        }
+        if (RegExp(r'[\x00-\x1f\x7f\\]').hasMatch(decoded)) return true;
+        for (final sub in decoded.split('/')) {
+          if (sub == '.' || sub == '..') return true;
+        }
+      }
+    }
+    return false;
+  }
+
+  static bool _isMediaProxyPath(String path) =>
+      path == '/proxy' ||
+      path.endsWith('/proxy') ||
+      path.contains('/proxy/') ||
+      path.startsWith('/stream/');
+
   Future<Uri> resolve(String address, {Completer<void>? cancellation}) async {
     _checkCancellation(cancellation);
     final generation = _generation;
@@ -1097,9 +1289,7 @@ class CatPawHost {
         !RegExp(r'^[a-f0-9]{64}$').hasMatch(logical.host) ||
         logical.userInfo.isNotEmpty ||
         logical.hasPort ||
-        logical.pathSegments.any(
-          (p) => p == '..' || p == '.' || p.contains('/'),
-        )) {
+        _hasTraversalSegment(address, logical)) {
       throw const FormatException('CatPaw 本机地址无效');
     }
     final root = await _storage();
@@ -1138,7 +1328,7 @@ class CatPawHost {
     if (generation != _generation) throw StateError('CatPaw 本机服务已关闭');
     var base = await _withCancellation(_ensure(), cancellation);
     if ((Platform.isIOS || _useEmbeddedEngine) &&
-        (logical.path == '/proxy' || logical.path.contains('/proxy/'))) {
+        _isMediaProxyPath(logical.path)) {
       if (!await _withCancellation(_probeHealth(base), cancellation)) {
         base = await _withCancellation(_recoverLoopback(base), cancellation);
       }
@@ -1303,12 +1493,18 @@ class CatPawHost {
         }
         final raw = utf8.decode(bytes.takeBytes());
         _checkCancellation(cancellation);
-        return rewriteUrls
-            ? raw.replaceAll(
-                '${requestBase.toString()}/${logical.host}',
-                'catpaw://${logical.host}',
-              )
-            : raw;
+        if (!rewriteUrls) return raw;
+        final httpPrefix = '${requestBase.toString()}/${logical.host}';
+        final logicalPrefix = 'catpaw://${logical.host}';
+        var rewritten = raw.replaceAll(httpPrefix, logicalPrefix);
+        final escapedHttpPrefix = httpPrefix.replaceAll('/', r'\/');
+        if (rewritten.contains(escapedHttpPrefix)) {
+          rewritten = rewritten.replaceAll(
+            escapedHttpPrefix,
+            logicalPrefix.replaceAll('/', r'\/'),
+          );
+        }
+        return rewritten;
       } catch (error) {
         _checkCancellation(cancellation);
         if (attempt == 0 &&

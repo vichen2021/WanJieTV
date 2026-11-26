@@ -8,18 +8,26 @@ import 'package:flutter/foundation.dart';
 import 'package:http/http.dart' as http;
 import 'package:path_provider/path_provider.dart';
 import 'package:shared_preferences/shared_preferences.dart';
+import 'anime4k_controller.dart';
 import 'catpaw_host.dart';
 import 'windows_appearance_preferences.dart';
 import 'cms_parser.dart';
-import 'cms_account.dart';
-import 'cms_library.dart';
-import 'cms_service_client.dart';
 import 'csp_bridge.dart';
+import 'danmu/danmu_prefs.dart';
+import 'danmu/danmu_source_sync.dart';
+import 'episode_scraper.dart';
+import 'ios_avplayer_controller.dart';
+import 'ios_mpv_profile.dart';
+import 'local_media_proxy.dart';
+import 'macos_window_bounds.dart';
+import 'mdk_platform_player.dart';
 import 'models.dart';
 import 'quark_account.dart';
 import 'netdisk_session.dart';
 import 'ohos_runtime.dart';
 import 'secure_credential_store.dart';
+import 'series_scraper.dart';
+import 'spider_plugin_registry.dart';
 import 'storage_file_store.dart';
 
 export 'storage_file_store.dart';
@@ -31,13 +39,127 @@ typedef Pbkdf2ComputeRunner = Future<T> Function<T>(
 Future<T> _defaultIsolatePbkdf2Runner<T>(FutureOr<T> Function() computation) =>
     Isolate.run<T>(computation);
 
+/// Wraps a [SharedPreferences] instance with a per-key monotonic write epoch so
+/// transactional rollbacks can distinguish a later user write from an earlier
+/// transaction write even when both wrote the exact same value (e.g. `[]`).
+class _EpochTrackingPrefs implements SharedPreferences {
+  static final Expando<_EpochTrackingPrefs> _wrappers =
+      Expando<_EpochTrackingPrefs>();
+
+  static _EpochTrackingPrefs wrap(SharedPreferences prefs) {
+    if (prefs is _EpochTrackingPrefs) return prefs;
+    return _wrappers[prefs] ??= _EpochTrackingPrefs._(prefs);
+  }
+
+  final SharedPreferences raw;
+  int _nextEpoch = 0;
+  final Map<String, int> _epochs = <String, int>{};
+
+  _EpochTrackingPrefs._(this.raw);
+
+  int epochOf(String key) => _epochs[key] ?? 0;
+
+  void _bump(String key) {
+    _epochs[key] = ++_nextEpoch;
+  }
+
+  Future<bool> _track(String key, Future<bool> Function() op) async {
+    final ok = await op();
+    if (ok) _bump(key);
+    return ok;
+  }
+
+  @override
+  Set<String> getKeys() => raw.getKeys();
+  @override
+  Object? get(String key) => raw.get(key);
+  @override
+  bool? getBool(String key) => raw.getBool(key);
+  @override
+  int? getInt(String key) => raw.getInt(key);
+  @override
+  double? getDouble(String key) => raw.getDouble(key);
+  @override
+  String? getString(String key) => raw.getString(key);
+  @override
+  bool containsKey(String key) => raw.containsKey(key);
+  @override
+  List<String>? getStringList(String key) => raw.getStringList(key);
+  @override
+  Future<bool> setBool(String key, bool value) =>
+      _track(key, () => raw.setBool(key, value));
+  @override
+  Future<bool> setInt(String key, int value) =>
+      _track(key, () => raw.setInt(key, value));
+  @override
+  Future<bool> setDouble(String key, double value) =>
+      _track(key, () => raw.setDouble(key, value));
+  @override
+  Future<bool> setString(String key, String value) =>
+      _track(key, () => raw.setString(key, value));
+  @override
+  Future<bool> setStringList(String key, List<String> value) =>
+      _track(key, () => raw.setStringList(key, value));
+  @override
+  Future<bool> remove(String key) => _track(key, () => raw.remove(key));
+  @override
+  // ignore: deprecated_member_use
+  Future<bool> commit() => raw.commit();
+  @override
+  Future<bool> clear() async {
+    final existing = raw.getKeys().toList(growable: false);
+    final ok = await raw.clear();
+    if (ok) {
+      for (final key in existing) {
+        _bump(key);
+      }
+      for (final key in _epochs.keys.toList(growable: false)) {
+        _bump(key);
+      }
+    }
+    return ok;
+  }
+  @override
+  Future<void> reload() => raw.reload();
+}
+
 /// Persistent preferences and backup serializer compatible with Android `Prefs.java`.
 class StorageService {
   static const String syncSchema = 'marco-movie-sync';
   static const int syncVersion = 2;
   static const String defaultSyncFileName = 'marco-movie-sync.json';
   static const int maxSyncTombstones = 300;
+  /// WebDAV cloud sync payload limit (kept independent of local backup files).
   static const int maxSyncPayloadBytes = 8 * 1024 * 1024;
+  /// Unified UTF-8 byte limit for local backup export and import on phone & Smart Screen.
+  static const int maxLocalBackupBytes = 32 * 1024 * 1024;
+
+  static String formatLocalBackupByteLimit([
+    int maxBytes = maxLocalBackupBytes,
+  ]) {
+    final mb = (maxBytes / (1024 * 1024)).round();
+    return '${mb < 1 ? 1 : mb} MB';
+  }
+
+  static void validateLocalBackupUtf8Bytes(
+    List<int> bytes, {
+    int maxBytes = maxLocalBackupBytes,
+  }) {
+    if (bytes.length > maxBytes) {
+      throw FormatException(
+        '本地备份文件超过 ${formatLocalBackupByteLimit(maxBytes)} 限制（当前 ${(bytes.length / (1024 * 1024)).toStringAsFixed(1)} MB）',
+      );
+    }
+  }
+
+  static Uint8List encodeValidatedLocalBackupUtf8(
+    String rawBackup, {
+    int maxBytes = maxLocalBackupBytes,
+  }) {
+    final bytes = Uint8List.fromList(utf8.encode(rawBackup));
+    validateLocalBackupUtf8Bytes(bytes, maxBytes: maxBytes);
+    return bytes;
+  }
   static const double minPlaySpeed = 0.5;
   static const double maxPlaySpeed = 3.0;
   static const String keyOrigin = 'origin';
@@ -65,8 +187,13 @@ class StorageService {
   static const String keyDepots = 'saved_depots';
   static const String keyActiveDepotName = 'active_depot_name';
   static const String keySubscriptions = 'saved_subscriptions';
+  static const String keyStandaloneLiveSources = 'standalone_live_sources_v1';
+  static const String keyLiveSnapshotPrefix = 'live_snapshot_cache_v1_';
+  static const String keyLiveAutoCategorize = 'live_auto_categorize_v1';
+  static const String keyLiveHideUnreachable = 'live_hide_unreachable_v1';
   static const String keyPrivacyPassword = 'privacy_password';
   static const String keyWallpaperPreset = 'wallpaper_preset';
+  static const String keyAppThemeMode = 'app_theme_mode';
   static const String keyCustomWallpaperUrl = 'custom_wallpaper_url';
   static const String keyAmbientGlow = 'ambient_glow_enabled';
   static const String keyGlassBlurLevel = 'glass_blur_level';
@@ -74,8 +201,36 @@ class StorageService {
   static const String keyGridDensity = 'grid_density';
   static const String keyShowHeroBanner = 'show_hero_banner';
   static const String keyShowContinueWatching = 'show_continue_watching';
+  static const String keyShowCuratedDiscovery = 'show_curated_discovery';
+  static const String keyHomeSectionOrder = 'home_section_order';
+  static const String keyHomeSectionHidden = 'home_section_hidden';
+
+  /// Stable identifiers for every configurable section on iOS Home.
+  static const String homeSectionHero = 'hero_billboard';
+  static const String homeSectionHistory = 'watch_history';
+  static const String homeSectionWidescreenRadar = 'disc_widescreen_radar';
+  static const String homeSectionEditorialPicks = 'disc_editorial_picks';
+  static const String homeSectionHotStream = 'disc_hot_stream';
+  static const String homeSectionMoodCapsules = 'disc_mood_capsules';
+  static const String homeSectionStudioGalleries = 'disc_studio_galleries';
+  static const String homeSectionPosterMosaics = 'disc_poster_mosaics';
+  static const String homeSectionSourceUpdates = 'source_updates';
+
+  static const List<String> defaultHomeSectionOrder = <String>[
+    homeSectionHistory,
+    homeSectionWidescreenRadar,
+    homeSectionEditorialPicks,
+    homeSectionHotStream,
+    homeSectionMoodCapsules,
+    homeSectionStudioGalleries,
+    homeSectionPosterMosaics,
+    homeSectionSourceUpdates,
+  ];
   static const String keyCardSubtitleMode = 'card_subtitle_mode';
   static const String keyPreferredQuality = 'preferred_quality';
+  static const String keyAutoHardwareQuality = 'auto_hardware_quality';
+  static const String keyLastHardwareProfileSummary =
+      'last_hardware_profile_summary';
   static const String keyDefaultAspectMode = 'default_aspect_mode';
   static const String keyPlayerKernel = 'player_kernel';
   static const String keyWebdavUrl = 'webdav_url';
@@ -84,26 +239,51 @@ class StorageService {
   static const String keyWebdavAuto = 'webdav_auto';
   static const String keyWebdavSyncSubs = 'webdav_sync_subs';
   static const String keyWebdavSyncHistory = 'webdav_sync_history';
+  static const String keyWebdavSyncDanmu = 'webdav_sync_danmu';
   static const String keySyncTombstones = 'sync_tombstones';
   static const String keySyncLastTime = 'sync_last_time';
   static const String keySyncLastStatus = 'sync_last_status';
+  static const String keySyncDanmuLastStatus = 'sync_danmu_last_status';
   static const String keyVideoSkipRecords = 'video_skip_records';
+  static const String keySeriesScrapeOverrides = 'series_scrape_overrides_v1';
+  static const int maxSeriesScrapeOverrides = 300;
   static const String keyPlayerAlwaysShowClock = 'player_always_show_clock';
   static const String keyTvUiMode = 'tv_ui_mode';
   static const String keyTvAmbientTheme = 'tv_ambient_theme';
   static const String keyTvAmbientIntensity = 'tv_ambient_intensity';
   static const String keyTvAmbientPosterSync = 'tv_ambient_poster_sync';
   static const String keyHomeSnapshots = 'site_home_snapshots_v1';
+  static const String keySpiderAdapterPacks = 'spider_adapter_packs_v1';
+  static const String keyWindowsCloseAction = 'windows_close_action';
+  static const String keyWindowsSearchLayout = 'windows_search_layout';
+  static const String keySpiderGatewayEnabled = 'spider_gateway_enabled';
+  static const String keySpiderGatewayUrl = 'spider_gateway_url';
+  static const String keySpiderGatewayDeviceName = 'spider_gateway_device_name';
+  static const String keySpiderGatewayToken = 'spider_gateway_token';
+  static const String keyHlsAdRemovalEnabled = 'hls_ad_removal_enabled';
+  static const String keyMediaDiskCacheLimitMb = 'media_disk_cache_limit_mb';
+  static const String keyCmsSniffRules = 'cms_sniff_rules_v1';
+  static const String keyCmsAds = 'cms_ads_v1';
+  static const String keyCachedSniffRules = 'cached_sniff_rules_v1';
+  static const String keyCachedAdHosts = 'cached_ad_hosts_v1';
+  static const String keyHlsAdStripEnabled = 'hls_ad_strip_enabled';
+  static const String keyDiskCacheMaxMb = 'disk_cache_max_mb';
+  static const String keyEpisodeScrapeOverrides = 'episode_scrape_overrides_v1';
+  static const int maxEpisodeScrapeRecords = 300;
+  static const List<int> allowedDiskCacheMbOptions = <int>[0, 256, 512, 1024, 2048];
+  static const int defaultDiskCacheMaxMb = 512;
   static const int maxVideoSkipRecords = 500;
   static const String _subscriptionsFileName = 'subscriptions.json';
   static const String _watchHistoryFileName = 'watch_history.json';
+  static const String keyWatchHistoryPrefsPendingFlush =
+      'watch_history_prefs_pending_flush';
   static const List<Duration> _atomicRenameRetryDelays = <Duration>[
     Duration(milliseconds: 20),
     Duration(milliseconds: 50),
     Duration(milliseconds: 100),
   ];
 
-  final SharedPreferences _prefs;
+  final _EpochTrackingPrefs _prefs;
   final Directory? _explicitDataDirectory;
   final StorageFileStore _fileStore;
   @visibleForTesting
@@ -121,45 +301,18 @@ class StorageService {
       _testMemorySecureStores = <String, InMemorySecureCredentialStore>{};
 
   final ValueNotifier<int> watchHistoryRevision = ValueNotifier<int>(0);
-  final ValueNotifier<int> officialContentRevision = ValueNotifier<int>(0);
-  CmsLibrary? accountLibrary;
-  bool onlineLibraryOnly = false;
-  CmsConfig? _lastOfficialConfig;
-
-  void enableAccountLibrary(
-    CmsAccountSession? account,
-    CmsServiceClient? service,
-    SecureCredentialStore businessStorage,
-    String deviceType,
-  ) {
-    if (onlineLibraryOnly || account == null || service == null) return;
-    onlineLibraryOnly = true;
-
-    // Keep legacy records on the device. Their site keys can be reused, and
-    // the stored records carry neither source provenance nor account ownership.
-    final library = CmsLibrary(
-      account: account,
-      service: service,
-      secretStore: businessStorage,
-      deviceType: deviceType,
-    );
-    accountLibrary = library;
-    library.addListener(() {
-      if (!identical(_lastOfficialConfig, library.officialConfig)) {
-        _lastOfficialConfig = library.officialConfig;
-        _invalidateConfigCache();
-        officialContentRevision.value++;
-      }
-      watchHistoryRevision.value++;
-    });
-    unawaited(library.start());
-  }
+  final ValueNotifier<int> danmuSourcesRevision = ValueNotifier<int>(0);
+  int _danmuSyncGeneration = 0;
   final ValueNotifier<bool> historyCorruptionNotifier = ValueNotifier<bool>(false);
   final ValueNotifier<bool> subscriptionsCorruptionNotifier =
       ValueNotifier<bool>(false);
   final ValueNotifier<bool> credentialMigrationFailureNotifier =
       ValueNotifier<bool>(false);
   bool _historyCorrupted = false;
+  List<int>? _quarantinedHistoryBytes;
+  final Set<String> _unconfirmedQuarantinePrefKeys = <String>{};
+  int _quarantineSequence = 0;
+  int _historyWriteEpoch = 0;
   bool get isHistoryCorrupted => _historyCorrupted;
   bool _subscriptionsCorrupted = false;
   bool _subscriptionsCorruptionNoticeConsumed = false;
@@ -250,7 +403,7 @@ class StorageService {
   int get lastHistoryAutoPushMsForTesting => _lastHistoryAutoPushMs;
   static final Expando<QuarkAccountProvider> _quarkProviders = Expando();
   static final Expando<Map<String, String>> _credentialCaches = Expando();
-  QuarkAccountProvider get quarkAccounts => _quarkProviders[_prefs] ??=
+  QuarkAccountProvider get quarkAccounts => _quarkProviders[_prefs.raw] ??=
       QuarkAccountProvider(
         readCredential: () => getNetdiskCred('quark'),
         writeCredential: (value) => _writeSecret(keyQuarkCookie, value),
@@ -258,7 +411,7 @@ class StorageService {
   final SecureCredentialStore _secureStore;
   final Pbkdf2ComputeRunner _pbkdf2Runner;
   Map<String, String> get _credentialCache =>
-      _credentialCaches[_prefs] ??= <String, String>{};
+      _credentialCaches[_prefs.raw] ??= <String, String>{};
 
   Future<void> _writeSecret(String key, String value) async {
     final hadPrevious = _credentialCache.containsKey(key);
@@ -289,6 +442,13 @@ class StorageService {
   @visibleForTesting
   StorageFileStore get fileStoreForTesting => _fileStore;
   Future<void> _mutationQueue = Future<void>.value();
+  Future<void> _credentialHydrationFuture = Future<void>.value();
+
+  /// Completes once Keychain / secure-store credential hydration has finished.
+  /// Immediately complete unless [StorageService.init] was invoked with
+  /// `deferSecureCredentialHydration: true` to keep cold launch non-blocking.
+  Future<void> waitForCredentialsReady() => _credentialHydrationFuture;
+
   CmsConfig? _cachedConfig;
   Set<String>? _cachedPrivateKeys;
   int _configRevision = 0;
@@ -298,6 +458,7 @@ class StorageService {
 
   int _lastHistoryDiskWriteMs = 0;
   bool _historyDirty = false;
+  bool _historyFlushShouldSync = false;
   Timer? _historyFlushTimer;
 
   int get configRevision => _configRevision;
@@ -431,12 +592,13 @@ class StorageService {
   }
 
   StorageService._internal(
-    this._prefs, {
+    SharedPreferences prefs, {
     required Directory? explicitDataDirectory,
     required StorageFileStore fileStore,
     required SecureCredentialStore secureStore,
     Pbkdf2ComputeRunner? pbkdf2Runner,
-  })  : _explicitDataDirectory = explicitDataDirectory,
+  })  : _prefs = _EpochTrackingPrefs.wrap(prefs),
+        _explicitDataDirectory = explicitDataDirectory,
         _fileStore = fileStore,
         _secureStore = secureStore,
         _pbkdf2Runner = pbkdf2Runner ?? _defaultIsolatePbkdf2Runner {
@@ -444,6 +606,15 @@ class StorageService {
     if (_historyCorrupted) {
       historyCorruptionNotifier.value = true;
     }
+    DanmuPrefs.registerSourcesChangedHook(_prefs, () {
+      danmuSourcesRevision.value++;
+      if (webdavAuto &&
+          webdavSyncDanmu &&
+          isWebdavConfigured &&
+          !OhosRuntime.isOhos) {
+        scheduleAutoWebdavSync(immediate: true);
+      }
+    });
   }
 
   factory StorageService(
@@ -491,15 +662,27 @@ class StorageService {
     Error.throwWithStackTrace(lastError!, lastStack!);
   }
 
-  Future<void> _initializeStorage() async {
+  Future<void> _initializeStorage({
+    bool deferSecureCredentialHydration = false,
+  }) async {
     try {
       await _fileStore.ensureInitialized();
     } on Object catch (e) {
       debugPrint('StorageService: ensureInitialized warning: $e');
     }
     await _cleanupLeftoverTempFiles();
-    await _migrateCredentialsIfNeeded();
+    if (deferSecureCredentialHydration) {
+      final hydration = _migrateCredentialsIfNeeded().catchError((Object e) {
+        debugPrint('StorageService: deferred credential hydration warning: $e');
+      });
+      _credentialHydrationFuture = hydration;
+      unawaited(hydration);
+    } else {
+      await _migrateCredentialsIfNeeded();
+      _credentialHydrationFuture = Future<void>.value();
+    }
     await _migrateFromPrefsIfNeeded();
+    _hydrateSpiderExtensions();
     getSubscriptions();
   }
 
@@ -524,10 +707,11 @@ class StorageService {
   }
 
   Future<void> _migrateCredentialsIfNeeded() async {
+    const secureOpTimeout = Duration(seconds: 2);
     final store = _secureStore;
     if (store is DefaultSecureCredentialStore) {
       try {
-        await store.ensureInitialized();
+        await store.ensureInitialized().timeout(secureOpTimeout);
       } on Object catch (e) {
         debugPrint('StorageService: ensureInitialized secure store failed: $e');
       }
@@ -538,13 +722,14 @@ class StorageService {
       keyUcCookie,
       keyBaiduCookie,
       keyAliToken,
+      keySpiderGatewayToken,
     ]) {
       if (_prefs.containsKey(key)) {
         final plain = _prefs.getString(key) ?? '';
         _credentialCache[key] = plain;
         try {
           if (plain.isNotEmpty) {
-            await _secureStore.write(key, plain);
+            await _secureStore.write(key, plain).timeout(secureOpTimeout);
           }
           await _prefs.remove(key);
         } on Object catch (e) {
@@ -552,7 +737,7 @@ class StorageService {
         }
       } else {
         try {
-          final secVal = await _secureStore.read(key);
+          final secVal = await _secureStore.read(key).timeout(secureOpTimeout);
           if (secVal != null && secVal.isNotEmpty) {
             _credentialCache[key] = secVal;
           }
@@ -647,7 +832,8 @@ class StorageService {
       return dir;
     }
     try {
-      final support = await getApplicationSupportDirectory();
+      final support = await getApplicationSupportDirectory()
+          .timeout(const Duration(seconds: 2));
       final dir = Directory('${support.path}/data');
       _cachedProductionDataDir = dir;
       return dir;
@@ -660,13 +846,44 @@ class StorageService {
     }
   }
 
+  static Future<SharedPreferences> _loadSharedPreferencesWithRetry({
+    Future<SharedPreferences> Function()? loader,
+  }) async {
+    final fn = loader ?? SharedPreferences.getInstance;
+    const retryDelays = <Duration>[
+      Duration(milliseconds: 60),
+      Duration(milliseconds: 160),
+      Duration(milliseconds: 320),
+      Duration(milliseconds: 500),
+    ];
+    Object? lastError;
+    StackTrace? lastStack;
+    for (var attempt = 0; attempt <= retryDelays.length; attempt++) {
+      try {
+        return await fn().timeout(const Duration(seconds: 3));
+      } on Object catch (error, stackTrace) {
+        lastError = error;
+        lastStack = stackTrace;
+        debugPrint(
+          'StorageService: SharedPreferences init attempt ${attempt + 1} failed: $error',
+        );
+        if (attempt < retryDelays.length) {
+          await Future<void>.delayed(retryDelays[attempt]);
+        }
+      }
+    }
+    Error.throwWithStackTrace(lastError!, lastStack!);
+  }
+
   static Future<StorageService> init({
     Directory? dataDirectory,
     SecureCredentialStore? secureStore,
     StorageFileStore? fileStore,
     Pbkdf2ComputeRunner? pbkdf2Runner,
+    bool deferSecureCredentialHydration = false,
+    @visibleForTesting Future<SharedPreferences> Function()? prefsLoader,
   }) async {
-    final prefs = await SharedPreferences.getInstance();
+    final prefs = await _loadSharedPreferencesWithRetry(loader: prefsLoader);
     final explicitDir = dataDirectory ?? debugOverrideDataDirectory;
     final isFlutterTest = Platform.environment.containsKey('FLUTTER_TEST');
 
@@ -686,7 +903,9 @@ class StorageService {
             ),
         pbkdf2Runner: pbkdf2Runner,
       );
-      await service._initializeStorage();
+      await service._initializeStorage(
+        deferSecureCredentialHydration: deferSecureCredentialHydration,
+      );
       return service;
     }
 
@@ -700,7 +919,9 @@ class StorageService {
       fileStore: fileStore,
       pbkdf2Runner: pbkdf2Runner,
     );
-    await service._initializeStorage();
+    await service._initializeStorage(
+      deferSecureCredentialHydration: deferSecureCredentialHydration,
+    );
     return service;
   }
   String get configOrigin => _prefs.getString(keyOrigin) ?? '';
@@ -718,6 +939,13 @@ class StorageService {
   String get repeatMode => _prefs.getString(keyRepeatMode) ?? 'off';
   String get wallpaperPreset =>
       _prefs.getString(keyWallpaperPreset) ?? 'obsidian';
+  String get appThemeMode {
+    final saved = (_prefs.getString(keyAppThemeMode) ?? 'system').trim().toLowerCase();
+    return switch (saved) {
+      'light' || 'dark' || 'system' => saved,
+      _ => 'system',
+    };
+  }
   String get customWallpaperUrl =>
       _prefs.getString(keyCustomWallpaperUrl) ?? '';
   bool get ambientGlowEnabled => _prefs.getBool(keyAmbientGlow) ?? true;
@@ -736,21 +964,227 @@ class StorageService {
   String get gridDensity => _prefs.getString(keyGridDensity) ?? 'standard';
   bool get showHeroBanner => _prefs.getBool(keyShowHeroBanner) ?? true;
   bool get showContinueWatching =>
-      _prefs.getBool(keyShowContinueWatching) ?? true;
+      _prefs.getBool(keyShowContinueWatching) ??
+      (defaultTargetPlatform != TargetPlatform.iOS);
+  bool get showCuratedDiscovery =>
+      _prefs.getBool(keyShowCuratedDiscovery) ?? true;
+
+  /// Ordered list of body section IDs rendered below the top Hero on iOS Home.
+  List<String> get homeSectionOrder {
+    final raw = _prefs.getString(keyHomeSectionOrder);
+    if (raw == null || raw.trim().isEmpty) {
+      return List<String>.of(defaultHomeSectionOrder);
+    }
+    try {
+      final decoded = jsonDecode(raw);
+      if (decoded is List) {
+        final validSet = defaultHomeSectionOrder.toSet();
+        final out = <String>[];
+        for (final item in decoded) {
+          final id = item.toString();
+          if (validSet.contains(id) && !out.contains(id)) {
+            out.add(id);
+          }
+        }
+        for (final id in defaultHomeSectionOrder) {
+          if (!out.contains(id)) out.add(id);
+        }
+        return out;
+      }
+    } catch (_) {}
+    return List<String>.of(defaultHomeSectionOrder);
+  }
+
+  /// Set of explicitly hidden Home section IDs (in addition to legacy flags).
+  Set<String> get hiddenHomeSections {
+    final raw = _prefs.getString(keyHomeSectionHidden);
+    if (raw == null || raw.trim().isEmpty) return <String>{};
+    try {
+      final decoded = jsonDecode(raw);
+      if (decoded is List) {
+        return decoded.map((e) => e.toString()).toSet();
+      }
+    } catch (_) {}
+    return <String>{};
+  }
+
+  bool isHomeSectionEnabled(String id) {
+    if (id == homeSectionHero) return showHeroBanner;
+    if (id == homeSectionHistory) return showContinueWatching;
+    if (id.startsWith('disc_')) {
+      return showCuratedDiscovery && !hiddenHomeSections.contains(id);
+    }
+    return !hiddenHomeSections.contains(id);
+  }
   String get cardSubtitleMode =>
       _prefs.getString(keyCardSubtitleMode) ?? 'remarks';
   String get preferredQuality =>
       _prefs.getString(keyPreferredQuality) ?? '4k_netdisk';
+  bool get autoHardwareQualityEnabled =>
+      _prefs.getBool(keyAutoHardwareQuality) ?? true;
+  String get lastHardwareProfileSummary =>
+      _prefs.getString(keyLastHardwareProfileSummary) ?? '';
   String get defaultAspectMode =>
       _prefs.getString(keyDefaultAspectMode) ?? 'contain';
   String get playerKernel =>
       _prefs.getString(keyPlayerKernel) ?? 'exo';
+  String get windowsPlaybackEngine =>
+      WindowsPlaybackEngine.fromId(
+        _prefs.getString(WindowsPlaybackEngine.prefKey),
+      ).id;
+  String get iosPlaybackEngineMode =>
+      IosPlaybackEngineMode.fromId(
+        _prefs.getString(IosMpvProfile.prefKeyEngineMode),
+      ).id;
+  String get iosHdrToneMappingMode =>
+      IosHdrToneMappingMode.fromId(
+        _prefs.getString(IosMpvProfile.prefKeyHdrToneMapping),
+      ).id;
+  String get vocalLoudnessPreset =>
+      VocalLoudnessPreset.fromId(
+        _prefs.getString(IosMpvProfile.prefKeyVocalLoudness),
+      ).id;
+  bool get iosLargeBufferEnabled =>
+      _prefs.getBool(IosMpvProfile.prefKeyLargeBuffer) ?? false;
+  bool get iosAnime4kLightweightEnabled =>
+      _prefs.getBool(Anime4kController.prefKeyIosLightweight) ?? false;
+  bool get hlsAdRemovalEnabled =>
+      _prefs.getBool(keyHlsAdRemovalEnabled) ??
+      _prefs.getBool(keyHlsAdStripEnabled) ??
+      true;
+  int get mediaDiskCacheLimitMb =>
+      (_prefs.getInt(keyMediaDiskCacheLimitMb) ?? 256).clamp(0, 4096);
+  List<CmsSniffRule> getSavedSniffRules() {
+    final loaded = loadSavedConfig();
+    if (loaded != null) return loaded.rules;
+    final raw = _prefs.getString(keyCmsSniffRules);
+    if (raw == null || raw.trim().isEmpty) return const [];
+    try {
+      final decoded = jsonDecode(raw);
+      if (decoded is! List) return const [];
+      return decoded
+          .whereType<Map>()
+          .map((m) => CmsSniffRule.fromJson(Map<String, dynamic>.from(m)))
+          .toList(growable: false);
+    } catch (_) {
+      return const [];
+    }
+  }
+
+  List<String> getSavedAdRules() {
+    final loaded = loadSavedConfig();
+    if (loaded != null) return loaded.ads;
+    final raw = _prefs.getString(keyCmsAds);
+    if (raw == null || raw.trim().isEmpty) return const [];
+    try {
+      final decoded = jsonDecode(raw);
+      if (decoded is! List) return const [];
+      return decoded
+          .map((e) => e?.toString().trim() ?? '')
+          .where((s) => s.isNotEmpty)
+          .toList(growable: false);
+    } catch (_) {
+      return const [];
+    }
+  }
   String get tvUiMode => _prefs.getString(keyTvUiMode) ?? 'auto';
   String get tvAmbientTheme => _prefs.getString(keyTvAmbientTheme) ?? 'aurora';
   String get tvAmbientIntensity =>
       _prefs.getString(keyTvAmbientIntensity) ?? 'standard';
   bool get tvAmbientPosterSync =>
       _prefs.getBool(keyTvAmbientPosterSync) ?? true;
+  String get windowsCloseAction {
+    final saved = (_prefs.getString(keyWindowsCloseAction) ?? 'exit')
+        .trim()
+        .toLowerCase();
+    return saved == 'tray' ? 'tray' : 'exit';
+  }
+  String get windowsSearchLayout {
+    final saved = (_prefs.getString(keyWindowsSearchLayout) ?? 'grid')
+        .trim()
+        .toLowerCase();
+    return saved == 'list' ? 'list' : 'grid';
+  }
+  bool get hlsAdStripEnabled =>
+      _prefs.getBool(keyHlsAdStripEnabled) ??
+      _prefs.getBool(keyHlsAdRemovalEnabled) ??
+      true;
+  Future<void> setHlsAdStripEnabled(bool enabled) async {
+    await _prefs.setBool(keyHlsAdStripEnabled, enabled);
+    await _prefs.setBool(keyHlsAdRemovalEnabled, enabled);
+    LocalMediaLease.defaultHlsAdStripEnabled = enabled;
+  }
+  int get diskCacheMaxMb {
+    final raw = _prefs.getInt(keyDiskCacheMaxMb);
+    if (raw == null) return defaultDiskCacheMaxMb;
+    if (allowedDiskCacheMbOptions.contains(raw)) return raw;
+    if (raw <= 0) return 0;
+    return defaultDiskCacheMaxMb;
+  }
+  Future<void> setDiskCacheMaxMb(int mb) async {
+    final normalized = allowedDiskCacheMbOptions.contains(mb)
+        ? mb
+        : (mb <= 0 ? 0 : defaultDiskCacheMaxMb);
+    await _prefs.setInt(keyDiskCacheMaxMb, normalized);
+    await DiskBlockCache.instance.setMaxMegabytes(normalized);
+  }
+  List<CmsSniffRule> get cachedSniffRules {
+    final loaded = loadSavedConfig();
+    if (loaded != null) return loaded.rules;
+    final raw = _prefs.getString(keyCachedSniffRules);
+    if (raw == null || raw.trim().isEmpty) return const <CmsSniffRule>[];
+    try {
+      final decoded = jsonDecode(raw);
+      if (decoded is! List) return const <CmsSniffRule>[];
+      return [
+        for (final item in decoded.whereType<Map>())
+          CmsSniffRule.fromJson(Map<String, dynamic>.from(item)),
+      ];
+    } catch (_) {
+      return const <CmsSniffRule>[];
+    }
+  }
+  List<String> get cachedAdDomains {
+    final loaded = loadSavedConfig();
+    if (loaded != null) return loaded.ads;
+    return _prefs.getStringList(keyCachedAdHosts) ?? const <String>[];
+  }
+  Future<void> _persistSniffAndAdsCache(
+    CmsConfig? config, {
+    Future<void> Function(String key, String value, String label)? setString,
+    Future<void> Function(String key, List<String> value, String label)?
+        setStringList,
+    Future<void> Function(String key, String label)? removeKey,
+  }) async {
+    final writeString =
+        setString ?? (String k, String v, String _) => _prefs.setString(k, v);
+    final writeStringList = setStringList ??
+        (String k, List<String> v, String _) => _prefs.setStringList(k, v);
+    final deleteKey =
+        removeKey ?? (String k, String _) => _prefs.remove(k);
+    if (config == null) {
+      await deleteKey(keyCachedSniffRules, '嗅探规则缓存');
+      await deleteKey(keyCachedAdHosts, '广告过滤域名缓存');
+      await deleteKey(keyCmsSniffRules, 'CMS 嗅探规则缓存');
+      await deleteKey(keyCmsAds, 'CMS 广告规则缓存');
+      return;
+    }
+    if (config.rules.isEmpty) {
+      await deleteKey(keyCachedSniffRules, '嗅探规则缓存');
+      await deleteKey(keyCmsSniffRules, 'CMS 嗅探规则缓存');
+    } else {
+      final encodedRules = jsonEncode([for (final r in config.rules) r.toJson()]);
+      await writeString(keyCachedSniffRules, encodedRules, '嗅探规则缓存');
+      await writeString(keyCmsSniffRules, encodedRules, 'CMS 嗅探规则缓存');
+    }
+    if (config.ads.isEmpty) {
+      await deleteKey(keyCachedAdHosts, '广告过滤域名缓存');
+      await deleteKey(keyCmsAds, 'CMS 广告规则缓存');
+    } else {
+      await writeStringList(keyCachedAdHosts, config.ads, '广告过滤域名缓存');
+      await writeString(keyCmsAds, jsonEncode(config.ads), 'CMS 广告规则缓存');
+    }
+  }
   String get quarkCookie =>
       _credentialCache[keyQuarkCookie] ?? _prefs.getString(keyQuarkCookie) ?? '';
   String get ucCookie =>
@@ -1290,6 +1724,7 @@ class StorageService {
       await _prefs.setString(keyActiveDepotName, activeDepotName ?? primary.activeDepotName);
     }
     final merged = loadSavedConfig();
+    await _persistSniffAndAdsCache(merged);
     if (merged != null &&
         !merged.availableSites.any((s) => s.key == selectedSiteKey)) {
       final availPublic = merged.publicAvailableSites;
@@ -1369,6 +1804,7 @@ class StorageService {
     }
     _invalidateConfigCache();
     final config = loadSavedConfig();
+    await _persistSniffAndAdsCache(config);
     final availPublic = config?.publicAvailableSites ?? const <CmsSite>[];
     if (!availPublic.any((s) => s.key == selectedSiteKey)) {
       final fallbackSite = availPublic.isEmpty
@@ -1440,7 +1876,9 @@ class StorageService {
     if (shouldSchedule && webdavSyncSubs) {
       scheduleAutoWebdavSync(immediate: true, nowMs: now);
     }
-    return loadSavedConfig();
+    final reloaded = loadSavedConfig();
+    await _persistSniffAndAdsCache(reloaded);
+    return reloaded;
   });
 
   Future<CmsConfig?> toggleSubscriptionEnabled(String id, bool enabled) => _editSubscriptions(() async {
@@ -1460,7 +1898,9 @@ class StorageService {
     if (touchedPublic && webdavSyncSubs) {
       scheduleAutoWebdavSync(immediate: true, nowMs: now);
     }
-    return loadSavedConfig();
+    final reloaded = loadSavedConfig();
+    await _persistSniffAndAdsCache(reloaded);
+    return reloaded;
   });
 
   Future<CmsConfig?> updateSubscriptionGroup(String id, String group) => _editSubscriptions(() async {
@@ -1727,6 +2167,15 @@ class StorageService {
     await _prefs.setStringList(_removedSites, hidden.toList());
   });
 
+  Future<void> hideSites(Iterable<String> siteIdentities) =>
+      _editSubscriptions(() async {
+        final additions = siteIdentities.where((id) => id.isNotEmpty).toList();
+        if (additions.isEmpty) return;
+        _invalidateConfigCache();
+        final hidden = {...?_prefs.getStringList(_removedSites), ...additions};
+        await _prefs.setStringList(_removedSites, hidden.toList());
+      });
+
   Future<void> removeSite(String siteIdentity) => hideSite(siteIdentity);
 
   Future<void> restoreSite(String siteIdentity) => _editSubscriptions(() async {
@@ -1764,11 +2213,161 @@ class StorageService {
     _invalidateConfigCache();
   });
 
+  bool get liveAutoCategorize => _prefs.getBool(keyLiveAutoCategorize) ?? true;
+  Future<void> setLiveAutoCategorize(bool value) async {
+    await _prefs.setBool(keyLiveAutoCategorize, value);
+  }
+
+  bool get liveHideUnreachable =>
+      _prefs.getBool(keyLiveHideUnreachable) ?? false;
+  Future<void> setLiveHideUnreachable(bool value) async {
+    await _prefs.setBool(keyLiveHideUnreachable, value);
+  }
+
+  List<StandaloneLiveSource> getStandaloneLiveSources() {
+    final raw = _prefs.getString(keyStandaloneLiveSources);
+    if (raw == null || raw.trim().isEmpty) return const [];
+    try {
+      final decoded = jsonDecode(raw);
+      if (decoded is! List) return const [];
+      final list = <StandaloneLiveSource>[];
+      for (final item in decoded) {
+        final parsed = StandaloneLiveSource.fromJson(item);
+        if (parsed != null) list.add(parsed);
+      }
+      return list;
+    } catch (_) {
+      return const [];
+    }
+  }
+
+  StandaloneLiveSource? findStandaloneLiveSourceForLive(LiveSource live) {
+    const prefix = 'standalone_live:';
+    if (!live.subscriptionId.startsWith(prefix)) return null;
+    final id = live.subscriptionId.substring(prefix.length);
+    for (final s in getStandaloneLiveSources()) {
+      if (s.id == id) return s;
+    }
+    return null;
+  }
+
+  Future<StandaloneLiveSource> upsertStandaloneLiveSource(
+    StandaloneLiveSource source,
+  ) async {
+    final current = List<StandaloneLiveSource>.of(getStandaloneLiveSources());
+    final now = DateTime.now().millisecondsSinceEpoch;
+    final normalized = source.copyWith(
+      id: source.id.trim().isEmpty
+          ? 'live_${now}_${current.length}'
+          : source.id.trim(),
+      name: source.name.trim().isEmpty ? '自建直播源' : source.name.trim(),
+      updatedAt: now,
+    );
+    final idx = current.indexWhere((s) => s.id == normalized.id);
+    if (idx >= 0) {
+      current[idx] = normalized;
+    } else {
+      current.insert(0, normalized);
+    }
+    await _prefs.setString(
+      keyStandaloneLiveSources,
+      jsonEncode([for (final item in current) item.toJson()]),
+    );
+    _invalidateConfigCache();
+    return normalized;
+  }
+
+  Future<void> deleteStandaloneLiveSource(String id) async {
+    final current = getStandaloneLiveSources();
+    final removed = current.where((s) => s.id == id).toList();
+    final next = current.where((s) => s.id != id).toList();
+    await _prefs.setString(
+      keyStandaloneLiveSources,
+      jsonEncode([for (final item in next) item.toJson()]),
+    );
+    for (final item in removed) {
+      await clearLiveSnapshot(item.toLiveSource());
+    }
+    _invalidateConfigCache();
+  }
+
+  String _liveSnapshotKey(LiveSource source) {
+    final sortedHeaders = source.headers.entries.toList()
+      ..sort((a, b) => a.key.compareTo(b.key));
+    final headerSig = [
+      for (final e in sortedHeaders) '${e.key}=${e.value}',
+    ].join('\n');
+    final inlineDigest = source.inlineContent.isEmpty
+        ? ''
+        : sha256.convert(utf8.encode(source.inlineContent)).toString();
+    final pluginSig = source.plugin == null
+        ? ''
+        : '${source.plugin!.key}|${source.plugin!.api}|${source.plugin!.ext}';
+    final digest = sha256
+        .convert(
+          utf8.encode(
+            '${source.subscriptionId}|${source.name}|${source.url}|${source.origin}|$headerSig|$inlineDigest|$pluginSig',
+          ),
+        )
+        .toString()
+        .substring(0, 20);
+    return '$keyLiveSnapshotPrefix$digest';
+  }
+
+  List<LiveGroup>? loadLiveSnapshot(LiveSource source) {
+    final raw = _prefs.getString(_liveSnapshotKey(source));
+    if (raw == null || raw.trim().isEmpty) return null;
+    try {
+      final decoded = jsonDecode(raw);
+      if (decoded is! Map) return null;
+      final groupsRaw = decoded['groups'];
+      if (groupsRaw is! List) return null;
+      final groups = <LiveGroup>[];
+      for (final item in groupsRaw) {
+        final g = LiveGroup.fromJson(item);
+        if (g != null) groups.add(g);
+      }
+      return groups.isEmpty ? null : groups;
+    } catch (_) {
+      return null;
+    }
+  }
+
+  Future<void> saveLiveSnapshot(
+    LiveSource source,
+    List<LiveGroup> groups,
+  ) async {
+    if (groups.isEmpty) return;
+    try {
+      final encoded = jsonEncode({
+        'updatedAt': DateTime.now().millisecondsSinceEpoch,
+        'groups': [for (final g in groups) g.toJson()],
+      });
+      if (encoded.length > 2 * 1024 * 1024) return;
+      await _prefs.setString(_liveSnapshotKey(source), encoded);
+    } catch (_) {}
+  }
+
+  Future<void> clearLiveSnapshot(LiveSource source) async {
+    await _prefs.remove(_liveSnapshotKey(source));
+  }
+
   CmsConfig? loadSavedConfig() {
-    if (onlineLibraryOnly) return accountLibrary?.officialConfig;
     if (_cachedConfig != null) return _cachedConfig;
+    final standaloneLives = getStandaloneLiveSources()
+        .where((s) => s.enabled)
+        .map((s) => s.toLiveSource())
+        .toList(growable: false);
     final config = _loadImportedConfig();
-    if (config == null) return null;
+    if (config == null) {
+      if (standaloneLives.isEmpty) return null;
+      final standaloneOnly = CmsConfig(
+        sites: const [],
+        lives: standaloneLives,
+      );
+      _cachedConfig = standaloneOnly;
+      return standaloneOnly;
+    }
     final identities = _pickerIdentities(config.sites);
     final rawOverrides = _readSiteOverrides();
     final canonicalOverrides = <String, SiteOverride>{
@@ -1790,9 +2389,11 @@ class StorageService {
     }
     final result = CmsConfig(
       sites: [...sites, ...byId.values],
-      lives: config.lives,
+      lives: [...standaloneLives, ...config.lives],
       depots: config.depots,
       parses: config.parses,
+      rules: config.rules,
+      ads: config.ads,
       spider: config.spider,
     );
     _cachedConfig = result;
@@ -1809,8 +2410,12 @@ class StorageService {
       final mergedLives = <LiveSource>[];
       final mergedDepots = <CmsDepot>[];
       final mergedParses = <CmsParse>[];
+      final mergedRules = <CmsSniffRule>[];
+      final mergedAds = <String>[];
       final seenDepotUrls = <String>{};
       final seenParseUrls = <String>{};
+      final seenRuleSigs = <String>{};
+      final seenAds = <String>{};
       final legacyOwners = subs.where((s) => !s.isEffectivelyPrivate &&
           s.url == configOrigin && (s.format == '多仓' || s.id == 'legacy_primary'));
       if (legacyOwners.isNotEmpty) {
@@ -1841,6 +2446,17 @@ class StorageService {
           for (final p in parsed.parses) {
             if (seenParseUrls.add(p.url) && mergedParses.length < 100) {
               mergedParses.add(p);
+            }
+          }
+          for (final r in parsed.rules) {
+            final sig = jsonEncode(r.toJson());
+            if (seenRuleSigs.add(sig) && mergedRules.length < 500) {
+              mergedRules.add(r);
+            }
+          }
+          for (final ad in parsed.ads) {
+            if (seenAds.add(ad.toLowerCase()) && mergedAds.length < 5000) {
+              mergedAds.add(ad);
             }
           }
           for (final d in [...sub.depots, ...parsed.depots]) {
@@ -1882,6 +2498,8 @@ class StorageService {
           lives: mergedLives,
           depots: mergedDepots,
           parses: mergedParses,
+          rules: List<CmsSniffRule>.unmodifiable(mergedRules),
+          ads: List<String>.unmodifiable(mergedAds),
           spider: spider,
         );
       }
@@ -1897,6 +2515,8 @@ class StorageService {
           lives: parsed.lives,
           depots: savedDepots,
           parses: parsed.parses,
+          rules: parsed.rules,
+          ads: parsed.ads,
           spider: parsed.spider,
         );
       }
@@ -1960,8 +2580,11 @@ class StorageService {
           lives: parsed.lives,
           depots: effectiveDepots,
           parses: parsed.parses,
+          rules: parsed.rules,
+          ads: parsed.ads,
           spider: parsed.spider,
         );
+    await _persistSniffAndAdsCache(merged);
     final availableVisible =
         isPrivate ? merged.availableSites : merged.publicAvailableSites;
     if (!availableVisible.any((s) => s.key == selectedSiteKey)) {
@@ -2206,6 +2829,14 @@ class StorageService {
   Future<void> setWallpaperPreset(String preset) async {
     await _prefs.setString(keyWallpaperPreset, preset.trim());
   }
+  Future<void> setAppThemeMode(String mode) async {
+    final normalized = mode.trim().toLowerCase();
+    final safe = switch (normalized) {
+      'light' || 'dark' || 'system' => normalized,
+      _ => 'system',
+    };
+    await _prefs.setString(keyAppThemeMode, safe);
+  }
   Future<void> setCustomWallpaperUrl(String url) async {
     await _prefs.setString(keyCustomWallpaperUrl, url.trim());
   }
@@ -2244,17 +2875,99 @@ class StorageService {
   Future<void> setShowContinueWatching(bool show) async {
     await _prefs.setBool(keyShowContinueWatching, show);
   }
+  Future<void> setShowCuratedDiscovery(bool show) async {
+    await _prefs.setBool(keyShowCuratedDiscovery, show);
+  }
+
+  Future<void> setHomeSectionOrder(List<String> order) async {
+    final validSet = defaultHomeSectionOrder.toSet();
+    final normalized = <String>[];
+    for (final id in order) {
+      if (validSet.contains(id) && !normalized.contains(id)) {
+        normalized.add(id);
+      }
+    }
+    for (final id in defaultHomeSectionOrder) {
+      if (!normalized.contains(id)) normalized.add(id);
+    }
+    await _prefs.setString(keyHomeSectionOrder, jsonEncode(normalized));
+  }
+
+  Future<void> setHomeSectionEnabled(String id, bool enabled) async {
+    if (id == homeSectionHero) {
+      await setShowHeroBanner(enabled);
+      return;
+    }
+    if (id == homeSectionHistory) {
+      await setShowContinueWatching(enabled);
+      return;
+    }
+    final hidden = hiddenHomeSections;
+    if (enabled) {
+      hidden.remove(id);
+      if (id.startsWith('disc_') && !showCuratedDiscovery) {
+        await setShowCuratedDiscovery(true);
+      }
+    } else {
+      hidden.add(id);
+    }
+    await _prefs.setString(keyHomeSectionHidden, jsonEncode(hidden.toList()));
+  }
+
+  Future<void> resetHomeSectionPreferences() async {
+    await _prefs.setBool(keyShowHeroBanner, true);
+    await _prefs.setBool(keyShowContinueWatching, false);
+    await _prefs.setBool(keyShowCuratedDiscovery, true);
+    await _prefs.remove(keyHomeSectionOrder);
+    await _prefs.remove(keyHomeSectionHidden);
+  }
   Future<void> setCardSubtitleMode(String mode) async {
     await _prefs.setString(keyCardSubtitleMode, mode.trim());
   }
   Future<void> setPreferredQuality(String quality) async {
     await _prefs.setString(keyPreferredQuality, quality.trim());
   }
+  Future<void> setAutoHardwareQualityEnabled(bool enabled) async {
+    await _prefs.setBool(keyAutoHardwareQuality, enabled);
+  }
+  Future<void> setLastHardwareProfileSummary(String summary) async {
+    await _prefs.setString(keyLastHardwareProfileSummary, summary.trim());
+  }
   Future<void> setDefaultAspectMode(String mode) async {
     await _prefs.setString(keyDefaultAspectMode, mode.trim());
   }
   Future<void> setPlayerKernel(String kernel) async {
     await _prefs.setString(keyPlayerKernel, kernel.trim());
+  }
+  Future<void> setWindowsPlaybackEngine(String engine) async {
+    final normalized = WindowsPlaybackEngine.fromId(engine).id;
+    await _prefs.setString(WindowsPlaybackEngine.prefKey, normalized);
+  }
+  Future<void> setIosPlaybackEngineMode(String mode) async {
+    final normalized = IosPlaybackEngineMode.fromId(mode).id;
+    await _prefs.setString(IosMpvProfile.prefKeyEngineMode, normalized);
+  }
+  Future<void> setIosHdrToneMappingMode(String mode) async {
+    final normalized = IosHdrToneMappingMode.fromId(mode).id;
+    await _prefs.setString(IosMpvProfile.prefKeyHdrToneMapping, normalized);
+  }
+  Future<void> setVocalLoudnessPreset(String preset) async {
+    final normalized = VocalLoudnessPreset.fromId(preset).id;
+    await _prefs.setString(IosMpvProfile.prefKeyVocalLoudness, normalized);
+  }
+  Future<void> setIosLargeBufferEnabled(bool enabled) async {
+    await _prefs.setBool(IosMpvProfile.prefKeyLargeBuffer, enabled);
+  }
+  Future<void> setIosAnime4kLightweightEnabled(bool enabled) async {
+    await _prefs.setBool(Anime4kController.prefKeyIosLightweight, enabled);
+  }
+  Future<void> setHlsAdRemovalEnabled(bool enabled) async {
+    await _prefs.setBool(keyHlsAdRemovalEnabled, enabled);
+    await _prefs.setBool(keyHlsAdStripEnabled, enabled);
+    LocalMediaLease.defaultHlsAdStripEnabled = enabled;
+  }
+  Future<void> setMediaDiskCacheLimitMb(int limitMb) async {
+    await _prefs.setInt(keyMediaDiskCacheLimitMb, limitMb.clamp(0, 4096));
   }
   Future<void> setTvUiMode(String mode) async {
     final normalized = switch (mode.trim().toLowerCase()) {
@@ -2264,6 +2977,16 @@ class StorageService {
     };
     await _prefs.setString(keyTvUiMode, normalized);
     OhosRuntime.uiModeRevision.value++;
+  }
+
+  Future<void> setWindowsCloseAction(String action) async {
+    final normalized = action.trim().toLowerCase() == 'tray' ? 'tray' : 'exit';
+    await _prefs.setString(keyWindowsCloseAction, normalized);
+  }
+
+  Future<void> setWindowsSearchLayout(String layout) async {
+    final normalized = layout.trim().toLowerCase() == 'list' ? 'list' : 'grid';
+    await _prefs.setString(keyWindowsSearchLayout, normalized);
   }
 
   Future<void> setTvAmbientTheme(String themeId) async {
@@ -2397,7 +3120,7 @@ class StorageService {
   }
   Set<String> _privateSiteKeySet() {
     if (_cachedPrivateKeys != null) return _cachedPrivateKeys!;
-    final cfg = onlineLibraryOnly ? _loadImportedConfig() : loadSavedConfig();
+    final cfg = loadSavedConfig();
     if (cfg == null) {
       _cachedPrivateKeys = const <String>{};
       return _cachedPrivateKeys!;
@@ -2409,40 +3132,196 @@ class StorageService {
     _cachedPrivateKeys = keys;
     return keys;
   }
-  void _handleHistoryCorruption(String? rawCorruptString, {List<int>? rawBytes}) {
-    final alreadyCorrupted = _historyCorrupted;
+  static bool _bytesEqual(List<int>? a, List<int>? b) {
+    if (a == null || b == null || a.length != b.length) return false;
+    for (var i = 0; i < a.length; i++) {
+      if (a[i] != b[i]) return false;
+    }
+    return true;
+  }
+
+  static bool _isLosslessUtf8(String? text, List<int> rawBytes) {
+    if (text == null) return false;
+    return _bytesEqual(utf8.encode(text), rawBytes);
+  }
+
+  bool _hasQuarantineMatching(List<int> targetBytes, String? targetText) {
+    try {
+      for (final file in _fileStore.listFileNamesSync()) {
+        if (!file.startsWith('watch_history_corrupt_')) continue;
+        try {
+          if (_bytesEqual(_fileStore.readBytesSync(file), targetBytes)) {
+            return true;
+          }
+        } on Object {
+          // Skip unreadable archive candidate and continue scanning.
+        }
+      }
+    } on Object {
+      // Fall through to SharedPreferences quarantine check.
+    }
+    if (targetText != null &&
+        targetText.isNotEmpty &&
+        _isLosslessUtf8(targetText, targetBytes)) {
+      for (final key in _prefs.getKeys()) {
+        if (!key.startsWith('watch_history_corrupt_')) continue;
+        if (_unconfirmedQuarantinePrefKeys.contains(key)) continue;
+        final val = _prefs.getString(key);
+        if (val != null && _bytesEqual(utf8.encode(val), targetBytes)) {
+          return true;
+        }
+      }
+    }
+    return false;
+  }
+
+  String _nextHistoryQuarantineBaseName() {
+    final ts = DateTime.now().millisecondsSinceEpoch;
+    var base = 'watch_history_corrupt_$ts';
+    while (_fileStore.existsSync('$base.json') || _prefs.containsKey(base)) {
+      base = 'watch_history_corrupt_${ts}_${++_quarantineSequence}';
+    }
+    return base;
+  }
+
+  bool _handleHistoryCorruption(String? rawCorruptString, {List<int>? rawBytes}) {
     _historyCorrupted = true;
     historyCorruptionNotifier.value = true;
     unawaited(_prefs.setBool(keyHistoryCorrupted, true));
-    if (alreadyCorrupted) return;
-    final ts = DateTime.now().millisecondsSinceEpoch;
-    if (rawCorruptString != null && rawCorruptString.isNotEmpty) {
-      unawaited(_prefs.setString('watch_history_corrupt_$ts', rawCorruptString));
+
+    List<int>? bytesToQuarantine = rawBytes;
+    if (bytesToQuarantine == null &&
+        _fileStore.existsSync(_watchHistoryFileName)) {
+      try {
+        bytesToQuarantine = _fileStore.readBytesSync(_watchHistoryFileName);
+      } on Object catch (e) {
+        debugPrint('StorageService: read corrupt watch_history bytes failed: $e');
+      }
     }
+    String? stringToQuarantine = rawCorruptString;
+    if ((stringToQuarantine == null || stringToQuarantine.isEmpty) &&
+        bytesToQuarantine != null &&
+        bytesToQuarantine.isNotEmpty) {
+      stringToQuarantine = utf8.decode(bytesToQuarantine, allowMalformed: true);
+    }
+    final payloadBytes =
+        (bytesToQuarantine != null && bytesToQuarantine.isNotEmpty)
+            ? List<int>.unmodifiable(bytesToQuarantine)
+            : (stringToQuarantine != null && stringToQuarantine.isNotEmpty
+                  ? List<int>.unmodifiable(utf8.encode(stringToQuarantine))
+                  : null);
+    if (payloadBytes == null || payloadBytes.isEmpty) {
+      return false;
+    }
+    if (_bytesEqual(_quarantinedHistoryBytes, payloadBytes) ||
+        _hasQuarantineMatching(payloadBytes, stringToQuarantine)) {
+      _quarantinedHistoryBytes = payloadBytes;
+      return true;
+    }
+
+    final isLosslessUtf8 = _isLosslessUtf8(stringToQuarantine, payloadBytes);
+    final archiveBase = _nextHistoryQuarantineBaseName();
+    var confirmedFile = false;
     try {
-      List<int>? bytesToQuarantine = rawBytes;
-      if (bytesToQuarantine == null &&
-          _fileStore.existsSync(_watchHistoryFileName)) {
-        try {
-          bytesToQuarantine = _fileStore.readBytesSync(_watchHistoryFileName);
-        } on Object catch (e) {
-          debugPrint('StorageService: read corrupt watch_history bytes failed: $e');
-        }
-      }
-      if (bytesToQuarantine != null && bytesToQuarantine.isNotEmpty) {
-        _fileStore.writeBytesSync(
-          'watch_history_corrupt_$ts.json',
-          bytesToQuarantine,
-        );
-      } else if (rawCorruptString != null && rawCorruptString.isNotEmpty) {
-        _fileStore.writeBytesSync(
-          'watch_history_corrupt_$ts.json',
-          utf8.encode(rawCorruptString),
-        );
-      }
+      _fileStore.writeBytesSync('$archiveBase.json', payloadBytes);
+      confirmedFile = true;
+      _quarantinedHistoryBytes = payloadBytes;
     } on Object catch (e) {
       debugPrint('StorageService: quarantine watch_history failed: $e');
     }
+    if (stringToQuarantine != null && stringToQuarantine.isNotEmpty) {
+      // Only confirm the prefs quarantine after the asynchronous write resolves
+      // to `true` AND the UTF-8 string round-trips the exact raw bytes losslessly;
+      // lossy replacement text (e.g. malformed UTF-8 -> U+FFFD) is written only as
+      // a best-effort diagnostic copy and never satisfies exact-byte quarantine.
+      _unconfirmedQuarantinePrefKeys.add(archiveBase);
+      unawaited(
+        _prefs.setString(archiveBase, stringToQuarantine).then(
+          (ok) {
+            if (ok) {
+              _unconfirmedQuarantinePrefKeys.remove(archiveBase);
+              if (isLosslessUtf8) {
+                _quarantinedHistoryBytes = payloadBytes;
+              }
+            }
+          },
+          onError: (_) {},
+        ),
+      );
+    }
+    return confirmedFile;
+  }
+
+  /// Ensures the CURRENT local watch-history bytes are confirmed preserved
+  /// byte-for-byte in a quarantine archive before an explicit backup restore
+  /// overwrites `watch_history.json` after a prior corruption/read failure.
+  /// Older archives, unconfirmed async writes, or lossy UTF-8 replacement text
+  /// do NOT satisfy this check.
+  Future<bool> _ensureHistoryQuarantinedBeforeOverwrite() async {
+    final fileExists = _fileStore.existsSync(_watchHistoryFileName);
+    final rawPrefs = _prefs.getString(keyWatchHistory);
+    if (!fileExists && (rawPrefs == null || rawPrefs.trim().isEmpty)) {
+      return true;
+    }
+
+    List<int>? bytesToQuarantine;
+    if (fileExists) {
+      try {
+        bytesToQuarantine = _fileStore.readBytesSync(_watchHistoryFileName);
+      } on Object catch (e) {
+        debugPrint(
+          'StorageService: retry read corrupt watch_history bytes failed: $e',
+        );
+        return false;
+      }
+    }
+    final stringToQuarantine =
+        (bytesToQuarantine != null && bytesToQuarantine.isNotEmpty)
+            ? utf8.decode(bytesToQuarantine, allowMalformed: true)
+            : rawPrefs;
+    final payloadBytes =
+        (bytesToQuarantine != null && bytesToQuarantine.isNotEmpty)
+            ? List<int>.unmodifiable(bytesToQuarantine)
+            : (stringToQuarantine != null && stringToQuarantine.isNotEmpty
+                  ? List<int>.unmodifiable(utf8.encode(stringToQuarantine))
+                  : null);
+    if (payloadBytes == null || payloadBytes.isEmpty) {
+      return true;
+    }
+    if (_bytesEqual(_quarantinedHistoryBytes, payloadBytes) ||
+        _hasQuarantineMatching(payloadBytes, stringToQuarantine)) {
+      _quarantinedHistoryBytes = payloadBytes;
+      return true;
+    }
+
+    final isLosslessUtf8 = _isLosslessUtf8(stringToQuarantine, payloadBytes);
+    final archiveBase = _nextHistoryQuarantineBaseName();
+    var savedFile = false;
+    var savedPrefs = false;
+    try {
+      _fileStore.writeBytesSync('$archiveBase.json', payloadBytes);
+      savedFile = true;
+    } on Object catch (e) {
+      debugPrint('StorageService: retry quarantine file write failed: $e');
+    }
+    if (stringToQuarantine != null &&
+        stringToQuarantine.isNotEmpty &&
+        (isLosslessUtf8 || !savedFile)) {
+      _unconfirmedQuarantinePrefKeys.add(archiveBase);
+      try {
+        savedPrefs = await _prefs.setString(archiveBase, stringToQuarantine);
+        if (savedPrefs) {
+          _unconfirmedQuarantinePrefKeys.remove(archiveBase);
+        }
+      } on Object catch (e) {
+        debugPrint('StorageService: retry quarantine prefs write failed: $e');
+      }
+    }
+    if (savedFile || (savedPrefs && isLosslessUtf8)) {
+      _quarantinedHistoryBytes = payloadBytes;
+      return true;
+    }
+    return false;
   }
 
   List<WatchHistoryEntry> _readRawWatchHistory() {
@@ -2451,7 +3330,9 @@ class StorageService {
       _allHistoryCache = const [];
       return const [];
     }
-    if (_fileStore.existsSync(_watchHistoryFileName)) {
+    final preferPrefsFallback =
+        _prefs.getBool(keyWatchHistoryPrefsPendingFlush) == true;
+    if (!preferPrefsFallback && _fileStore.existsSync(_watchHistoryFileName)) {
       List<int>? rawBytes;
       try {
         rawBytes = _fileStore.readBytesSync(_watchHistoryFileName);
@@ -2468,12 +3349,25 @@ class StorageService {
         if (decoded is! List) {
           throw const FormatException('watch_history is not a JSON array');
         }
+        var needsSanitizeFlush = false;
         final entries = decoded
             .whereType<Map>()
-            .map((m) => WatchHistoryEntry.fromJson(Map<String, dynamic>.from(m)))
+            .map((m) {
+              if ((m['episodeUrl'] ?? '').toString().trim().isNotEmpty) {
+                needsSanitizeFlush = true;
+              }
+              final rawMid = (m['episodeMediaId'] ?? '').toString().trim();
+              if (rawMid.isNotEmpty && !WatchHistoryEntry.isCanonicalMediaId(rawMid)) {
+                needsSanitizeFlush = true;
+              }
+              return WatchHistoryEntry.fromJson(Map<String, dynamic>.from(m));
+            })
             .where((e) => e.site.isNotEmpty && e.id.isNotEmpty)
             .toList();
         _allHistoryCache = entries;
+        if (needsSanitizeFlush) {
+          _scheduleHistorySelfHealFlush();
+        }
         return entries;
       } on Object catch (e) {
         debugPrint('StorageService: _readRawWatchHistory file failed: $e');
@@ -2496,6 +3390,9 @@ class StorageService {
     final raw = _prefs.getString(keyWatchHistory);
     if (raw == null || raw.trim().isEmpty || raw.trim() == '[]') {
       _allHistoryCache = const [];
+      if (preferPrefsFallback) {
+        _scheduleHistorySelfHealFlush();
+      }
       return const [];
     }
     try {
@@ -2503,12 +3400,25 @@ class StorageService {
       if (decoded is! List) {
         throw const FormatException('watch_history is not a JSON array');
       }
+      var needsSanitizeFlush = preferPrefsFallback;
       final entries = decoded
           .whereType<Map>()
-          .map((m) => WatchHistoryEntry.fromJson(Map<String, dynamic>.from(m)))
+          .map((m) {
+            if ((m['episodeUrl'] ?? '').toString().trim().isNotEmpty) {
+              needsSanitizeFlush = true;
+            }
+            final rawMid = (m['episodeMediaId'] ?? '').toString().trim();
+            if (rawMid.isNotEmpty && !WatchHistoryEntry.isCanonicalMediaId(rawMid)) {
+              needsSanitizeFlush = true;
+            }
+            return WatchHistoryEntry.fromJson(Map<String, dynamic>.from(m));
+          })
           .where((e) => e.site.isNotEmpty && e.id.isNotEmpty)
           .toList();
       _allHistoryCache = entries;
+      if (needsSanitizeFlush) {
+        _scheduleHistorySelfHealFlush();
+      }
       return entries;
     } on Object catch (e) {
       debugPrint('StorageService: _readRawWatchHistory prefs failed: $e');
@@ -2519,11 +3429,6 @@ class StorageService {
   }
 
   List<WatchHistoryEntry> getWatchHistory({bool forPrivate = false}) {
-    if (onlineLibraryOnly) return forPrivate ? const [] : accountLibrary?.history ?? const [];
-    return _readLegacyHistory(forPrivate: forPrivate);
-  }
-
-  List<WatchHistoryEntry> _readLegacyHistory({bool forPrivate = false}) {
     if (!forPrivate && _historyCache != null) return _historyCache!;
     final rawList = _readRawWatchHistory();
     final privKeys = _privateSiteKeySet();
@@ -2536,13 +3441,65 @@ class StorageService {
     return result;
   }
 
+  /// Serializes background history self-heal/migration flushes through
+  /// `_runSequentialMutation` with a write-epoch check so a slow/stale heal
+  /// snapshot can NEVER race with or overwrite a subsequent `clearWatchHistory`,
+  /// `removeWatchHistoryItem`, `upsertWatchHistory`, or `importBackupJson`.
+  void _scheduleHistorySelfHealFlush() {
+    final expectedEpoch = _historyWriteEpoch;
+    unawaited(
+      _runSequentialMutation(() async {
+        if (_historyCorrupted || _historyWriteEpoch != expectedEpoch) return;
+        await _flushHistoryToDisk();
+      }).catchError((_) {}),
+    );
+  }
+
   Future<void> _flushHistoryToDisk() async {
     if (_historyCorrupted) return;
     final list = _allHistoryCache ?? _readRawWatchHistory();
     final jsonStr = jsonEncode(list.map((e) => e.toJson()).toList());
     await _atomicWriteFile(_watchHistoryFileName, jsonStr);
-    // Keep watch_history mirror in prefs after file write succeeds (M-F3).
-    await _prefs.setString(keyWatchHistory, jsonStr);
+    // Primary `watch_history.json` is now durably committed on disk.
+    // Keep the secondary SharedPreferences mirror best-effort so a mirror
+    // failure never falsely reports rollback while disk has already committed.
+    try {
+      await _prefs.setString(keyWatchHistory, jsonStr);
+    } on Object catch (e) {
+      debugPrint('StorageService: watch_history prefs mirror skipped: $e');
+    }
+    if (_prefs.getBool(keyWatchHistoryPrefsPendingFlush) == true) {
+      final cleared =
+          await _prefs.setBool(keyWatchHistoryPrefsPendingFlush, false);
+      if (!cleared) {
+        throw StateError('无法清除观看历史待回刷标记');
+      }
+    }
+  }
+
+  void _scheduleDeferredHistoryFlush({bool triggerSync = false}) {
+    if (triggerSync) {
+      _historyFlushShouldSync = true;
+    }
+    if (_historyFlushTimer != null && _historyFlushTimer!.isActive) return;
+    final now = DateTime.now().millisecondsSinceEpoch;
+    final elapsed = now - _lastHistoryDiskWriteMs;
+    final remainingMs = elapsed >= 30000 ? 0 : (30000 - elapsed).clamp(0, 30000);
+    _historyFlushTimer = Timer(Duration(milliseconds: remainingMs), () {
+      _runSequentialMutation(() async {
+        _historyFlushTimer = null;
+        if (_historyDirty && !_historyCorrupted) {
+          final shouldSync = _historyFlushShouldSync;
+          await _flushHistoryToDisk();
+          _lastHistoryDiskWriteMs = DateTime.now().millisecondsSinceEpoch;
+          _historyDirty = false;
+          _historyFlushShouldSync = false;
+          if (shouldSync) {
+            scheduleAutoWebdavSync();
+          }
+        }
+      });
+    });
   }
 
   Future<void> _handleHistoryPersistence({
@@ -2559,6 +3516,7 @@ class StorageService {
       await _flushHistoryToDisk();
       _lastHistoryDiskWriteMs = now;
       _historyDirty = false;
+      _historyFlushShouldSync = false;
       if (!isPrivate && triggerSync) {
         scheduleAutoWebdavSync(immediate: effectiveSyncImmediate, nowMs: now);
       }
@@ -2571,26 +3529,13 @@ class StorageService {
       await _flushHistoryToDisk();
       _lastHistoryDiskWriteMs = now;
       _historyDirty = false;
+      _historyFlushShouldSync = false;
       if (!isPrivate && triggerSync) {
         scheduleAutoWebdavSync(immediate: effectiveSyncImmediate, nowMs: now);
       }
     } else {
       _historyDirty = true;
-      if (_historyFlushTimer == null || !_historyFlushTimer!.isActive) {
-        final remainingMs = 30000 - (now - _lastHistoryDiskWriteMs);
-        _historyFlushTimer = Timer(Duration(milliseconds: remainingMs), () {
-          _runSequentialMutation(() async {
-            if (_historyDirty) {
-              await _flushHistoryToDisk();
-              _lastHistoryDiskWriteMs = DateTime.now().millisecondsSinceEpoch;
-              _historyDirty = false;
-              if (!isPrivate && triggerSync) {
-                scheduleAutoWebdavSync();
-              }
-            }
-          });
-        });
-      }
+      _scheduleDeferredHistoryFlush(triggerSync: !isPrivate && triggerSync);
     }
   }
 
@@ -2609,6 +3554,7 @@ class StorageService {
         await _flushHistoryToDisk();
         _lastHistoryDiskWriteMs = DateTime.now().millisecondsSinceEpoch;
         _historyDirty = false;
+        _historyFlushShouldSync = false;
       }
     });
   }
@@ -2619,7 +3565,6 @@ class StorageService {
     bool triggerSync = true,
     bool? syncImmediate,
   }) {
-    if (onlineLibraryOnly) return Future.value();
     return _runSequentialMutation(() async {
       if (_historyCorrupted) {
         return;
@@ -2640,6 +3585,7 @@ class StorageService {
           combined.removeRange(CmsParser.maxHistoryEntries, combined.length);
         }
         _allHistoryCache = combined;
+        _historyWriteEpoch++;
         watchHistoryRevision.value++;
         await _handleHistoryPersistence(
           immediate: immediate,
@@ -2658,6 +3604,7 @@ class StorageService {
       }
       _allHistoryCache = combined;
       _historyCache = List.unmodifiable(updatedPublic);
+      _historyWriteEpoch++;
       watchHistoryRevision.value++;
       await _handleHistoryPersistence(
         immediate: immediate,
@@ -2668,26 +3615,111 @@ class StorageService {
     });
   }
 
+  /// Restores a previously deleted watch-history entry (e.g. Undo) with a
+  /// strictly newer sync revision timestamp than any prior deletion tombstone
+  /// while preserving the user's exact playback position, duration, and media
+  /// identity so subsequent cross-device sync converges to the restored state.
+  Future<void> restoreWatchHistoryEntry(WatchHistoryEntry entry) {
+    return _runSequentialMutation(() async {
+      if (_historyCorrupted) return;
+      final tombs = _readSyncTombstones();
+      final tombKey = 'hist:${entry.key}';
+      final prevTomb = tombs[tombKey] ?? 0;
+      final nowMs = DateTime.now().millisecondsSinceEpoch;
+      var restoredUpdated = nowMs;
+      if (entry.updated + 1 > restoredUpdated) {
+        restoredUpdated = entry.updated + 1;
+      }
+      if (prevTomb + 1 > restoredUpdated) {
+        restoredUpdated = prevTomb + 1;
+      }
+      if (tombs.remove(tombKey) != null) {
+        await _writeSyncTombstones(tombs);
+      }
+      final restored = WatchHistoryEntry(
+        site: entry.site,
+        id: entry.id,
+        title: entry.title,
+        poster: entry.poster,
+        line: entry.line,
+        lineId: entry.lineId,
+        episode: entry.episode,
+        episodeMediaId: entry.effectiveMediaId,
+        index: entry.index,
+        position: entry.position,
+        duration: entry.duration,
+        updated: restoredUpdated,
+      );
+      final privKeys = _privateSiteKeySet();
+      final isPrivate = privKeys.contains(restored.site);
+      final allRaw = _allHistoryCache ?? _readRawWatchHistory();
+      if (isPrivate) {
+        final combined = CmsParser.upsertHistory(allRaw, restored);
+        _allHistoryCache = combined;
+        _historyCache = null;
+        _historyWriteEpoch++;
+        watchHistoryRevision.value++;
+        await _handleHistoryPersistence(
+          immediate: true,
+          isPrivate: true,
+          triggerSync: false,
+          syncImmediate: false,
+        );
+        return;
+      }
+      final localPublic =
+          allRaw.where((e) => !privKeys.contains(e.site)).toList();
+      final localPrivate =
+          allRaw.where((e) => privKeys.contains(e.site)).toList();
+      final updatedPublic = CmsParser.upsertHistory(localPublic, restored);
+      final combined = [...updatedPublic, ...localPrivate]
+        ..sort((a, b) => b.updated.compareTo(a.updated));
+      if (combined.length > CmsParser.maxHistoryEntries) {
+        combined.removeRange(CmsParser.maxHistoryEntries, combined.length);
+      }
+      _allHistoryCache = combined;
+      _historyCache = List.unmodifiable(updatedPublic);
+      _historyWriteEpoch++;
+      watchHistoryRevision.value++;
+      await _handleHistoryPersistence(
+        immediate: true,
+        isPrivate: false,
+        triggerSync: true,
+        syncImmediate: true,
+      );
+    });
+  }
+
   Future<void> removeWatchHistoryItem(String siteKey, String videoId) {
-    if (onlineLibraryOnly) return Future.value();
     return _runSequentialMutation(() async {
       if (_historyCorrupted) return;
       final targetKey = '$siteKey\n$videoId';
       final allRaw = _allHistoryCache ?? _readRawWatchHistory();
+      var maxRemovedUpdated = 0;
+      for (final e in allRaw) {
+        if (e.key == targetKey && e.updated > maxRemovedUpdated) {
+          maxRemovedUpdated = e.updated;
+        }
+      }
+      final tombs = _readSyncTombstones();
+      final prevTomb = tombs['hist:$targetKey'] ?? 0;
+      final nowMs = DateTime.now().millisecondsSinceEpoch;
+      final deleteRev = max(
+        nowMs,
+        max(maxRemovedUpdated + 1, prevTomb + 1),
+      );
       final updated =
           allRaw.where((e) => e.key != targetKey).toList(growable: false);
       _historyCache = null;
       _allHistoryCache = updated;
+      _historyWriteEpoch++;
       _historyFlushTimer?.cancel();
       _historyFlushTimer = null;
       _historyDirty = false;
       await _flushHistoryToDisk();
-      _lastHistoryDiskWriteMs = DateTime.now().millisecondsSinceEpoch;
+      _lastHistoryDiskWriteMs = nowMs;
       watchHistoryRevision.value++;
-      await _recordSyncTombstone(
-        'hist:$targetKey',
-        DateTime.now().millisecondsSinceEpoch,
-      );
+      await _recordSyncTombstone('hist:$targetKey', deleteRev);
       if (!_privateSiteKeySet().contains(siteKey)) {
         scheduleAutoWebdavSync(immediate: true);
       }
@@ -2695,14 +3727,15 @@ class StorageService {
   }
 
   Future<void> clearWatchHistory() {
-    if (onlineLibraryOnly) return accountLibrary?.clearHistory() ?? Future.value();
     return _runSequentialMutation(() async {
       final existing = _allHistoryCache ?? _readRawWatchHistory();
       final now = DateTime.now().millisecondsSinceEpoch;
       if (existing.isNotEmpty) {
         final tombs = _readSyncTombstones();
         for (final e in existing) {
-          tombs['hist:${e.key}'] = now;
+          final k = 'hist:${e.key}';
+          final prevTomb = tombs[k] ?? 0;
+          tombs[k] = max(now, max(e.updated + 1, prevTomb + 1));
         }
         await _writeSyncTombstones(tombs);
       }
@@ -2711,7 +3744,9 @@ class StorageService {
       _historyDirty = false;
       _historyCache = const [];
       _allHistoryCache = const [];
+      _historyWriteEpoch++;
       _historyCorrupted = false;
+      _quarantinedHistoryBytes = null;
       historyCorruptionNotifier.value = false;
       await _prefs.setBool(keyHistoryCorrupted, false);
       await _flushHistoryToDisk();
@@ -2722,11 +3757,6 @@ class StorageService {
   }
 
   List<FavoriteEntry> getFavorites({bool forPrivate = false}) {
-    if (onlineLibraryOnly) return forPrivate ? const [] : accountLibrary?.favorites ?? const [];
-    return _readLegacyFavorites(forPrivate: forPrivate);
-  }
-
-  List<FavoriteEntry> _readLegacyFavorites({bool forPrivate = false}) {
     final storageKey = forPrivate ? keyPrivateFavorites : keyFavorites;
     final raw = _prefs.getString(storageKey) ?? '[]';
     try {
@@ -2749,16 +3779,6 @@ class StorageService {
     String videoId, {
     bool forPrivate = false,
   }) {
-    final library = accountLibrary;
-    if (onlineLibraryOnly) {
-      final sites = library?.officialConfig?.publicSupportedSites ?? const <CmsSite>[];
-      for (final site in sites) {
-        if (site.key == siteKey) {
-          return !forPrivate && library!.isFavorite(site, videoId);
-        }
-      }
-      return false;
-    }
     final effectivePrivate = forPrivate || _privateSiteKeySet().contains(siteKey);
     final target = '$siteKey\n$videoId';
     return getFavorites(forPrivate: effectivePrivate)
@@ -2766,11 +3786,6 @@ class StorageService {
   }
 
   Future<bool> toggleFavorite(CmsSite site, CmsVideo video) {
-    if (onlineLibraryOnly) {
-      final library = accountLibrary;
-      if (library == null) return Future.error(const CmsAccountRequired());
-      return library.toggle(site, video);
-    }
     return _runSequentialMutation(() async {
       final forPrivate =
           site.isEffectivelyPrivate || _privateSiteKeySet().contains(site.key);
@@ -2842,6 +3857,18 @@ class StorageService {
         getSearchHistory(forPrivate: forPrivate).where((k) => k != trimmed).toList();
     list.insert(0, trimmed);
     if (list.length > 16) list.removeRange(16, list.length);
+    await _prefs.setString(storageKey, jsonEncode(list));
+  }
+  Future<void> removeSearchKeyword(
+    String keyword, {
+    bool forPrivate = false,
+  }) async {
+    final trimmed = keyword.trim();
+    if (trimmed.isEmpty) return;
+    final storageKey = forPrivate ? keyPrivateSearchHistory : keySearchHistory;
+    final list = getSearchHistory(forPrivate: forPrivate)
+        .where((k) => k != trimmed)
+        .toList();
     await _prefs.setString(storageKey, jsonEncode(list));
   }
   Future<void> clearSearchHistory({bool forPrivate = false}) async {
@@ -3056,6 +4083,9 @@ class StorageService {
               if (p.headers.isNotEmpty) 'header': p.headers,
             },
         ],
+      if (parsed.rules.isNotEmpty)
+        'rules': [for (final r in parsed.rules) r.toJson()],
+      if (parsed.ads.isNotEmpty) 'ads': parsed.ads,
       'sites': [for (final s in parsed.sites.where((s) => !s.isEffectivelyPrivate)) {
         'key': s.key, 'name': s.name, 'api': s.api, 'type': s.type,
         'playUrl': s.playUrl, 'ext': s.rawExtension ?? s.ext, 'header': s.headers, 'group': s.group, 'searchable': s.searchable,
@@ -3072,12 +4102,26 @@ class StorageService {
     });
   }
 
-  static const _appearanceStrings = [keyWallpaperPreset, keyGlassBlurLevel, keyGridDensity,
-    keyCardSubtitleMode, keyPreferredQuality, keyDefaultAspectMode, keyPreferredLine];
-  static const _appearanceBooleans = [keyAmbientGlow, keyShowHeroBanner, keyShowContinueWatching];
+  static const _appearanceStrings = [
+    keyWallpaperPreset,
+    keyAppThemeMode,
+    keyGlassBlurLevel,
+    keyGridDensity,
+    keyCardSubtitleMode,
+    keyPreferredQuality,
+    keyDefaultAspectMode,
+    keyPreferredLine,
+    keyWindowsCloseAction,
+    keyWindowsSearchLayout,
+  ];
+  static const _appearanceBooleans = [
+    keyAmbientGlow,
+    keyShowHeroBanner,
+    keyShowContinueWatching,
+    keyShowCuratedDiscovery,
+  ];
 
   String exportBackupJson() {
-    if (onlineLibraryOnly) throw StateError('当前无法导出备份');
     final all = getSubscriptions();
     final public = all.where((s) => !s.isEffectivelyPrivate).map((s) => s.copyWith(rawContent: _publicRawConfig(s.rawContent, s.url))).where((s) => s.rawContent.isNotEmpty).toList();
     final primary = public.isEmpty ? null : public.first;
@@ -3124,14 +4168,18 @@ class StorageService {
         keySkipOutroSec: skipOutroSec,
         keyRepeatMode: repeatMode,
         keySelectedSite: publicSupportedKey(),
-        if (!onlineLibraryOnly)
-          keyWatchHistory: jsonEncode(getWatchHistory().map((e) => e.toJson()).toList()),
-        if (!onlineLibraryOnly)
-          keyFavorites: _prefs.getString(keyFavorites) ?? '[]',
+        keyWatchHistory: jsonEncode(getWatchHistory().map((e) => e.toJson()).toList()),
+        keyFavorites: _prefs.getString(keyFavorites) ?? '[]',
         keySearchHistory: _prefs.getString(keySearchHistory) ?? '[]',
         keyEpisodesDescending: episodesDescending,
         keyPlaySpeed: playSpeed,
         keyAutoNext: autoNext,
+        keyHlsAdRemovalEnabled: hlsAdRemovalEnabled,
+        keyHlsAdStripEnabled: hlsAdStripEnabled,
+        if (_prefs.containsKey(keyMediaDiskCacheLimitMb))
+          keyMediaDiskCacheLimitMb: mediaDiskCacheLimitMb,
+        if (_prefs.containsKey(keyDiskCacheMaxMb))
+          keyDiskCacheMaxMb: diskCacheMaxMb,
       },
     );
   }
@@ -3155,6 +4203,23 @@ class StorageService {
     }
     return jsonEncode(decoded);
   }
+  /// Exports a local backup JSON and enforces HarmonyOS's unified UTF-8 byte limit
+  /// so any backup reported as exported on HarmonyOS can be restored by the same version.
+  String exportValidatedLocalBackupJson({int maxBytes = maxLocalBackupBytes}) {
+    final raw = exportBackupJson();
+    encodeValidatedLocalBackupUtf8(raw, maxBytes: maxBytes);
+    return raw;
+  }
+
+  /// Imports a HarmonyOS local backup JSON after enforcing the unified UTF-8 byte limit.
+  Future<CmsConfig?> importValidatedLocalBackupJson(
+    String rawBackup, {
+    int maxBytes = maxLocalBackupBytes,
+  }) async {
+    encodeValidatedLocalBackupUtf8(rawBackup, maxBytes: maxBytes);
+    return await importBackupJson(rawBackup);
+  }
+
   /// Imports a backup JSON generated by either Android TV/Phone or Windows/Mac/iOS.
   /// Validates all fields before mutating preferences so failed restores preserve existing state.
   Future<CmsConfig?> importBackupJson(String rawBackup) =>
@@ -3229,7 +4294,6 @@ class StorageService {
         }
       }
     }
-    if (windowsAppearance != null) await WindowsAppearancePreferences.restore(_prefs, windowsAppearance);
     for (final key in _appearanceStrings) {
       if (settings.containsKey(key) && settings[key] is! String) throw const FormatException('外观设置格式无效');
     }
@@ -3271,142 +4335,583 @@ class StorageService {
                 !incomingIds.contains((jsonDecode(identity) as List).first)))) {
       throw const FormatException('线路管理记录与订阅不匹配');
     }
-    if (updatedSubs != null || incoming.isNotEmpty) {
-      final privateSubs = getSubscriptions().where((s) => s.isEffectivelyPrivate).toList();
-      final privateIds = privateSubs.map((s) => s.id).toSet();
-      if (incoming.any((s) => privateIds.contains(s.id))) throw const FormatException('订阅标识冲突');
-      await saveSubscriptions([...incoming, ...privateSubs]);
-      if (incoming.isEmpty) {
-        await _prefs.remove(keyRawConfig);
-        await _prefs.remove(keyOrigin);
+
+    // Validate & prepare watch-history payload BEFORE mutating any preference
+    // or file on disk so a failure anywhere in the bundle rolls back atomically.
+    List<WatchHistoryEntry>? parsedHistoryEntries;
+    String? sanitizedHistoryJson;
+    if (nextHistory != null) {
+      final decodedHist = jsonDecode(nextHistory);
+      if (decodedHist is List) {
+        final entries = decodedHist
+            .whereType<Map>()
+            .map((m) => WatchHistoryEntry.fromJson(Map<String, dynamic>.from(m)))
+            .where((e) => e.site.isNotEmpty && e.id.isNotEmpty)
+            .toList();
+        parsedHistoryEntries = entries;
+        sanitizedHistoryJson =
+            jsonEncode(entries.map((e) => e.toJson()).toList());
       }
     }
-    final privateSubIds = getSubscriptions().where((s) => s.isEffectivelyPrivate).map((s) => s.id).toSet();
-    final retainedAliases = _savedAliases()..removeWhere((key, _) {
-      try {
-        return !privateSubIds.contains((jsonDecode(key) as List).first);
-      } on Object catch (e) {
-        debugPrint('StorageService: prune invalid site alias key: $e');
+
+    final prevCorrupted = _historyCorrupted;
+    final prevQuarantinedBytes = _quarantinedHistoryBytes;
+    final prevAllCache = _allHistoryCache;
+    final prevPublicCache = _historyCache;
+    final prevDirty = _historyDirty;
+    final prevLastHistoryDiskWriteMs = _lastHistoryDiskWriteMs;
+    final prevHistoryFlushShouldSync = _historyFlushShouldSync;
+    final prevSubsCache = _subscriptionsCache;
+
+    if (sanitizedHistoryJson != null && prevCorrupted) {
+      // Retry quarantine before mutating any state or overwriting
+      // `watch_history.json` in case the initial corruption detection happened
+      // while the file was temporarily unreadable or only a lossy prefs copy
+      // could be written.
+      final quarantined = await _ensureHistoryQuarantinedBeforeOverwrite();
+      if (!quarantined) {
+        throw StateError('原观看历史文件尚未完成隔离保全，已中止导入覆盖');
+      }
+    }
+
+    // Track ONLY preference keys actually mutated by this backup transaction
+    // (recording both pre-transaction state and the value written by this
+    // transaction). On rollback, ONLY undo keys owned by this transaction so
+    // concurrent independent user changes (such as WebDAV sync toggles) are
+    // never clobbered.
+    final txOrigPrefs = <String, ({bool existed, Object? value})>{};
+    final txWrittenPrefs = <String, ({bool removed, Object? value})>{};
+    final txWriteEpochs = <String, int>{};
+
+    bool prefValEquals(Object? a, Object? b) {
+      if (a is List && b is List) {
+        if (a.length != b.length) return false;
+        for (var i = 0; i < a.length; i++) {
+          if (a[i] != b[i]) return false;
+        }
         return true;
       }
-    });
-    retainedAliases.addAll(aliases);
-    await _prefs.setString(_siteAliases, jsonEncode(retainedAliases));
-    for (final entry in pickerEdits.entries) {
-      final retainedPrivate = (_prefs.getStringList(entry.key) ?? []).where(privateIdentities.contains);
-      await _prefs.setStringList(entry.key, [...entry.value, ...retainedPrivate]);
+      return a == b;
     }
-    if (incomingOverrides != null) {
-      final retainedPrivateOverrides = <String, Map<String, dynamic>>{};
-      for (final entry in _readSiteOverrides().entries) {
-        if (privateIdentities.contains(entry.key)) {
-          retainedPrivateOverrides[entry.key] = entry.value.toJson();
+
+    void recordPrefTouch(
+      String key, {
+      bool removed = false,
+      Object? nextValue,
+    }) {
+      txOrigPrefs.putIfAbsent(
+        key,
+        () => (
+          existed: _prefs.containsKey(key),
+          value: _prefs.get(key),
+        ),
+      );
+      txWrittenPrefs[key] = (removed: removed, value: nextValue);
+      txWriteEpochs[key] = _prefs.epochOf(key);
+    }
+
+    Future<void> setPrefStringChecked(
+      String key,
+      String value,
+      String label,
+    ) async {
+      recordPrefTouch(key, nextValue: value);
+      final ok = await _prefs.setString(key, value);
+      if (!ok) throw StateError('无法持久化$label');
+      txWriteEpochs[key] = _prefs.epochOf(key);
+    }
+
+    Future<void> setPrefBoolChecked(
+      String key,
+      bool value,
+      String label,
+    ) async {
+      recordPrefTouch(key, nextValue: value);
+      final ok = await _prefs.setBool(key, value);
+      if (!ok) throw StateError('无法持久化$label');
+      txWriteEpochs[key] = _prefs.epochOf(key);
+    }
+
+    Future<void> setPrefIntChecked(
+      String key,
+      int value,
+      String label,
+    ) async {
+      recordPrefTouch(key, nextValue: value);
+      final ok = await _prefs.setInt(key, value);
+      if (!ok) throw StateError('无法持久化$label');
+      txWriteEpochs[key] = _prefs.epochOf(key);
+    }
+
+    Future<void> setPrefDoubleChecked(
+      String key,
+      double value,
+      String label,
+    ) async {
+      recordPrefTouch(key, nextValue: value);
+      final ok = await _prefs.setDouble(key, value);
+      if (!ok) throw StateError('无法持久化$label');
+      txWriteEpochs[key] = _prefs.epochOf(key);
+    }
+
+    Future<void> setPrefStringListChecked(
+      String key,
+      List<String> value,
+      String label,
+    ) async {
+      final copy = List<String>.unmodifiable(value);
+      recordPrefTouch(key, nextValue: copy);
+      final ok = await _prefs.setStringList(key, copy);
+      if (!ok) throw StateError('无法持久化$label');
+      txWriteEpochs[key] = _prefs.epochOf(key);
+    }
+
+    Future<void> removePrefChecked(String key, String label) async {
+      recordPrefTouch(key, removed: true);
+      final ok = await _prefs.remove(key);
+      if (!ok) throw StateError('无法清除$label');
+      txWriteEpochs[key] = _prefs.epochOf(key);
+    }
+
+    final hadPrevHistoryFile = _fileStore.existsSync(_watchHistoryFileName);
+    List<int>? prevHistoryDiskBytes;
+    if (hadPrevHistoryFile) {
+      try {
+        prevHistoryDiskBytes = List<int>.unmodifiable(
+          _fileStore.readBytesSync(_watchHistoryFileName),
+        );
+      } on Object {
+        prevHistoryDiskBytes = null;
+      }
+    }
+    final hadPrevSubsFile = _fileStore.existsSync(_subscriptionsFileName);
+    List<int>? prevSubsDiskBytes;
+    if (hadPrevSubsFile) {
+      try {
+        prevSubsDiskBytes = List<int>.unmodifiable(
+          _fileStore.readBytesSync(_subscriptionsFileName),
+        );
+      } on Object {
+        prevSubsDiskBytes = null;
+      }
+    }
+
+    var historyDiskCommitted = false;
+    var historyStateMutated = false;
+    var subsDiskCommitted = false;
+
+    Future<void> rollbackBackupImport() async {
+      if (historyDiskCommitted) {
+        try {
+          if (prevHistoryDiskBytes != null) {
+            _fileStore.writeBytesSync(
+              _watchHistoryFileName,
+              prevHistoryDiskBytes,
+            );
+          } else if (!hadPrevHistoryFile) {
+            await _fileStore.deleteFile(_watchHistoryFileName);
+          }
+        } on Object catch (e) {
+          debugPrint('StorageService: rollback watch_history.json failed: $e');
         }
       }
-      for (final entry in incomingOverrides.entries) {
-        retainedPrivateOverrides[entry.key] = entry.value.toJson();
-      }
-      await _prefs.setString(_siteOverrides, jsonEncode(retainedPrivateOverrides));
-    }
-    for (final key in _appearanceStrings) {
-      if (settings[key] is String) await _prefs.setString(key, settings[key] as String);
-    }
-    for (final key in _appearanceBooleans) {
-      if (settings[key] is bool) await _prefs.setBool(key, settings[key] as bool);
-    }
-    for (final key in [keySkipIntroSec, keySkipOutroSec]) {
-      final value = settings[key];
-      if (value is int && value >= 0 && value <= 600) await _prefs.setInt(key, value);
-    }
-    if (['off','one','all'].contains(settings[keyRepeatMode])) await setRepeatMode(settings[keyRepeatMode] as String);
-    CmsConfig? parsedConfig = decoded.parsedConfig;
-    if (decoded.rawConfig.isNotEmpty) {
-      await _prefs.setString(keyRawConfig, decoded.rawConfig);
-      await _prefs.setString(keyOrigin, decoded.origin);
-      if (parsedConfig != null) {
-        final availSites = parsedConfig.publicAvailableSites;
-        if (!availSites.any((s) => s.key == selectedSiteKey)) {
-          if (availSites.isNotEmpty) {
-            final fallbackSite = availSites.firstWhere(
-              (s) => !CspBridge.isBannerNoticeSite(s),
-              orElse: () => availSites.first,
+      if (subsDiskCommitted) {
+        try {
+          if (prevSubsDiskBytes != null) {
+            _fileStore.writeBytesSync(
+              _subscriptionsFileName,
+              prevSubsDiskBytes,
             );
-            await _prefs.setString(keySelectedSite, fallbackSite.key);
+          } else if (!hadPrevSubsFile) {
+            await _fileStore.deleteFile(_subscriptionsFileName);
+          }
+        } on Object catch (e) {
+          debugPrint('StorageService: rollback subscriptions.json failed: $e');
+        }
+      }
+
+      var needsPrefsReload = false;
+      for (final entry in txOrigPrefs.entries) {
+        final key = entry.key;
+        final orig = entry.value;
+        final written = txWrittenPrefs[key];
+        final txEpoch = txWriteEpochs[key];
+        final curExists = _prefs.containsKey(key);
+        final curVal = _prefs.get(key);
+        // Preserve any concurrent user write that superseded this transaction's
+        // write while we were suspended on async I/O—including when the user
+        // later wrote the exact same value (such as clearing search history to
+        // `[]` after the backup also wrote `[]`).
+        if (txEpoch != null && _prefs.epochOf(key) != txEpoch) {
+          continue;
+        }
+        if (written != null) {
+          if (written.removed) {
+            if (curExists && (!orig.existed || !prefValEquals(curVal, orig.value))) {
+              continue;
+            }
           } else {
-            await _prefs.setString(keySelectedSite, '');
+            if (curExists &&
+                !prefValEquals(curVal, written.value) &&
+                (!orig.existed || !prefValEquals(curVal, orig.value))) {
+              continue;
+            }
+          }
+        }
+        if (!orig.existed && !curExists) continue;
+        if (orig.existed && curExists && prefValEquals(curVal, orig.value)) {
+          continue;
+        }
+        try {
+          bool ok = true;
+          if (!orig.existed || orig.value == null) {
+            ok = await _prefs.remove(key);
+          } else if (orig.value is String) {
+            ok = await _prefs.setString(key, orig.value as String);
+          } else if (orig.value is bool) {
+            ok = await _prefs.setBool(key, orig.value as bool);
+          } else if (orig.value is int) {
+            ok = await _prefs.setInt(key, orig.value as int);
+          } else if (orig.value is double) {
+            ok = await _prefs.setDouble(key, orig.value as double);
+          } else if (orig.value is List<String>) {
+            ok = await _prefs.setStringList(key, orig.value as List<String>);
+          } else if (orig.value is List) {
+            ok = await _prefs.setStringList(
+              key,
+              (orig.value as List).map((e) => '$e').toList(),
+            );
+          }
+          if (!ok) needsPrefsReload = true;
+        } on Object catch (_) {
+          needsPrefsReload = true;
+        }
+      }
+      if (needsPrefsReload) {
+        try {
+          await _prefs.reload();
+        } on Object catch (_) {}
+      }
+
+      _invalidateConfigCache();
+      _subscriptionsCache = prevSubsCache;
+      if (historyStateMutated) {
+        _allHistoryCache = prevAllCache;
+        _historyCache = prevPublicCache;
+        _historyDirty = prevDirty;
+        _lastHistoryDiskWriteMs = prevLastHistoryDiskWriteMs;
+        _historyFlushShouldSync = prevHistoryFlushShouldSync;
+        _historyCorrupted = prevCorrupted;
+        _quarantinedHistoryBytes = prevQuarantinedBytes;
+        historyCorruptionNotifier.value = prevCorrupted;
+        _historyWriteEpoch++;
+        if (prevDirty && !prevCorrupted) {
+          _scheduleDeferredHistoryFlush(
+            triggerSync: prevHistoryFlushShouldSync,
+          );
+        }
+      }
+    }
+
+    try {
+      if (windowsAppearance != null) {
+        await WindowsAppearancePreferences.restore(
+          _prefs,
+          windowsAppearance,
+          setString: setPrefStringChecked,
+          setDouble: setPrefDoubleChecked,
+        );
+      }
+      if (updatedSubs != null || incoming.isNotEmpty) {
+        final privateSubs =
+            getSubscriptions().where((s) => s.isEffectivelyPrivate).toList();
+        final privateIds = privateSubs.map((s) => s.id).toSet();
+        if (incoming.any((s) => privateIds.contains(s.id))) {
+          throw const FormatException('订阅标识冲突');
+        }
+        final mergedSubs = [...incoming, ...privateSubs];
+        recordPrefTouch(
+          keySubscriptions,
+          nextValue: jsonEncode(mergedSubs.map((s) => s.toJson()).toList()),
+        );
+        await saveSubscriptions(mergedSubs);
+        txWriteEpochs[keySubscriptions] = _prefs.epochOf(keySubscriptions);
+        subsDiskCommitted = true;
+        if (incoming.isEmpty) {
+          await removePrefChecked(keyRawConfig, '配置内容');
+          await removePrefChecked(keyOrigin, '配置来源');
+        }
+      }
+      final privateSubIds = getSubscriptions()
+          .where((s) => s.isEffectivelyPrivate)
+          .map((s) => s.id)
+          .toSet();
+      final retainedAliases = _savedAliases()..removeWhere((key, _) {
+        try {
+          return !privateSubIds.contains((jsonDecode(key) as List).first);
+        } on Object catch (e) {
+          debugPrint('StorageService: prune invalid site alias key: $e');
+          return true;
+        }
+      });
+      retainedAliases.addAll(aliases);
+      await setPrefStringChecked(
+        _siteAliases,
+        jsonEncode(retainedAliases),
+        '来源别名',
+      );
+      for (final entry in pickerEdits.entries) {
+        final retainedPrivate =
+            (_prefs.getStringList(entry.key) ?? []).where(privateIdentities.contains);
+        await setPrefStringListChecked(
+          entry.key,
+          [...entry.value, ...retainedPrivate],
+          '线路管理记录',
+        );
+      }
+      if (incomingOverrides != null) {
+        final retainedPrivateOverrides = <String, Map<String, dynamic>>{};
+        for (final entry in _readSiteOverrides().entries) {
+          if (privateIdentities.contains(entry.key)) {
+            retainedPrivateOverrides[entry.key] = entry.value.toJson();
+          }
+        }
+        for (final entry in incomingOverrides.entries) {
+          retainedPrivateOverrides[entry.key] = entry.value.toJson();
+        }
+        await setPrefStringChecked(
+          _siteOverrides,
+          jsonEncode(retainedPrivateOverrides),
+          '线路覆盖设置',
+        );
+      }
+      for (final key in _appearanceStrings) {
+        if (settings[key] is String) {
+          await setPrefStringChecked(key, settings[key] as String, '外观设置');
+        }
+      }
+      for (final key in _appearanceBooleans) {
+        if (settings[key] is bool) {
+          await setPrefBoolChecked(key, settings[key] as bool, '外观设置');
+        }
+      }
+      for (final key in [keySkipIntroSec, keySkipOutroSec]) {
+        final value = settings[key];
+        if (value is int && value >= 0 && value <= 600) {
+          await setPrefIntChecked(key, value, '跳过片头片尾设置');
+        }
+      }
+      if (['off', 'one', 'all'].contains(settings[keyRepeatMode])) {
+        await setPrefStringChecked(
+          keyRepeatMode,
+          settings[keyRepeatMode] as String,
+          '循环播放设置',
+        );
+      }
+      CmsConfig? parsedConfig = decoded.parsedConfig;
+      if (decoded.rawConfig.isNotEmpty) {
+        await setPrefStringChecked(keyRawConfig, decoded.rawConfig, '配置内容');
+        await setPrefStringChecked(keyOrigin, decoded.origin, '配置来源');
+        if (parsedConfig != null) {
+          final availSites = parsedConfig.publicAvailableSites;
+          if (!availSites.any((s) => s.key == selectedSiteKey)) {
+            if (availSites.isNotEmpty) {
+              final fallbackSite = availSites.firstWhere(
+                (s) => !CspBridge.isBannerNoticeSite(s),
+                orElse: () => availSites.first,
+              );
+              await setPrefStringChecked(
+                keySelectedSite,
+                fallbackSite.key,
+                '当前片源',
+              );
+            } else {
+              await setPrefStringChecked(keySelectedSite, '', '当前片源');
+            }
           }
         }
       }
-    }
-    _invalidateConfigCache();
-    final restoredConfig = loadSavedConfig();
-    final restoredPublicAvail =
-        restoredConfig?.publicAvailableSites ?? const <CmsSite>[];
-    if (settings[keyPreferredSite] is String) {
-      final key = (settings[keyPreferredSite] as String).trim();
-      final exists =
-          key.isNotEmpty && restoredPublicAvail.any((s) => s.key == key);
-      await setPreferredSiteKey(exists ? key : '');
-    }
-    if (settings[keySelectedSite] is String) {
-      final candidate = (settings[keySelectedSite] as String).trim();
-      if (candidate.isNotEmpty &&
-          restoredPublicAvail.any((s) => s.key == candidate)) {
-        await setSelectedSiteKey(candidate);
-      } else if (!restoredPublicAvail.any((s) => s.key == selectedSiteKey)) {
-        if (restoredPublicAvail.isNotEmpty) {
-          final fallbackSite = restoredPublicAvail.firstWhere(
-            (s) => !CspBridge.isBannerNoticeSite(s),
-            orElse: () => restoredPublicAvail.first,
-          );
-          await setSelectedSiteKey(fallbackSite.key);
-        } else {
-          await setSelectedSiteKey('');
+      _invalidateConfigCache();
+      final restoredConfig = loadSavedConfig();
+      final restoredPublicAvail =
+          restoredConfig?.publicAvailableSites ?? const <CmsSite>[];
+      if (settings[keyPreferredSite] is String) {
+        final key = (settings[keyPreferredSite] as String).trim();
+        final exists =
+            key.isNotEmpty && restoredPublicAvail.any((s) => s.key == key);
+        await setPrefStringChecked(
+          keyPreferredSite,
+          exists ? key : '',
+          '偏好源设置',
+        );
+      }
+      if (settings[keySelectedSite] is String) {
+        final candidate = (settings[keySelectedSite] as String).trim();
+        if (candidate.isNotEmpty &&
+            restoredPublicAvail.any((s) => s.key == candidate)) {
+          await setPrefStringChecked(keySelectedSite, candidate, '当前片源');
+        } else if (!restoredPublicAvail.any((s) => s.key == selectedSiteKey)) {
+          if (restoredPublicAvail.isNotEmpty) {
+            final fallbackSite = restoredPublicAvail.firstWhere(
+              (s) => !CspBridge.isBannerNoticeSite(s),
+              orElse: () => restoredPublicAvail.first,
+            );
+            await setPrefStringChecked(
+              keySelectedSite,
+              fallbackSite.key,
+              '当前片源',
+            );
+          } else {
+            await setPrefStringChecked(keySelectedSite, '', '当前片源');
+          }
         }
       }
-    }
-    if (nextHistory != null) {
-      _historyFlushTimer?.cancel();
-      _historyFlushTimer = null;
-      _historyDirty = false;
-      _historyCache = null;
-      try {
-        final decodedHist = jsonDecode(nextHistory);
-        if (decodedHist is List) {
-          final entries = decodedHist
-              .whereType<Map>()
-              .map((m) => WatchHistoryEntry.fromJson(Map<String, dynamic>.from(m)))
-              .where((e) => e.site.isNotEmpty && e.id.isNotEmpty)
-              .toList();
-          _allHistoryCache = entries;
-          await _flushHistoryToDisk();
+      if (sanitizedHistoryJson != null && parsedHistoryEntries != null) {
+        historyStateMutated = true;
+        _historyFlushTimer?.cancel();
+        _historyFlushTimer = null;
+        _historyDirty = false;
+        _historyFlushShouldSync = false;
+        _historyCache = null;
+        _allHistoryCache = parsedHistoryEntries;
+        _historyWriteEpoch++;
+        _historyCorrupted = false;
+        historyCorruptionNotifier.value = false;
+        await setPrefBoolChecked(
+          keyHistoryCorrupted,
+          false,
+          '观看历史损坏状态标记',
+        );
+        try {
+          await _atomicWriteFile(_watchHistoryFileName, sanitizedHistoryJson);
+          historyDiskCommitted = true;
           _lastHistoryDiskWriteMs = DateTime.now().millisecondsSinceEpoch;
+          // Secondary SharedPreferences mirror is best-effort once disk
+          // commit has succeeded; cold start reads `watch_history.json`
+          // whenever `keyWatchHistoryPrefsPendingFlush` is not `true`.
+          try {
+            recordPrefTouch(keyWatchHistory, nextValue: sanitizedHistoryJson);
+            if (await _prefs.setString(keyWatchHistory, sanitizedHistoryJson)) {
+              txWriteEpochs[keyWatchHistory] = _prefs.epochOf(keyWatchHistory);
+            }
+          } on Object catch (mirrorErr) {
+            debugPrint(
+              'StorageService: importBackupJson prefs mirror skipped after disk commit: $mirrorErr',
+            );
+          }
+          if (_prefs.getBool(keyWatchHistoryPrefsPendingFlush) == true) {
+            await setPrefBoolChecked(
+              keyWatchHistoryPrefsPendingFlush,
+              false,
+              '观看历史待回刷标记',
+            );
+          }
+        } on Object catch (e) {
+          if (historyDiskCommitted) {
+            rethrow;
+          }
+          debugPrint(
+            'StorageService: importBackupJson history flush fallback: $e',
+          );
+          await setPrefStringChecked(
+            keyWatchHistory,
+            sanitizedHistoryJson,
+            '规范化后的观看历史: $e',
+          );
+          await setPrefBoolChecked(
+            keyWatchHistoryPrefsPendingFlush,
+            true,
+            '观看历史待回刷标记: $e',
+          );
         }
-      } on Object catch (e) {
-        debugPrint('StorageService: importBackupJson history flush fallback: $e');
-        await _prefs.setString(keyWatchHistory, nextHistory);
       }
-      watchHistoryRevision.value++;
-    }
-    if (nextFavorites != null) {
-      await _prefs.setString(keyFavorites, nextFavorites);
-    }
-    if (nextSearch != null) {
-      await _prefs.setString(keySearchHistory, nextSearch);
-    }
-    if (settings[keyEpisodesDescending] is bool) {
-      await setEpisodesDescending(settings[keyEpisodesDescending] as bool);
-    }
-    if (settings[keyPlaySpeed] is num) {
-      final speed = (settings[keyPlaySpeed] as num).toDouble();
-      if (speed >= minPlaySpeed && speed <= maxPlaySpeed) {
-        await setPlaySpeed(speed);
+      if (nextFavorites != null) {
+        await setPrefStringChecked(keyFavorites, nextFavorites, '收藏数据');
       }
+      if (nextSearch != null) {
+        await setPrefStringChecked(keySearchHistory, nextSearch, '搜索历史');
+      }
+      if (settings[keyEpisodesDescending] is bool) {
+        await setPrefBoolChecked(
+          keyEpisodesDescending,
+          settings[keyEpisodesDescending] as bool,
+          '剧集排序设置',
+        );
+      }
+      if (settings[keyPlaySpeed] is num) {
+        final speed = (settings[keyPlaySpeed] as num).toDouble();
+        if (speed >= minPlaySpeed && speed <= maxPlaySpeed) {
+          await setPrefDoubleChecked(keyPlaySpeed, speed, '倍速设置');
+        }
+      }
+      if (settings[keyAutoNext] is bool) {
+        await setPrefBoolChecked(
+          keyAutoNext,
+          settings[keyAutoNext] as bool,
+          '自动连播设置',
+        );
+      }
+      // Normalize legacy single-key (`hls_ad_removal_enabled`) and newer
+      // dual-key (`hls_ad_strip_enabled`) backups together so settings UI and
+      // player initialization always read the same boolean value.
+      final bool? normalizedHlsAd = settings[keyHlsAdStripEnabled] is bool
+          ? settings[keyHlsAdStripEnabled] as bool
+          : (settings[keyHlsAdRemovalEnabled] is bool
+                ? settings[keyHlsAdRemovalEnabled] as bool
+                : null);
+      if (normalizedHlsAd != null) {
+        await setPrefBoolChecked(
+          keyHlsAdRemovalEnabled,
+          normalizedHlsAd,
+          '去广告设置',
+        );
+        await setPrefBoolChecked(
+          keyHlsAdStripEnabled,
+          normalizedHlsAd,
+          'HLS 过滤设置',
+        );
+      }
+      if (settings[keyMediaDiskCacheLimitMb] is int) {
+        await setPrefIntChecked(
+          keyMediaDiskCacheLimitMb,
+          (settings[keyMediaDiskCacheLimitMb] as int).clamp(0, 4096),
+          '媒体缓存上限设置',
+        );
+      }
+      int? normalizedDiskCacheMaxMb;
+      if (settings[keyDiskCacheMaxMb] is int) {
+        final mb = settings[keyDiskCacheMaxMb] as int;
+        normalizedDiskCacheMaxMb = allowedDiskCacheMbOptions.contains(mb)
+            ? mb
+            : (mb <= 0 ? 0 : defaultDiskCacheMaxMb);
+        await setPrefIntChecked(
+          keyDiskCacheMaxMb,
+          normalizedDiskCacheMaxMb,
+          '磁盘缓存上限设置',
+        );
+      }
+      final finalConfig = loadSavedConfig();
+      await _persistSniffAndAdsCache(
+        finalConfig,
+        setString: setPrefStringChecked,
+        setStringList: setPrefStringListChecked,
+        removeKey: removePrefChecked,
+      );
+      if (normalizedHlsAd != null) {
+        LocalMediaLease.defaultHlsAdStripEnabled = normalizedHlsAd;
+      }
+      if (normalizedDiskCacheMaxMb != null) {
+        await DiskBlockCache.instance.setMaxMegabytes(normalizedDiskCacheMaxMb);
+      }
+      if (sanitizedHistoryJson != null) {
+        _quarantinedHistoryBytes = null;
+        watchHistoryRevision.value++;
+      }
+      return finalConfig;
+    } on Object {
+      await rollbackBackupImport();
+      rethrow;
     }
-    if (settings[keyAutoNext] is bool) {
-      await setAutoNext(settings[keyAutoNext] as bool);
-    }
-    return loadSavedConfig();
   }
 
   // ===========================================================================
@@ -3419,11 +4924,16 @@ class StorageService {
       _credentialCache[keyWebdavPass] ?? _prefs.getString(keyWebdavPass) ?? '';
   bool get webdavAuto => _prefs.getBool(keyWebdavAuto) ?? true;
   bool get webdavSyncSubs => _prefs.getBool(keyWebdavSyncSubs) ?? true;
-  bool get webdavSyncHistory =>
-      !onlineLibraryOnly && (_prefs.getBool(keyWebdavSyncHistory) ?? true);
+  bool get webdavSyncHistory => _prefs.getBool(keyWebdavSyncHistory) ?? true;
+  bool get webdavSyncDanmu =>
+      !OhosRuntime.isOhos && (_prefs.getBool(keyWebdavSyncDanmu) ?? false);
   int get syncLastTime => _prefs.getInt(keySyncLastTime) ?? 0;
   String get syncLastStatus => _prefs.getString(keySyncLastStatus) ?? '';
-  bool get isWebdavConfigured => !onlineLibraryOnly && webdavUrl.isNotEmpty;
+  String get syncDanmuLastStatus =>
+      _prefs.getString(keySyncDanmuLastStatus) ?? '';
+  List<String> get danmuPendingAuthOrigins =>
+      DanmuPrefs.readPendingAuthOriginsSync(_prefs);
+  bool get isWebdavConfigured => webdavUrl.isNotEmpty;
 
   String get syncStatusSummary {
     if (!isWebdavConfigured) {
@@ -3451,6 +4961,7 @@ class StorageService {
     required bool auto,
     bool? syncSubs,
     bool? syncHistory,
+    bool? syncDanmu,
   }) async {
     await _writeSecret(keyWebdavPass, pass);
     await _prefs.setString(keyWebdavUrl, url.trim());
@@ -3461,6 +4972,12 @@ class StorageService {
     }
     if (syncHistory != null) {
       await _prefs.setBool(keyWebdavSyncHistory, syncHistory);
+    }
+    if (syncDanmu != null) {
+      await _prefs.setBool(keyWebdavSyncDanmu, syncDanmu);
+      if (!syncDanmu) {
+        _danmuSyncGeneration++;
+      }
     }
     if (!auto || url.trim().isEmpty) {
       cancelPendingAutoSync();
@@ -3473,6 +4990,13 @@ class StorageService {
 
   Future<void> setWebdavSyncHistory(bool enabled) async {
     await _prefs.setBool(keyWebdavSyncHistory, enabled);
+  }
+
+  Future<void> setWebdavSyncDanmu(bool enabled) async {
+    await _prefs.setBool(keyWebdavSyncDanmu, enabled);
+    if (!enabled) {
+      _danmuSyncGeneration++;
+    }
   }
 
   static bool _isHttpOriginUrl(String raw) {
@@ -3639,6 +5163,26 @@ class StorageService {
     return trimmed.endsWith('/')
         ? '$trimmed$defaultSyncFileName'
         : '$trimmed/$defaultSyncFileName';
+  }
+
+  /// Derives the sibling danmu-sources sidecar URL in the same WebDAV directory
+  /// as the main sync file (e.g. `family.json` -> `family.danmu.json`,
+  /// `marco-movie-sync.json` -> `marco-movie-sync.danmu.json`) so legacy clients
+  /// rebuilding the main sync file never erase synced danmu sources.
+  static String resolveWebdavDanmuFileUrl(String rawUrl) {
+    final mainUrl = resolveWebdavFileUrl(rawUrl);
+    final uri = Uri.parse(mainUrl);
+    final path = uri.path;
+    final lowerPath = path.toLowerCase();
+    final String nextPath;
+    if (lowerPath.endsWith('.danmu.json')) {
+      nextPath = path;
+    } else if (lowerPath.endsWith('.json')) {
+      nextPath = '${path.substring(0, path.length - 5)}.danmu.json';
+    } else {
+      nextPath = '$path.danmu.json';
+    }
+    return uri.replace(path: nextPath).toString();
   }
 
   static String resolveLanSyncEndpoint(String rawUrl) {
@@ -3834,11 +5378,15 @@ class StorageService {
           decoded['history'] ??
           decoded['watchHistory'];
       if (rh is List) {
-        preservedRemoteHist = rh;
+        final sanitized = <Map<String, dynamic>>[];
         for (final item in rh.whereType<Map>()) {
           final e = WatchHistoryEntry.fromJson(Map<String, dynamic>.from(item));
-          if (e.site.isNotEmpty && e.id.isNotEmpty) remoteHist.add(e);
+          if (e.site.isNotEmpty && e.id.isNotEmpty) {
+            remoteHist.add(e);
+            sanitized.add(e.toJson());
+          }
         }
+        preservedRemoteHist = sanitized;
       }
       final rf = decoded['favorites'];
       if (rf is List) {
@@ -4272,6 +5820,7 @@ class StorageService {
       _historyDirty = false;
       _historyCache = null;
       _allHistoryCache = combinedAllHist;
+      _historyWriteEpoch++;
       await _flushHistoryToDisk();
       _lastHistoryDiskWriteMs = DateTime.now().millisecondsSinceEpoch;
       await _prefs.setString(keyFavorites, nextFavsJson);
@@ -4520,13 +6069,15 @@ class StorageService {
   Future<void> _ensureWebdavCollections(
     http.Client client,
     String rawBaseUrl,
-    Uri fileUri,
-  ) async {
+    Uri fileUri, {
+    void Function()? ensureEnabled,
+  }) async {
     final segments =
         fileUri.pathSegments.where((s) => s.isNotEmpty).toList(growable: false);
     if (segments.length <= 1) return;
     final skipSegments = baseCollectionDepth(rawBaseUrl, fileUri);
     for (var i = skipSegments; i < segments.length - 1; i++) {
+      ensureEnabled?.call();
       final collUri = fileUri.replace(
         pathSegments: <String>[...segments.sublist(0, i + 1), ''],
       );
@@ -4537,9 +6088,12 @@ class StorageService {
             await client.send(req).timeout(const Duration(seconds: 10));
         final status = streamed.statusCode;
         await streamed.stream.drain<void>();
+        ensureEnabled?.call();
         if (status == 401) {
           break;
         }
+      } on FormatException {
+        rethrow;
       } on Object catch (e) {
         debugPrint('StorageService: MKCOL failed for $collUri: $e');
       }
@@ -4552,12 +6106,22 @@ class StorageService {
     required int historyCount,
     required int favoriteCount,
     required int subscriptionCount,
+    bool mainSynced = true,
+    int? danmuSourceCount,
+    String? danmuError,
   }) {
     final dt = DateTime.fromMillisecondsSinceEpoch(nowMs);
     final hh = dt.hour.toString().padLeft(2, '0');
     final mm = dt.minute.toString().padLeft(2, '0');
+    if (!mainSynced) {
+      final count = danmuSourceCount ?? 0;
+      return '$prefix $hh:$mm（弹幕源 $count）';
+    }
     final subSegment = webdavSyncSubs ? ' · 订阅 $subscriptionCount' : '';
-    return '$prefix $hh:$mm（历史 $historyCount · 收藏 $favoriteCount$subSegment）';
+    final danmuSegment = danmuError != null
+        ? ' · 弹幕源失败'
+        : (danmuSourceCount != null ? ' · 弹幕源 $danmuSourceCount' : '');
+    return '$prefix $hh:$mm（历史 $historyCount · 收藏 $favoriteCount$subSegment$danmuSegment）';
   }
 
   Future<http.Response> _putWebdavWithMkcolRetry(
@@ -4567,7 +6131,9 @@ class StorageService {
     List<int> encodedPayload, {
     String? ifMatch,
     String? ifNoneMatch,
+    void Function()? ensureEnabled,
   }) async {
+    ensureEnabled?.call();
     var putResp = await httpClient
         .put(
           uri,
@@ -4580,7 +6146,14 @@ class StorageService {
         )
         .timeout(const Duration(seconds: 15));
     if (putResp.statusCode == 404 || putResp.statusCode == 409) {
-      await _ensureWebdavCollections(httpClient, rawBaseUrl, uri);
+      ensureEnabled?.call();
+      await _ensureWebdavCollections(
+        httpClient,
+        rawBaseUrl,
+        uri,
+        ensureEnabled: ensureEnabled,
+      );
+      ensureEnabled?.call();
       putResp = await httpClient
           .put(
             uri,
@@ -4598,11 +6171,410 @@ class StorageService {
 
   Future<
     ({
+      int sourceCount,
+      bool changed,
+      bool uploaded,
+      List<String> pendingAuthOrigins,
+      String targetUrl,
+    })
+  >
+  _syncDanmuSidecarWithClient(
+    http.Client effectiveClient,
+    String rawBaseUrl, {
+    int? nowMs,
+  }) async {
+    final targetUrl = resolveWebdavDanmuFileUrl(rawBaseUrl);
+    final uri = Uri.parse(targetUrl);
+    final hostKey = _extractHostKey(uri);
+    const maxRetries = 4;
+    var attempt = 0;
+    var sawAbsent412 = false;
+    final rand = Random();
+    final syncGen = _danmuSyncGeneration;
+
+    void ensureDanmuSyncEnabled() {
+      if (!webdavSyncDanmu || syncGen != _danmuSyncGeneration) {
+        throw const FormatException('「同步弹幕源」已关闭，已停止读写弹幕源文件');
+      }
+    }
+
+    Future<DanmuSourceSyncMergeResult> rebaseInFlightLocalEdits({
+      required DanmuSourceSyncDocument startLocalDoc,
+      required DanmuSourceSyncDocument committedDoc,
+      required ({
+        DanmuSourceSyncDocument local,
+        DanmuSourceSyncDocument? base,
+        bool hasLocalCredentials,
+        Set<String> authorizedCredentialOrigins,
+        List<String> pendingAuthOrigins,
+      }) latestState,
+    }) async {
+      final minCausalTs = committedDoc.updatedAt + 1;
+      final latestLocal = latestState.local;
+      final causalLocal = latestLocal.copyWith(
+        updatedAt: max(latestLocal.updatedAt, minCausalTs),
+        clearedAt: latestLocal.clearedAt > 0
+            ? max(latestLocal.clearedAt, minCausalTs)
+            : 0,
+      );
+      final rebased = DanmuSourceSyncMerger.merge(
+        local: causalLocal,
+        base: startLocalDoc,
+        remote: committedDoc,
+        hasLocalCredentials: latestState.hasLocalCredentials,
+        authorizedCredentialOrigins: latestState.authorizedCredentialOrigins,
+        nowMs: DateTime.now().millisecondsSinceEpoch,
+      );
+      await DanmuPrefs.applyRebasedLocalAndBase(
+        localDoc: rebased.merged,
+        baseDoc: committedDoc,
+        prefs: _prefs,
+        pendingAuthOrigins: rebased.pendingAuthOrigins,
+      );
+      if (rebased.localChanged) {
+        danmuSourcesRevision.value++;
+      }
+      return rebased;
+    }
+
+    while (true) {
+      ensureDanmuSyncEnabled();
+      DanmuSourceSyncDocument? remoteDoc;
+      String? remoteEtag;
+      var fileAbsent = false;
+
+      final getResp = await effectiveClient
+          .get(uri, headers: _webdavHeaders())
+          .timeout(const Duration(seconds: 15));
+      ensureDanmuSyncEnabled();
+      if (getResp.statusCode >= 200 && getResp.statusCode < 300) {
+        if (getResp.bodyBytes.length > maxSyncPayloadBytes) {
+          throw const FormatException('远端弹幕源同步文件超过 8 MB 大小限制');
+        }
+        remoteDoc = DanmuSourceSyncDocument.tryParseJson(
+          utf8.decode(getResp.bodyBytes),
+          treatAsRemote: true,
+        );
+        if (remoteDoc == null) {
+          throw const FormatException('远端弹幕源同步文件格式无效或缺少有效清空记录');
+        }
+        final h = getResp.headers['etag']?.trim();
+        if (h != null && h.isNotEmpty && !isWeakEtag(h)) {
+          remoteEtag = h;
+        }
+      } else if (getResp.statusCode == 404) {
+        remoteDoc = null;
+        fileAbsent = true;
+      } else if (getResp.statusCode == 401 || getResp.statusCode == 403) {
+        throw FormatException(
+          'WebDAV 弹幕源认证失败 (HTTP ${getResp.statusCode})，请检查账号与应用密码',
+        );
+      } else {
+        throw FormatException('WebDAV 弹幕源读取失败 (HTTP ${getResp.statusCode})');
+      }
+
+      final state = DanmuPrefs.readSyncStateSync(_prefs);
+      final startLocalDoc = state.local;
+      final startLocalRevision = startLocalDoc.revision;
+      final startLocalUpdatedAt = startLocalDoc.updatedAt;
+      final now = nowMs ?? DateTime.now().millisecondsSinceEpoch;
+      final mergeRes = DanmuSourceSyncMerger.merge(
+        local: startLocalDoc,
+        base: state.base,
+        remote: remoteDoc,
+        hasLocalCredentials: state.hasLocalCredentials,
+        authorizedCredentialOrigins: state.authorizedCredentialOrigins,
+        nowMs: now,
+      );
+
+      if (!mergeRes.needsUpload) {
+        ensureDanmuSyncEnabled();
+        final latestState = DanmuPrefs.readSyncStateSync(_prefs);
+        final editedInFlight =
+            latestState.local.revision != startLocalRevision ||
+                latestState.local.updatedAt != startLocalUpdatedAt;
+        if (editedInFlight) {
+          if (remoteDoc != null) {
+            await rebaseInFlightLocalEdits(
+              startLocalDoc: startLocalDoc,
+              committedDoc: mergeRes.merged,
+              latestState: latestState,
+            );
+          }
+          if (attempt < maxRetries) {
+            attempt++;
+            continue;
+          }
+          scheduleAutoWebdavSync();
+          final afterRebase = DanmuPrefs.readSyncStateSync(_prefs);
+          return (
+            sourceCount: afterRebase.local.sources.length,
+            changed: false,
+            uploaded: false,
+            pendingAuthOrigins: afterRebase.pendingAuthOrigins,
+            targetUrl: targetUrl,
+          );
+        }
+        if (remoteDoc != null || !mergeRes.merged.isFreshUninitialized) {
+          await DanmuPrefs.applySyncedDocument(
+            mergeRes.merged,
+            prefs: _prefs,
+            pendingAuthOrigins: mergeRes.pendingAuthOrigins,
+          );
+          if (mergeRes.localChanged) {
+            danmuSourcesRevision.value++;
+          }
+        }
+        await _prefs.setString(
+          keySyncDanmuLastStatus,
+          '弹幕源同步成功（${mergeRes.merged.sources.length} 个）',
+        );
+        return (
+          sourceCount: mergeRes.merged.sources.length,
+          changed: mergeRes.localChanged,
+          uploaded: false,
+          pendingAuthOrigins: mergeRes.pendingAuthOrigins,
+          targetUrl: targetUrl,
+        );
+      }
+
+      final encodedPayload = utf8.encode(mergeRes.merged.toPayloadJson());
+      if (encodedPayload.length > maxSyncPayloadBytes) {
+        throw const FormatException('本地弹幕源同步数据超过 8 MB 大小限制');
+      }
+
+      final skipCond =
+          hostKey.isNotEmpty && _noConditionalWriteHosts.contains(hostKey);
+      final absent412Fallback = fileAbsent && sawAbsent412;
+      String? ifMatch;
+      String? ifNoneMatch;
+      if (!skipCond) {
+        if (fileAbsent) {
+          if (!absent412Fallback) {
+            ifNoneMatch = '*';
+          }
+        } else if (remoteEtag != null && remoteEtag.isNotEmpty) {
+          ifMatch = remoteEtag;
+        }
+      }
+
+      ensureDanmuSyncEnabled();
+      var putResp = await _putWebdavWithMkcolRetry(
+        effectiveClient,
+        rawBaseUrl,
+        uri,
+        encodedPayload,
+        ifMatch: ifMatch,
+        ifNoneMatch: ifNoneMatch,
+        ensureEnabled: ensureDanmuSyncEnabled,
+      );
+      ensureDanmuSyncEnabled();
+
+      if (ifNoneMatch != null &&
+          _isIfNoneMatchRejectedStatus(putResp.statusCode)) {
+        ensureDanmuSyncEnabled();
+        final retryResp = await _putWebdavWithMkcolRetry(
+          effectiveClient,
+          rawBaseUrl,
+          uri,
+          encodedPayload,
+          ensureEnabled: ensureDanmuSyncEnabled,
+        );
+        ensureDanmuSyncEnabled();
+        if (retryResp.statusCode >= 200 &&
+            retryResp.statusCode < 300 &&
+            hostKey.isNotEmpty) {
+          _noConditionalWriteHosts.add(hostKey);
+        }
+        putResp = retryResp;
+      }
+
+      if (putResp.statusCode == 412) {
+        if (attempt < maxRetries && !(fileAbsent && sawAbsent412)) {
+          if (ifNoneMatch != null) {
+            sawAbsent412 = true;
+          }
+          attempt++;
+          final jitterMs = 35 + rand.nextInt(80);
+          await Future<void>.delayed(Duration(milliseconds: jitterMs));
+          ensureDanmuSyncEnabled();
+          continue;
+        }
+        // Only fall back to unconditional PUT when the server does not support
+        // `If-None-Match: *` on a genuinely absent file (`fileAbsent`). For a
+        // real `If-Match` ETag conflict, NEVER drop preconditions and overwrite
+        // peer writes — preserve both server data and local pending edits.
+        if (ifNoneMatch != null && fileAbsent) {
+          ensureDanmuSyncEnabled();
+          final fallbackResp = await _putWebdavWithMkcolRetry(
+            effectiveClient,
+            rawBaseUrl,
+            uri,
+            encodedPayload,
+            ensureEnabled: ensureDanmuSyncEnabled,
+          );
+          ensureDanmuSyncEnabled();
+          if (fallbackResp.statusCode >= 200 &&
+              fallbackResp.statusCode < 300 &&
+              hostKey.isNotEmpty) {
+            _noConditionalWriteHosts.add(hostKey);
+          }
+          putResp = fallbackResp;
+        } else {
+          const conflictMsg =
+              '弹幕源同步持续发生并发冲突（HTTP 412），已保留本机待同步修改与云端最新配置，请重试';
+          await _prefs.setString(keySyncDanmuLastStatus, conflictMsg);
+          throw const FormatException(conflictMsg);
+        }
+      }
+
+      if (putResp.statusCode == 401 || putResp.statusCode == 403) {
+        throw FormatException('WebDAV 弹幕源写入被拒绝 (HTTP ${putResp.statusCode})');
+      }
+      if (putResp.statusCode < 200 || putResp.statusCode >= 300) {
+        throw FormatException(
+          '弹幕源 ${_formatWebdavWriteError(putResp.statusCode)}',
+        );
+      }
+
+      if (absent412Fallback && hostKey.isNotEmpty) {
+        _noConditionalWriteHosts.add(hostKey);
+      }
+
+      // Guard against local edits that occurred while PUT was in flight:
+      // NEVER revert newer local edits back to the uploaded snapshot, and NEVER
+      // mistake previously unseen peer additions committed in `mergeRes.merged`
+      // for local deletions. Rebase the exact local delta (`startLocalDoc` ->
+      // `postPutState.local`) onto `mergeRes.merged` before the follow-up pass.
+      final postPutState = DanmuPrefs.readSyncStateSync(_prefs);
+      final editedDuringPut =
+          postPutState.local.revision != startLocalRevision ||
+              postPutState.local.updatedAt != startLocalUpdatedAt;
+      if (editedDuringPut) {
+        final rebased = await rebaseInFlightLocalEdits(
+          startLocalDoc: startLocalDoc,
+          committedDoc: mergeRes.merged,
+          latestState: postPutState,
+        );
+        if (attempt < maxRetries) {
+          attempt++;
+          continue;
+        }
+        scheduleAutoWebdavSync();
+        await _prefs.setString(
+          keySyncDanmuLastStatus,
+          '弹幕源已保留上传期间的新编辑，待继续同步',
+        );
+        return (
+          sourceCount: rebased.merged.sources.length,
+          changed: rebased.localChanged,
+          uploaded: true,
+          pendingAuthOrigins: rebased.pendingAuthOrigins,
+          targetUrl: targetUrl,
+        );
+      }
+
+      await DanmuPrefs.applySyncedDocument(
+        mergeRes.merged,
+        prefs: _prefs,
+        pendingAuthOrigins: mergeRes.pendingAuthOrigins,
+      );
+      if (mergeRes.localChanged) {
+        danmuSourcesRevision.value++;
+      }
+      await _prefs.setString(
+        keySyncDanmuLastStatus,
+        '弹幕源同步成功（${mergeRes.merged.sources.length} 个）',
+      );
+      return (
+        sourceCount: mergeRes.merged.sources.length,
+        changed: mergeRes.localChanged,
+        uploaded: true,
+        pendingAuthOrigins: mergeRes.pendingAuthOrigins,
+        targetUrl: targetUrl,
+      );
+    }
+  }
+
+  /// Syncs ONLY the derived danmu-sources sidecar file (e.g. `family.danmu.json`).
+  /// Used both for standalone danmu-only retries after partial sync failures and
+  /// direct testing.
+  Future<
+    ({
+      int sourceCount,
+      bool changed,
+      bool uploaded,
+      List<String> pendingAuthOrigins,
+      String targetUrl,
+    })
+  >
+  syncDanmuSourcesWithWebdav({http.Client? client}) async {
+    if (OhosRuntime.isOhos) {
+      throw StateError('当前平台不支持弹幕源同步');
+    }
+    if (!webdavSyncDanmu) {
+      throw const FormatException('「同步弹幕源」已关闭，已停止读写弹幕源文件');
+    }
+    if (_syncInFlight) {
+      throw StateError('正在同步中，请稍候');
+    }
+    final rawBaseUrl = webdavUrl;
+    resolveWebdavDanmuFileUrl(rawBaseUrl);
+    _syncInFlight = true;
+    final effectiveClient = client ?? _webdavTestClient ?? http.Client();
+    final ownsClient = client == null && _webdavTestClient == null;
+    try {
+      final now = DateTime.now().millisecondsSinceEpoch;
+      final res = await _syncDanmuSidecarWithClient(
+        effectiveClient,
+        rawBaseUrl,
+        nowMs: now,
+      );
+      await _prefs.setInt(keySyncLastTime, now);
+      if (!webdavSyncSubs && !webdavSyncHistory) {
+        await _prefs.setString(
+          keySyncLastStatus,
+          _formatSyncSuccessSummary(
+            '同步成功',
+            now,
+            historyCount: 0,
+            favoriteCount: 0,
+            subscriptionCount: 0,
+            mainSynced: false,
+            danmuSourceCount: res.sourceCount,
+          ),
+        );
+      }
+      return res;
+    } catch (e) {
+      final msg = e is FormatException ? e.message : e.toString();
+      await _prefs.setString(keySyncDanmuLastStatus, '弹幕源同步失败：$msg');
+      rethrow;
+    } finally {
+      _syncInFlight = false;
+      if (ownsClient) effectiveClient.close();
+      if (_resyncRequested) {
+        final immediateNext = _resyncImmediate;
+        _resyncRequested = false;
+        _resyncImmediate = false;
+        scheduleAutoWebdavSync(immediate: immediateNext);
+      }
+    }
+  }
+
+  Future<
+    ({
       int historyCount,
       int favoriteCount,
       int subscriptionCount,
       bool changed,
       bool subscriptionsChanged,
+      bool mainSynced,
+      bool danmuSynced,
+      int danmuSourceCount,
+      bool danmuChanged,
+      String? danmuError,
+      List<String> danmuPendingAuthOrigins,
     })
   >
   syncWithWebdav({http.Client? client}) async {
@@ -4611,151 +6583,208 @@ class StorageService {
     }
     final rawBaseUrl = webdavUrl;
     final targetUrl = resolveWebdavFileUrl(rawBaseUrl);
+    final shouldSyncMain = webdavSyncSubs || webdavSyncHistory;
+    final shouldSyncDanmu = webdavSyncDanmu && !OhosRuntime.isOhos;
+    if (!shouldSyncMain && !shouldSyncDanmu) {
+      throw const FormatException('请至少开启一项同步内容');
+    }
     _syncInFlight = true;
     _lastHistoryAutoPushMs = DateTime.now().millisecondsSinceEpoch;
     final effectiveClient = client ?? _webdavTestClient ?? http.Client();
     final ownsClient = client == null && _webdavTestClient == null;
     try {
-      final uri = Uri.parse(targetUrl);
-      final hostKey = _extractHostKey(uri);
-      const maxRetries = 2;
-      var attempt = 0;
-      var sawAbsent412 = false;
-      final rand = Random();
+      var historyCount = 0;
+      var favoriteCount = 0;
+      var subscriptionCount = 0;
+      var mainChanged = false;
+      var subscriptionsChanged = false;
+      var now = DateTime.now().millisecondsSinceEpoch;
 
-      while (true) {
-        String? remoteBody;
-        String? remoteEtag;
-        var fileAbsent = false;
+      if (shouldSyncMain) {
+        final uri = Uri.parse(targetUrl);
+        final hostKey = _extractHostKey(uri);
+        const maxRetries = 2;
+        var attempt = 0;
+        var sawAbsent412 = false;
+        final rand = Random();
 
-        final getResp = await effectiveClient
-            .get(uri, headers: _webdavHeaders())
-            .timeout(const Duration(seconds: 15));
-        if (getResp.statusCode >= 200 && getResp.statusCode < 300) {
-          if (getResp.bodyBytes.length > maxSyncPayloadBytes) {
-            throw const FormatException('远端同步文件超过 8 MB 大小限制');
-          }
-          remoteBody = utf8.decode(getResp.bodyBytes);
-          final h = getResp.headers['etag']?.trim();
-          if (h != null && h.isNotEmpty && !isWeakEtag(h)) {
-            remoteEtag = h;
-          }
-        } else if (getResp.statusCode == 404) {
-          remoteBody = null;
-          fileAbsent = true;
-        } else if (getResp.statusCode == 401 || getResp.statusCode == 403) {
-          throw FormatException(
-            'WebDAV 认证失败 (HTTP ${getResp.statusCode})，请检查账号与应用密码',
-          );
-        } else {
-          throw FormatException('WebDAV 读取失败 (HTTP ${getResp.statusCode})');
-        }
+        while (true) {
+          String? remoteBody;
+          String? remoteEtag;
+          var fileAbsent = false;
 
-        final now = DateTime.now().millisecondsSinceEpoch;
-        final merged = await mergeSyncPayload(remoteBody, nowMs: now);
-        final encodedPayload = utf8.encode(merged.payloadJson);
-        if (encodedPayload.length > maxSyncPayloadBytes) {
-          throw const FormatException('本地待同步数据超过 8 MB 大小限制');
-        }
-
-        final skipCond =
-            hostKey.isNotEmpty && _noConditionalWriteHosts.contains(hostKey);
-        final absent412Fallback = fileAbsent && sawAbsent412;
-        String? ifMatch;
-        String? ifNoneMatch;
-        if (!skipCond) {
-          if (fileAbsent) {
-            if (!absent412Fallback) {
-              ifNoneMatch = '*';
+          final getResp = await effectiveClient
+              .get(uri, headers: _webdavHeaders())
+              .timeout(const Duration(seconds: 15));
+          if (getResp.statusCode >= 200 && getResp.statusCode < 300) {
+            if (getResp.bodyBytes.length > maxSyncPayloadBytes) {
+              throw const FormatException('远端同步文件超过 8 MB 大小限制');
             }
-          } else if (remoteEtag != null && remoteEtag.isNotEmpty) {
-            ifMatch = remoteEtag;
+            remoteBody = utf8.decode(getResp.bodyBytes);
+            final h = getResp.headers['etag']?.trim();
+            if (h != null && h.isNotEmpty && !isWeakEtag(h)) {
+              remoteEtag = h;
+            }
+          } else if (getResp.statusCode == 404) {
+            remoteBody = null;
+            fileAbsent = true;
+          } else if (getResp.statusCode == 401 || getResp.statusCode == 403) {
+            throw FormatException(
+              'WebDAV 认证失败 (HTTP ${getResp.statusCode})，请检查账号与应用密码',
+            );
+          } else {
+            throw FormatException('WebDAV 读取失败 (HTTP ${getResp.statusCode})');
           }
-        }
-        final usedConditional = ifMatch != null || ifNoneMatch != null;
 
-        var putResp = await _putWebdavWithMkcolRetry(
-          effectiveClient,
-          rawBaseUrl,
-          uri,
-          encodedPayload,
-          ifMatch: ifMatch,
-          ifNoneMatch: ifNoneMatch,
-        );
+          now = DateTime.now().millisecondsSinceEpoch;
+          final merged = await mergeSyncPayload(remoteBody, nowMs: now);
+          final encodedPayload = utf8.encode(merged.payloadJson);
+          if (encodedPayload.length > maxSyncPayloadBytes) {
+            throw const FormatException('本地待同步数据超过 8 MB 大小限制');
+          }
 
-        if (ifNoneMatch != null &&
-            _isIfNoneMatchRejectedStatus(putResp.statusCode)) {
-          final retryResp = await _putWebdavWithMkcolRetry(
+          final skipCond =
+              hostKey.isNotEmpty && _noConditionalWriteHosts.contains(hostKey);
+          final absent412Fallback = fileAbsent && sawAbsent412;
+          String? ifMatch;
+          String? ifNoneMatch;
+          if (!skipCond) {
+            if (fileAbsent) {
+              if (!absent412Fallback) {
+                ifNoneMatch = '*';
+              }
+            } else if (remoteEtag != null && remoteEtag.isNotEmpty) {
+              ifMatch = remoteEtag;
+            }
+          }
+          final usedConditional = ifMatch != null || ifNoneMatch != null;
+
+          var putResp = await _putWebdavWithMkcolRetry(
             effectiveClient,
             rawBaseUrl,
             uri,
             encodedPayload,
+            ifMatch: ifMatch,
+            ifNoneMatch: ifNoneMatch,
           );
-          if (retryResp.statusCode >= 200 && retryResp.statusCode < 300) {
-            if (hostKey.isNotEmpty) _noConditionalWriteHosts.add(hostKey);
-            putResp = retryResp;
-          } else {
-            putResp = retryResp;
-          }
-        }
 
-        if (putResp.statusCode == 412) {
-          if (attempt < maxRetries && !(fileAbsent && sawAbsent412)) {
-            if (ifNoneMatch != null) {
-              sawAbsent412 = true;
-            }
-            attempt++;
-            final jitterMs = 50 + rand.nextInt(100);
-            await Future<void>.delayed(Duration(milliseconds: jitterMs));
-            continue;
-          }
-          if (usedConditional) {
-            final fallbackResp = await _putWebdavWithMkcolRetry(
+          if (ifNoneMatch != null &&
+              _isIfNoneMatchRejectedStatus(putResp.statusCode)) {
+            final retryResp = await _putWebdavWithMkcolRetry(
               effectiveClient,
               rawBaseUrl,
               uri,
               encodedPayload,
             );
-            if (fallbackResp.statusCode >= 200 &&
-                fallbackResp.statusCode < 300 &&
-                hostKey.isNotEmpty) {
-              _noConditionalWriteHosts.add(hostKey);
+            if (retryResp.statusCode >= 200 && retryResp.statusCode < 300) {
+              if (hostKey.isNotEmpty) _noConditionalWriteHosts.add(hostKey);
+              putResp = retryResp;
+            } else {
+              putResp = retryResp;
             }
-            putResp = fallbackResp;
           }
-        }
 
-        if (putResp.statusCode == 401 || putResp.statusCode == 403) {
-          throw FormatException('WebDAV 写入被拒绝 (HTTP ${putResp.statusCode})');
-        }
-        if (putResp.statusCode < 200 || putResp.statusCode >= 300) {
-          throw FormatException(_formatWebdavWriteError(putResp.statusCode));
-        }
+          if (putResp.statusCode == 412) {
+            if (attempt < maxRetries && !(fileAbsent && sawAbsent412)) {
+              if (ifNoneMatch != null) {
+                sawAbsent412 = true;
+              }
+              attempt++;
+              final jitterMs = 50 + rand.nextInt(100);
+              await Future<void>.delayed(Duration(milliseconds: jitterMs));
+              continue;
+            }
+            if (usedConditional) {
+              final fallbackResp = await _putWebdavWithMkcolRetry(
+                effectiveClient,
+                rawBaseUrl,
+                uri,
+                encodedPayload,
+              );
+              if (fallbackResp.statusCode >= 200 &&
+                  fallbackResp.statusCode < 300 &&
+                  hostKey.isNotEmpty) {
+                _noConditionalWriteHosts.add(hostKey);
+              }
+              putResp = fallbackResp;
+            }
+          }
 
-        if (absent412Fallback && hostKey.isNotEmpty) {
-          _noConditionalWriteHosts.add(hostKey);
-        }
+          if (putResp.statusCode == 401 || putResp.statusCode == 403) {
+            throw FormatException('WebDAV 写入被拒绝 (HTTP ${putResp.statusCode})');
+          }
+          if (putResp.statusCode < 200 || putResp.statusCode >= 300) {
+            throw FormatException(_formatWebdavWriteError(putResp.statusCode));
+          }
 
-        _lastHistoryAutoPushMs = now;
-        await _prefs.setInt(keySyncLastTime, now);
-        await _prefs.setString(
-          keySyncLastStatus,
-          _formatSyncSuccessSummary(
-            '同步成功',
-            now,
-            historyCount: merged.historyCount,
-            favoriteCount: merged.favoriteCount,
-            subscriptionCount: merged.subscriptionCount,
-          ),
-        );
-        return (
-          historyCount: merged.historyCount,
-          favoriteCount: merged.favoriteCount,
-          subscriptionCount: merged.subscriptionCount,
-          changed: merged.changed,
-          subscriptionsChanged: merged.subscriptionsChanged,
-        );
+          if (absent412Fallback && hostKey.isNotEmpty) {
+            _noConditionalWriteHosts.add(hostKey);
+          }
+
+          historyCount = merged.historyCount;
+          favoriteCount = merged.favoriteCount;
+          subscriptionCount = merged.subscriptionCount;
+          mainChanged = merged.changed;
+          subscriptionsChanged = merged.subscriptionsChanged;
+          break;
+        }
       }
+
+      var danmuSynced = false;
+      var danmuSourceCount = 0;
+      var danmuChanged = false;
+      String? danmuError;
+      var danmuPendingAuthOrigins = const <String>[];
+
+      if (shouldSyncDanmu && webdavSyncDanmu) {
+        try {
+          final dRes = await _syncDanmuSidecarWithClient(
+            effectiveClient,
+            rawBaseUrl,
+            nowMs: now,
+          );
+          danmuSynced = true;
+          danmuSourceCount = dRes.sourceCount;
+          danmuChanged = dRes.changed;
+          danmuPendingAuthOrigins = dRes.pendingAuthOrigins;
+        } catch (e) {
+          final msg = e is FormatException ? e.message : e.toString();
+          await _prefs.setString(keySyncDanmuLastStatus, '弹幕源同步失败：$msg');
+          if (!shouldSyncMain) {
+            rethrow;
+          }
+          danmuError = msg;
+        }
+      }
+
+      _lastHistoryAutoPushMs = now;
+      await _prefs.setInt(keySyncLastTime, now);
+      await _prefs.setString(
+        keySyncLastStatus,
+        _formatSyncSuccessSummary(
+          danmuError != null ? '部分同步完成' : '同步成功',
+          now,
+          historyCount: historyCount,
+          favoriteCount: favoriteCount,
+          subscriptionCount: subscriptionCount,
+          mainSynced: shouldSyncMain,
+          danmuSourceCount: shouldSyncDanmu ? danmuSourceCount : null,
+          danmuError: danmuError,
+        ),
+      );
+      return (
+        historyCount: historyCount,
+        favoriteCount: favoriteCount,
+        subscriptionCount: subscriptionCount,
+        changed: mainChanged || danmuChanged,
+        subscriptionsChanged: subscriptionsChanged,
+        mainSynced: shouldSyncMain,
+        danmuSynced: danmuSynced,
+        danmuSourceCount: danmuSourceCount,
+        danmuChanged: danmuChanged,
+        danmuError: danmuError,
+        danmuPendingAuthOrigins: danmuPendingAuthOrigins,
+      );
     } catch (e) {
       await _prefs.setString(keySyncLastStatus, '上次失败：$e');
       rethrow;
@@ -4837,5 +6866,262 @@ class StorageService {
       _syncInFlight = false;
       if (ownsClient) httpClient.close();
     }
+  }
+
+  // ==================== Cross-Platform Spider Adapter Packs & BYO Gateway ====================
+
+  List<SpiderAdapterPack> get spiderAdapterPacks {
+    final raw = _prefs.getString(keySpiderAdapterPacks);
+    if (raw == null || raw.trim().isEmpty) return const <SpiderAdapterPack>[];
+    try {
+      final decoded = jsonDecode(raw);
+      if (decoded is! List) return const <SpiderAdapterPack>[];
+      final out = <SpiderAdapterPack>[];
+      for (final item in decoded) {
+        if (item is Map) {
+          try {
+            out.add(SpiderAdapterPack.fromJson(Map<String, dynamic>.from(item)));
+          } catch (_) {}
+        }
+      }
+      return out;
+    } catch (_) {
+      return const <SpiderAdapterPack>[];
+    }
+  }
+
+  SpiderGatewayConfig get spiderGatewayConfig {
+    return SpiderGatewayConfig(
+      enabled: _prefs.getBool(keySpiderGatewayEnabled) ?? false,
+      baseUrl: _prefs.getString(keySpiderGatewayUrl) ?? '',
+      token: _credentialCache[keySpiderGatewayToken] ?? '',
+      deviceName: _prefs.getString(keySpiderGatewayDeviceName) ?? '',
+    );
+  }
+
+  void _hydrateSpiderExtensions() {
+    SpiderPluginRegistry.instance.hydrate(
+      packs: spiderAdapterPacks,
+      gateway: spiderGatewayConfig,
+    );
+  }
+
+  Future<void> saveSpiderAdapterPacks(List<SpiderAdapterPack> packs) async {
+    final encoded = jsonEncode([for (final p in packs) p.toJson()]);
+    if (utf8.encode(encoded).length > SpiderAdapterPack.maxPackBytes * 4) {
+      throw const FormatException('已安装的插件包总大小超过 8 MB 上限');
+    }
+    await _prefs.setString(keySpiderAdapterPacks, encoded);
+    SpiderPluginRegistry.instance.setPacks(packs);
+    _invalidateConfigCache();
+  }
+
+  Future<SpiderAdapterPack> importSpiderAdapterPackJson(
+    String rawJson, {
+    String sourceUrl = '',
+  }) async {
+    final pack = SpiderAdapterPack.parseJsonString(
+      rawJson,
+      fallbackSourceUrl: sourceUrl,
+    );
+    final current = List<SpiderAdapterPack>.of(spiderAdapterPacks);
+    final existingIdx = current.indexWhere((p) => p.id == pack.id);
+    if (existingIdx >= 0) {
+      current[existingIdx] = pack;
+    } else {
+      current.insert(0, pack);
+    }
+    await saveSpiderAdapterPacks(current);
+    return pack;
+  }
+
+  Future<void> setSpiderAdapterPackEnabled(String packId, bool enabled) async {
+    final current = spiderAdapterPacks
+        .map((p) => p.id == packId ? p.copyWith(enabled: enabled) : p)
+        .toList();
+    await saveSpiderAdapterPacks(current);
+  }
+
+  Future<void> removeSpiderAdapterPack(String packId) async {
+    final current = spiderAdapterPacks.where((p) => p.id != packId).toList();
+    await saveSpiderAdapterPacks(current);
+  }
+
+  Future<void> saveSpiderGatewayConfig(SpiderGatewayConfig config) async {
+    final normalized = SpiderGatewayConfig.normalizeBaseUrl(config.baseUrl);
+    if (config.enabled && normalized.isEmpty) {
+      throw const FormatException('请先填写有效的网关地址（如 http://127.0.0.1:9981 或 https://gateway.example）');
+    }
+    final clean = SpiderGatewayConfig(
+      enabled: config.enabled && normalized.isNotEmpty,
+      baseUrl: normalized,
+      token: config.token.trim(),
+      deviceName: config.deviceName.trim(),
+    );
+    await _prefs.setBool(keySpiderGatewayEnabled, clean.enabled);
+    await _prefs.setString(keySpiderGatewayUrl, clean.baseUrl);
+    await _prefs.setString(keySpiderGatewayDeviceName, clean.deviceName);
+    await _writeSecret(keySpiderGatewayToken, clean.token);
+    SpiderPluginRegistry.instance.setGatewayConfig(clean);
+    _invalidateConfigCache();
+  }
+
+  Map<String, dynamic> _loadEpisodeScrapeOverrideMap() {
+    final raw = _prefs.getString(keyEpisodeScrapeOverrides);
+    if (raw == null || raw.trim().isEmpty) return <String, dynamic>{};
+    try {
+      final decoded = jsonDecode(raw);
+      if (decoded is Map) {
+        return Map<String, dynamic>.from(decoded);
+      }
+    } catch (_) {}
+    return <String, dynamic>{};
+  }
+
+  /// Reads the saved per-series [EpisodeScrapeOverride] (or defaults if none).
+  EpisodeScrapeOverride getEpisodeScrapeOverride({
+    required String siteKey,
+    required String videoId,
+    required String videoTitle,
+  }) {
+    final map = _loadEpisodeScrapeOverrideMap();
+    if (map.isEmpty) return const EpisodeScrapeOverride();
+    final primaryKey = EpisodeScraper.storageKey(
+      siteKey: siteKey,
+      videoId: videoId,
+      videoTitle: videoTitle,
+    );
+    final raw = map[primaryKey] ??
+        map[EpisodeScraper.storageKey(
+          siteKey: '',
+          videoId: '',
+          videoTitle: videoTitle,
+        )];
+    if (raw is Map) {
+      return EpisodeScrapeOverride.fromJson(Map<String, dynamic>.from(raw));
+    }
+    return const EpisodeScrapeOverride();
+  }
+
+  /// Persists or clears the per-series [EpisodeScrapeOverride].
+  Future<void> setEpisodeScrapeOverride({
+    required String siteKey,
+    required String videoId,
+    required String videoTitle,
+    required EpisodeScrapeOverride override,
+  }) async {
+    final map = _loadEpisodeScrapeOverrideMap();
+    final key = EpisodeScraper.storageKey(
+      siteKey: siteKey,
+      videoId: videoId,
+      videoTitle: videoTitle,
+    );
+    map.remove(key);
+    if (!override.isDefault) {
+      map[key] = override.toJson();
+      while (map.length > maxEpisodeScrapeRecords) {
+        map.remove(map.keys.first);
+      }
+    }
+    await _prefs.setString(keyEpisodeScrapeOverrides, jsonEncode(map));
+  }
+
+  /// Revision counter incremented whenever a series scrape binding or episode
+  /// calibration override is saved or cleared.
+  final ValueNotifier<int> seriesScrapeRevision = ValueNotifier<int>(0);
+
+  Map<String, SeriesScrapeOverride> _readSeriesScrapeOverrides() {
+    final raw = _prefs.getString(keySeriesScrapeOverrides) ?? '{}';
+    final out = <String, SeriesScrapeOverride>{};
+    try {
+      final decoded = jsonDecode(raw);
+      if (decoded is Map) {
+        for (final entry in decoded.entries) {
+          final k = entry.key.toString();
+          final v = entry.value;
+          if (k.isEmpty || v is! Map) continue;
+          final parsed = SeriesScrapeOverride.fromJson(
+            Map<String, dynamic>.from(v),
+          );
+          if (!parsed.isEmpty) {
+            out[k] = parsed;
+          }
+        }
+      }
+    } on Object catch (e) {
+      debugPrint('StorageService: _readSeriesScrapeOverrides parse failed: $e');
+    }
+    return out;
+  }
+
+  Future<void> _writeSeriesScrapeOverrides(
+    Map<String, SeriesScrapeOverride> records,
+  ) async {
+    final entries = records.entries.where((e) => !e.value.isEmpty).toList()
+      ..sort((a, b) => b.value.updatedAtMs.compareTo(a.value.updatedAtMs));
+    final bounded = entries.take(maxSeriesScrapeOverrides);
+    final payload = <String, Map<String, dynamic>>{
+      for (final e in bounded) e.key: e.value.toJson(),
+    };
+    await _prefs.setString(keySeriesScrapeOverrides, jsonEncode(payload));
+  }
+
+  SeriesScrapeOverride? getSeriesScrapeOverride(
+    String siteKey,
+    String videoId, {
+    bool isPrivate = false,
+  }) {
+    if (_isPrivateVideoSkip(siteKey, isPrivate)) return null;
+    final key = _videoSkipKey(siteKey, videoId);
+    if (key.isEmpty) return null;
+    return _readSeriesScrapeOverrides()[key];
+  }
+
+  Future<void> saveSeriesScrapeOverride(
+    String siteKey,
+    String videoId,
+    SeriesScrapeOverride override, {
+    bool isPrivate = false,
+  }) async {
+    if (_isPrivateVideoSkip(siteKey, isPrivate)) return;
+    final key = _videoSkipKey(siteKey, videoId);
+    if (key.isEmpty) return;
+    final records = _readSeriesScrapeOverrides();
+    if (override.isEmpty) {
+      records.remove(key);
+    } else {
+      records[key] = override.copyWith(
+        updatedAtMs: DateTime.now().millisecondsSinceEpoch,
+      );
+    }
+    await _writeSeriesScrapeOverrides(records);
+    seriesScrapeRevision.value++;
+  }
+
+  Future<void> clearSeriesScrapeOverride(
+    String siteKey,
+    String videoId, {
+    bool isPrivate = false,
+  }) async {
+    if (_isPrivateVideoSkip(siteKey, isPrivate)) return;
+    final key = _videoSkipKey(siteKey, videoId);
+    if (key.isEmpty) return;
+    final records = _readSeriesScrapeOverrides();
+    if (records.remove(key) != null) {
+      await _writeSeriesScrapeOverrides(records);
+      seriesScrapeRevision.value++;
+    }
+  }
+
+  MacosWindowBounds? loadMacosWindowBounds() =>
+      MacosWindowBounds.tryParseJson(_prefs.getString(MacosWindowBounds.prefKey));
+
+  Future<void> saveMacosWindowBounds(MacosWindowBounds bounds) async {
+    if (!bounds.isValid) return;
+    await _prefs.setString(MacosWindowBounds.prefKey, bounds.toJsonString());
+  }
+
+  Future<void> clearMacosWindowBounds() async {
+    await _prefs.remove(MacosWindowBounds.prefKey);
   }
 }
