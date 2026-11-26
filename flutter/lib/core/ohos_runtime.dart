@@ -311,7 +311,8 @@ class OhosRuntime {
 
 /// Hardware-backed HarmonyOS NEXT HUKS Asset Store implementation of [SecureStorageBackend].
 class OhosSecureStorageBackend implements SecureStorageBackend {
-  const OhosSecureStorageBackend();
+  final bool assetOnly;
+  const OhosSecureStorageBackend({this.assetOnly = false});
 
   static final Map<String, String> _testFallback = <String, String>{};
 
@@ -338,7 +339,7 @@ class OhosSecureStorageBackend implements SecureStorageBackend {
   Future<String?> read(String key) async {
     try {
       return await OhosRuntime.systemChannel
-          .invokeMethod<String>('secureRead', {'key': key});
+          .invokeMethod<String>('secureRead', {'key': key, if (assetOnly) 'assetOnly': true});
     } on MissingPluginException {
       if (_isFlutterTest) return _testFallback[key];
       rethrow;
@@ -352,7 +353,7 @@ class OhosSecureStorageBackend implements SecureStorageBackend {
     try {
       final ok = await OhosRuntime.systemChannel.invokeMethod<bool>(
         'secureWrite',
-        {'key': key, 'value': value},
+        {'key': key, if (assetOnly) 'assetOnly': true, 'value': value},
       );
       if (ok == false) {
         throw const FormatException('系统安全存储写入失败，请解锁设备后重试');
@@ -372,7 +373,7 @@ class OhosSecureStorageBackend implements SecureStorageBackend {
   Future<void> delete(String key) async {
     try {
       final ok = await OhosRuntime.systemChannel
-          .invokeMethod<bool>('secureDelete', {'key': key});
+          .invokeMethod<bool>('secureDelete', {'key': key, if (assetOnly) 'assetOnly': true});
       if (ok == false) {
         throw const FormatException('系统安全存储删除失败，请稍后重试');
       }

@@ -10,6 +10,7 @@ import xml.etree.ElementTree as ET
 import zipfile
 
 from android_build_common import (
+    cms_config_assets,
     ANDROID,
     DIST,
     ENV,
@@ -402,6 +403,7 @@ def main():
         '--manifest', mobile_manifest,
         '-I', ANDROID,
         '-A', SRC / 'assets',
+        '-A', cms_config_assets(BUILD),
         '-A', catpaw_mobile_assets,
         '-A', python_mobile_assets,
         *ui_spec_asset_args,

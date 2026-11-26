@@ -5,6 +5,8 @@ import android.graphics.Color;
 import android.graphics.Typeface;
 import android.view.*;
 import android.widget.*;
+import java.util.ArrayList;
+import java.util.List;
 
 /** The source chooser stays above the current screen and never creates a second navigation page. */
 final class SourcePicker {
@@ -881,6 +883,20 @@ final class SourcePicker {
     }
 
     static void show(MainActivity a, String requestedGroup) {
+        if (CmsLibraryScreen.enabled(a)) {
+            if (a.config == null) { a.reloadOfficialContent(); return; }
+            List<Cms.Site> services = new ArrayList<>();
+            for (Cms.Site service : a.config.sites) if (a.available(service)) services.add(service);
+            String[] labels = new String[services.size()];
+            for (int i = 0; i < labels.length; i++) labels[i] = services.get(i).name;
+            if (labels.length == 0) { a.toast("暂无可用内容"); return; }
+            new AppDialog.Builder(a).setTitle("浏览内容").setItems(labels, (dialog, position) -> {
+                a.prefs.edit().putString(Prefs.SELECTED_SITE, services.get(position).key).apply();
+                MobileShell.activeTab = 0;
+                a.open(new MainActivity.Screen(a::home), false);
+            }).show();
+            return;
+        }
         if (a.config == null) {
             a.importDialog();
             return;

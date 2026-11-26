@@ -63,6 +63,7 @@ final class TvV17DetailScreen {
     final TvScrollView scroll;
     final LinearLayout content;
     private final MainActivity host;
+    private final Actions actions;
     private Cms.Site site;
     private Cms.Video video;
     private final MediaBadgeView.BadgeFlowLayout nameplateRow;
@@ -94,6 +95,7 @@ final class TvV17DetailScreen {
         if (a == null || site == null || video == null || actions == null)
             throw new IllegalArgumentException();
         this.host = a;
+        this.actions = actions;
         this.site = site;
         this.video = video;
 
@@ -182,7 +184,11 @@ final class TvV17DetailScreen {
         favorite.setTextSize(TypedValue.COMPLEX_UNIT_SP, 16.5f);
         favorite.setOnFocusChangeListener(
                 (v, focused) -> styleHeartFavorite(focused, favorite.isSelected()));
-        setFavorite(isFavorite);
+        if (CmsLibraryScreen.enabled(host)) {
+            CmsLibraryScreen.bindFavorite(host, this.site, this.video, favorite, true);
+        } else {
+            setFavorite(isFavorite);
+        }
         LinearLayout.LayoutParams favLp = new LinearLayout.LayoutParams(a.dp(34), a.dp(34));
         favLp.leftMargin = a.dp(12);
         titleRow.addView(favorite, favLp);
@@ -549,8 +555,16 @@ final class TvV17DetailScreen {
         if (episodesButtonLabel != null && !episodesButtonLabel.isEmpty()) {
             episodesBtn.setText(episodesButtonLabel);
         }
-        setFavorite(isFavorite);
+        if (CmsLibraryScreen.enabled(host)) {
+            CmsLibraryScreen.bindFavorite(host, this.site, this.video, favorite, true);
+        } else {
+            setFavorite(isFavorite);
+        }
 
+        if (CmsLibraryScreen.enabled(host) && playable) {
+            play.setOnClickListener(v -> actions.play());
+            CmsLibraryScreen.bindResume(host, this.site, this.video, play);
+        }
         String continueLine =
                 formatContinuePlaySubtitle(bookmark, episodeFileCaption, historyCaption);
         if (!continueLine.isEmpty()) {

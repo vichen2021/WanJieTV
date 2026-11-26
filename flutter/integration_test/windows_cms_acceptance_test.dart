@@ -74,7 +74,10 @@ void main() {
     await windowManager.setSize(const Size(1280, 800));
     await windowManager.setTitleBarStyle(TitleBarStyle.hidden,
         windowButtonVisibility: false);
-    SharedPreferences.setMockInitialValues({});
+    SharedPreferences.setMockInitialValues({
+      'onboarding_done_version': 1,
+      'official_channel_notice_version': 1,
+    });
     final directory = await Directory.systemTemp.createTemp('wj_windows_e2e_');
     final secure = InMemorySecureCredentialStore();
     final storage = await StorageService.init(

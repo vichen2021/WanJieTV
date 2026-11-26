@@ -53,6 +53,12 @@ final class TvV17MineScreen {
             a.body.setPadding(a.dp(48), a.dp(22), a.dp(48), a.dp(40));
         }
 
+        if (CmsLibraryScreen.enabled(a)) {
+            renderCompactHeaderBar(-1, -1, a.config == null ? 0 : a.config.sites.size());
+            a.gap(a.body, 18);
+            renderQuickActionTiles(-1, -1);
+            return;
+        }
         List<WatchHistory.Entry> history = a.watchHistory();
         boolean historyCorrupted =
                 WatchHistory.isCorrupted()
@@ -98,7 +104,7 @@ final class TvV17MineScreen {
 
         TextView inlineStats =
                 a.text(
-                        "历史 " + historyCount + "  ·  收藏 " + favCount + "  ·  片源 " + sitesCount,
+                        (historyCount < 0 ? "" : "历史 " + historyCount + "  ·  收藏 " + favCount + "  ·  ") + "片源 " + sitesCount,
                         12.5f,
                         0xa8ebebf5);
         inlineStats.setSingleLine(true);
@@ -158,14 +164,14 @@ final class TvV17MineScreen {
                     ICON_HISTORY,
                     0xff60a5fa,
                     "观看历史",
-                    historyCount > 0 ? historyCount + " 条记录" : "暂无记录",
+                    historyCount < 0 ? "在线历史" : historyCount > 0 ? historyCount + " 条记录" : "暂无记录",
                     "mine-history",
                     this::openHistory),
             buildActionTile(
                     ICON_FAVORITE,
                     0xfffbbf24,
                     "我的收藏",
-                    favCount > 0 ? favCount + " 部片单" : "暂无收藏",
+                    favCount < 0 ? "在线收藏" : favCount > 0 ? favCount + " 部片单" : "暂无收藏",
                     "mine-favorites",
                     this::openFavorites),
             buildActionTile(
@@ -202,10 +208,10 @@ final class TvV17MineScreen {
             buildActionTile(
                     ICON_SYNC,
                     0xff2dd4bf,
-                    "多端同步",
-                    "云端/局域网",
+                    CmsLibraryScreen.enabled(a) ? "玩界账号" : "多端同步",
+                    CmsLibraryScreen.enabled(a) ? "账号与反馈" : "云端/局域网",
                     "mine-sync",
-                    () -> CloudSyncDialog.show(a, null)),
+                    () -> { if (CmsLibraryScreen.enabled(a)) CmsAccountScreen.open(a); else CloudSyncDialog.show(a, null); }),
             buildActionTile(
                     ICON_PRIVACY,
                     0xfff472b6,

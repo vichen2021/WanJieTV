@@ -614,16 +614,16 @@ export class OhosSystemPlugin implements FlutterPlugin, AbilityAware, MethodCall
     }
   }
 
-  private async handleSecureRead(key: string): Promise<string | null> {
-    return await this.secureEngine.read(key);
+  private async handleSecureRead(key: string, assetOnly: boolean): Promise<string | null> {
+    return await this.secureEngine.read(key, assetOnly);
   }
 
-  private async handleSecureWrite(key: string, value: string): Promise<boolean> {
-    return await this.secureEngine.write(key, value);
+  private async handleSecureWrite(key: string, value: string, assetOnly: boolean): Promise<boolean> {
+    return await this.secureEngine.write(key, value, assetOnly);
   }
 
-  private async handleSecureDelete(key: string): Promise<boolean> {
-    return await this.secureEngine.delete(key);
+  private async handleSecureDelete(key: string, assetOnly: boolean): Promise<boolean> {
+    return await this.secureEngine.delete(key, assetOnly);
   }
 
   private async readPendingDeleteMarker(markerKey: string): Promise<boolean> {

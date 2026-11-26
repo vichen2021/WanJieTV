@@ -23,6 +23,9 @@ UPSTREAM_TEXT = json.loads((ROOT/'scripts/upstream-text-sha256.json').read_text(
 # loopback origin. Never allow their apparent username-as-host globally, and do
 # not suppress any of the private-value checks above the URL review below.
 TEST_AUTHORITIES = {
+    'android-tv/tests/CmsAccountChecks.java': {'example.org'},
+    'flutter/lib/core/cms_origin.dart': {'(?:$_dnsLabel(?:'},
+    'flutter/test/app_notices_test.dart': {'user:pass@cms.wanjie.test', '.', 'bad..host', '${', '[::1]:8443'},
     'android-tv/tests/DrpyChecks.java': {'new:login@127.0.0.1:', 'user:p%2Bss@', 'user:pass@', 'user:p%2Bss@source.test', 'user:pass@source.test'},
     'android-tv/tests/GuardChecks.java': {'user:pass@media.test'},
     'android-mobile/tests/DrpyChecks.java': {'new:login@127.0.0.1:', 'user:p%2Bss@', 'user:pass@', 'user:p%2Bss@source.test', 'user:pass@source.test'},

@@ -220,8 +220,8 @@ extension _WindowsDetail on _DetailScreenState {
           icon: _isFavorite ? CupertinoIcons.heart_fill : CupertinoIcons.heart,
           active: _isFavorite,
           onPressed: () async {
-            final value = await widget.storage.toggleFavorite(_activeSite, _video);
-            if (mounted) _updateWindowsState(() => _isFavorite = value);
+            final value = await toggleAccountFavorite(context, widget.storage, _activeSite, _video);
+            if (mounted && value != null) _updateWindowsState(() => _isFavorite = value);
           },
         ),
         _windowsHeroPillAction(

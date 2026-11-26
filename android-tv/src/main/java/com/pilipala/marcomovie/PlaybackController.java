@@ -203,6 +203,7 @@ final class PlaybackController {
                 || ep == null) {
             return null;
         }
+        if (CmsLibraryScreen.enabled(a)) return CmsLibraryScreen.resume(a, s, v, line, ep);
         int epIdx = line != null ? line.episodes.indexOf(ep) : -1;
         for (WatchHistory.Entry entry : a.watchHistory()) {
             if (s.key.equals(entry.site) && v.id.equals(entry.id)) {
@@ -1056,6 +1057,8 @@ final class PlaybackController {
         }
         a.embyReporter = retained;
         a.playingBookmark = null;
+        a.playingCmsOwner = "";
+        a.playingCmsItem = null;
         if (s != null
                 && s.api != null
                 && s.api.startsWith(com.pilipala.emby.EmbyLibrary.PREFIX)
@@ -1102,10 +1105,14 @@ final class PlaybackController {
             a.playingBookmark.updated = System.currentTimeMillis();
             a.lastBookmarkSave = a.playingBookmark.updated;
             final WatchHistory.Entry snapshot = cloneBookmark(a.playingBookmark);
-            if (a.prefs != null && snapshot != null) {
+            if (CmsLibraryScreen.enabled(a)) {
+                a.playingCmsItem = CmsLibraryScreen.item(a, s.siteId(), bookmarkId);
+                com.pilipala.wjcms.CmsAccountSession account = CmsAccountScreen.session(a);
+                if (account != null) a.playingCmsOwner = account.verifiedMemberId();
+            } else if (a.prefs != null && snapshot != null) {
                 WatchHistory.enqueueUpsert(a.historyPersistence(), snapshot);
+                CloudSyncDialog.scheduleAutoPush(a, false);
             }
-            CloudSyncDialog.scheduleAutoPush(a, false);
         }
         a.generation++;
         final int ticket = a.generation;
@@ -2430,6 +2437,9 @@ final class PlaybackController {
         updateInMemoryBookmark(a);
         a.lastBookmarkSave = a.playingBookmark.updated;
         final WatchHistory.Entry snapshot = cloneBookmark(a.playingBookmark);
+        if (CmsLibraryScreen.enabled(a)) {
+            return;
+        }
         if (a.prefs != null && snapshot != null) {
             WatchHistory.enqueueUpsert(a.historyPersistence(), snapshot);
         }
@@ -2445,6 +2455,10 @@ final class PlaybackController {
         if (!force && now - a.lastBookmarkSave < DISK_SAVE_INTERVAL_MS) return;
         a.lastBookmarkSave = now;
         final WatchHistory.Entry snapshot = cloneBookmark(a.playingBookmark);
+        if (CmsLibraryScreen.enabled(a)) {
+            CmsLibraryScreen.record(a, snapshot, a.playingCmsOwner, a.playingCmsItem);
+            return;
+        }
         if (a.prefs != null && snapshot != null) {
             WatchHistory.enqueueUpsert(a.historyPersistence(), snapshot);
         }

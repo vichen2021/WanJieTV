@@ -345,7 +345,7 @@ final class TvDetailHost {
                         site,
                         initialVideo,
                         null,
-                        Favorites.contains(
+                        !CmsLibraryScreen.enabled(a) && Favorites.contains(
                                 a.prefs.getString(Prefs.FAVORITES, "[]"),
                                 site.key,
                                 initialVideo.id),
@@ -398,6 +398,7 @@ final class TvDetailHost {
                             }
 
                             public void favorite() {
+                                if (CmsLibraryScreen.enabled(a)) return;
                                 if (!valid.get()) return;
                                 holder[0].setFavorite(
                                         DetailScreen.toggleFavorite(a, site, activeVideo[0]));
@@ -452,7 +453,7 @@ final class TvDetailHost {
                                         site,
                                         v,
                                         activeBookmark[0],
-                                        Favorites.contains(
+                                        !CmsLibraryScreen.enabled(a) && Favorites.contains(
                                                 a.prefs.getString(Prefs.FAVORITES, "[]"),
                                                 site != null ? site.key : "",
                                                 v.id),
@@ -512,7 +513,7 @@ final class TvDetailHost {
                             site,
                             resolved,
                             bm,
-                            Favorites.contains(
+                            !CmsLibraryScreen.enabled(a) && Favorites.contains(
                                     a.prefs.getString(Prefs.FAVORITES, "[]"),
                                     site.key,
                                     resolved.id),
@@ -807,6 +808,7 @@ final class TvDetailHost {
                             }
 
                             public void favorite() {
+                                if (CmsLibraryScreen.enabled(a)) return;
                                 if (!valid.get()) return;
                                 if (TvCuratedHome.isCuratedSite(activeSite[0])) {
                                     a.toast("正在匹配可播放片源，稍后即可收藏");
@@ -856,7 +858,7 @@ final class TvDetailHost {
                                         activeSite[0],
                                         v,
                                         activeBookmark[0],
-                                        Favorites.contains(
+                                        !CmsLibraryScreen.enabled(a) && Favorites.contains(
                                                 a.prefs.getString(Prefs.FAVORITES, "[]"),
                                                 activeSite[0].key,
                                                 v.id),
@@ -947,7 +949,7 @@ final class TvDetailHost {
                                             picked.site,
                                             loaded,
                                             bm,
-                                            Favorites.contains(
+                                            !CmsLibraryScreen.enabled(a) && Favorites.contains(
                                                     a.prefs.getString(Prefs.FAVORITES, "[]"),
                                                     picked.site.key,
                                                     loaded.id),

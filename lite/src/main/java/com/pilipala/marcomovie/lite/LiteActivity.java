@@ -109,6 +109,13 @@ public final class LiteActivity extends Activity {
     ScrollView mainScroll;
     LinearLayout page;
     TextView status;
+    LiteNoticeScreen noticeScreen;
+    boolean accountVisible;
+    String officialConfig = "", officialOrigin = "";
+    com.pilipala.wjcms.CmsLibrary.Row cmsHistory;
+    String cmsHistoryOwner = "";
+    com.pilipala.wjcms.CmsLibrary.Item playingCmsItem;
+    String playingCmsOwner = "";
     ConfigServer pairing;
     LitePlayer player;
     com.pilipala.emby.EmbyLibrary.Reporter embyReporter;
@@ -885,6 +892,9 @@ public final class LiteActivity extends Activity {
     @Override
     public void onCreate(Bundle state) {
         super.onCreate(state);
+        reloadOfficialContent();
+        com.pilipala.wjcms.CmsAccountSession cmsAccount = LiteCmsAccountScreen.session(this);
+        if (cmsAccount != null) cmsAccount.start(false);
         aspectMode = getPreferences(0).getInt("aspect_mode", 0);
         String crashedSite = getPreferences(0).getString("loading_site", "");
         if (crashedSite != null && crashedSite.length() > 0) {
@@ -896,15 +906,36 @@ public final class LiteActivity extends Activity {
         }
         home();
         syncCastServer();
-        if (LiteStore.isHistoryCorrupted(this) && status != null) {
-            status.setText("观看历史数据损坏，已自动备份至本地。");
-        } else if (crashedSite != null && crashedSite.length() > 0 && status != null) {
-            status.setText("上次加载片源时异常退出，已自动重置片源选择。");
-        }
-        if (isWebdavConfigured() && getPreferences(0).getBoolean("webdav_auto", true)) {
-            runBackgroundWebdavSync(true);
+        if (!LiteCmsLibrary.enabled(this)) {
+            if (LiteStore.isHistoryCorrupted(this) && status != null) {
+                status.setText("观看历史数据损坏，已自动备份至本地。");
+            } else if (crashedSite != null && crashedSite.length() > 0 && status != null) {
+                status.setText("上次加载片源时异常退出，已自动重置片源选择。");
+            }
+            if (isWebdavConfigured() && getPreferences(0).getBoolean("webdav_auto", true)) {
+                runBackgroundWebdavSync(true);
+            }
         }
         maybeShowFirstLaunchOfficialNotice();
+    }
+
+    void reloadOfficialContent() {
+        LiteCmsAccountScreen.services(this).initializeInBackground(
+                new com.pilipala.wjcms.CmsAppServices.PublishedConfiguration() {
+                    @Override public void received(final String origin, String raw) {
+                        try {
+                            final String config = LiteCatalog.importConfig(raw, origin);
+                            ui.post(new Runnable() {
+                                @Override public void run() {
+                                    if (dead || isFinishing()) return;
+                                    officialConfig = config;
+                                    officialOrigin = origin;
+                                    if (homeVisible) { selected = null; home(); }
+                                }
+                            });
+                        } catch (Exception ignored) {}
+                    }
+                });
     }
 
     int dp(int n) {
@@ -1092,6 +1123,12 @@ public final class LiteActivity extends Activity {
     }
 
     void base(String title) {
+        base(title, true);
+    }
+
+    void base(String title, boolean navigation) {
+        noticeScreen = null;
+        accountVisible = false;
         epoch++;
         ui.removeCallbacks(clockTick);
         ui.removeCallbacks(hideOsdTask);
@@ -1127,7 +1164,12 @@ public final class LiteActivity extends Activity {
         page.setPadding(hPad, dp(14), hPad, dp(28));
         mainScroll.addView(page);
         setContentView(mainScroll);
-        addTopHeader(title);
+        if (navigation) addTopHeader(title);
+        else {
+            TextView heading = text(title, isTvOrLandscape() ? 24 : 20);
+            heading.setTypeface(null, Typeface.BOLD);
+            page.addView(heading);
+        }
         status = text("", 14);
         status.setTextColor(COLOR_MUTED);
         page.addView(status);
@@ -1163,7 +1205,7 @@ public final class LiteActivity extends Activity {
 
         addNavPill(
                 navRow,
-                "首页片源",
+                LiteCmsLibrary.enabled(this) ? "首页" : "首页片源",
                 new Runnable() {
                     public void run() {
                         home();
@@ -1250,6 +1292,7 @@ public final class LiteActivity extends Activity {
     }
 
     TextView addNavPill(LinearLayout row, String label, final Runnable action) {
+        if (LiteCmsLibrary.enabled(this) && (label.equals("同步") || label.equals("配置"))) return null;
         final TextView pill = text(label, 14);
         pill.setPadding(dp(12), dp(6), dp(12), dp(6));
         pill.setGravity(Gravity.CENTER);
@@ -1281,7 +1324,7 @@ public final class LiteActivity extends Activity {
         return t.length() <= maxChars ? t : t.substring(0, maxChars) + "…";
     }
 
-    void button(String title, final Runnable action) {
+    TextView button(String title, final Runnable action) {
         final TextView b = text(title, 17);
         b.setGravity(Gravity.CENTER);
         b.setFocusable(true);
@@ -1302,6 +1345,7 @@ public final class LiteActivity extends Activity {
                         action.run();
                     }
                 });
+        return b;
     }
 
     TextView makeActionButton(String title, final boolean primary, final Runnable action) {
@@ -1455,13 +1499,14 @@ public final class LiteActivity extends Activity {
     }
 
     List<LiteCatalog.Site> loadRawConfiguredSites() {
-        String raw = getPreferences(0).getString("config", "");
+        String raw = catalogConfig();
         List<LiteCatalog.Site> rawSites = new ArrayList<LiteCatalog.Site>();
         try {
             if (raw.length() > 0)
-                rawSites = LiteCatalog.parse(raw, getPreferences(0).getString("address", ""));
+                rawSites = LiteCatalog.parse(raw, catalogOrigin());
         } catch (Throwable ignored) {
         }
+        if (LiteCmsLibrary.enabled(this)) return rawSites;
         try {
             JSONObject libraries =
                     new JSONObject(getPreferences(0).getString("emby_libraries", "{}"));
@@ -1479,6 +1524,7 @@ public final class LiteActivity extends Activity {
     }
 
     String currentConfigSignature() {
+        if (LiteCmsLibrary.enabled(this)) return catalogOrigin() + "\n" + officialConfig;
         android.content.SharedPreferences sp = getPreferences(0);
         return sp.getString("address", "")
                 + "\n"
@@ -1497,7 +1543,7 @@ public final class LiteActivity extends Activity {
         loadedConfigSignature = sig;
 
         sites = loadRawConfiguredSites();
-        applySiteEdits();
+        if (!LiteCmsLibrary.enabled(this)) applySiteEdits();
         String preferred = getPreferences(0).getString("preferred_site_identity", "");
         for (int i = 0; i < sites.size(); i++) {
             LiteCatalog.Site site = sites.get(i);
@@ -1688,61 +1734,111 @@ public final class LiteActivity extends Activity {
         home(restoreScrollY, restoreFocusIndex, "", "", "");
     }
 
+    String catalogConfig() {
+        return LiteCmsLibrary.enabled(this) ? officialConfig : getPreferences(0).getString("config", "");
+    }
+
+    String catalogOrigin() {
+        return LiteCmsLibrary.enabled(this) ? officialOrigin : getPreferences(0).getString("address", "");
+    }
+
+    void home(boolean focusNotices) { home(focusNotices, false); }
+    void home(boolean focusNotices, boolean focusAccount) {
+        home(0, -1, "", "", "", focusNotices, focusAccount);
+    }
+
     void home(
             final int restoreScrollY,
             final int restoreFocusIndex,
             final String focusSiteKey,
             final String focusSiteApi,
             final String focusVodId) {
+        home(restoreScrollY, restoreFocusIndex, focusSiteKey, focusSiteApi, focusVodId, false, false);
+    }
+
+    private void home(int restoreScrollY, int restoreFocusIndex, String focusSiteKey,
+                      String focusSiteApi, String focusVodId, boolean focusNotices, boolean focusAccount) {
         loadConfiguredSites();
-        base("MARCO MOVIE  Lite");
+        base("玩界影视 Lite");
         homeVisible = true;
         currentPageKind = "home";
-        final String raw = getPreferences(0).getString("config", "");
-        final String addr = getPreferences(0).getString("address", "");
-        int supportedCountHome = 0;
-        for (int i = 0; i < sites.size(); i++) {
-            if (sites.get(i).supported) supportedCountHome++;
-        }
-        List<LiteCatalog.LiveSource> liveSourcesHome = LiteCatalog.parseLives(raw, addr);
-        if (!sites.isEmpty() && supportedCountHome == 0) {
-            status.setText(
-                    "当前订阅共 "
-                            + sites.size()
-                            + " 个片源，均需外部插件/脚本或不受支持的类型，Android 4.0 轻量版无法直接浏览；"
-                            + (liveSourcesHome.isEmpty()
-                                    ? "请更换标准 JSON/XML CMS 订阅或长按线路手动编辑。"
-                                    : "可点击顶部「直播」观看已导入的直播频道。"));
-        } else if (sites.isEmpty() && !liveSourcesHome.isEmpty()) {
-            status.setText(
-                    "当前为纯直播订阅（共 "
-                            + liveSourcesHome.size()
-                            + " 个直播入口），点击顶部「直播」即可浏览频道与切线。");
-        } else {
-            status.setText("Android 4.0+ 电视轻量兼容版 · 遥控器方向键与确认键操作 · 不含任何影视资源");
+        final boolean managed = LiteCmsLibrary.enabled(this);
+        final String raw = catalogConfig();
+        if (!managed) {
+            final String addr = getPreferences(0).getString("address", "");
+            int supportedCountHome = 0;
+            for (int i = 0; i < sites.size(); i++) {
+                if (sites.get(i).supported) supportedCountHome++;
+            }
+            List<LiteCatalog.LiveSource> liveSourcesHome = LiteCatalog.parseLives(raw, addr);
+            if (!sites.isEmpty() && supportedCountHome == 0) {
+                status.setText(
+                        "当前订阅共 "
+                                + sites.size()
+                                + " 个片源，均需外部插件/脚本或不受支持的类型，Android 4.0 轻量版无法直接浏览；"
+                                + (liveSourcesHome.isEmpty()
+                                        ? "请更换标准 JSON/XML CMS 订阅或长按线路手动编辑。"
+                                        : "可点击顶部「直播」观看已导入的直播频道。"));
+            } else if (sites.isEmpty() && !liveSourcesHome.isEmpty()) {
+                status.setText(
+                        "当前为纯直播订阅（共 "
+                                + liveSourcesHome.size()
+                                + " 个直播入口），点击顶部「直播」即可浏览频道与切线。");
+            } else {
+                status.setText("Android 4.0+ 电视轻量兼容版 · 遥控器方向键与确认键操作 · 不含任何影视资源");
+            }
         }
 
         LinearLayout quickBar = new LinearLayout(this);
         quickBar.setOrientation(LinearLayout.HORIZONTAL);
         List<View> quickBtns = new ArrayList<View>();
-        quickBtns.add(
-                makeActionButton(
-                        "手机扫码配置",
-                        sites.isEmpty(),
-                        new Runnable() {
-                            public void run() {
-                                configure();
-                            }
-                        }));
-        quickBtns.add(
-                makeActionButton(
-                        "多端网络同步",
-                        sites.isEmpty(),
-                        new Runnable() {
-                            public void run() {
-                                syncPage();
-                            }
-                        }));
+        TextView noticeEntry = null;
+        TextView accountEntry = null;
+        if (LiteNoticeScreen.isConfigured(this)) {
+            accountEntry = makeActionButton("玩界账号", false, new Runnable() {
+                @Override public void run() { LiteCmsAccountScreen.show(LiteActivity.this); }
+            });
+            quickBtns.add(accountEntry);
+            quickBtns.add(makeActionButton("服务导航", false, new Runnable() {
+                @Override public void run() { LiteCmsAccountScreen.showPublic(LiteActivity.this, true); }
+            }));
+            quickBtns.add(makeActionButton("软件版本", false, new Runnable() {
+                @Override public void run() { LiteCmsAccountScreen.showPublic(LiteActivity.this, false); }
+            }));
+            noticeEntry =
+                    makeActionButton(
+                            "公告",
+                            false,
+                            new Runnable() {
+                                @Override
+                                public void run() {
+                                    new LiteNoticeScreen(LiteActivity.this).show();
+                                }
+                            });
+            quickBtns.add(noticeEntry);
+        }
+        if (!managed) {
+            quickBtns.add(
+                    makeActionButton(
+                            "手机扫码配置",
+                            sites.isEmpty(),
+                            new Runnable() {
+                                public void run() {
+                                    configure();
+                                }
+                            }));
+        }
+        if (!managed) {
+            quickBtns.add(
+                    makeActionButton(
+                            "多端网络同步",
+                            sites.isEmpty(),
+                            new Runnable() {
+                                public void run() {
+                                    syncPage();
+                                }
+                            }));
+        }
         quickBtns.add(
                 makeActionButton(
                         "无线投屏",
@@ -1752,17 +1848,19 @@ public final class LiteActivity extends Activity {
                                 castPage();
                             }
                         }));
-        quickBtns.add(
-                makeActionButton(
-                        "输入配置地址",
-                        false,
-                        new Runnable() {
-                            public void run() {
-                                importUrlPage();
-                            }
-                        }));
+        if (!managed) {
+            quickBtns.add(
+                    makeActionButton(
+                            "输入配置地址",
+                            false,
+                            new Runnable() {
+                                public void run() {
+                                    importUrlPage();
+                                }
+                            }));
+        }
         try {
-            if (raw.length() > 0
+            if (!managed && raw.length() > 0
                     && LiteCatalog.decodeConfig(raw)
                                     .optJSONArray(com.pilipala.source.Warehouse.DEPOTS)
                             != null) {
@@ -1779,15 +1877,17 @@ public final class LiteActivity extends Activity {
         } catch (Exception ignored) {
         }
         if (!sites.isEmpty()) {
-            quickBtns.add(
-                    makeActionButton(
-                            "管理线路",
-                            false,
-                            new Runnable() {
-                                public void run() {
-                                    manageSites();
-                                }
-                            }));
+            if (!managed) {
+                quickBtns.add(
+                        makeActionButton(
+                                "管理线路",
+                                false,
+                                new Runnable() {
+                                    public void run() {
+                                        manageSites();
+                                    }
+                                }));
+            }
             quickBtns.add(
                     makeActionButton(
                             "全站搜索",
@@ -1837,18 +1937,29 @@ public final class LiteActivity extends Activity {
                                 }
                             }));
         }
-        quickBtns.add(
-                makeActionButton(
-                        "设置与联系反馈",
-                        false,
-                        new Runnable() {
-                            public void run() {
-                                settingsPage();
-                            }
-                        }));
+        if (!managed) {
+            quickBtns.add(
+                    makeActionButton(
+                            "设置与联系反馈",
+                            false,
+                            new Runnable() {
+                                public void run() {
+                                    settingsPage();
+                                }
+                            }));
+        }
+        if (managed && sites.isEmpty()) {
+            status.setText("暂时无法加载内容");
+            quickBtns.add(makeActionButton("重新加载", false, new Runnable() {
+                @Override public void run() { reloadOfficialContent(); }
+            }));
+        }
         addGridViews(page, quickBtns, isTvOrLandscape() ? 3 : 2, 46);
+        if (focusNotices && noticeEntry != null) noticeEntry.requestFocus();
+        if (focusAccount && accountEntry != null) accountEntry.requestFocus();
 
-        List<LiteStore.HistoryEntry> history = LiteStore.getHistory(this);
+        List<LiteStore.HistoryEntry> history = LiteCmsLibrary.enabled(this)
+                ? Collections.<LiteStore.HistoryEntry>emptyList() : LiteStore.getHistory(this);
         List<View> homeHistCards = new ArrayList<View>();
         if (!history.isEmpty()) {
             addSectionHeader("继续观看");
@@ -1909,7 +2020,7 @@ public final class LiteActivity extends Activity {
                 selectedSiteGroup = "";
             }
             addSectionHeader(
-                    "选择片源（共 "
+                    managed ? "浏览内容" : "选择片源（共 "
                             + sites.size()
                             + " 个，可直接浏览 "
                             + supportedCount
@@ -2000,12 +2111,13 @@ public final class LiteActivity extends Activity {
                                                                     && !"正常可用".equals(lim))
                                                             ? lim
                                                             : "此来源需要插件、JS 或网页解析，Android 4.0 轻量版仅支持标准 JSON/XML CMS 与 Emby 片源。";
-                                            status.setText(msg + "（长按确认键或点击上方“管理线路”可手动编辑/分组/删除）");
+                                            status.setText(managed ? "当前内容暂不可播放"
+                                                    : msg + "（长按确认键或点击上方“管理线路”可手动编辑/分组/删除）");
                                         }
                                     }
                                 });
-                b.setLongClickable(true);
-                b.setOnLongClickListener(
+                b.setLongClickable(!managed);
+                if (!managed) b.setOnLongClickListener(
                         new View.OnLongClickListener() {
                             public boolean onLongClick(View v) {
                                 editSite(s);
@@ -2111,7 +2223,8 @@ public final class LiteActivity extends Activity {
         } else if (!sites.isEmpty() && vodName != null && vodName.trim().length() > 0) {
             globalSearch(vodName.trim());
         } else {
-            status.setText("未找到该记录对应的片源配置，请先导入配置或通过多端网络同步拉取订阅。");
+            status.setText(LiteCmsLibrary.enabled(this) ? "此内容暂不可播放"
+                    : "未找到该记录对应的片源配置，请先导入配置或通过多端网络同步拉取订阅。");
         }
     }
 
@@ -2171,6 +2284,7 @@ public final class LiteActivity extends Activity {
             final String focusSiteKey,
             final String focusSiteApi,
             final String focusVodId) {
+        if (LiteCmsLibrary.enabled(this)) { LiteCmsLibrary.show(this, true); return; }
         base("观看历史");
         currentPageKind = "history";
         final List<LiteStore.HistoryEntry> list = LiteStore.getHistory(this);
@@ -2304,6 +2418,7 @@ public final class LiteActivity extends Activity {
             final String focusSiteKey,
             final String focusSiteApi,
             final String focusVodId) {
+        if (LiteCmsLibrary.enabled(this)) { LiteCmsLibrary.show(this, false); return; }
         base("我的收藏");
         currentPageKind = "favorites";
         final List<LiteStore.FavoriteEntry> list = LiteStore.getFavorites(this);
@@ -2398,17 +2513,18 @@ public final class LiteActivity extends Activity {
     void livePage(final int sourceIdx, final int groupIdx) {
         base("电视直播");
         final int id = epoch;
-        String raw = getPreferences(0).getString("config", "");
-        String baseAddr = getPreferences(0).getString("address", "");
+        String raw = catalogConfig();
+        String baseAddr = catalogOrigin();
         final List<LiteCatalog.LiveSource> liveSources = LiteCatalog.parseLives(raw, baseAddr);
+        boolean managed = LiteCmsLibrary.enabled(this);
         String customLiveUrl = getPreferences(0).getString("custom_live_url", "").trim();
-        if (customLiveUrl.length() > 0) {
+        if (!managed && customLiveUrl.length() > 0) {
             LiteCatalog.LiveSource custom = new LiteCatalog.LiveSource();
             custom.name = "自定义直播源";
             custom.url = customLiveUrl;
             liveSources.add(0, custom);
         }
-        button(
+        if (!managed) button(
                 "输入/更新直播源地址 (M3U / TXT)",
                 new Runnable() {
                     public void run() {
@@ -2416,7 +2532,7 @@ public final class LiteActivity extends Activity {
                     }
                 });
         if (liveSources.isEmpty()) {
-            status.setText("当前配置未包含直播列表，可点击上方输入 M3U 或 TXT 直播源地址。");
+            status.setText(managed ? "暂无直播频道" : "当前配置未包含直播列表，可点击上方输入 M3U 或 TXT 直播源地址。");
             return;
         }
         final int safeSourceIdx = Math.max(0, Math.min(sourceIdx, liveSources.size() - 1));
@@ -3457,6 +3573,7 @@ public final class LiteActivity extends Activity {
     }
 
     void importUrlPage() {
+        if (LiteCmsLibrary.enabled(this)) { reloadOfficialContent(); return; }
         base("输入配置地址");
         button(
                 "连接 Emby 媒体库",
@@ -3645,6 +3762,7 @@ public final class LiteActivity extends Activity {
     }
 
     void configure() {
+        if (LiteCmsLibrary.enabled(this)) { reloadOfficialContent(); return; }
         base("手机扫码配置与局域网接收");
         final int session = epoch;
         status.setText("同一局域网下扫码可推送配置地址，也可在手机/电脑「多端网络同步」中扫码双向合并观看进度、收藏与公开订阅源。");
@@ -3780,6 +3898,7 @@ public final class LiteActivity extends Activity {
     }
 
     void maybeShowFirstLaunchOfficialNotice() {
+        if (LiteCmsLibrary.enabled(this)) return;
         if (dead || isFinishing()) return;
         boolean seen = getPreferences(0).getBoolean(PREF_OFFICIAL_NOTICE_SEEN, false);
         if (!shouldShowFirstLaunchOfficialNotice(seen)) return;
@@ -4118,6 +4237,7 @@ public final class LiteActivity extends Activity {
     }
 
     boolean isWebdavConfigured() {
+        if (LiteCmsLibrary.enabled(this)) return false;
         return getPreferences(0).getString("webdav_url", "").trim().length() > 0;
     }
 
@@ -4471,6 +4591,7 @@ public final class LiteActivity extends Activity {
     }
 
     void syncPage() {
+        if (LiteCmsLibrary.enabled(this)) return;
         base("多端网络同步");
         status.setText(syncStatusSummary() + "（仅同步常规观看进度、收藏与公开订阅，不含网盘或 Emby 私密凭据）");
 
@@ -4648,7 +4769,7 @@ public final class LiteActivity extends Activity {
 
     void lanPeerSyncPage() {
         base("连接局域网设备双向同步");
-        status.setText("在另一台手机、电脑或电视打开 Marco Movie「局域网同步接收码」，输入下方地址即可一次性双向合并记录与公开订阅：");
+        status.setText("在另一台手机、电脑或电视打开 玩界影视「局域网同步接收码」，输入下方地址即可一次性双向合并记录与公开订阅：");
 
         final EditText peerInput = new EditText(this);
         peerInput.setSingleLine();
@@ -4888,7 +5009,7 @@ public final class LiteActivity extends Activity {
         List<View> topActions = new ArrayList<View>();
         topActions.add(
                 makeActionButton(
-                        "搜索此来源",
+                        LiteCmsLibrary.enabled(this) ? "搜索" : "搜索此来源",
                         false,
                         new Runnable() {
                             public void run() {
@@ -4897,7 +5018,7 @@ public final class LiteActivity extends Activity {
                         }));
         topActions.add(
                 makeActionButton(
-                        "切换片源",
+                        LiteCmsLibrary.enabled(this) ? "返回首页" : "切换片源",
                         false,
                         new Runnable() {
                             public void run() {
@@ -5458,7 +5579,8 @@ public final class LiteActivity extends Activity {
         final int embyCount = embyCountVal;
         final int unsupportedCount = unsupportedCountVal;
         if (searchableSites.isEmpty()) {
-            if (embyCount > 0) {
+            if (LiteCmsLibrary.enabled(this)) status.setText("暂无可检索的内容");
+            else if (embyCount > 0) {
                 status.setText(
                         "当前没有可聚合检索的标准 CMS 片源（已配置 "
                                 + embyCount
@@ -6540,8 +6662,9 @@ public final class LiteActivity extends Activity {
 
         final boolean uniqueSite = isUniqueSiteKey(siteKey);
         final LiteStore.HistoryEntry savedHist =
-                LiteStore.findHistory(this, siteKey, siteApi, vodId, uniqueSite);
-        if (activeDetailLine < 0) {
+                LiteCmsLibrary.enabled(this) ? LiteCmsLibrary.resume(this, selected, vodId) : LiteStore.findHistory(this, siteKey, siteApi, vodId, uniqueSite);
+        final boolean pickResumeLine = activeDetailLine < 0;
+        if (pickResumeLine) {
             activeDetailLine = LiteActivity.resolveSavedLineIndex(playLines, savedHist);
         }
         if (activeDetailLine < 0 || activeDetailLine >= playLines.size()) activeDetailLine = 0;
@@ -6634,7 +6757,7 @@ public final class LiteActivity extends Activity {
             String playLabel = "▶ 立即播放 · " + targetEp.name;
             EpisodeItem matchedResumeEp =
                     LiteActivity.findSavedEpisodeInLine(currentLineEpisodes, savedHist);
-            if (matchedResumeEp != null) {
+            if (matchedResumeEp != null && (!LiteCmsLibrary.enabled(this) || savedHist.lineName.equals(names[activeDetailLine]))) {
                 targetEp = matchedResumeEp;
                 playLabel =
                         "▶ 续播 · "
@@ -6644,25 +6767,74 @@ public final class LiteActivity extends Activity {
                                         : "");
             }
             final EpisodeItem resumeEp = targetEp;
-            detailActions.add(
-                    makeActionButton(
+            final EpisodeItem defaultEp = currentLineEpisodes.get(0);
+            final LiteCatalog.Site detailSite = selected;
+            final String cmsOwner = cmsHistoryOwner;
+            final TextView playAction = makeActionButton(
                             playLabel,
                             true,
                             new Runnable() {
                                 public void run() {
-                                    playingEpisodeIndex = resumeEp.originalIndex;
-                                    play(resumeEp.url, resumeEp.name);
+                                    EpisodeItem target = resumeEp;
+                                    if (LiteCmsLibrary.enabled(LiteActivity.this)
+                                            && (!cmsOwner.equals(cmsHistoryOwner)
+                                                    || LiteCmsLibrary.resume(LiteActivity.this, detailSite, vodId) == null)) {
+                                        target = defaultEp;
+                                    }
+                                    playingEpisodeIndex = target.originalIndex;
+                                    play(target.url, target.name);
                                 }
-                            }));
+                            });
+            detailActions.add(playAction);
+            if (LiteCmsLibrary.enabled(this)) {
+                final int originalLine = activeDetailLine;
+                final int detailEpoch = epoch;
+                final String initialLabel = playLabel;
+                LiteCmsLibrary.loadLast(this, LiteCmsLibrary.item(this, detailSite, vodId), new Runnable() {
+                    @Override public void run() {
+                        if (dead || epoch != detailEpoch || activeDetailLine != originalLine || !initialLabel.contentEquals(playAction.getText())) return;
+                        LiteStore.HistoryEntry remote = LiteCmsLibrary.resume(LiteActivity.this, detailSite, vodId);
+                        if (remote == null) return;
+                        for (int i = 0; i < names.length; i++)
+                            if ((pickResumeLine || i == originalLine) && names[i].equals(remote.lineName)) {
+                            final int line = i;
+                            final EpisodeItem episode = findSavedEpisodeInLine(playLines.get(i).episodes, remote);
+                                if (episode != null && episode.name.equals(remote.epName)) {
+                                    playAction.setText("▶ 续播 · " + episode.name + " (" + formatTime(remote.positionMs) + ")");
+                                    final String resumeOwner = cmsHistoryOwner;
+                                    playAction.setOnClickListener(new View.OnClickListener() {
+                                        @Override public void onClick(View ignored) {
+                                            if (dead || epoch != detailEpoch) return;
+                                            if (!resumeOwner.equals(cmsHistoryOwner)
+                                                    || LiteCmsLibrary.resume(LiteActivity.this, detailSite, vodId) == null) {
+                                                EpisodeItem fallback = currentLineEpisodes.get(0);
+                                                playingEpisodeIndex = fallback.originalIndex;
+                                                play(fallback.url, fallback.name);
+                                                return;
+                                            }
+                                            activeDetailLine = line;
+                                            currentLineEpisodes = new ArrayList<EpisodeItem>(playLines.get(line).episodes);
+                                            playingEpisodeIndex = episode.originalIndex;
+                                            play(episode.url, episode.name);
+                                        }
+                                    });
+                                    return;
+                                }
+                            return;
+                        }
+                    }
+                });
+            }
         }
-        final boolean isFav =
-                LiteStore.isFavorite(this, siteKey, siteApi, vodId, uniqueSite);
-        detailActions.add(
+        final boolean accountLibrary = LiteCmsLibrary.enabled(this);
+        final boolean isFav = !accountLibrary && LiteStore.isFavorite(this, siteKey, siteApi, vodId, uniqueSite);
+        TextView favoriteAction =
                 makeActionButton(
                         isFav ? "★ 已收藏" : "♡ 加入收藏",
                         isFav,
                         new Runnable() {
                             public void run() {
+                                if (accountLibrary) return;
                                 LiteStore.FavoriteEntry entry = new LiteStore.FavoriteEntry();
                                 entry.siteKey = siteKey;
                                 entry.siteName = siteName;
@@ -6679,7 +6851,10 @@ public final class LiteActivity extends Activity {
                                 scheduleAutoPush(true);
                                 showDetail(video);
                             }
-                        }));
+                        });
+        if (accountLibrary) LiteCmsLibrary.bind(this, LiteCmsLibrary.item(this, selected, vodId),
+                vodName, favoriteAction);
+        detailActions.add(favoriteAction);
         detailActions.add(
                 makeActionButton(
                         episodeReversed ? "⇅ 倒序排列" : "⇅ 正序排列",
@@ -6733,7 +6908,7 @@ public final class LiteActivity extends Activity {
                         }));
         detailActions.add(
                 makeActionButton(
-                        "跨源换源",
+                        accountLibrary ? "查找其他播放线路" : "跨源换源",
                         false,
                         new Runnable() {
                             public void run() {
@@ -6828,7 +7003,7 @@ public final class LiteActivity extends Activity {
         List<View> epButtons = new ArrayList<View>();
         for (int i = 0; i < visibleSlice.size(); i++) {
             final EpisodeItem ep = visibleSlice.get(i);
-            boolean watched = watchedEp != null && ep.originalIndex == watchedEp.originalIndex;
+            boolean watched = watchedEp != null && (!accountLibrary || savedHist.lineName.equals(names[activeDetailLine])) && ep.originalIndex == watchedEp.originalIndex;
             String btnText = (watched ? "▶ " : "") + ep.name;
             epButtons.add(
                     makeActionButton(
@@ -7202,6 +7377,17 @@ public final class LiteActivity extends Activity {
         lastSuspendedSession = null;
         pendingResolvedPlay = initialPlay;
         activeSurfaceHolder = null;
+        playingCmsItem = null;
+        playingCmsOwner = "";
+        if (LiteCmsLibrary.enabled(this) && session.kind == PlaybackSession.KIND_VOD) {
+            for (LiteCatalog.Site site : sites) {
+                if (site.key.equals(session.siteKey) && site.api.equals(session.siteApi)) {
+                    playingCmsItem = LiteCmsLibrary.item(this, site, session.vodId);
+                    break;
+                }
+            }
+            playingCmsOwner = LiteCmsAccountScreen.session(this).verifiedMemberId();
+        }
         embyReporter = reporter;
         playbackTitle = session.displayTitle;
         playbackAddress = session.playbackIdentity;
@@ -7924,6 +8110,16 @@ public final class LiteActivity extends Activity {
     }
 
     int findSavedResumeMs(PlaybackSession session, String identity) {
+        if (LiteCmsLibrary.enabled(this)) {
+            if (session == null || session.kind != PlaybackSession.KIND_VOD || cmsHistory == null
+                    || cmsHistory.item == null || playingCmsItem == null || playingCmsOwner.isEmpty()
+                    || !playingCmsOwner.equals(cmsHistoryOwner)
+                    || !playingCmsOwner.equals(LiteCmsAccountScreen.session(this).verifiedMemberId())
+                    || !playingCmsItem.id.equals(cmsHistory.item.id)
+                    || !playingCmsItem.source.equals(cmsHistory.item.source)
+                    || !session.lineFrom.equals(cmsHistory.line) || !session.epName.equals(cmsHistory.episode)) return 0;
+            return (int) Math.min(Integer.MAX_VALUE, cmsHistory.seekSeconds * 1000L);
+        }
         if (session != null && session.kind != PlaybackSession.KIND_VOD) return 0;
         String sk = session != null && session.siteKey.length() > 0
                 ? session.siteKey
@@ -8335,6 +8531,10 @@ public final class LiteActivity extends Activity {
             int pos = player.getCurrentPosition(), dur = player.getDuration();
             LiteStore.HistoryEntry entry =
                     buildHistoryEntryForSession(session, pos, dur, System.currentTimeMillis());
+            if (LiteCmsLibrary.enabled(this)) {
+                if (entry != null) LiteCmsLibrary.record(this, entry, playingCmsItem, playingCmsOwner);
+                return;
+            }
             if (entry != null) {
                 getPreferences(0)
                         .edit()
@@ -8496,8 +8696,8 @@ public final class LiteActivity extends Activity {
             getPreferences(0).edit().putString("cast_device_uuid", uuid).commit();
         }
         String friendlyName =
-                getPreferences(0).getString("cast_device_name", "Marco Movie Lite 电视端").trim();
-        if (friendlyName.length() == 0) friendlyName = "Marco Movie Lite 电视端";
+                getPreferences(0).getString("cast_device_name", "玩界影视 Lite 电视端").trim();
+        if (friendlyName.length() == 0) friendlyName = "玩界影视 Lite 电视端";
         String lanHost = detectLanHost();
 
         if (castServer != null && !castServer.closed) {
@@ -8754,7 +8954,7 @@ public final class LiteActivity extends Activity {
         syncCastServer();
         final boolean enabled = getPreferences(0).getBoolean("cast_enabled", true);
         final String devName =
-                getPreferences(0).getString("cast_device_name", "Marco Movie Lite 电视端");
+                getPreferences(0).getString("cast_device_name", "玩界影视 Lite 电视端");
 
         if (!enabled) {
             status.setText("无线投屏接收已关闭，开启后可接收手机视频 App (DLNA) 与扫码网页直链投屏。");
@@ -8873,14 +9073,14 @@ public final class LiteActivity extends Activity {
         nameInput.setSingleLine();
         nameInput.setTextColor(0xffffffff);
         nameInput.setText(
-                getPreferences(0).getString("cast_device_name", "Marco Movie Lite 电视端"));
+                getPreferences(0).getString("cast_device_name", "玩界影视 Lite 电视端"));
         page.addView(nameInput);
         button(
                 "保存设备名称",
                 new Runnable() {
                     public void run() {
                         String n = nameInput.getText().toString().trim();
-                        if (n.length() == 0) n = "Marco Movie Lite 电视端";
+                        if (n.length() == 0) n = "玩界影视 Lite 电视端";
                         if (n.length() > 40) n = n.substring(0, 40);
                         getPreferences(0).edit().putString("cast_device_name", n).commit();
                         syncCastServer();
@@ -8977,6 +9177,14 @@ public final class LiteActivity extends Activity {
 
     @Override
     public void onBackPressed() {
+        if (accountVisible) {
+            home(false, true);
+            return;
+        }
+        if (noticeScreen != null) {
+            noticeScreen.back();
+            return;
+        }
         if (homeVisible) {
             finish();
             return;
@@ -9008,6 +9216,7 @@ public final class LiteActivity extends Activity {
     }
 
     void submitExitWebdavPushIfNeeded() {
+        if (LiteCmsLibrary.enabled(this)) return;
         if (exitPushSubmitted) return;
         if (!isWebdavConfigured() || !getPreferences(0).getBoolean("webdav_auto", true)) {
             return;

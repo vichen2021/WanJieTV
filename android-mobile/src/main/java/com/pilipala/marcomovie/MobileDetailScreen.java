@@ -1027,6 +1027,10 @@ final class MobileDetailScreen {
         final Cms.Video[] activeVideoRef = {listing};
         final Runnable syncFavStyle =
                 () -> {
+                    if (CmsLibraryScreen.enabled(a)) {
+                        CmsLibraryScreen.bindFavorite(a, activeSiteRef[0], activeVideoRef[0], favTopBtn, favIcon);
+                        return;
+                    }
                     boolean faved =
                             Favorites.contains(
                                     a.prefs.getString(Prefs.FAVORITES, "[]"),
@@ -1036,7 +1040,7 @@ final class MobileDetailScreen {
                     favIcon.setTint(faved ? 0xFFFF453A : Color.WHITE);
                 };
         syncFavStyle.run();
-        favTopBtn.setOnClickListener(
+        if (!CmsLibraryScreen.enabled(a)) favTopBtn.setOnClickListener(
                 view -> {
                     final Cms.Site targetSite = activeSiteRef[0];
                     final Cms.Video targetVideo = activeVideoRef[0];
@@ -1065,7 +1069,7 @@ final class MobileDetailScreen {
         // Populate initial metadata pills from listing
         populateHeroPills(a, pillsRow, listing, 0);
 
-        MainActivity.Done<Cms.Video> present =
+        MainActivity.Done<Cms.Video> renderVideo =
                 v -> {
                     final Cms.Site curSite = activeSiteRef[0];
                     if (v.poster == null || v.poster.isEmpty()) v.poster = listing.poster;
@@ -1196,7 +1200,7 @@ final class MobileDetailScreen {
                         return;
                     }
 
-                    WatchHistory.Entry bookmark = null;
+                    WatchHistory.Entry bookmark = CmsLibraryScreen.enabled(a) ? CmsLibraryScreen.bookmark(a, curSite, v) : null;
                     for (WatchHistory.Entry entry : a.watchHistory()) {
                         if (entry.site.equals(curSite.key) && entry.id.equals(v.id)) {
                             bookmark = entry;
@@ -1350,6 +1354,12 @@ final class MobileDetailScreen {
                             discoveredSeasons,
                             discoveredLabels);
                 };
+
+        MainActivity.Done<Cms.Video> present = v -> {
+            if (CmsLibraryScreen.enabled(a))
+                CmsLibraryScreen.presentWithResume(a, activeSiteRef[0], v, favTopBtn, renderVideo);
+            else renderVideo.accept(v);
+        };
 
         if (ready == null && MobileCuratedDiscovery.isCuratedSite(s)) {
             resolveCuratedFromUserSources(

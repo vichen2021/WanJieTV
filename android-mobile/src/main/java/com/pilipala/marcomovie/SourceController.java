@@ -1295,6 +1295,7 @@ final class SourceController {
      * user site edits and multi-source groups.
      */
     static void runDailyAutoUpdateIfNeeded(final MainActivity a, final boolean force) {
+        if (CmsLibraryScreen.enabled(a) && !a.privateMode) return;
         if (a == null
                 || a.privateMode
                 || a.prefs == null

@@ -56,7 +56,7 @@ final class MobileLibraryPage {
         ciLp.rightMargin = a.dp(6);
         syncPill.addView(cloudIcon, ciLp);
 
-        TextView syncLbl = a.text("云同步", 12.5f, p.accent);
+        TextView syncLbl = a.text(CmsLibraryScreen.enabled(a) ? "玩界账号" : "云同步", 12.5f, p.accent);
         syncLbl.setTypeface(null, Typeface.BOLD);
         syncPill.addView(syncLbl);
 
@@ -115,7 +115,10 @@ final class MobileLibraryPage {
         a.gap(page, 12);
         page.addView(sv, new LinearLayout.LayoutParams(-1, 0, 1f));
 
-        syncPill.setOnClickListener(v -> CloudSyncDialog.show(a, refreshSubTab));
+        syncPill.setOnClickListener(v -> {
+            if (CmsLibraryScreen.enabled(a)) CmsAccountScreen.open(a);
+            else CloudSyncDialog.show(a, refreshSubTab);
+        });
 
         refreshSubTab.run();
     }
@@ -188,6 +191,7 @@ final class MobileLibraryPage {
     private static void renderHistoryList(
             final MainActivity a, LinearLayout parent, final Runnable reload) {
         MobileTheme.Palette p = MobileTheme.of(a);
+        if (CmsLibraryScreen.enabled(a)) { CmsLibraryScreen.add(a, parent, true); return; }
         List<WatchHistory.Entry> items = a.watchHistory();
         if (items.isEmpty()) {
             renderEmptyState(
@@ -302,6 +306,7 @@ final class MobileLibraryPage {
     private static void renderFavoritesList(
             final MainActivity a, LinearLayout parent, final Runnable reload) {
         MobileTheme.Palette p = MobileTheme.of(a);
+        if (CmsLibraryScreen.enabled(a)) { CmsLibraryScreen.add(a, parent, false); return; }
         List<Favorites.Entry> favs = Favorites.read(a.prefs.getString(Prefs.FAVORITES, "[]"));
         if (favs.isEmpty()) {
             renderEmptyState(

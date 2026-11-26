@@ -1,7 +1,7 @@
 """Build the Android 4.0+ (API 14+) Lite APK independently from lite/."""
 from pathlib import Path
 import os,sys,re,hashlib,json,shutil,zipfile,urllib.request,xml.etree.ElementTree as ET
-from android_build_common import ROOT,JDK,SDK,ENV,RELEASE_SIGNER_SHA256,run,exe,resolve_signing_key
+from android_build_common import cms_config_assets,ROOT,JDK,SDK,ENV,RELEASE_SIGNER_SHA256,run,exe,resolve_signing_key
 SRC=ROOT/'lite/src/main';BUILD=ROOT/'lite/build';DIST=ROOT/'dist/lite'
 API14_URL='https://dl.google.com/android/repository/android-14_r04.zip'
 API14_ARCHIVE_SHA1='d4f1d8fbca25225b5f0e7a0adf0d39c3d6e60b3c'
@@ -60,9 +60,9 @@ def build():
     for n in z.namelist():
      if n.startswith('jni/armeabi-v7a/') and n.endswith('.so'):native['lib/'+n[4:]]=z.read(n)
  run(exe(SDK,'aapt2'),'compile','--dir',SRC/'res','-o',BUILD/'res.zip')
- run(exe(SDK,'aapt2'),'link','-o',BUILD/'res.apk','--manifest',SRC/'AndroidManifest.xml','-I',API14,'--java',BUILD/'generated',BUILD/'res.zip')
+ run(exe(SDK,'aapt2'),'link','-o',BUILD/'res.apk','--manifest',SRC/'AndroidManifest.xml','-I',API14,'-A',cms_config_assets(BUILD),'--java',BUILD/'generated',BUILD/'res.zip')
  # Lite has no embedded CatPaw runtime; its API 14 build must not link API 21+ hosts.
- shared=[p for package in ('emby','source','glass') for p in (ROOT/'shared/java/com/pilipala'/package).rglob('*.java')]
+ shared=[p for package in ('emby','source','glass','wjcms') for p in (ROOT/'shared/java/com/pilipala'/package).rglob('*.java')]
  sources=list((SRC/'java').rglob('*.java'))+shared+list((BUILD/'generated').rglob('*.java'))
  if candidate:sources+=list((ROOT/'lite/experimental').glob('*.java'))
  run(exe(JDK/'bin','javac'),'-encoding','UTF-8','-source','8','-target','8','-Xlint:-options','-bootclasspath',API14,'-classpath',os.pathsep.join(map(str,dependencies)),'-d',BUILD/'classes',*sources)

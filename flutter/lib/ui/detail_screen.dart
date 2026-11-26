@@ -21,6 +21,7 @@ import '../core/models.dart';
 import '../core/ohos_runtime.dart';
 import '../core/series_scraper.dart' hide ScrapedEpisodeInfo;
 import '../core/storage_service.dart';
+import 'app_library.dart';
 import '../core/web_media_resolver.dart';
 import '../core/wogg_source.dart';
 import 'apple_theme.dart';
@@ -596,6 +597,7 @@ class _DetailScreenState extends State<DetailScreen> {
     _macHeroHasLandscape = _windowsHeroHasLandscape;
     PosterLoader.metadataRevision.addListener(_onExternalMetadataRevision);
     widget.storage.watchHistoryRevision.addListener(_onWatchHistoryChanged);
+    unawaited(widget.storage.accountLibrary?.prepareDetail(_activeSite, _video.id));
     widget.storage.seriesScrapeRevision.addListener(_onSeriesScrapeRevision);
     final immediateBytes = PosterLoader.peekMemory(
       _effectivePosterUrl,
@@ -723,6 +725,9 @@ class _DetailScreenState extends State<DetailScreen> {
 
   void _onWatchHistoryChanged() {
     if (!mounted) return;
+    if (widget.storage.onlineLibraryOnly) {
+      _isFavorite = widget.storage.accountLibrary?.isFavorite(_activeSite, _video.id) ?? false;
+    }
     if (_isIosDetail && _pendingPostPopSync) {
       final synced = _syncAfterPlayerReturn(
         bookmarkBefore: _bookmarkBeforeLastPlayer,
@@ -1481,6 +1486,7 @@ class _DetailScreenState extends State<DetailScreen> {
           owner.key != targetSite.key || detailed.id != targetVideo.id;
       _activeSite = owner;
       if (switchedTarget) {
+        unawaited(widget.storage.accountLibrary?.prepareDetail(owner, detailed.id));
         _detailSeedVideo = detailed;
       }
       _isFavorite = widget.storage.isFavorite(
@@ -1763,6 +1769,7 @@ class _DetailScreenState extends State<DetailScreen> {
         sourceWarnings: detailed.sourceWarnings,
       );
       _activeSite = owner;
+      unawaited(widget.storage.accountLibrary?.prepareDetail(owner, mergedVideo.id));
       _detailSeedVideo =
           bestMatch!.site.key == owner.key &&
                   bestMatch!.video.id == mergedVideo.id
@@ -1964,6 +1971,7 @@ class _DetailScreenState extends State<DetailScreen> {
         forPrivate: _activeSite.isEffectivelyPrivate,
       );
     });
+    unawaited(widget.storage.accountLibrary?.prepareDetail(_activeSite, _video.id));
     final immediateBytes = PosterLoader.peekMemory(
       _video.poster,
       title: _publicLookupTitle,
@@ -2006,6 +2014,10 @@ class _DetailScreenState extends State<DetailScreen> {
   WatchHistoryEntry? _findBookmark([CmsVideo? currentVideo]) {
     if (_activeSite.isEffectivelyPrivate) return null;
     final video = currentVideo ?? _video;
+    if (widget.storage.onlineLibraryOnly) {
+      final progress = widget.storage.accountLibrary?.progressFor(_activeSite, video.id);
+      return matchAccountHistory(_activeSite, video, progress);
+    }
     for (final item in widget.storage.getWatchHistory()) {
       if (item.site == _activeSite.key && item.id == video.id) {
         final bookmark = WoggSource.normalizeCachedBookmark(_activeSite, video, item);
@@ -4562,11 +4574,11 @@ class _DetailScreenState extends State<DetailScreen> {
         );
 
     Future<void> onToggleFavorite() async {
-      final fav = await widget.storage.toggleFavorite(
+      final fav = await toggleAccountFavorite(context, widget.storage,
         _activeSite,
         _video,
       );
-      if (mounted) {
+      if (mounted && fav != null) {
         setState(() => _isFavorite = fav);
         if (fav) {
           unawaited(

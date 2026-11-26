@@ -544,6 +544,7 @@ final class CloudSyncDialog {
 
     /** Schedules a background WebDAV sync when automatic cloud sync is enabled. */
     static void scheduleAutoPush(final MainActivity a, boolean immediate) {
+        if (a != null && CmsLibraryScreen.enabled(a)) return;
         if (a == null || a.isDestroyed() || a.isFinishing() || a.privateMode || a.prefs == null)
             return;
         if (!isConfigured(a) || !a.prefs.getBoolean(Prefs.WEBDAV_AUTO, true)) return;
@@ -654,6 +655,7 @@ final class CloudSyncDialog {
 
     /** Silently pulls and merges cloud state shortly after app launch. */
     static void pullOnStartup(final MainActivity a) {
+        if (a != null && CmsLibraryScreen.enabled(a)) return;
         if (a == null || a.isDestroyed() || a.isFinishing() || a.privateMode || a.prefs == null)
             return;
         if (!isConfigured(a) || !a.prefs.getBoolean(Prefs.WEBDAV_AUTO, true)) return;
@@ -1402,6 +1404,7 @@ final class CloudSyncDialog {
 
     /** Opens the Multi-Device Cloud & LAN Sync configuration dialog. */
     static void show(final MainActivity a, final Runnable onUpdated) {
+        if (CmsLibraryScreen.enabled(a)) { CmsAccountScreen.open(a); return; }
         if (a.privateMode) {
             a.notice("隐私空间内的观看记录、收藏与订阅严格仅保存在本机，不会上传到 WebDAV 或通过局域网同步。");
             return;

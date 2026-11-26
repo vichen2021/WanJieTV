@@ -10,6 +10,7 @@ import xml.etree.ElementTree as ET
 import zipfile
 
 from android_build_common import (
+    cms_config_assets,
     ANDROID,
     DIST,
     ENV,
@@ -156,6 +157,7 @@ def main():
         '--manifest', tv_manifest,
         '-I', ANDROID,
         '-A', SRC / 'assets',
+        '-A', cms_config_assets(BUILD),
         '-A', catpaw_tv_assets,
         '-A', python_tv_assets,
         *ui_spec_asset_args,

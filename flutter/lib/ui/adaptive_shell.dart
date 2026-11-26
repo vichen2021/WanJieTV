@@ -21,6 +21,9 @@ import '../core/cms_parser.dart';
 import '../core/config_center_bridge.dart';
 import '../core/ai_service.dart';
 import '../core/app_update.dart';
+import '../core/app_notice_service.dart';
+import '../core/cms_account.dart';
+import '../core/cms_service_client.dart';
 import '../core/csp_bridge.dart';
 import '../core/curated_discovery.dart';
 import '../core/launch_diagnostics.dart';
@@ -43,6 +46,10 @@ import '../core/windows_tray_service.dart';
 import '../core/windows_video_quality.dart';
 import '../core/wogg_source.dart';
 import 'apple_theme.dart';
+import 'app_notices.dart';
+import 'app_account.dart';
+import 'app_services.dart';
+import 'app_library.dart';
 import 'cloud_sync_panel.dart';
 import 'curated_discovery_section.dart';
 import 'detail_screen.dart';
@@ -80,6 +87,9 @@ part 'windows_shell.dart';
 class AdaptiveShell extends StatefulWidget {
   final StorageService storage;
   final CmsClient client;
+  final AppNoticeService? notices;
+  final CmsAccountSession? account;
+  final CmsServiceClient? services;
   @visibleForTesting
   final Future<void> Function(bool value)? onSetPreventCloseForTest;
   @visibleForTesting
@@ -103,6 +113,9 @@ class AdaptiveShell extends StatefulWidget {
     super.key,
     required this.storage,
     required this.client,
+    this.notices,
+    this.account,
+    this.services,
     this.onSetPreventCloseForTest,
     this.onDestroyWindowForTest,
     this.onCloseHostForTest,
@@ -614,6 +627,7 @@ class _AdaptiveShellState extends State<AdaptiveShell>
   @override
   void initState() {
     super.initState();
+    if (widget.storage.onlineLibraryOnly) _librarySegment = -1;
     WidgetsBinding.instance.addObserver(this);
     _dockMorphCtrl = AnimationController(
       vsync: this,
@@ -655,6 +669,7 @@ class _AdaptiveShellState extends State<AdaptiveShell>
             widget.storage.glassBlurStrength <= 0.02;
     GlassworkBackdrop.intensity.value = widget.storage.glassBlurStrength;
     widget.storage.watchHistoryRevision.addListener(_onWatchHistoryRevision);
+    widget.storage.officialContentRevision.addListener(_reloadSavedConfig);
     widget.storage.historyCorruptionNotifier.addListener(_onHistoryCorruption);
     widget.storage.subscriptionsCorruptionNotifier.addListener(
       _onSubscriptionsCorruption,
@@ -711,7 +726,8 @@ class _AdaptiveShellState extends State<AdaptiveShell>
         );
       }
     });
-    if (!Platform.environment.containsKey('FLUTTER_TEST')) {
+    if (!widget.storage.onlineLibraryOnly &&
+        !Platform.environment.containsKey('FLUTTER_TEST')) {
       unawaited(_runStartupWebdavSync());
     }
   }
@@ -1363,6 +1379,7 @@ class _AdaptiveShellState extends State<AdaptiveShell>
     } catch (_) {}
   }
   Future<void> _openCloudSyncCenter({String iosBackLabel = '返回'}) async {
+    if (widget.storage.onlineLibraryOnly) return;
     if (_privateSessionUnlocked) {
       _showAppleNotice('隐私空间已隔离', '隐私空间不参与网络同步，请先退出隐私模式再使用多端同步。');
       return;
@@ -1586,6 +1603,7 @@ class _AdaptiveShellState extends State<AdaptiveShell>
     super.didUpdateWidget(oldWidget);
     if (widget.storage != oldWidget.storage) {
       oldWidget.storage.watchHistoryRevision.removeListener(_onWatchHistoryRevision);
+      oldWidget.storage.officialContentRevision.removeListener(_reloadSavedConfig);
       oldWidget.storage.historyCorruptionNotifier.removeListener(_onHistoryCorruption);
       oldWidget.storage.subscriptionsCorruptionNotifier.removeListener(
         _onSubscriptionsCorruption,
@@ -1594,6 +1612,7 @@ class _AdaptiveShellState extends State<AdaptiveShell>
         _onCredentialMigrationFailure,
       );
       widget.storage.watchHistoryRevision.addListener(_onWatchHistoryRevision);
+      widget.storage.officialContentRevision.addListener(_reloadSavedConfig);
       widget.storage.historyCorruptionNotifier.addListener(_onHistoryCorruption);
       widget.storage.subscriptionsCorruptionNotifier.addListener(
         _onSubscriptionsCorruption,
@@ -1645,6 +1664,7 @@ class _AdaptiveShellState extends State<AdaptiveShell>
     );
     widget.storage.historyCorruptionNotifier.removeListener(_onHistoryCorruption);
     widget.storage.watchHistoryRevision.removeListener(_onWatchHistoryRevision);
+    widget.storage.officialContentRevision.removeListener(_reloadSavedConfig);
     unawaited(_flushPendingHistoryForCloseOrDispose());
     widget.storage.cancelPendingAutoSync();
     if (_windowListenerAttached) {
@@ -1729,7 +1749,7 @@ class _AdaptiveShellState extends State<AdaptiveShell>
     _windowsLiveChannel = null;
     final saved = widget.storage.loadSavedConfig();
     _config = saved;
-    if (saved != null && saved.publicSupportedSites.isNotEmpty) {
+    if (!widget.storage.onlineLibraryOnly && saved != null && saved.publicSupportedSites.isNotEmpty) {
       unawaited(
         ConfigCenterBridge.syncAll(
           storage: widget.storage,
@@ -3254,6 +3274,7 @@ class _AdaptiveShellState extends State<AdaptiveShell>
       await _showImportConfigDialog();
       return;
     }
+    if (widget.storage.onlineLibraryOnly) return;
     final data = await Clipboard.getData(Clipboard.kTextPlain);
     final text = (data?.text ?? '').trim();
     if (text.isEmpty) {
@@ -3946,7 +3967,7 @@ class _AdaptiveShellState extends State<AdaptiveShell>
                   label: sourceLabel,
                   onTap: _showSitePickerDialog,
                 );
-          final sourceControls = Row(
+          final sourceControls = widget.storage.onlineLibraryOnly ? const SizedBox.shrink() : Row(
             mainAxisAlignment: MainAxisAlignment.end,
             children: [
               if (depots.isNotEmpty) ...[
@@ -4065,7 +4086,7 @@ class _AdaptiveShellState extends State<AdaptiveShell>
                           ),
                           const SizedBox(height: 12),
                           Text(
-                            _homeError!,
+                          widget.storage.onlineLibraryOnly ? '内容暂时无法加载' : _homeError!,
                             textAlign: TextAlign.center,
                             style: TextStyle(
                               color: ApplePalette.of(context).labelSecondary,
@@ -4090,7 +4111,7 @@ class _AdaptiveShellState extends State<AdaptiveShell>
                                   site: _activeSite!,
                                   onVerified: _retryHomeError ?? _loadSiteHome,
                                 ),
-                              AppleCapsuleButton(
+                            if (!widget.storage.onlineLibraryOnly) AppleCapsuleButton(
                                 label: '切换其他片源',
                                 icon: CupertinoIcons.layers_alt,
                                 compact: true,
@@ -6279,6 +6300,7 @@ class _AdaptiveShellState extends State<AdaptiveShell>
     );
   }
   Widget _buildWelcomeOnboarding(BuildContext context) {
+    if (widget.storage.onlineLibraryOnly) return _managedContentUnavailable();
     return SafeArea(
       child: Center(
         child: SingleChildScrollView(
@@ -6367,6 +6389,39 @@ class _AdaptiveShellState extends State<AdaptiveShell>
       ),
     );
   }
+
+  Future<void> _reloadManagedContent() async {
+    final library = widget.storage.accountLibrary;
+    if (library == null) return;
+    await library.start(refresh: true);
+    if (mounted && library.officialConfig == null) {
+      ScaffoldMessenger.maybeOf(context)?.showSnackBar(
+        const SnackBar(content: Text('内容暂未准备好')),
+      );
+    }
+  }
+
+  Widget _managedContentUnavailable({bool live = false}) => SafeArea(
+        child: Center(
+          child: Padding(
+            padding: const EdgeInsets.all(24),
+            child: Column(
+              mainAxisSize: MainAxisSize.min,
+              children: [
+                Text(live ? '直播暂不可用' : '内容暂未准备好',
+                    style: TextStyle(color: settingsInk(context), fontSize: 22)),
+                const SizedBox(height: 16),
+                Wrap(alignment: WrapAlignment.center, spacing: 10, runSpacing: 10, children: [
+                  AppleCapsuleButton(label: '重新加载', icon: CupertinoIcons.refresh,
+                    primary: true, onPressed: _reloadManagedContent),
+                  AppleCapsuleButton(label: '服务与帮助', icon: CupertinoIcons.question_circle,
+                    onPressed: _openCmsServices),
+                ]),
+              ],
+            ),
+          ),
+        ),
+      );
   Widget _buildEmptyPrivacySpaceNotice(BuildContext context) {
     return AppleGlassSurface(
       padding: const EdgeInsets.all(24),
@@ -6437,6 +6492,7 @@ class _AdaptiveShellState extends State<AdaptiveShell>
     );
   }
   Widget _buildPluginOnlyConfigNotice(BuildContext context) {
+    if (widget.storage.onlineLibraryOnly) return _managedContentUnavailable();
     final pluginCount = _config?.pluginOnlySites.length ?? 0;
     final depotCount = _config?.depots.length ?? 0;
     final liveCount = _config?.supportedLives.length ?? 0;
@@ -8403,6 +8459,7 @@ class _AdaptiveShellState extends State<AdaptiveShell>
   }
 
   void _openPrivateSpaceWithAuth() {
+    if (widget.storage.onlineLibraryOnly) return;
     if (_privateSessionUnlocked) {
       _exitPrivacySpace();
       return;
@@ -9000,6 +9057,7 @@ class _AdaptiveShellState extends State<AdaptiveShell>
   }
 
   void _showPrivateResourcesSheet() {
+    if (widget.storage.onlineLibraryOnly) return;
     showAppleModalSheet<void>(
       context: context,
       title: '隐私资源 · 隐藏列表',
@@ -9242,6 +9300,9 @@ class _AdaptiveShellState extends State<AdaptiveShell>
   Widget _buildLiveTab(BuildContext context, {required bool useSidebar}) {
     final lives = _visibleLives;
     if (lives.isEmpty) {
+      if (widget.storage.onlineLibraryOnly) {
+        return _managedContentUnavailable(live: true);
+      }
       final rawLives = _privateSessionUnlocked
           ? (_config?.privateLives ?? const [])
           : (_config?.publicLives ?? const []);
@@ -10999,6 +11060,14 @@ class _AdaptiveShellState extends State<AdaptiveShell>
     BuildContext context, {
     required bool useSidebar,
   }) {
+    if (widget.storage.onlineLibraryOnly && _librarySegment != 2) {
+      return SafeArea(
+        child: _buildAccountLibraryTabs(
+          context,
+          padding: EdgeInsets.symmetric(horizontal: useSidebar ? 28 : 16),
+        ),
+      );
+    }
     final favorites =
         widget.storage.getFavorites(forPrivate: _privateSessionUnlocked);
     final history = _privateSessionUnlocked
@@ -11374,6 +11443,34 @@ class _AdaptiveShellState extends State<AdaptiveShell>
           ],
         ),
       ),
+    );
+  }
+
+  Widget _buildAccountLibraryTabs(BuildContext context, {required EdgeInsets padding}) {
+    return Padding(
+      padding: padding,
+      child: Column(crossAxisAlignment: CrossAxisAlignment.start, children: [
+        Wrap(spacing: 8, runSpacing: 8, children: [
+          for (final (index, label) in [(-1, '概览'), (0, '收藏'), (1, '观看历史'), (2, '下载')])
+            if (isWindowsDesktopUi)
+              WinButton(label, selected: _librarySegment == index,
+                onPressed: () => setState(() => _librarySegment = index))
+            else
+              ChoiceChip(label: Text(label), selected: _librarySegment == index,
+                onSelected: (_) => setState(() => _librarySegment = index)),
+        ]),
+        Expanded(child: _librarySegment == -1
+          ? AccountLibraryOverview(
+            library: widget.storage.accountLibrary,
+            onShowAll: (history) => setState(() => _librarySegment = history ? 1 : 0),
+            onOpen: _openVideoDetail,
+          )
+          : AccountLibraryView(
+            library: widget.storage.accountLibrary,
+            history: _librarySegment == 1,
+            onOpen: _openVideoDetail,
+          )),
+      ]),
     );
   }
   Widget _buildDownloadsList({required bool useSidebar}) {
@@ -11913,6 +12010,8 @@ class _AdaptiveShellState extends State<AdaptiveShell>
     }
     final pad = useSidebar ? 28.0 : 16.0;
     final publicSites = _config?.publicSupportedSites ?? const [];
+    final notices = widget.notices;
+    final account = widget.account;
     return SafeArea(
       bottom: useSidebar,
       child: Align(
@@ -11942,6 +12041,27 @@ class _AdaptiveShellState extends State<AdaptiveShell>
               AppleGroupedSection(
                 header: '核心偏好设置',
                 children: [
+                  if (widget.services != null && account != null)
+                    _buildSettingsQuickActionRow(
+                      icon: CupertinoIcons.question_circle,
+                      iconBgColor: AppleColors.systemTeal,
+                      title: '服务与帮助',
+                      onTap: _openCmsServices,
+                    ),
+                  if (account != null)
+                    _buildSettingsQuickActionRow(
+                      icon: CupertinoIcons.person_crop_circle,
+                      iconBgColor: AppleColors.systemBlue,
+                      title: '玩界账号',
+                      onTap: () => openAppAccount(context, account),
+                    ),
+                  if (notices != null)
+                    _buildSettingsQuickActionRow(
+                      icon: CupertinoIcons.bell,
+                      iconBgColor: AppleColors.systemBlue,
+                      title: '公告',
+                      onTap: () => openAppNotices(context, notices),
+                    ),
                   AppleGroupedTile(
                     minHeight: 88,
                     icon: CupertinoIcons.paintbrush_fill,
@@ -11981,7 +12101,7 @@ class _AdaptiveShellState extends State<AdaptiveShell>
                       sectionBuilder: _buildPlaybackSettingsSection,
                     ),
                   ),
-                  AppleGroupedTile(
+                  if (!widget.storage.onlineLibraryOnly) AppleGroupedTile(
                     minHeight: 88,
                     icon: CupertinoIcons.folder_fill,
                     iconBgColor: AppleColors.systemGreen,
@@ -12052,7 +12172,7 @@ class _AdaptiveShellState extends State<AdaptiveShell>
                     _buildLiquidGlassSliderRow(() {
                       if (mounted) setState(() {});
                     }),
-                  _buildSettingsQuickActionRow(
+                  if (!widget.storage.onlineLibraryOnly) _buildSettingsQuickActionRow(
                     icon: CupertinoIcons.cloud_fill,
                     iconBgColor: AppleColors.systemBlue,
                     title: '多端网络同步 (WebDAV / 局域网)',
@@ -12061,7 +12181,7 @@ class _AdaptiveShellState extends State<AdaptiveShell>
                         widget.storage.isWebdavConfigured ? '已配置' : '去设置',
                     onTap: () => _openCloudSyncCenter(),
                   ),
-                  _buildSettingsQuickActionRow(
+                  if (!widget.storage.onlineLibraryOnly) _buildSettingsQuickActionRow(
                     icon: CupertinoIcons.cloud_upload_fill,
                     iconBgColor: AppleColors.systemTeal,
                     title: '跨平台备份与恢复',
@@ -12077,7 +12197,7 @@ class _AdaptiveShellState extends State<AdaptiveShell>
                     trailingText: 'v$_currentAppVersion',
                     onTap: _showUpdateCheckSheet,
                   ),
-                  _buildSettingsQuickActionRow(
+                  if (!widget.storage.onlineLibraryOnly) _buildSettingsQuickActionRow(
                     icon: CupertinoIcons.doc_plaintext,
                     iconBgColor: AppleColors.systemOrange,
                     title: '导出诊断日志包',
@@ -12489,6 +12609,30 @@ class _AdaptiveShellState extends State<AdaptiveShell>
   /// the in-settings search index ([SettingsPane.keywords]) resolves each term
   /// to that single entry. Home 配置中心 and the Dock long-press menu remain
   /// shortcuts outside of Settings.
+  Future<void> _openCmsServices() async {
+    final services = widget.services;
+    final account = widget.account;
+    if (services == null || account == null) return;
+    final notices = widget.notices;
+    await openAppServices(context, services, account: account, destinations: {
+      CmsDestination.account: () => openAppAccount(context, account),
+      if (notices != null)
+        CmsDestination.notices: () => openAppNotices(context, notices),
+      CmsDestination.favorites: () => _openCmsLibrarySection(0),
+      CmsDestination.history: () => _openCmsLibrarySection(1),
+      CmsDestination.downloads: () => _openCmsLibrarySection(2),
+    });
+  }
+
+  void _openCmsLibrarySection(int index) {
+    Navigator.of(context).pop();
+    setState(() {
+      _windowsPage = 'library';
+      _tabIndex = 2;
+      _librarySegment = index;
+    });
+  }
+
   List<SettingsPane> _iosSettingsPages(VoidCallback refresh) {
     final storage = widget.storage;
     Widget choices<T>(
@@ -12548,9 +12692,41 @@ class _AdaptiveShellState extends State<AdaptiveShell>
     final speedLabel = storage.playSpeed == storage.playSpeed.roundToDouble()
         ? '${storage.playSpeed.toInt()}×'
         : '${storage.playSpeed}×';
+    final notices = widget.notices;
+    final account = widget.account;
     return [
+      if (widget.services != null && account != null)
+        SettingsPane(
+          'wj-services',
+          '服务与帮助',
+          '',
+          CupertinoIcons.question_circle,
+          AppleColors.systemTeal,
+          sectionGroup: 'core',
+          onOpen: _openCmsServices,
+        ),
+      if (account != null)
+        SettingsPane(
+          'wj-account',
+          '玩界账号',
+          '',
+          CupertinoIcons.person_crop_circle,
+          AppleColors.systemBlue,
+          sectionGroup: 'core',
+          content: CmsAccountView(account: account),
+        ),
+      if (notices != null)
+        SettingsPane(
+          'announcements',
+          '公告',
+          '',
+          CupertinoIcons.bell,
+          AppleColors.systemBlue,
+          sectionGroup: 'core',
+          content: AppNoticeList(service: notices),
+        ),
       // ───────────────────────── 内容与来源 ─────────────────────────
-      SettingsPane(
+      if (!storage.onlineLibraryOnly) SettingsPane(
         'sources',
         '资源库与订阅',
         '添加资源库，管理点播 / 直播订阅源与分组',
@@ -12978,7 +13154,7 @@ class _AdaptiveShellState extends State<AdaptiveShell>
         content: _buildIosHomeSectionsSettingsBody(refresh),
       ),
       // ─────────────────────────── 数据与存储 ───────────────────────────
-      SettingsPane(
+      if (!storage.onlineLibraryOnly) SettingsPane(
         'sync',
         '多端同步',
         storage.syncStatusSummary,
@@ -13008,7 +13184,7 @@ class _AdaptiveShellState extends State<AdaptiveShell>
           onNotice: _showAppleNotice,
         ),
       ),
-      SettingsPane(
+      if (!storage.onlineLibraryOnly) SettingsPane(
         'backup',
         '备份与恢复',
         '导入或导出跨平台 JSON 备份文件',
@@ -13164,7 +13340,7 @@ class _AdaptiveShellState extends State<AdaptiveShell>
             children: [
               const IosSettingsRow(
                 title: '应用名称',
-                trailingText: 'Marco Movie',
+                trailingText: '玩界影视',
               ),
               IosSettingsRow(
                 key: const ValueKey('ios-about-version'),
@@ -15244,6 +15420,7 @@ class _AdaptiveShellState extends State<AdaptiveShell>
     String iosBackLabel = '返回',
     bool showAddEntries = true,
   }) async {
+    if (widget.storage.onlineLibraryOnly) return;
     final isIos = defaultTargetPlatform == TargetPlatform.iOS;
     final iosAddEntries = isIos && showAddEntries;
     StateSetter? refreshSubPage;
@@ -15534,6 +15711,7 @@ class _AdaptiveShellState extends State<AdaptiveShell>
     );
   }
   Future<void> _showDepotPickerDialog({String iosBackLabel = '返回'}) async {
+    if (widget.storage.onlineLibraryOnly) return;
     final depots = _config?.depots ?? const [];
     if (depots.isEmpty) return;
     await _openIosOrModalPage<void>(
@@ -16887,6 +17065,7 @@ class _AdaptiveShellState extends State<AdaptiveShell>
   }
 
   void _showSitePickerDialog() {
+    if (widget.storage.onlineLibraryOnly) return;
     final isIos = defaultTargetPlatform == TargetPlatform.iOS;
     final inPrivacyMode = _privateSessionUnlocked;
     final defaultGroupName = inPrivacyMode ? '隐私分组' : '默认分组';
@@ -17466,6 +17645,7 @@ class _AdaptiveShellState extends State<AdaptiveShell>
     bool initialIsPrivate = false,
     String iosBackLabel = '返回',
   }) async {
+    if (widget.storage.onlineLibraryOnly) return;
     final allSites = _config?.publicSupportedSites ?? const <CmsSite>[];
     await _openIosOrModalPage<void>(
       title: initialIsPrivate ? '添加隐私资源库' : '添加资源库',
@@ -17497,6 +17677,7 @@ class _AdaptiveShellState extends State<AdaptiveShell>
     );
   }
   Future<void> _showBackupRestoreDialog({String iosBackLabel = '返回'}) async {
+    if (widget.storage.onlineLibraryOnly) return;
     const int inlineTextFieldCharLimit = 256 * 1024;
     final initialBackup = widget.storage.exportBackupJson();
     String? fullBackupPayload =
@@ -17649,7 +17830,7 @@ class _AdaptiveShellState extends State<AdaptiveShell>
                           }
                           final bytes = Uint8List.fromList(utf8.encode(payload));
                           final outputPath = await FilePicker.platform.saveFile(
-                            dialogTitle: '导出 Marco Movie 备份 JSON',
+                            dialogTitle: '导出 玩界影视 备份 JSON',
                             fileName: 'marco-movie-backup.json',
                             type: FileType.custom,
                             allowedExtensions: const ['json'],
@@ -17784,6 +17965,7 @@ class _AdaptiveShellState extends State<AdaptiveShell>
     BuildContext context, {
     String iosBackLabel = '返回',
   }) async {
+    if (widget.storage.onlineLibraryOnly) return;
     final bundle = await AppLog.generateDiagnosticsBundle(
       storage: widget.storage,
       currentAppVersion: _currentAppVersion,

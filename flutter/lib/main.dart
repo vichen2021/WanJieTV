@@ -7,12 +7,16 @@ import 'package:flutter/foundation.dart';
 import 'package:flutter/material.dart';
 import 'package:flutter/services.dart';
 import 'core/app_log.dart';
+import 'core/app_notice_service.dart';
+import 'core/cms_account.dart';
+import 'core/cms_service_client.dart';
 import 'core/cms_client.dart';
 import 'core/download_service.dart';
 import 'core/launch_diagnostics.dart';
 import 'core/macos_window_bounds.dart';
 import 'core/mdk_platform_player.dart';
 import 'core/ohos_runtime.dart';
+import 'core/secure_credential_store.dart';
 import 'core/storage_service.dart';
 import 'core/video_kernel.dart';
 import 'ui/adaptive_shell.dart';
@@ -58,6 +62,7 @@ Future<MarcoAppBootstrapResult> _defaultBootstrapApp() async {
 /// after stale-attempt verification passes.
 void _applyWinningBootstrapSideEffects(MarcoAppBootstrapResult result) {
   final storage = result.storage;
+  MarcoMovieApp.configureBusiness(storage);
   final client = result.client;
   AppLog.instance.setLogDirectory(
     Directory('${storage.dataDirectory.path}/logs'),
@@ -379,6 +384,33 @@ class AppScrollBehavior extends MaterialScrollBehavior {
 class MarcoMovieApp extends StatefulWidget {
   final StorageService storage;
   final CmsClient client;
+  static const _cmsOrigin = String.fromEnvironment('WJ_CMS_ORIGIN');
+  static final _notices = AppNoticeService.fromOrigin(_cmsOrigin);
+  static final _services = CmsServiceClient.fromOrigin(
+    _cmsOrigin,
+    platform: OhosRuntime.isOhos
+        ? 'harmonyos'
+        : Platform.isAndroid
+            ? 'android-mobile'
+            : Platform.operatingSystem,
+  );
+  static final _account = CmsAccountSession.fromOrigin(
+    _cmsOrigin,
+    deviceType: _deviceType,
+    storage: _businessStorage,
+  );
+  static final _deviceType = OhosRuntime.isOhos
+      ? (OhosRuntime.isSmartScreenHardware ? 'harmonyos-tv' : 'harmonyos')
+      : Platform.operatingSystem;
+  static final _businessStorage = DefaultSecureCredentialStore(
+    backend: OhosRuntime.isOhos
+        ? const OhosSecureStorageBackend(assetOnly: true)
+        : const FlutterSecureStorageBackend(),
+  );
+
+  static void configureBusiness(StorageService storage) {
+    storage.enableAccountLibrary(_account, _services, _businessStorage, _deviceType);
+  }
   static const List<String> _cjkFontFallback = [
     'Microsoft YaHei UI',
     'Microsoft YaHei',
@@ -410,7 +442,7 @@ class _MarcoMovieAppState extends State<MarcoMovieApp> {
         return MaterialApp(
           scrollBehavior: const AppScrollBehavior(),
           navigatorObservers: <NavigatorObserver>[_rootTabNavigatorObserver],
-          title: 'Marco Movie',
+      title: '玩界影视',
           debugShowCheckedModeBanner: false,
           themeMode: themeMode,
           theme: ThemeData(
@@ -533,11 +565,17 @@ class _MarcoMovieAppState extends State<MarcoMovieApp> {
             builder: (context, _, __) {
               if (OhosRuntime.shouldUseTvUi(widget.storage.tvUiMode)) {
                 return TvLivingRoomShell(
+                  notices: MarcoMovieApp._notices,
+                  services: MarcoMovieApp._services,
+                  account: MarcoMovieApp._account,
                   storage: widget.storage,
                   client: widget.client,
                 );
               }
               return AdaptiveShell(
+                notices: MarcoMovieApp._notices,
+                services: MarcoMovieApp._services,
+                account: MarcoMovieApp._account,
                 storage: widget.storage,
                 client: widget.client,
               );

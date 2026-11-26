@@ -5,11 +5,17 @@ final class EpisodeSelection {
     String line = "";
     int page;
     boolean selected;
+    boolean manuallySelected;
 
     void select(String name, int group, int count) {
         line = name;
         page = boundPage(group, count);
         selected = true;
+    }
+
+    void selectLine(String name) {
+        line = name;
+        manuallySelected = true;
     }
 
     static int boundPage(int page, int count) {

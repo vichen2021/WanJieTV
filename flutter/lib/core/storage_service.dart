@@ -12,6 +12,9 @@ import 'anime4k_controller.dart';
 import 'catpaw_host.dart';
 import 'windows_appearance_preferences.dart';
 import 'cms_parser.dart';
+import 'cms_account.dart';
+import 'cms_library.dart';
+import 'cms_service_client.dart';
 import 'csp_bridge.dart';
 import 'danmu/danmu_prefs.dart';
 import 'danmu/danmu_source_sync.dart';
@@ -303,6 +306,39 @@ class StorageService {
   final ValueNotifier<int> watchHistoryRevision = ValueNotifier<int>(0);
   final ValueNotifier<int> danmuSourcesRevision = ValueNotifier<int>(0);
   int _danmuSyncGeneration = 0;
+  final ValueNotifier<int> officialContentRevision = ValueNotifier<int>(0);
+  CmsLibrary? accountLibrary;
+  bool onlineLibraryOnly = false;
+  CmsConfig? _lastOfficialConfig;
+
+  void enableAccountLibrary(
+    CmsAccountSession? account,
+    CmsServiceClient? service,
+    SecureCredentialStore businessStorage,
+    String deviceType,
+  ) {
+    if (onlineLibraryOnly || account == null || service == null) return;
+    onlineLibraryOnly = true;
+
+    // Keep legacy records on the device. Their site keys can be reused, and
+    // the stored records carry neither source provenance nor account ownership.
+    final library = CmsLibrary(
+      account: account,
+      service: service,
+      secretStore: businessStorage,
+      deviceType: deviceType,
+    );
+    accountLibrary = library;
+    library.addListener(() {
+      if (!identical(_lastOfficialConfig, library.officialConfig)) {
+        _lastOfficialConfig = library.officialConfig;
+        _invalidateConfigCache();
+        officialContentRevision.value++;
+      }
+      watchHistoryRevision.value++;
+    });
+    unawaited(library.start());
+  }
   final ValueNotifier<bool> historyCorruptionNotifier = ValueNotifier<bool>(false);
   final ValueNotifier<bool> subscriptionsCorruptionNotifier =
       ValueNotifier<bool>(false);
@@ -2353,6 +2389,7 @@ class StorageService {
   }
 
   CmsConfig? loadSavedConfig() {
+    if (onlineLibraryOnly) return accountLibrary?.officialConfig;
     if (_cachedConfig != null) return _cachedConfig;
     final standaloneLives = getStandaloneLiveSources()
         .where((s) => s.enabled)
@@ -3120,7 +3157,7 @@ class StorageService {
   }
   Set<String> _privateSiteKeySet() {
     if (_cachedPrivateKeys != null) return _cachedPrivateKeys!;
-    final cfg = loadSavedConfig();
+    final cfg = onlineLibraryOnly ? _loadImportedConfig() : loadSavedConfig();
     if (cfg == null) {
       _cachedPrivateKeys = const <String>{};
       return _cachedPrivateKeys!;
@@ -3429,6 +3466,11 @@ class StorageService {
   }
 
   List<WatchHistoryEntry> getWatchHistory({bool forPrivate = false}) {
+    if (onlineLibraryOnly) return forPrivate ? const [] : accountLibrary?.history ?? const [];
+    return _readLegacyHistory(forPrivate: forPrivate);
+  }
+
+  List<WatchHistoryEntry> _readLegacyHistory({bool forPrivate = false}) {
     if (!forPrivate && _historyCache != null) return _historyCache!;
     final rawList = _readRawWatchHistory();
     final privKeys = _privateSiteKeySet();
@@ -3565,6 +3607,7 @@ class StorageService {
     bool triggerSync = true,
     bool? syncImmediate,
   }) {
+    if (onlineLibraryOnly) return Future.value();
     return _runSequentialMutation(() async {
       if (_historyCorrupted) {
         return;
@@ -3691,6 +3734,7 @@ class StorageService {
   }
 
   Future<void> removeWatchHistoryItem(String siteKey, String videoId) {
+    if (onlineLibraryOnly) return Future.value();
     return _runSequentialMutation(() async {
       if (_historyCorrupted) return;
       final targetKey = '$siteKey\n$videoId';
@@ -3727,6 +3771,7 @@ class StorageService {
   }
 
   Future<void> clearWatchHistory() {
+    if (onlineLibraryOnly) return accountLibrary?.clearHistory() ?? Future.value();
     return _runSequentialMutation(() async {
       final existing = _allHistoryCache ?? _readRawWatchHistory();
       final now = DateTime.now().millisecondsSinceEpoch;
@@ -3757,6 +3802,11 @@ class StorageService {
   }
 
   List<FavoriteEntry> getFavorites({bool forPrivate = false}) {
+    if (onlineLibraryOnly) return forPrivate ? const [] : accountLibrary?.favorites ?? const [];
+    return _readLegacyFavorites(forPrivate: forPrivate);
+  }
+
+  List<FavoriteEntry> _readLegacyFavorites({bool forPrivate = false}) {
     final storageKey = forPrivate ? keyPrivateFavorites : keyFavorites;
     final raw = _prefs.getString(storageKey) ?? '[]';
     try {
@@ -3779,6 +3829,16 @@ class StorageService {
     String videoId, {
     bool forPrivate = false,
   }) {
+    final library = accountLibrary;
+    if (onlineLibraryOnly) {
+      final sites = library?.officialConfig?.publicSupportedSites ?? const <CmsSite>[];
+      for (final site in sites) {
+        if (site.key == siteKey) {
+          return !forPrivate && library!.isFavorite(site, videoId);
+        }
+      }
+      return false;
+    }
     final effectivePrivate = forPrivate || _privateSiteKeySet().contains(siteKey);
     final target = '$siteKey\n$videoId';
     return getFavorites(forPrivate: effectivePrivate)
@@ -3786,6 +3846,11 @@ class StorageService {
   }
 
   Future<bool> toggleFavorite(CmsSite site, CmsVideo video) {
+    if (onlineLibraryOnly) {
+      final library = accountLibrary;
+      if (library == null) return Future.error(const CmsAccountRequired());
+      return library.toggle(site, video);
+    }
     return _runSequentialMutation(() async {
       final forPrivate =
           site.isEffectivelyPrivate || _privateSiteKeySet().contains(site.key);
@@ -4122,6 +4187,7 @@ class StorageService {
   ];
 
   String exportBackupJson() {
+    if (onlineLibraryOnly) throw StateError('当前无法导出备份');
     final all = getSubscriptions();
     final public = all.where((s) => !s.isEffectivelyPrivate).map((s) => s.copyWith(rawContent: _publicRawConfig(s.rawContent, s.url))).where((s) => s.rawContent.isNotEmpty).toList();
     final primary = public.isEmpty ? null : public.first;
@@ -4168,8 +4234,10 @@ class StorageService {
         keySkipOutroSec: skipOutroSec,
         keyRepeatMode: repeatMode,
         keySelectedSite: publicSupportedKey(),
-        keyWatchHistory: jsonEncode(getWatchHistory().map((e) => e.toJson()).toList()),
-        keyFavorites: _prefs.getString(keyFavorites) ?? '[]',
+        if (!onlineLibraryOnly)
+          keyWatchHistory: jsonEncode(getWatchHistory().map((e) => e.toJson()).toList()),
+        if (!onlineLibraryOnly)
+          keyFavorites: _prefs.getString(keyFavorites) ?? '[]',
         keySearchHistory: _prefs.getString(keySearchHistory) ?? '[]',
         keyEpisodesDescending: episodesDescending,
         keyPlaySpeed: playSpeed,
@@ -4924,7 +4992,7 @@ class StorageService {
       _credentialCache[keyWebdavPass] ?? _prefs.getString(keyWebdavPass) ?? '';
   bool get webdavAuto => _prefs.getBool(keyWebdavAuto) ?? true;
   bool get webdavSyncSubs => _prefs.getBool(keyWebdavSyncSubs) ?? true;
-  bool get webdavSyncHistory => _prefs.getBool(keyWebdavSyncHistory) ?? true;
+  bool get webdavSyncHistory => !onlineLibraryOnly && (_prefs.getBool(keyWebdavSyncHistory) ?? true);
   bool get webdavSyncDanmu =>
       !OhosRuntime.isOhos && (_prefs.getBool(keyWebdavSyncDanmu) ?? false);
   int get syncLastTime => _prefs.getInt(keySyncLastTime) ?? 0;
@@ -4933,7 +5001,7 @@ class StorageService {
       _prefs.getString(keySyncDanmuLastStatus) ?? '';
   List<String> get danmuPendingAuthOrigins =>
       DanmuPrefs.readPendingAuthOriginsSync(_prefs);
-  bool get isWebdavConfigured => webdavUrl.isNotEmpty;
+  bool get isWebdavConfigured => !onlineLibraryOnly && webdavUrl.isNotEmpty;
 
   String get syncStatusSummary {
     if (!isWebdavConfigured) {

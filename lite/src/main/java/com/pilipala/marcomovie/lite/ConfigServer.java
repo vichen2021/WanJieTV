@@ -241,7 +241,7 @@ public final class ConfigServer {
                     s,
                     200,
                     "text/html; charset=utf-8",
-                    "<!doctype html><meta charset=utf-8><meta name=viewport content='width=device-width,initial-scale=1'><title>Marco Movie Lite</title><h1>配置电视</h1><p>请输入你自行获取的配置地址。软件不提供影视资源。</p><form method=post><input name=url type=url required placeholder='https://…' size=35><button>提交到电视</button></form><p>也可在手机或电脑端 Marco Movie「多端网络同步」中扫描此二维码双向同步观看进度、收藏与公开订阅源。</p>");
+                    "<!doctype html><meta charset=utf-8><meta name=viewport content='width=device-width,initial-scale=1'><title>玩界影视 Lite</title><h1>配置电视</h1><p>请输入你自行获取的配置地址。软件不提供影视资源。</p><form method=post><input name=url type=url required placeholder='https://…' size=35><button>提交到电视</button></form><p>也可在手机或电脑端 玩界影视「多端网络同步」中扫描此二维码双向同步观看进度、收藏与公开订阅源。</p>");
             return;
         }
         if (!request[0].equals("POST")) {
@@ -396,7 +396,7 @@ public final class ConfigServer {
         String escNotice = escapeHtml(notice);
         return "<!doctype html><html lang='zh-CN'><meta charset='utf-8'>"
                 + "<meta name='viewport' content='width=device-width,initial-scale=1,maximum-scale=1'>"
-                + "<title>Marco Movie Lite · 电视扫码搜片</title>"
+                + "<title>玩界影视 Lite · 电视扫码搜片</title>"
                 + "<style>body{margin:0;background:#101013;color:#f5f5f7;font:16px/1.5 -apple-system,sans-serif;padding:20px}"
                 + "main{max-width:460px;margin:2vh auto;background:#1c1d24;border:1px solid #343644;border-radius:16px;padding:20px}"
                 + "h1{margin:0 0 8px;font-size:21px}p{margin:0 0 14px;color:#9e9ea8;font-size:14px}"

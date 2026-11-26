@@ -336,6 +336,18 @@ final class MobileSettingsScreen {
                     }
                 });
 
+        if (CmsLibraryScreen.enabled(a)) {
+            addSection(a, groupsBox, "玩界影视", null, Arrays.<View>asList(
+                    MobileSectionGroup.navRow(a, MobileIcons.IC_LIBRARY, p.accent, "玩界账号", null,
+                            () -> CmsAccountScreen.open(a)),
+                    MobileSectionGroup.navRow(a, MobileIcons.IC_MENU, p.accent, "服务导航", null,
+                            () -> a.open(new MainActivity.Screen(() -> CmsAccountScreen.showPublic(a, true)), true)),
+                    MobileSectionGroup.navRow(a, MobileIcons.IC_MORE, p.accent, "公告", null,
+                            () -> new NoticeScreen(a).open()),
+                    MobileSectionGroup.navRow(a, MobileIcons.IC_REFRESH, p.accent, "刷新官方片源", null,
+                            a::reloadOfficialContent)));
+        }
+
         // Cluster 1 — 个性化
         String themeLabel = MobileTheme.themeModeLabel(MobileTheme.themeMode(a));
         addSection(
@@ -2145,7 +2157,7 @@ final class MobileSettingsScreen {
                                         () ->
                                                 a.open(
                                                         new MainActivity.Screen(
-                                                                () -> new UpdateScreen(a).show()),
+                                                                () -> CmsAccountScreen.showPublic(a, false)),
                                                         true)),
                                 "ms-updates"),
                         tagged(

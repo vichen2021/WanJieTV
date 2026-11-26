@@ -1207,7 +1207,7 @@ final class MobileHomePage {
                     boolean showHistory =
                             catId.isEmpty()
                                     && a.prefs.getBoolean(Prefs.MOBILE_SHOW_HISTORY, true)
-                                    && !a.watchHistory().isEmpty();
+                                    && (CmsLibraryScreen.enabled(a) ? historyWrap.getChildCount() > 0 : !a.watchHistory().isEmpty());
                     historyWrap.setVisibility(showHistory ? View.VISIBLE : View.GONE);
                     boolean showCurated = catId.isEmpty() && !a.privateMode;
                     curatedWrap.setVisibility(showCurated ? View.VISIBLE : View.GONE);
@@ -1566,7 +1566,19 @@ final class MobileHomePage {
             parent.setVisibility(View.GONE);
             return;
         }
-        List<WatchHistory.Entry> items = a.watchHistory();
+        if (CmsLibraryScreen.enabled(a)) {
+            parent.setVisibility(View.GONE);
+            CmsLibraryScreen.loadHomeHistory(a, parent, (entries, owner) -> {
+                renderContinueWatchingEntries(a, parent, entries, owner);
+                if (!selectedCategoryId.isEmpty()) parent.setVisibility(View.GONE);
+            });
+        } else {
+            renderContinueWatchingEntries(a, parent, a.watchHistory(), "");
+        }
+    }
+
+    private static void renderContinueWatchingEntries(MainActivity a, LinearLayout parent,
+            List<WatchHistory.Entry> items, String owner) {
         if (items.isEmpty()) {
             parent.setVisibility(View.GONE);
             return;
@@ -1614,8 +1626,11 @@ final class MobileHomePage {
             card.setBackground(MobileTheme.cardBg(a, 16));
             if (!p.isDark) UiCompat.setElevation(card, a.dp(2f));
             MobileMotion.bindPress(card, 0.97f);
-            card.setOnClickListener(v -> a.resumeHistory(e));
-            card.setOnLongClickListener(
+            card.setOnClickListener(v -> {
+                if (owner.isEmpty() || owner.equals(CmsAccountScreen.session(a).verifiedMemberId()))
+                    a.resumeHistory(e);
+            });
+            if (owner.isEmpty()) card.setOnLongClickListener(
                     v -> {
                         MobileBottomSheet.showConfirm(
                                 a,

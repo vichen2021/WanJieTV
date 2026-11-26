@@ -173,9 +173,12 @@ export class OhosSecureCredentialEngine {
     }
   }
 
-  async read(key: string): Promise<string | null> {
+  async read(key: string, assetOnly: boolean = false): Promise<string | null> {
     if (key.length === 0) {
       return null;
+    }
+    if (assetOnly) {
+      return await this.readFromAssetStore(key);
     }
     const markerKey: string = buildPendingDeleteMarkerKey(key, this.deps.encodeUtf8);
     const pendingDelete: boolean = await this.deps.readPendingDeleteMarker(markerKey);
@@ -221,12 +224,16 @@ export class OhosSecureCredentialEngine {
     return legacyValue;
   }
 
-  async write(key: string, value: string): Promise<boolean> {
+  async write(key: string, value: string, assetOnly: boolean = false): Promise<boolean> {
     if (key.length === 0) {
       throw new Error('凭据键名不能为空');
     }
     if (value.length === 0) {
-      return await this.delete(key);
+      return await this.delete(key, assetOnly);
+    }
+    if (assetOnly) {
+      await this.writeToAssetStoreVerified(key, value);
+      return true;
     }
     const markerKey: string = buildPendingDeleteMarkerKey(key, this.deps.encodeUtf8);
     const pendingDelete: boolean = await this.deps.readPendingDeleteMarker(markerKey);
@@ -242,9 +249,13 @@ export class OhosSecureCredentialEngine {
     return true;
   }
 
-  async delete(key: string): Promise<boolean> {
+  async delete(key: string, assetOnly: boolean = false): Promise<boolean> {
     if (key.length === 0) {
       return false;
+    }
+    if (assetOnly) {
+      await this.removeAssetEntryVerified(key);
+      return true;
     }
     const markerKey: string = buildPendingDeleteMarkerKey(key, this.deps.encodeUtf8);
     // 1. Durably persist pending-delete tombstone BEFORE mutating either credential store.

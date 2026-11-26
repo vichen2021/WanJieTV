@@ -752,6 +752,9 @@ final class MobileInlinePlayer {
         DlnaCastClient.showCastDevicePicker(a, castUrl, displayTitle, this::pause);
     }
 
+    private com.pilipala.wjcms.CmsLibrary.Item cmsItem;
+    private String cmsOwner = "";
+
     void startEpisode(
             Cms.Site s,
             Cms.Video v,
@@ -775,6 +778,10 @@ final class MobileInlinePlayer {
         this.lastKnownPosMs = 0;
         this.lastKnownDurMs = 0;
         this.site = s;
+        if (CmsLibraryScreen.enabled(a)) {
+            cmsItem = CmsLibraryScreen.item(a, s, v.id);
+            cmsOwner = CmsAccountScreen.session(a).verifiedMemberId();
+        }
         this.video = v;
         this.activeLine = line;
         this.rawEpisode = ep;
@@ -1153,6 +1160,10 @@ final class MobileInlinePlayer {
         entry.position = pos;
         entry.duration = dur;
         entry.updated = now;
+        if (CmsLibraryScreen.enabled(a)) {
+            CmsLibraryScreen.record(a, entry, cmsOwner, cmsItem);
+            return;
+        }
         WatchHistory.enqueueUpsert(a.historyPersistence(), entry);
         CloudSyncDialog.scheduleAutoPush(a, force);
     }

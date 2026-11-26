@@ -2,6 +2,8 @@
 from pathlib import Path
 import os
 import subprocess
+import re
+from urllib.parse import urlsplit
 
 ROOT = Path(__file__).resolve().parents[1]
 DIST = ROOT / 'dist'
@@ -14,6 +16,22 @@ ENV = dict(os.environ, JAVA_HOME=str(JDK), PATH=str(JDK / 'bin') + os.pathsep + 
 ENV.setdefault('MARCOMOVIE_KEY_PASSWORD', 'android')
 
 RELEASE_SIGNER_SHA256 = '2549f01e89c41201ea171847048228c6df79a7c57fff2ec9a439195c757a80de'
+
+
+def cms_config_assets(build):
+    origin = os.environ.get('WJ_CMS_ORIGIN', '')
+    if origin:
+        parts = urlsplit(origin)
+        label = r'[a-z0-9](?:[a-z0-9-]{0,61}[a-z0-9])?'
+        dns = label + r'(?:\.' + label + r')*\.?'
+        authority = '(?:' + dns + r'|\[[0-9a-f:.]+\])(?::[0-9]+)?'
+        if (len(origin) > 320 or not re.fullmatch('https://' + authority + '/?', origin, re.I | re.ASCII)
+                or len((parts.hostname or '').rstrip('.')) > 253 or parts.port == 0):
+            raise ValueError('WJ_CMS_ORIGIN must be an HTTPS origin')
+    assets = build / 'cms-assets'
+    assets.mkdir(parents=True, exist_ok=True)
+    (assets / 'wj_cms_origin.txt').write_text(origin, encoding='utf-8')
+    return assets
 
 
 def exe(parent, name):

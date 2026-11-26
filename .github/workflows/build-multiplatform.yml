@@ -38,6 +38,9 @@ concurrency:
   group: ${{ github.workflow }}-${{ github.ref }}
   cancel-in-progress: true
 
+env:
+  WJ_CMS_ORIGIN: ${{ vars.WJ_CMS_ORIGIN }}
+
 jobs:
   verify-and-checks:
     name: Public Guardrails & Offline Java Checks
@@ -298,7 +301,7 @@ jobs:
           $editions = Get-Content edition-versions.json -Raw | ConvertFrom-Json
           $version = $editions.windows.versionName
           $buildNum = $editions.windows.buildNumber
-          flutter build windows --release --build-name="$version" --build-number="$buildNum"
+          flutter build windows "--dart-define=WJ_CMS_ORIGIN=$env:WJ_CMS_ORIGIN" --release --build-name="$version" --build-number="$buildNum"
           if ($LASTEXITCODE -ne 0) { exit 1 }
           $releaseDir = "build/windows/x64/runner/Release"
           $env:MARCOMOVIE_TEST_MPV = "$PWD/$releaseDir/libmpv-2.dll"
@@ -649,7 +652,7 @@ jobs:
           BUILD_NUM=$(python3 -c "import json; print(json.load(open('edition-versions.json'))['ios']['buildNumber'])")
           xcodebuild -version
           xcrun --sdk iphoneos --show-sdk-version
-          if ! flutter build ios --release --no-codesign --build-name="$VERSION" --build-number="$BUILD_NUM" --verbose > build/ios-build.log 2>&1; then
+          if ! flutter build ios "--dart-define=WJ_CMS_ORIGIN=$WJ_CMS_ORIGIN" --release --no-codesign --build-name="$VERSION" --build-number="$BUILD_NUM" --verbose > build/ios-build.log 2>&1; then
             tail -n 160 build/ios-build.log
             exit 1
           fi
@@ -779,7 +782,7 @@ jobs:
           BUILD_NUM=$(python3 -c "import json; print(json.load(open('edition-versions.json'))['ios']['buildNumber'])")
           xcodebuild -version
           xcrun --sdk iphoneos --show-sdk-version
-          if ! flutter build ios --release --no-codesign --build-name="$VERSION" --build-number="$BUILD_NUM" --verbose > build/ios-build.log 2>&1; then
+          if ! flutter build ios "--dart-define=WJ_CMS_ORIGIN=$WJ_CMS_ORIGIN" --release --no-codesign --build-name="$VERSION" --build-number="$BUILD_NUM" --verbose > build/ios-build.log 2>&1; then
             tail -n 160 build/ios-build.log
             exit 1
           fi
@@ -958,7 +961,7 @@ jobs:
           VERSION=$(python3 -c "import json; print(json.load(open('edition-versions.json'))['harmonyos']['versionName'])")
           BUILD_NUM=$(python3 -c "import json; print(json.load(open('edition-versions.json'))['harmonyos']['buildNumber'])")
           rm -rf ohos/entry/build dist
-          if ! flutter build hap --release --no-codesign --target-platform ohos-arm64 --build-name="$VERSION" --build-number="$BUILD_NUM"; then
+          if ! flutter build hap "--dart-define=WJ_CMS_ORIGIN=$WJ_CMS_ORIGIN" --release --no-codesign --target-platform ohos-arm64 --build-name="$VERSION" --build-number="$BUILD_NUM"; then
             echo "ERROR: flutter build hap (--release --no-codesign) failed." >&2
             echo "=== Hvigor diagnostic build logs ===" >&2
             find ohos/.hvigor -name '*.log' -exec tail -n 120 {} + >&2 || true

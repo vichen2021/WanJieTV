@@ -11,6 +11,7 @@ import '../../core/cms_client.dart';
 import '../../core/models.dart';
 import '../../core/resilient_http_client.dart';
 import '../../core/storage_service.dart';
+import '../app_library.dart';
 import '../apple_theme.dart';
 import '../netdisk_sheet.dart';
 import '../player_screen.dart';
@@ -136,12 +137,15 @@ class _TvDetailScreenState extends State<TvDetailScreen> {
     _video = widget.initialVideo;
     _descending = widget.storage.episodesDescending;
     _refreshLocalState();
+    widget.storage.watchHistoryRevision.addListener(_accountLibraryChanged);
+    unawaited(widget.storage.accountLibrary?.prepareDetail(widget.site, _video.id));
     _seedImmediateAmbient();
     unawaited(_loadDetail());
   }
 
   @override
   void dispose() {
+    widget.storage.watchHistoryRevision.removeListener(_accountLibraryChanged);
     _scrollOffset.dispose();
     super.dispose();
   }
@@ -190,6 +194,11 @@ class _TvDetailScreenState extends State<TvDetailScreen> {
       _video.id,
       forPrivate: widget.site.isEffectivelyPrivate,
     );
+    if (widget.storage.onlineLibraryOnly) {
+      final progress = widget.storage.accountLibrary?.progressFor(widget.site, _video.id);
+      _historyEntry = matchAccountHistory(widget.site, _video, progress);
+      return;
+    }
     final history = widget.storage.getWatchHistory(
       forPrivate: widget.site.isEffectivelyPrivate,
     );
@@ -201,6 +210,10 @@ class _TvDetailScreenState extends State<TvDetailScreen> {
       }
     }
     _historyEntry = matched;
+  }
+
+  void _accountLibraryChanged() {
+    if (mounted && widget.storage.onlineLibraryOnly) setState(_refreshLocalState);
   }
 
   Future<void> _loadDetail() async {
@@ -335,8 +348,8 @@ class _TvDetailScreenState extends State<TvDetailScreen> {
   }
 
   Future<void> _toggleFav() async {
-    final next = await widget.storage.toggleFavorite(widget.site, _video);
-    if (!mounted) {
+    final next = await toggleAccountFavorite(context, widget.storage, widget.site, _video, tv: true);
+    if (!mounted || next == null) {
       return;
     }
     setState(() => _isFav = next);

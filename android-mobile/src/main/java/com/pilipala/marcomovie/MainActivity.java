@@ -72,6 +72,12 @@ public final class MainActivity extends Activity {
     Cms.Line activeLine;
     Cms.Episode activeEpisode;
     int resumeAt;
+    boolean cmsConfigured;
+    Cms.Config officialConfig;
+    com.pilipala.wjcms.CmsLibrary.Row cmsResume;
+    String cmsResumeOwner = "";
+    com.pilipala.wjcms.CmsLibrary.Item playingCmsItem;
+    String playingCmsOwner = "";
     WatchHistory.Entry playingBookmark;
     WatchHistory.Entry historyFallbackBookmark;
     boolean historyFallbackInFlight;
@@ -1306,6 +1312,11 @@ public final class MainActivity extends Activity {
             }
         }
         reduced = prefs.getBoolean(Prefs.REDUCED, false);
+        cmsConfigured = NoticeScreen.isConfigured(this);
+        if (cmsConfigured && !privateMode) {
+            CmsAccountScreen.session(this).start(false);
+            reloadOfficialContent();
+        }
         configOrigin = prefs.getString("origin", "");
         try {
             ActivityManager am = (ActivityManager) getSystemService(Context.ACTIVITY_SERVICE);
@@ -1329,7 +1340,7 @@ public final class MainActivity extends Activity {
                             : null;
             ConfigStore.RecoveredState recovered =
                     configStore.loadRecoveredState(prefOrigin, prefSelected, prefSubId);
-            if (recovered != null && recovered.raw != null && !recovered.raw.isEmpty()) {
+            if ((!cmsConfigured || privateMode) && recovered != null && recovered.raw != null && !recovered.raw.isEmpty()) {
                 configOrigin = recovered.origin == null ? "" : recovered.origin;
                 // Keep crash-recovery decisions intact across snapshot healing: once a confirmed
                 // faulty site has been cleared on boot, never let config-state.json re-select that
@@ -2910,6 +2921,21 @@ public final class MainActivity extends Activity {
     static final String FIRST_RUN_DECLARATION =
             "本产品仅为播放工具，不内置、不提供、不托管任何影视资源或配置地址。请自行合法获取内容与配置，并确保拥有相应使用权。";
 
+    void reloadOfficialContent() {
+        CmsAccountScreen.services(this).initializeInBackground((origin, raw) -> {
+            try {
+                Cms.Config catalog = Cms.parseConfig(raw, origin);
+                ui.post(() -> {
+                    if (isFinishing() || isDestroyed() || privateMode || switchingPrivacy) return;
+                    officialConfig = catalog;
+                    config = catalog;
+                    configOrigin = origin;
+                    if (current != null && current.home) refresh();
+                });
+            } catch (Exception e) { AppLog.w("CmsAccount", "invalid published catalog", e); }
+        });
+    }
+
     void home() {
         if (current != null) current.home = true;
         if (!isTvDevice()) {
@@ -3567,6 +3593,7 @@ public final class MainActivity extends Activity {
     }
 
     java.util.List<WatchHistory.Entry> watchHistory() {
+        if (cmsConfigured) return java.util.Collections.emptyList();
         if (privateMode) return java.util.Collections.emptyList();
         if (prefs.getBoolean(WatchHistory.CORRUPTED_PREF, false)) {
             WatchHistory.setCorrupted(true);
@@ -3641,6 +3668,7 @@ public final class MainActivity extends Activity {
     }
 
     void historyPage() {
+        if (cmsConfigured) { CmsLibraryScreen.show(this, true); return; }
         CatalogScreen.historyPage(this);
     }
 

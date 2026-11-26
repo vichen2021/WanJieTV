@@ -2492,8 +2492,9 @@ public final class LiteJvmChecks {
                         && !first.searchable,
                 "Lite applySiteOverride upgrades unsupported JAR site to HTTP CMS");
         check(
-                jarId.equals(first.siteId()) && "csp_DemoJar".equals(first.originalApi),
-                "Lite siteId remains stable after api override");
+                jarId.equals(first.siteId()) && "csp_DemoJar".equals(first.originalApi)
+                        && "s_jar".equals(first.sourceKey()),
+                "Lite local identity stays stable and the CMS key excludes the API URL");
         check("主力分组".equals(edited.get(1).group), "Lite custom group applied to remaining site");
 
         List<LiteCatalog.Site> refreshed =

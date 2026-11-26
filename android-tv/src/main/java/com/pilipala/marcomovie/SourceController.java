@@ -2011,6 +2011,7 @@ final class SourceController {
     }
 
     static void showLiveImportDialog(MainActivity a) {
+        if (CmsLibraryScreen.enabled(a)) return;
         LinearLayout panel = a.vertical();
         panel.setPadding(a.dp(4), a.dp(6), a.dp(4), a.dp(4));
 

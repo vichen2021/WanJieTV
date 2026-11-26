@@ -94,7 +94,8 @@ final class DetailScreen {
         topBar.addView(topSpacer, new LinearLayout.LayoutParams(0, 1, 1f));
 
         final boolean initialFav =
-                Favorites.contains(a.prefs.getString(Prefs.FAVORITES, "[]"), s.key, listing.id);
+                !CmsLibraryScreen.enabled(a)
+                        && Favorites.contains(a.prefs.getString(Prefs.FAVORITES, "[]"), s.key, listing.id);
         final Button favorite =
                 glassNavButton(
                         a,
@@ -414,6 +415,10 @@ final class DetailScreen {
     }
 
     static void bindFavoriteAction(MainActivity a, Cms.Site s, Cms.Video v, Button favorite) {
+        if (CmsLibraryScreen.enabled(a)) {
+            CmsLibraryScreen.bindFavorite(a, s, v, favorite, false);
+            return;
+        }
         boolean isFav = Favorites.contains(a.prefs.getString(Prefs.FAVORITES, "[]"), s.key, v.id);
         favorite.setText(isFav ? "♥ 已收藏" : "♡ 加入收藏");
         styleGlassButton(a, favorite, favorite.hasFocus(), isFav);
@@ -820,6 +825,7 @@ final class DetailScreen {
                             selected ? "● " + lineBaseLabel : lineBaseLabel,
                             "detail-line:" + n,
                             () -> {
+                                if (a.current != null) a.current.selection.selectLine(video.lines.get(index).name);
                                 renderEpisodes(a, site, video, index, 0, panel, null);
                                 View play = a.root.findViewWithTag("detail-play");
                                 if (play instanceof Button) {

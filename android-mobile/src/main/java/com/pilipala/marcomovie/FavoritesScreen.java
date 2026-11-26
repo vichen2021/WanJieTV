@@ -12,6 +12,7 @@ final class FavoritesScreen {
     }
 
     void show() {
+        if (CmsLibraryScreen.enabled(a)) { CmsLibraryScreen.show(a, false); return; }
         a.renderPage("我的收藏", "YOUR COLLECTION");
         List<Favorites.Entry> entries = Favorites.read(a.prefs.getString(Prefs.FAVORITES, "[]"));
         if (entries.isEmpty()) {

@@ -284,7 +284,14 @@ final class SettingsScreen {
                     break;
                 case TV_CAT_UPDATES:
                     renderTvRightHeader(pane, "软件更新", "镜像站优先加速检查与下载，安装前自动校验 SHA-256 与应用签名。");
-                    tvUpdateInlineRows();
+                    if (CmsLibraryScreen.enabled(a)) {
+                        link("玩界账号", "", "settings-wj-account", () -> CmsAccountScreen.open(a));
+                        link("服务导航", "", "settings-app-navigation", () -> open(() -> CmsAccountScreen.showPublic(a, true)));
+                        link("软件版本", "", "settings-app-version", () -> open(() -> CmsAccountScreen.showPublic(a, false)));
+                        link("公告", "", "settings-notices", () -> new NoticeScreen(a).open());
+                    } else {
+                        tvUpdateInlineRows();
+                    }
                     break;
                 default:
                     renderTvRightHeader(pane, "外观与壁纸", "界面按屏幕分辨率自动适配，支持首页封面自适应柔光、自定义柔光渐变与扫码上传壁纸。");
@@ -560,6 +567,10 @@ final class SettingsScreen {
     }
 
     void link(String title, String detail, String key, Runnable action) {
+        link(a.body, title, detail, key, action);
+    }
+
+    View link(LinearLayout parent, String title, String detail, String key, Runnable action) {
         boolean tv = a.isTvDevice();
         LinearLayout row = a.row();
         row.setGravity(Gravity.CENTER_VERTICAL);
@@ -669,7 +680,8 @@ final class SettingsScreen {
         row.setOnClickListener(v -> action.run());
         LinearLayout.LayoutParams size = new LinearLayout.LayoutParams(-1, -2);
         size.bottomMargin = a.dp(14);
-        a.body.addView(row, size);
+        parent.addView(row, size);
+        return row;
     }
 
     void open(Runnable page) {
@@ -682,10 +694,16 @@ final class SettingsScreen {
             return;
         }
         page("设置", "");
+        if (NoticeScreen.isConfigured(a))
+            link("玩界账号", "", "settings-wj-account", () -> CmsAccountScreen.open(a));
         link("首页与壁纸", "", "settings-appearance", () -> open(this::appearance));
         link("播放与字幕", "", "settings-playback", () -> open(this::playback));
-        link("搜索与数据", "", "settings-data", () -> open(this::data));
-        link("软件更新", "", "settings-updates", () -> open(() -> new UpdateScreen(a).show()));
+        if (!CmsLibraryScreen.enabled(a)) link("搜索与数据", "", "settings-data", () -> open(this::data));
+        link("软件更新", "", "settings-updates", () -> open(() -> CmsAccountScreen.showPublic(a, false)));
+        if (NoticeScreen.isConfigured(a))
+            link("服务导航", "", "settings-app-navigation", () -> open(() -> CmsAccountScreen.showPublic(a, true)));
+        if (NoticeScreen.isConfigured(a))
+            link("公告", "", "settings-notices", () -> new NoticeScreen(a).open());
     }
 
     void decoders() {
@@ -2703,7 +2721,7 @@ final class SettingsScreen {
     }
 
     void backupRows() {
-        if (!a.privateMode) {
+        if (!a.privateMode && !CmsLibraryScreen.enabled(a)) {
             link(
                     "多端网络同步",
                     CloudSyncDialog.statusSummary(a),
@@ -2717,7 +2735,7 @@ final class SettingsScreen {
                 () -> pick(45, "application/json", true));
         link(
                 "还原配置与偏好",
-                "从 Marco Movie 备份文件还原",
+                "从 玩界影视 备份文件还原",
                 "settings-restore",
                 () -> pick(46, "application/json", false));
         link("观看历史", "查看、继续播放或删除本机观看记录", "settings-history", () -> open(a::historyPage));
@@ -2810,7 +2828,7 @@ final class SettingsScreen {
                                     a.recreate();
                                 }));
         a.paragraph(
-                "Marco Movie "
+                "玩界影视 "
                         + UpdateManager.installedVersion(a)
                         + " · 作者 Pilipala · github.com/Pilipala9919/MarcoMovie。本产品仅为工具，不含任何影视资源；内容与配置请自行合法获取。播放能力取决于服务授权和设备支持。");
     }

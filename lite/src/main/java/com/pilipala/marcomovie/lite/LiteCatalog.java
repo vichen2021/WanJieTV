@@ -71,15 +71,16 @@ public final class LiteCatalog {
         public String unsupportedParseReason = "";
 
         public String siteId() {
-            String k =
-                    originalKey != null && originalKey.length() > 0
-                            ? originalKey
-                            : (key == null ? "" : key);
             String a =
                     originalApi != null && originalApi.length() > 0
                             ? originalApi
                             : (api == null ? "" : api);
-            return k + "\n" + a;
+            return sourceKey() + "\n" + a;
+        }
+
+        public String sourceKey() {
+            if (originalKey != null && !originalKey.isEmpty()) return originalKey;
+            return key == null ? "" : key;
         }
 
         public boolean isExtTooLarge() {
