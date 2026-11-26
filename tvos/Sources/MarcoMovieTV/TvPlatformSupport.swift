@@ -330,7 +330,7 @@ public enum TvFont {
     public static let badge = Font.system(size: 14, weight: .bold)
 }
 
-/// Official 玩界影视 brand lockup rendering the 3D metallic film-ribbon `M` mark (`BrandLogoMark`)
+/// Official 玩界影视 brand lockup rendering the logo (`BrandLogoMark`)
 /// inside a sleek frosted-dark squircle alongside the signature two-tone `玩界影视` wordmark.
 public struct MarcoBrandLogo: View {
     public var iconSize: CGFloat

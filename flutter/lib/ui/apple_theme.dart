@@ -117,7 +117,7 @@ class AppleColors {
   static const Color glassHighlight = Color(0x52FFFFFF);
 }
 
-/// Brand logo widget rendering the metallic film-ribbon `M` mark
+/// Brand logo widget rendering the 玩界影视 mark
 /// (`assets/logo_mark.png`) and the signature two-tone `玩界影视` wordmark.
 class MarcoBrandLogo extends StatelessWidget {
   final double iconSize;

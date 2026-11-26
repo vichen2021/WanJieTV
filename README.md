@@ -1,10 +1,9 @@
 <div align="center">
   <picture>
     <source media="(prefers-color-scheme: dark)" srcset="docs/images/brand-horizontal-dark.png" />
-    <source media="(prefers-color-scheme: light)" srcset="docs/images/brand-horizontal-light.png" />
-    <img src="docs/images/brand-horizontal-light.png" width="520" alt="Marco Movie — 金属胶片丝带 M 标志与品牌字标" />
+    <img src="docs/images/brand-horizontal-light.png" width="520" alt="玩界影视 Logo" />
   </picture>
-  <h1>Marco Movie</h1>
+  <h1>玩界影视</h1>
   <p>支持 Android 电视、手机、平板，HarmonyOS NEXT（手机 / 平板 / 智慧屏），Apple TV（tvOS）及 Windows / macOS / iOS 多端自适应的播放器。</p>
   <p>作者：<a href="https://github.com/Pilipala9919">Pilipala</a> · Android 手机：0.5.26 · Android 电视：0.5.26 · Android Lite：0.5.7 · Windows：0.5.24 · macOS：0.5.19 · iOS：0.5.33 · Apple TV：0.1.1 · HarmonyOS NEXT：0.1.1 · 各端独立更新</p>
   <p><a href="https://marcotv.wlj9919.top/movie/">镜像下载与产品展示</a> · <a href="https://github.com/Pilipala9919/MarcoMovie/releases">GitHub 下载</a> · <a href="docs/USER_GUIDE.md">使用指南</a> · <a href="docs/BUILD.md">构建说明</a> · <a href="docs/PRIVACY.md">隐私说明</a></p>
