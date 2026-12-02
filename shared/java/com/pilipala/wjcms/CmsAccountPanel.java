@@ -51,6 +51,16 @@ public final class CmsAccountPanel extends LinearLayout {
         setSaveFromParentEnabled(false);
     }
 
+    public interface ProfileExtra {
+        View create(CmsAccountClient.Profile profile, Runnable refresh);
+    }
+
+    private ProfileExtra profileExtra;
+
+    public void setProfileExtra(ProfileExtra extra) {
+        profileExtra = extra;
+    }
+
     public void openFeedbackOnArrival() {
         openFeedback = true;
     }
@@ -233,6 +243,13 @@ public final class CmsAccountPanel extends LinearLayout {
         if (!profile.groupName.isEmpty()) text(profile.groupName, 16, secondaryColor);
         if (!profile.email.isEmpty()) text(profile.email, 16, secondaryColor);
         if (!message.isEmpty()) text(message, 15, secondaryColor);
+        if (profileExtra != null) {
+            if (!profile.endTime.isEmpty())
+                text("会员到期时间 " + profile.endTime.replace('T', ' '), 16, secondaryColor);
+            addView(profileExtra.create(profile, new Runnable() {
+                @Override public void run() { restore(); }
+            }));
+        }
         TextView edit = action("编辑资料", new Runnable() {
             @Override public void run() { loadProfileEditor(profile); }
         });

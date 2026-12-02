@@ -122,9 +122,55 @@ public final class CmsAccountChecks {
         verifyMemberActions();
         verifyAppServices();
         verifyLibrary();
+        verifyRewards();
         System.out.println(
                 "CMS account login, registration, rotation, retry, and logout checks passed");
         if (args.length == 1) verifyHttpsFixture(args[0]);
+    }
+
+    private static void verifyRewards() throws Exception {
+        check("1天1小时1分钟".equals(RewardVideo.duration(1501)), "mixed duration");
+        check("2天".equals(RewardVideo.duration(2880)), "whole days");
+        check("30分钟".equals(RewardVideo.duration(30)), "minute duration");
+        check(RewardVideo.https("http://example.test").isEmpty(), "reject cleartext");
+        check(RewardVideo.https("https://user@example.test/").isEmpty(), "reject userinfo");
+        check(RewardVideo.expiry("2026-11-29T08:00:00.1234567+08:00")
+                == RewardVideo.expiry("2026-11-29T00:00:00Z")
+                && RewardVideo.expiry("2026-11-29T00:00:00Z") > 0, "ISO expiry");
+        String root = "/api/app/member/rewarded-video/";
+        for (String platform : new String[]{"android-tv", "android-mobile"}) {
+            TestServer server = new TestServer();
+            CmsAccountSession session = new CmsAccountSession(
+                    new CmsAccountClient("https://cms.example.test", server, null, null),
+                    new MemoryStore(), platform);
+            server.next("login", 200, success(tokens("reward") + ",\"member\":" + profile()));
+            String member = session.authenticate(false, "tester", "Secret_8", "").id;
+            RewardVideo api = new RewardVideo(session, member, platform);
+            server.route("GET", root + "offer?platform=" + platform, 200,
+                    success("\"available\":true,\"rewardMinutes\":120"));
+            check(api.fetch("", false).getLong("rewardMinutes") == 120, "configured duration");
+            String id = UUID.randomUUID().toString();
+            server.route("POST", root + "sessions", 0, "");
+            try { api.fetch(id, true); throw new AssertionError("unexpected create success"); }
+            catch (SocketTimeoutException expected) {}
+            String row = "\"requestId\":\"" + id + "\",\"status\":\"";
+            server.route("POST", root + "sessions", 200, success(row + "pending\",\"rewardMinutes\":30"));
+            JSONObject pending = api.fetch(id, true);
+            check("30分钟".equals(RewardVideo.duration(pending.getLong("rewardMinutes"))),
+                    "changed award comes from the created session");
+            JSONObject post = new JSONObject(server.last.request.toString("UTF-8"));
+            check(id.equals(post.getString("requestId")) && platform.equals(post.getString("platform"))
+                    && "Bearer access.reward".equals(server.last.bearer), "idempotent authorized create");
+            server.route("GET", root + "sessions/" + id, 200,
+                    success(row + "completed\",\"rewardMinutes\":30"));
+            JSONObject completed = api.fetch(id, false);
+            check(completed.getString("status").equals("completed")
+                    && completed.getLong("rewardMinutes") == 30, "granted snapshot");
+            try {
+                new RewardVideo(session, "another-member", platform).fetch(id, false);
+                throw new AssertionError("cross-member request");
+            } catch (IOException expected) {}
+        }
     }
 
     private static void verifyColdLogout() throws Exception {

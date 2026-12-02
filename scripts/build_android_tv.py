@@ -168,7 +168,7 @@ def main():
         '-R', BUILD / 'resources.zip',
     )
 
-    sources = sorted((SRC / 'java').rglob('*.java')) + sorted((ROOT / 'shared/java').rglob('*.java')) + sorted(generated.rglob('*.java'))
+    sources = sorted((SRC / 'java').rglob('*.java')) + sorted((ROOT / 'shared/java').rglob('*.java')) + sorted((ROOT / 'shared/android-standard').rglob('*.java')) + sorted(generated.rglob('*.java'))
     argfile = BUILD / 'javac-sources.txt'
     argfile.write_text('\n'.join('"' + str(p).replace('\\', '/') + '"' for p in sources) + '\n', encoding='utf-8')
     run(

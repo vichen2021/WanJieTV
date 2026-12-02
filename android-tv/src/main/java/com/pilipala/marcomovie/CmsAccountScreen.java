@@ -1,6 +1,7 @@
 package com.pilipala.marcomovie;
 
 import android.widget.LinearLayout;
+import com.pilipala.wjcms.RewardVideoView;
 import com.pilipala.wjcms.CmsAccountClient;
 import com.pilipala.wjcms.CmsAccountPanel;
 import com.pilipala.wjcms.CmsAccountSession;
@@ -11,6 +12,7 @@ import com.pilipala.wjcms.CmsPublicPanel;
 
 final class CmsAccountScreen {
     private static CmsAccountSession session;
+    private static String sessionOrigin;
     private static CmsAppServices appServices;
     private static final String TITLE = "玩界账号";
 
@@ -31,6 +33,8 @@ final class CmsAccountScreen {
         if (account == null) return;
         CmsAccountPanel panel = new CmsAccountPanel(activity, account, activity.isTvDevice(),
                 MainActivity.WHITE, MainActivity.MUTED, TvV17Theme.OPAQUE_SURFACE, TvV17Theme.FOCUS);
+        panel.setProfileExtra((profile, refresh) -> new RewardVideoView(activity, account,
+                profile.id, "android-tv", CmsNoticeConfig.origin(activity), refresh));
         if (feedback) panel.openFeedbackOnArrival();
         activity.body.addView(panel, new LinearLayout.LayoutParams(-1, -2));
     }
@@ -39,7 +43,8 @@ final class CmsAccountScreen {
         CmsAccountClient client =
                 new CmsAccountClient(CmsNoticeConfig.origin(activity), null, null);
         if (client.originKey().isEmpty()) return null;
-        if (session == null) {
+        if (session == null || !client.originKey().equals(sessionOrigin)) {
+            sessionOrigin = client.originKey();
             CmsEncryptedAccountStore store =
                     new CmsEncryptedAccountStore(
                             activity.getApplicationContext(),

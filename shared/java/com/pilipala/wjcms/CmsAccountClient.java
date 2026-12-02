@@ -36,6 +36,7 @@ public final class CmsAccountClient {
         public final String groupName;
         public final String portrait;
         public final String email;
+        public final String endTime;
 
         Profile(JSONObject data) throws Failure {
             id = CmsNoticeClient.text(data, "id");
@@ -43,6 +44,7 @@ public final class CmsAccountClient {
             nickName = CmsNoticeClient.text(data, "nickName");
             groupName = CmsNoticeClient.text(data, "groupName");
             portrait = CmsNoticeClient.text(data, "portrait");
+            endTime = CmsNoticeClient.text(data, "endTime");
             email = CmsNoticeClient.text(data, "email");
             if (id.isEmpty() || memberName.isEmpty()) throw new Failure(false, false);
         }
