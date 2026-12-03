@@ -299,7 +299,7 @@ final class DlnaCastClient {
 
     static String buildDidlMetadata(String mediaUrl, String title) {
         String safeTitle =
-                title == null || title.trim().isEmpty() ? "Marco Movie 投屏视频" : title.trim();
+                title == null || title.trim().isEmpty() ? "玩界影视 投屏视频" : title.trim();
         String safeUrl = mediaUrl == null ? "" : mediaUrl.trim();
         return "<DIDL-Lite xmlns=\"urn:schemas-upnp-org:metadata-1-0/DIDL-Lite/\" "
                 + "xmlns:dc=\"http://purl.org/dc/elements/1.1/\" "

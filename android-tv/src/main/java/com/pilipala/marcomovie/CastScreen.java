@@ -45,9 +45,9 @@ final class CastScreen {
 
         boolean enabled = a.prefs.getBoolean(Prefs.CAST_ENABLED, true);
         a.syncCastService();
-        String deviceName = a.prefs.getString(Prefs.CAST_DEVICE_NAME, "Marco Movie 电视端");
+        String deviceName = a.prefs.getString(Prefs.CAST_DEVICE_NAME, "玩界影视 电视端");
         if (deviceName == null || deviceName.trim().isEmpty()) {
-            deviceName = "Marco Movie 电视端";
+            deviceName = "玩界影视 电视端";
         }
 
         LinearLayout actions = a.row();
@@ -126,7 +126,7 @@ final class CastScreen {
         TextView guide =
                 a.text(
                         "1. 确保手机与本机电视连接在同一 Wi-Fi / 路由器局域网。\n"
-                                + "2. 在爱奇艺、优酷、腾讯视频、哔哩哔哩或手机端 Marco Movie 播放页点击「投屏」，直接选择「"
+                                + "2. 在爱奇艺、优酷、腾讯视频、哔哩哔哩或手机端 玩界影视 播放页点击「投屏」，直接选择「"
                                 + deviceName
                                 + "」。\n"
                                 + "3. 也可使用手机浏览器扫描右侧二维码，直接推送视频链接并远程控制播放进度与音量。",
@@ -238,12 +238,12 @@ final class CastScreen {
         } else if (svc != null && !svc.closed) {
             if (svc.ssdpActive) {
                 receiverBadgeView.setText(
-                        "● DLNA / Bonjour 接收在线 · 手机端视频软件与 Marco Movie iOS 均可直接发现");
+                        "● DLNA / Bonjour 接收在线 · 手机端视频软件与 玩界影视 iOS 均可直接发现");
             } else if (svc.bonjourActive) {
                 receiverBadgeView.setText(
-                        "● Bonjour / 局域网直连在线（系统占用 1900 端口，Marco Movie iOS 可自动发现）");
+                        "● Bonjour / 局域网直连在线（系统占用 1900 端口，玩界影视 iOS 可自动发现）");
             } else {
-                receiverBadgeView.setText("● 局域网直连在线（系统占用 1900 端口，Marco Movie iOS 可自动发现或输入下方 IP）");
+                receiverBadgeView.setText("● 局域网直连在线（系统占用 1900 端口，玩界影视 iOS 可自动发现或输入下方 IP）");
             }
             receiverBadgeView.setTextColor(0xff66d4cf);
         } else {
@@ -267,7 +267,7 @@ final class CastScreen {
         edit.setSingleLine(true);
         edit.setText(currentName);
         edit.setSelection(edit.getText().length());
-        edit.setHint("例如：客厅电视 · Marco Movie");
+        edit.setHint("例如：客厅电视 · 玩界影视");
         edit.setTextColor(MainActivity.WHITE);
         edit.setHintTextColor(MainActivity.MUTED);
         edit.setBackground(a.bg(0xff262832, 10));
@@ -284,7 +284,7 @@ final class CastScreen {
                                             edit.getText() == null
                                                     ? ""
                                                     : edit.getText().toString());
-                            if (next.isEmpty()) next = "Marco Movie 电视端";
+                            if (next.isEmpty()) next = "玩界影视 电视端";
                             a.prefs.edit().putString(Prefs.CAST_DEVICE_NAME, next).apply();
                             if (a.castService != null) a.castService.updateFriendlyName(next);
                             a.toast("投屏名称已更新为：" + next);

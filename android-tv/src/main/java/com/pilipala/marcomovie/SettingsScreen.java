@@ -165,7 +165,7 @@ final class SettingsScreen {
         brandFoot.setPadding(a.dp(16), a.dp(14), a.dp(16), a.dp(14));
         brandFoot.setBackground(TvV17Surface.rounded(0x4d141822, a.dp(16), 0x1cffffff, a.dp(1)));
         TextView brandTitle =
-                a.text("Marco Movie  " + UpdateManager.installedVersion(a), 13, 0xd8f5f5f7);
+                a.text("玩界影视  " + UpdateManager.installedVersion(a), 13, 0xd8f5f5f7);
         brandTitle.setTypeface(null, Typeface.BOLD);
         brandFoot.addView(brandTitle);
         TextView hint = a.text("↑↓ 即时切换 · → 进入右侧 · 返回退出", 11.5f, 0x99ebebf5);

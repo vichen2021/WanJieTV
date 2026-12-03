@@ -632,7 +632,7 @@ final class HomeDock {
         iconLp.rightMargin = a.dp(Math.round(9 * fitScale));
         pill.addView(mark, iconLp);
 
-        brandText = a.text("Marco Movie", 16f * fitScale, MainActivity.WHITE);
+        brandText = a.text("玩界影视", 16f * fitScale, MainActivity.WHITE);
         brandText.setTextSize(android.util.TypedValue.COMPLEX_UNIT_PX, a.dp(16f * fitScale));
         brandText.setTag("home-brand-word");
         brandText.setTypeface(null, Typeface.BOLD);
@@ -796,7 +796,7 @@ final class HomeDock {
         brand.setFocusable(false);
         brand.setClickable(false);
         brand.setDescendantFocusability(ViewGroup.FOCUS_BLOCK_DESCENDANTS);
-        brand.setContentDescription("Marco Movie");
+        brand.setContentDescription("玩界影视");
         LinearLayout.LayoutParams header =
                 new LinearLayout.LayoutParams(-1, a.dp(Math.round(44 * fitScale)));
         header.bottomMargin = a.dp(Math.round(8 * fitScale));

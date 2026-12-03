@@ -650,7 +650,7 @@ final class CrashReportStore {
                         .append("\n```\n</details>\n\n");
             }
         }
-        sb.append("_由 Marco Movie 客户端脱敏生成（不含片源链接、网盘凭证与个人隐私数据）。_\n");
+        sb.append("_由 玩界影视 客户端脱敏生成（不含片源链接、网盘凭证与个人隐私数据）。_\n");
         return sb.toString();
     }
 
