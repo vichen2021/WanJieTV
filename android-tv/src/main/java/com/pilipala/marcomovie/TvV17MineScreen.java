@@ -80,6 +80,7 @@ final class TvV17MineScreen {
         header.setTag("mine-compact-header");
         header.setGravity(Gravity.CENTER_VERTICAL);
 
+        a.addTvBackButton(header, a::onBackPressed);
         TextView heading = a.text("我的", 28, TvV17Theme.TEXT);
         heading.setTypeface(null, Typeface.BOLD);
         header.addView(heading, new LinearLayout.LayoutParams(-2, -2));

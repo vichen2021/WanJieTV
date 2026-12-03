@@ -721,6 +721,7 @@ final class AccountPanel {
 
         // Header row: title + storage permission pill
         LinearLayout headRow = a.row();
+        a.addTvBackButton(headRow, dialog::dismiss);
         headRow.setGravity(Gravity.CENTER_VERTICAL);
         LinearLayout titleCol = a.vertical();
         TextView heading = a.text("网盘与配置中心", 21, MainActivity.WHITE);
@@ -1472,13 +1473,6 @@ final class AccountPanel {
         int panelW = Math.min(a.dp(740), a.windowWidth() - a.dp(64));
         int maxBodyH = Math.max(a.dp(220), a.windowHeight() - a.dp(178));
         panel.addView(scrollViewport, new LinearLayout.LayoutParams(-1, maxBodyH));
-
-        a.gap(panel, 8);
-        LinearLayout footer = a.row();
-        footer.setGravity(Gravity.RIGHT);
-        android.widget.Button close = a.navButton("完成", "account-close", dialog::dismiss);
-        footer.addView(close, new LinearLayout.LayoutParams(a.dp(120), a.dp(40)));
-        panel.addView(footer, new LinearLayout.LayoutParams(-1, -2));
 
         final Runnable tvLiveRefresh =
                 () -> {

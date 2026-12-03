@@ -45,7 +45,7 @@ final class PlayerChrome {
     final BrandLogoLoaderView brandLoader;
     final TextView hudProgressView;
     final View hudDivider;
-    final Button backBtn;
+    final View backBtn;
     final FrameLayout lockBtn;
     final LinearLayout unlockPill;
     final TextView rewindBtn, forwardBtn;
@@ -346,7 +346,7 @@ final class PlayerChrome {
             topActions.setMotionEventSplittingEnabled(false);
             topActions.setGravity(Gravity.CENTER_VERTICAL);
             topActions.setPadding(0, 0, 0, a.dp(8));
-            backBtn =
+            Button mobileBack =
                     a.navButton(
                             "‹ 返回",
                             "player-back",
@@ -355,7 +355,8 @@ final class PlayerChrome {
                                 PlaybackControls.clearSleepTimerOnLeave();
                                 a.leavePlayback();
                             });
-            backBtn.setTextColor(MainActivity.WHITE);
+            mobileBack.setTextColor(MainActivity.WHITE);
+            backBtn = mobileBack;
             backBtn.setBackground(chromeSurface(0xcc22222a, 17, 0x33ffffff));
             topActions.addView(backBtn, new LinearLayout.LayoutParams(-2, a.dp(34)));
             mobileSpecBadgeRow = a.row();
@@ -370,11 +371,21 @@ final class PlayerChrome {
             heading.addView(topActions, new LinearLayout.LayoutParams(-1, -2));
         } else {
             topActions = null;
-            backBtn = null;
+            backBtn = a.tvBackButton("player-back", () -> {
+                cancelActiveTouchGesture();
+                PlaybackControls.clearSleepTimerOnLeave();
+                a.leavePlayback();
+            });
+            backBtn.setId(View.generateViewId());
             mobileSpecBadgeRow = null;
         }
         LinearLayout titleRow = a.row();
         titleRow.setGravity(Gravity.CENTER_VERTICAL);
+        if (a.isTvDevice()) {
+            LinearLayout.LayoutParams size = new LinearLayout.LayoutParams(a.dp(44), a.dp(44));
+            size.rightMargin = a.dp(10);
+            titleRow.addView(backBtn, size);
+        }
         titleView = a.text(video.title, a.isPortrait() ? 20 : 26, MainActivity.WHITE);
         if (a.isTvDevice()) {
             titleView.setTextSize(android.util.TypedValue.COMPLEX_UNIT_PX, u * 20.5f);

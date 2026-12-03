@@ -1327,7 +1327,7 @@ final class SourceController {
                                                 a.open(
                                                         new MainActivity.Screen(
                                                                 () -> {
-                                                                    a.renderPage(
+                                                                    a.renderTvSubpage(
                                                                             "正在导入",
                                                                             "IMPORT CONFIGURATION");
                                                                     a.load(
@@ -1355,7 +1355,7 @@ final class SourceController {
                                             a.open(
                                                     new MainActivity.Screen(
                                                             () -> {
-                                                                a.renderPage(
+                                                                a.renderTvSubpage(
                                                                         "多源分组导入",
                                                                         "MULTI-SOURCE IMPORT");
                                                                 a.load(

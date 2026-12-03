@@ -1462,7 +1462,50 @@ public final class MainActivity extends Activity {
         generation++;
     }
 
+    ImageButton tvBackButton(String tag, Runnable goBack) {
+        ImageButton backButton = new ImageButton(this);
+        backButton.setImageResource(R.drawable.ic_tv_back);
+        backButton.setScaleType(ImageView.ScaleType.CENTER);
+        backButton.setPadding(0, 0, 0, 0);
+        backButton.setTag(tag);
+        backButton.setContentDescription("返回");
+        backButton.setFocusableInTouchMode(true);
+        backButton.setStateListAnimator(null);
+        backButton.setBackground(null);
+        if (android.os.Build.VERSION.SDK_INT >= 26) backButton.setDefaultFocusHighlightEnabled(false);
+        backButton.setOnFocusChangeListener((view, focused) -> {
+            float scale = focused ? 1.18f : 1f;
+            view.animate().scaleX(scale).scaleY(scale).setDuration(120).start();
+        });
+        backButton.setOnClickListener(v -> goBack.run());
+        pressFeedback(backButton);
+        return backButton;
+    }
+
+    void addTvBackButton(LinearLayout bar, Runnable goBack) {
+        ImageButton backButton = tvBackButton("tv-page-back", goBack);
+        LinearLayout.LayoutParams buttonSize = new LinearLayout.LayoutParams(dp(64), dp(46));
+        buttonSize.rightMargin = dp(12);
+        bar.addView(backButton, buttonSize);
+    }
+
+    void addTvBackHeading(LinearLayout parent, TextView heading, Runnable goBack) {
+        LinearLayout bar = row();
+        bar.setGravity(Gravity.CENTER_VERTICAL);
+        addTvBackButton(bar, goBack);
+        bar.addView(heading, new LinearLayout.LayoutParams(0, -2, 1));
+        parent.addView(bar);
+    }
+
+    void renderTvSubpage(String title, String eyebrow) {
+        renderPage(title, eyebrow, false, true);
+    }
+
     void renderPage(String title, String eyebrow, boolean navigation) {
+        renderPage(title, eyebrow, navigation, false);
+    }
+
+    private void renderPage(String title, String eyebrow, boolean navigation, boolean backHeading) {
         preparePage(navigation);
         root = newGlassBackdropRoot();
         root.setClipChildren(false);
@@ -1567,7 +1610,8 @@ public final class MainActivity extends Activity {
             gap(body, 10);
             TextView heading = text(title, 36, WHITE);
             heading.setTypeface(null, Typeface.BOLD);
-            body.addView(heading);
+            if (backHeading) addTvBackHeading(body, heading, this::onBackPressed);
+            else body.addView(heading);
             gap(body, 16);
         }
         if (!reduced) {

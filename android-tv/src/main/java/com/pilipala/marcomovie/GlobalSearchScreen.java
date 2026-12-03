@@ -465,15 +465,7 @@ public final class GlobalSearchScreen implements AutoCloseable {
         a.gap(left, 5);
         LinearLayout editing = a.row();
         left.addView(editing);
-        keyButton(
-                editing,
-                "空格",
-                "search-space",
-                () -> {
-                    keyboard.space();
-                    changed();
-                },
-                1);
+        keyButton(editing, "返回", "search-back", a::onBackPressed, 1);
         keyButton(
                 editing,
                 "删除",
@@ -658,7 +650,7 @@ public final class GlobalSearchScreen implements AutoCloseable {
                         () -> {
                             if (!current()) return;
                             if ("search-clear".equals(tag)) imeDraft.clear();
-                            if (imeDraft.composing()) {
+                            if (imeDraft.composing() && !"search-back".equals(tag)) {
                                 a.toast("输入法文字尚未确认，请双击输入框继续或取消");
                                 return;
                             }
@@ -700,13 +692,23 @@ public final class GlobalSearchScreen implements AutoCloseable {
                         : keyboard.mode() == PinyinKeyboardModel.Mode.LETTERS
                                 ? "abcdefghijklmnopqrstuvwxyz"
                                 : "abcdefghijklmnopqrstuvwxyz'";
-        for (int start = 0; start < characters.length(); start += 6) {
+        for (int start = 0; start <= characters.length(); start += 6) {
             LinearLayout row = a.row();
             keys.addView(row);
             for (int column = 0; column < 6; column++) {
                 int index = start + column;
-                if (index >= characters.length()) {
-                    row.addView(new View(a), new LinearLayout.LayoutParams(0, a.dp(32), 1));
+                if (index == characters.length()) {
+                    Button space = keyButton(row, "␣", "search-space", () -> {
+                        keyboard.space();
+                        changed();
+                    }, 1);
+                    space.setContentDescription("空格");
+                    continue;
+                }
+                if (index > characters.length()) {
+                    LinearLayout.LayoutParams slot = new LinearLayout.LayoutParams(0, a.dp(28), 1);
+                    slot.setMargins(a.dp(2), a.dp(2), a.dp(2), a.dp(2));
+                    row.addView(new View(a), slot);
                     continue;
                 }
                 String letter = characters.substring(index, index + 1);

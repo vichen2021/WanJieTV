@@ -35,13 +35,11 @@ final class CastScreen {
     }
 
     void show() {
-        a.renderPage("无线投屏", "WIRELESS CAST RECEIVER");
+        a.renderTvSubpage("无线投屏", "WIRELESS CAST RECEIVER");
         a.body.setTag("cast-screen");
         screenTicket = a.generation;
         if (a.privateMode) {
             a.paragraph("当前处于隐私空间，所有局域网广播与远程投屏接收已严格隔离关闭。退出隐私空间后即可使用无线投屏。");
-            Button backBtn = a.button("返回", "primary", a::onBackPressed);
-            a.addButton(a.body, backBtn);
             return;
         }
 

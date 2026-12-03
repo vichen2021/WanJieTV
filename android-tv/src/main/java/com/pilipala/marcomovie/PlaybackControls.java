@@ -1602,7 +1602,7 @@ final class PlaybackControls {
             if (modernTv) {
                 cur.setNextFocusUpId(
                         SleepTimerSheet.resolveActionUpFocusId(
-                                sleepVisible, sleepExtendId, cur.getId()));
+                                sleepVisible, sleepExtendId, a.playerChrome.backBtn.getId()));
                 cur.setNextFocusDownId(live ? cur.getId() : timeline.getId());
             } else {
                 // Double-Layer TV: floating timeline sits directly ABOVE the icon dock
@@ -1632,6 +1632,7 @@ final class PlaybackControls {
                 || lastFocusedModernButton.getVisibility() != View.VISIBLE) {
             lastFocusedModernButton = vis.get(0);
         }
+        if (a.isTvDevice()) a.playerChrome.backBtn.setNextFocusDownId(lastFocusedModernButton.getId());
         if (modernTv) {
             timeline.setNextFocusUpId(lastFocusedModernButton.getId());
             timeline.setNextFocusDownId(lastFocusedModernButton.getId());

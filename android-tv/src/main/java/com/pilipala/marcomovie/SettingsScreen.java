@@ -115,6 +115,7 @@ final class SettingsScreen {
         // Fixed Top Apple tvOS Header Row (Title + Live Clock)
         LinearLayout headerBar = a.row();
         headerBar.setGravity(Gravity.CENTER_VERTICAL);
+        a.addTvBackButton(headerBar, a::onBackPressed);
         TextView heading = a.text("设置", 32, TvV17Theme.TEXT);
         heading.setTypeface(null, Typeface.BOLD);
         headerBar.addView(heading, new LinearLayout.LayoutParams(0, -2, 1f));

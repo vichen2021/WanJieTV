@@ -105,6 +105,7 @@ final class TvV17LiveScreen {
         header.setClipChildren(false);
         header.setClipToPadding(false);
 
+        a.addTvBackButton(header, a::onBackPressed);
         TextView title = a.text("电视直播", 30, TvV17Theme.TEXT);
         title.setTypeface(null, Typeface.BOLD);
         header.addView(title, new LinearLayout.LayoutParams(-2, -2));
