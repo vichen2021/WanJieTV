@@ -23,6 +23,7 @@ import 'package:marco_movie/ui/adaptive_shell.dart';
 import 'package:marco_movie/ui/cloud_sync_panel.dart';
 import 'package:marco_movie/ui/onboarding/onboarding_prefs.dart';
 import 'package:marco_movie/ui/player_screen.dart';
+import 'package:marco_movie/ui/ohos_hero_artwork.dart';
 import 'package:marco_movie/ui/tv/tv_detail_screen.dart';
 import 'package:marco_movie/ui/tv/tv_focus_widgets.dart';
 import 'package:marco_movie/ui/tv/tv_living_room_shell.dart';
@@ -537,7 +538,8 @@ void main() {
       await tester.pump(const Duration(milliseconds: 250));
       await tester.pump(const Duration(milliseconds: 250));
 
-      expect(find.text('测试大屏电影'), findsOneWidget);
+      final featured = find.byType(OhosFeaturedHero);
+      expect(find.descendant(of: featured, matching: find.text('测试大屏电影')), findsOneWidget);
       expect(find.text('电影'), findsOneWidget);
 
       // Press Menu (F1) to verify Site Picker shows available & grayed-out sites
@@ -550,8 +552,8 @@ void main() {
       await tester.pump();
       await tester.pump(const Duration(milliseconds: 250));
 
-      // Open TV Detail Screen by selecting the poster card
-      await tester.tap(find.text('测试大屏电影'));
+      // Open the featured film using its remote-friendly detail action.
+      await tester.tap(find.descendant(of: featured, matching: find.text('详情')));
       await tester.pump();
       await tester.pump(const Duration(milliseconds: 350));
 
@@ -3307,12 +3309,16 @@ http://127.0.0.1:18080/b1.m3u8
         final backupTile = find.text('跨平台备份与恢复').evaluate().isNotEmpty
             ? find.text('跨平台备份与恢复')
             : find.text('备份与恢复');
+        // Include the fixed bottom navigation in the visibility check.
         await tester.scrollUntilVisible(
-          backupTile,
+          backupTile.hitTestable(),
           250,
-          scrollable: find.byType(Scrollable).last,
+          scrollable: find.ancestor(
+            of: backupTile,
+            matching: find.byType(Scrollable),
+          ).first,
         );
-        await tester.tap(backupTile);
+        await tester.tap(backupTile.hitTestable());
         await tester.pump();
         await tester.pump(const Duration(milliseconds: 300));
         await tester.tap(find.byKey(const ValueKey('backup-save-json-file')));
@@ -3761,6 +3767,7 @@ http://127.0.0.1:18080/b1.m3u8
         });
         player.handleNativeEvent({
           'type': 'firstFrame',
+          'mediaGeneration': player.mediaGeneration,
           'width': 1920,
           'height': 1080,
         });
@@ -4074,12 +4081,16 @@ http://127.0.0.1:18080/b1.m3u8
         final backupTile = find.text('跨平台备份与恢复').evaluate().isNotEmpty
             ? find.text('跨平台备份与恢复')
             : find.text('备份与恢复');
+        // Include the fixed bottom navigation in the visibility check.
         await tester.scrollUntilVisible(
-          backupTile,
+          backupTile.hitTestable(),
           250,
-          scrollable: find.byType(Scrollable).last,
+          scrollable: find.ancestor(
+            of: backupTile,
+            matching: find.byType(Scrollable),
+          ).first,
         );
-        await tester.tap(backupTile);
+        await tester.tap(backupTile.hitTestable());
         await tester.pump();
         await tester.pump(const Duration(milliseconds: 300));
 

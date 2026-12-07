@@ -28,11 +28,50 @@ public final class PlayerLockChecks {
     }
 
     public static void main(String[] args) {
+        testPluginFinishKeepsHostNavigation();
         testTvDeviceNeverLocks();
         testMobileLandscapeLockBlocksAllInteractions();
         testTabletPortraitLockAndOrientationRestore();
         testLeavePlaybackAndReleasePlayerCleanup();
         System.out.println("ALL PASS (" + checks + " Android player lock checks)");
+    }
+
+    private static void testPluginFinishKeepsHostNavigation() {
+        MainActivity tv = new MainActivity();
+        try {
+            tv.formFactor = TvLayoutPolicy.FORM_TV;
+            MainActivity.Screen home = new MainActivity.Screen(() -> {});
+            home.home = true;
+            MainActivity.Screen detail = new MainActivity.Screen(() -> {});
+            tv.back.push(home);
+            tv.current = detail;
+            tv.generation = 7;
+            java.util.concurrent.FutureTask<Void> request =
+                    new java.util.concurrent.FutureTask<>(() -> null);
+            tv.pageRequests.add(request);
+            tv.finish();
+            tv.finishAffinity();
+            tv.finishAndRemoveTask();
+            check(
+                    !tv.isFinishing()
+                            && tv.current == detail
+                            && tv.back.peek() == home
+                            && tv.generation == 7
+                            && !request.isCancelled(),
+                    "An extension cannot close detail, discard its request, or consume Back");
+            detail.player = true;
+            tv.finish();
+            check(
+                    !tv.isFinishing() && tv.current == detail && tv.generation == 7,
+                    "A late extension finish cannot interrupt playback");
+            detail.player = false;
+            tv.onBackPressed();
+            check(tv.current == home && tv.back.isEmpty(), "User Back still leaves detail");
+            tv.exitApp();
+            check(tv.isFinishing(), "Confirmed app exit still finishes the platform Activity");
+        } finally {
+            shutdownPools(tv);
+        }
     }
 
     private static void testTvDeviceNeverLocks() {

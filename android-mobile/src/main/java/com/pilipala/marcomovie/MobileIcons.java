@@ -73,6 +73,8 @@ final class MobileIcons {
     static final int IC_EXTERNAL = 54;
     static final int IC_REPLAY = 55;
     static final int IC_SKIP = 56;
+    static final int IC_SHORT_DRAMA = 57;
+    static final int IC_EPISODES = 58;
 
     // Library & Settings categories
     static final int IC_CLOUD_SYNC = 70;
@@ -540,6 +542,12 @@ final class MobileIcons {
                 drawPolyline(c, sp, 4.6f, 7.2f, 10.2f, 12f, 4.6f, 16.8f);
                 drawPolyline(c, sp, 11.2f, 7.2f, 16.8f, 12f, 11.2f, 16.8f);
                 c.drawLine(19.6f, 6.8f, 19.6f, 17.2f, sp);
+                break;
+            case IC_SHORT_DRAMA:
+                drawShortDrama(c, sp, fp);
+                break;
+            case IC_EPISODES:
+                drawEpisodes(c, sp, fp);
                 break;
             case IC_CLOUD_SYNC:
                 drawCloudSync(c, sp);
@@ -1155,6 +1163,25 @@ final class MobileIcons {
         bell.quadTo(6.6f, 15f, 5.6f, 16.6f);
         c.drawPath(bell, sp);
         c.drawArc(new RectF(9.8f, 17.2f, 14.2f, 20.4f), 15f, 150f, false, sp);
+    }
+
+    private static void drawShortDrama(Canvas c, Paint sp, Paint fp) {
+        c.drawRoundRect(new RectF(6.2f, 3.2f, 17.8f, 20.8f), 2.4f, 2.4f, sp);
+        c.drawLine(10.2f, 18.2f, 13.8f, 18.2f, sp);
+        Path play = new Path();
+        play.moveTo(10.3f, 9.0f);
+        play.lineTo(15.0f, 11.8f);
+        play.lineTo(10.3f, 14.6f);
+        play.close();
+        c.drawPath(play, fp);
+    }
+
+    private static void drawEpisodes(Canvas c, Paint sp, Paint fp) {
+        float[] ys = {6.8f, 12f, 17.2f};
+        for (float y : ys) {
+            c.drawCircle(5.2f, y, 1.35f, fp);
+            c.drawLine(9.0f, y, 19.2f, y, sp);
+        }
     }
 
     private static void drawWarning(Canvas c, Paint sp, Paint fp) {

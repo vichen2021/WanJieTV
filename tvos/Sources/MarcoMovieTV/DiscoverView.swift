@@ -6,59 +6,88 @@ import SwiftUI
 public struct DiscoverView: View {
     @EnvironmentObject private var appModel: AppViewModel
 
+    private enum DiscoverFocusTarget: Hashable {
+        case featuredPlay
+        case continueWatching(String)
+        case poster(String)
+    }
+
+    private struct ReturnPoint {
+        let target: DiscoverFocusTarget
+        let site: String
+        let videoID: String
+    }
+
+    private let homeFocusRequest: Int
+    private let onOpenNavigation: () -> Void
+    @State private var didFocusInitialFeature = false
+    @State private var highlightedID: String?
+    @State private var lastOpened: ReturnPoint?
+    @FocusState private var focusedCard: DiscoverFocusTarget?
+
     private let posterColumns: [GridItem] = Array(
         repeating: GridItem(.flexible(), spacing: 26),
         count: 6
     )
 
-    public init() {}
+    public init(homeFocusRequest: Int = 0, onOpenNavigation: @escaping () -> Void = {}) {
+        self.homeFocusRequest = homeFocusRequest
+        self.onOpenNavigation = onOpenNavigation
+    }
 
     public var body: some View {
-        ScrollView {
-            VStack(alignment: .leading, spacing: 28) {
-                discoverTopToolbar
-
-                if !appModel.watchHistory.isEmpty {
-                    continueWatchingRail
-                }
-
-                if appModel.isLoadingDiscover && appModel.discoverVideos.isEmpty {
-                    HStack {
-                        Spacer()
-                        ProgressView("正在加载片单…")
-                            .font(TvFont.body)
-                            .padding(.vertical, 80)
-                        Spacer()
-                    }
-                } else if let err = appModel.discoverError, appModel.discoverVideos.isEmpty {
-                    VStack(spacing: 16) {
-                        Text(appModel.hasManagedContent ? "暂时无法加载内容" : "加载失败：\(err)")
-                            .font(TvFont.body)
-                            .foregroundColor(.orange)
-                        HStack(spacing: 16) {
-                            Button("重试") {
-                                Task { await appModel.loadHomeForActiveSite() }
-                            }
-                            .buttonStyle(TvPillButtonStyle(prominent: true))
-
-                            if !appModel.hasManagedContent {
-                                Button("切换其他片源") {
-                                    appModel.showSiteSwitcherSheet = true
+        GeometryReader { screen in
+            let inset = max(36, screen.size.width * 0.06)
+            ScrollViewReader { proxy in
+                ScrollView(.vertical, showsIndicators: false) {
+                    VStack(alignment: .leading, spacing: 0) {
+                        if let video = featuredVideo, let site = appModel.activeSite {
+                            let stageSize = CGSize(width: screen.size.width, height: screen.size.height * 0.82)
+                            featuredStage(site: site, video: video, inset: inset, proxy: proxy)
+                                .frame(width: stageSize.width, height: stageSize.height)
+                                .background(MovieStillBackdrop(mode: .hero))
+                                .movieArtwork(site: site, summary: video)
+                                .background {
+                                    if appModel.selectedTab == .discover, appModel.selectedDetailContext == nil,
+                                       !appModel.showSiteSwitcherSheet, !site.isEffectivelyPrivate {
+                                        ForEach(Self.neighbors(of: video.id, in: appModel.discoverVideos)) { neighbor in
+                                            NeighborArtworkPreload(viewport: stageSize)
+                                                .movieArtwork(site: site, summary: neighbor)
+                                                .accessibilityHidden(true)
+                                                .allowsHitTesting(false)
+                                        }
+                                    }
                                 }
-                                .buttonStyle(TvPillButtonStyle())
-                            }
+                                .id("discover.hero")
+                                .onAppear {
+                                    guard !didFocusInitialFeature, appModel.selectedTab == .discover else { return }
+                                    didFocusInitialFeature = true
+                                    focus(.featuredPlay, proxy: proxy)
+                                }
                         }
+                        VStack(alignment: .leading, spacing: 28) {
+                            if !appModel.watchHistory.isEmpty { continueWatchingRail }
+                            catalogSection
+                        }
+                        .padding(.horizontal, inset)
+                        .padding(.top, featuredVideo == nil ? 128 : 12)
+                        .padding(.bottom, 62)
                     }
-                    .frame(maxWidth: .infinity)
-                    .padding(.vertical, 60)
-                } else {
-                    posterGridWall
+                }
+                .onChange(of: homeFocusRequest) { _ in
+                    if featuredVideo != nil { focus(.featuredPlay, proxy: proxy) }
+                }
+                .onChange(of: appModel.detailDismissalCount) { _ in restoreLastOpenedCardFocus(proxy) }
+                .onChange(of: appModel.activeSite?.key) { _ in
+                    highlightedID = nil
+                    lastOpened = nil
+                }
+                .onChange(of: focusedCard) { target in
+                    if target == .featuredPlay { proxy.scrollTo("discover.hero", anchor: .top) }
                 }
             }
-            .padding(.horizontal, 56)
-            .padding(.top, 12)
-            .padding(.bottom, 48)
         }
+        .background(MovieStillBackdrop.heroFloor)
         .task {
             if appModel.discoverVideos.isEmpty && appModel.activeSite != nil {
                 await appModel.loadHomeForActiveSite()
@@ -66,47 +95,164 @@ public struct DiscoverView: View {
         }
     }
 
-    private var discoverTopToolbar: some View {
-        HStack(spacing: 18) {
-            ScrollView(.horizontal, showsIndicators: false) {
-                HStack(spacing: 14) {
-                    categoryCapsule(id: "", label: "精选推荐")
-                    ForEach(appModel.categories) { category in
-                        categoryCapsule(id: category.id, label: category.name)
+    private var catalogSection: some View {
+        VStack(alignment: .leading, spacing: 12) {
+            HStack(spacing: 38) {
+                Text("分类片库")
+                    .font(TvFont.sectionTitle)
+                    .foregroundColor(.white)
+                Spacer()
+                categorySelector
+                    .frame(maxWidth: 920)
+            }
+            if appModel.isLoadingDiscover && appModel.discoverVideos.isEmpty {
+                ProgressView("正在加载片单…")
+                    .padding(.vertical, 48)
+            } else if let error = appModel.discoverError {
+                Text(appModel.hasManagedContent ? "暂时无法加载内容" : error)
+                    .font(TvFont.body)
+                    .foregroundColor(.orange)
+                Button("重试") {
+                    Task { await appModel.selectCategory(appModel.selectedCategoryId) }
+                }
+                .buttonStyle(TvPillButtonStyle(prominent: true))
+            } else if appModel.discoverVideos.isEmpty {
+                Text("这个分类暂无影片")
+                    .font(TvFont.body)
+                    .foregroundColor(TvTheme.secondaryText)
+            } else {
+                posterGridWall
+            }
+        }
+    }
+
+    private var featuredVideo: CmsVideo? {
+        appModel.discoverVideos.first { $0.id == highlightedID } ?? appModel.discoverVideos.first
+    }
+
+    private func restoreLastOpenedCardFocus(_ proxy: ScrollViewProxy) {
+        guard appModel.selectedTab == .discover, let origin = lastOpened else { return }
+        lastOpened = nil
+        switch origin.target {
+        case .featuredPlay, .poster:
+            guard origin.site == appModel.activeSite?.key,
+                  appModel.discoverVideos.contains(where: { $0.id == origin.videoID }) else { return }
+            if origin.target == .featuredPlay { highlightedID = origin.videoID }
+        case .continueWatching:
+            guard appModel.watchHistory.contains(where: { $0.site == origin.site && $0.id == origin.videoID }) else { return }
+        }
+        var available: [DiscoverFocusTarget] = appModel.watchHistory.prefix(12).map { .continueWatching($0.key) }
+        available.append(contentsOf: appModel.discoverVideos.map { .poster($0.id) })
+        if featuredVideo != nil { available.append(.featuredPlay) }
+        guard let target = FocusRestorationPlanner.resolvePosterCardReturn(
+            lastOpenedKey: origin.target, availableKeys: available
+        ) else { return }
+        focus(target, proxy: proxy)
+    }
+
+    private func focus(_ target: DiscoverFocusTarget, proxy: ScrollViewProxy) {
+        if target == .featuredPlay {
+            proxy.scrollTo("discover.hero", anchor: .top)
+        } else {
+            proxy.scrollTo(target, anchor: .center)
+        }
+        DispatchQueue.main.async { self.focusedCard = target }
+    }
+
+    static func neighbors(of id: String, in videos: [CmsVideo]) -> [CmsVideo] {
+        guard videos.count > 1, let index = videos.firstIndex(where: { $0.id == id }) else { return [] }
+        let next = videos[(index + 1) % videos.count]
+        let previous = videos[(index + videos.count - 1) % videos.count]
+        return next.id == previous.id ? [next] : [next, previous]
+    }
+
+    private func stepFeature(_ offset: Int) {
+        let videos = appModel.discoverVideos
+        guard videos.count > 1 else { return }
+        let current = videos.firstIndex { $0.id == highlightedID } ?? 0
+        highlightedID = videos[(current + offset + videos.count) % videos.count].id
+    }
+
+    private func featuredStage(site: CmsSite, video: CmsVideo, inset: CGFloat, proxy: ScrollViewProxy) -> some View {
+        let history = MediaEntryResolver.matchingHistory(for: site, videoId: video.id, in: appModel.watchHistory, config: appModel.config)
+        let playTitle = (history?.resumePosition ?? 0) > 0 ? "继续观看" : "播放"
+        return VStack(alignment: .leading, spacing: 13) {
+            Text("推荐影片")
+                .accessibilityIdentifier("discover.featured.film.\(video.id)")
+                .font(.system(size: 20, weight: .semibold))
+                .foregroundColor(.white.opacity(0.86))
+            MovieTitleArt(title: video.title)
+            HStack(spacing: 12) {
+                let metadata = [video.year, video.area, video.remarks].filter { !$0.isEmpty }
+                if !metadata.isEmpty { Text(metadata.joined(separator: "  ·  ")) }
+                if let score = video.doubanScore { Text(String(format: "豆瓣 %.1f", score)) }
+            }
+            .font(.system(size: 23, weight: .medium))
+            .foregroundColor(.white.opacity(0.91))
+            if !video.description.isEmpty {
+                Text(video.description)
+                    .font(.system(size: 25, weight: .medium))
+                    .lineLimit(2)
+                    .frame(maxWidth: 730, alignment: .leading)
+                    .foregroundColor(.white.opacity(0.95))
+                    .shadow(color: .black.opacity(0.5), radius: 3, y: 1)
+            }
+            HStack(spacing: 20) {
+                Button {
+                    lastOpened = ReturnPoint(target: .featuredPlay, site: site.key, videoID: video.id)
+                    appModel.openDetail(site: site, video: video, autoPlay: true)
+                } label: { Label(playTitle, systemImage: "play.fill") }
+                .buttonStyle(TvPillButtonStyle(prominent: true))
+                .focused($focusedCard, equals: .featuredPlay)
+                .accessibilityIdentifier("discover.featured.play")
+                .accessibilityValue(video.title)
+                .onMoveCommand { direction in
+                    switch direction {
+                    case .left: stepFeature(-1)
+                    case .right: stepFeature(1)
+                    case .up: onOpenNavigation()
+                    case .down:
+                        if let item = appModel.watchHistory.first {
+                            focus(.continueWatching(item.key), proxy: proxy)
+                        } else if let first = appModel.discoverVideos.first {
+                            focus(.poster(first.id), proxy: proxy)
+                        }
+                    default: break
                     }
                 }
-                .padding(.horizontal, 6)
-                .padding(.vertical, 8)
-            }
 
-            Spacer(minLength: 16)
-
-            if !appModel.hasManagedContent {
-                HStack(spacing: 12) {
-                    Button {
-                        appModel.showSiteSwitcherSheet = true
-                    } label: {
-                        HStack(spacing: 8) {
-                            Image(systemName: "square.stack.3d.up.fill")
-                                .font(.system(size: 16, weight: .semibold))
-                            Text(appModel.activeSite?.name ?? "切换片源")
-                                .lineLimit(1)
-                        }
+                if appModel.discoverVideos.count > 1 {
+                    HStack(spacing: 8) {
+                        Image(systemName: "chevron.left")
+                        Text("切换推荐")
+                        Image(systemName: "chevron.right")
                     }
-                    .buttonStyle(TvPillButtonStyle())
-
-                    Button {
-                        appModel.openLanQrModal()
-                    } label: {
-                        HStack(spacing: 8) {
-                            Image(systemName: "qrcode")
-                                .font(.system(size: 16, weight: .semibold))
-                            Text("扫码快传")
-                        }
-                    }
-                    .buttonStyle(TvPillButtonStyle())
+                    .font(TvFont.buttonSmall)
+                    .foregroundColor(.white.opacity(0.8))
+                    .accessibilityHidden(true)
                 }
             }
+            .padding(.top, 8)
+        }
+        .padding(.horizontal, inset)
+        .padding(.bottom, 28)
+        .frame(maxWidth: .infinity, maxHeight: .infinity, alignment: .bottomLeading)
+    }
+
+    private var categorySelector: some View {
+        ScrollView(.horizontal, showsIndicators: false) {
+            HStack(spacing: 14) {
+                categoryCapsule(id: "", label: "全部")
+                ForEach(appModel.categories) { category in
+                    categoryCapsule(id: category.id, label: category.name)
+                }
+                if !appModel.hasManagedContent {
+                    Button { appModel.openLanQrModal() } label: { Label("扫码快传", systemImage: "qrcode") }
+                        .buttonStyle(TvPillButtonStyle())
+                }
+            }
+            .padding(.horizontal, 6)
+            .padding(.vertical, 8)
         }
     }
 
@@ -128,23 +274,21 @@ public struct DiscoverView: View {
 
             ScrollView(.horizontal, showsIndicators: false) {
                 HStack(spacing: 24) {
-                    ForEach(appModel.watchHistory.prefix(12)) { item in
+                    ForEach(appModel.watchHistory.prefix(12), id: \.key) { item in
                         Button {
-                            let site = appModel.config.sites.first { $0.key == item.site }
-                                ?? appModel.activeSite
-                            if let targetSite = site {
-                                let stubVideo = CmsVideo(
-                                    id: item.id,
-                                    title: item.title,
-                                    poster: item.poster,
-                                    remarks: item.episode
-                                )
-                                appModel.selectedDetailContext = (targetSite, stubVideo)
-                            }
+                            lastOpened = ReturnPoint(target: .continueWatching(item.key), site: item.site, videoID: item.id)
+                            appModel.openWatchHistoryItem(item)
                         } label: {
-                            ContinueWatchingCard(item: item)
+                            ContinueWatchingCard(
+                                item: item,
+                                site: appModel.artworkSite(for: item.site),
+                                sourceLabel: appModel.originSourceDisplayName(for: item.site)
+                            )
                         }
                         .tvCardButtonStyle()
+                        .focused($focusedCard, equals: .continueWatching(item.key))
+                        .id(DiscoverFocusTarget.continueWatching(item.key))
+                        .accessibilityIdentifier("discover.history.\(item.id)")
                     }
                 }
                 .padding(.horizontal, 6)
@@ -155,26 +299,23 @@ public struct DiscoverView: View {
 
     private var posterGridWall: some View {
         VStack(alignment: .leading, spacing: 18) {
-            if !appModel.watchHistory.isEmpty {
-                Text("精选片库")
-                    .font(TvFont.sectionTitle)
-                    .foregroundColor(.white)
-            }
-
             LazyVGrid(columns: posterColumns, spacing: 32) {
                 ForEach(appModel.discoverVideos) { video in
                     Button {
                         if let site = appModel.activeSite {
-                            appModel.backdropPosterUrl = video.poster
-                            appModel.selectedDetailContext = (site, video)
+                            lastOpened = ReturnPoint(target: .poster(video.id), site: site.key, videoID: video.id)
+                            appModel.openDetail(site: site, video: video)
                         }
                     } label: {
                         PosterCardCell(
                             video: video,
-                            headers: appModel.activeSite?.headers ?? [:]
+                            site: appModel.activeSite
                         )
                     }
                     .tvCardButtonStyle()
+                    .focused($focusedCard, equals: .poster(video.id))
+                    .id(DiscoverFocusTarget.poster(video.id))
+                    .accessibilityIdentifier("discover.card.\(video.id)")
                     .task {
                         await appModel.loadMoreDiscoverIfNeeded(currentVideo: video)
                     }
@@ -196,11 +337,13 @@ public struct DiscoverView: View {
 private struct ContinueWatchingCard: View {
     @Environment(\.tvCardFocused) private var isFocused
     let item: WatchHistoryItem
+    let site: CmsSite?
+    let sourceLabel: String
 
     var body: some View {
         VStack(alignment: .leading, spacing: 9) {
             ZStack(alignment: .bottomLeading) {
-                RemotePosterView(url: item.poster, title: item.title, cornerRadius: 16)
+                RemotePosterView(url: item.poster, title: item.title, site: site, cornerRadius: 16)
                     .frame(width: 268, height: 150)
 
                 ZStack(alignment: .leading) {
@@ -217,7 +360,7 @@ private struct ContinueWatchingCard: View {
                 RoundedRectangle(cornerRadius: 16, style: .continuous)
                     .strokeBorder(
                         isFocused ? Color.white : TvTheme.glassStroke,
-                        lineWidth: isFocused ? 2.5 : 1.1
+                        lineWidth: isFocused ? 5 : 1.1
                     )
             )
             .shadow(
@@ -232,10 +375,15 @@ private struct ContinueWatchingCard: View {
                 .lineLimit(1)
                 .frame(width: 268, alignment: .leading)
 
-            Text(item.episode.isEmpty ? "继续播放" : "\(item.episode) · 已看 \(Int(item.progressFraction * 100))%")
+            Text(
+                item.episode.isEmpty
+                    ? "\(sourceLabel) · 继续播放"
+                    : "\(sourceLabel) · \(item.episode) · \(Int(item.progressFraction * 100))%"
+            )
                 .font(.system(size: 14, weight: .medium))
                 .foregroundColor(TvTheme.secondaryText)
                 .lineLimit(1)
+                .frame(width: 268, alignment: .leading)
         }
     }
 }
@@ -243,12 +391,12 @@ private struct ContinueWatchingCard: View {
 public struct PosterCardCell: View {
     @Environment(\.tvCardFocused) private var isFocused
     public let video: CmsVideo
-    public let headers: [String: String]
+    public let site: CmsSite?
     public let sourceBadge: String?
 
-    public init(video: CmsVideo, headers: [String: String] = [:], sourceBadge: String? = nil) {
+    public init(video: CmsVideo, site: CmsSite? = nil, sourceBadge: String? = nil) {
         self.video = video
-        self.headers = headers
+        self.site = site
         self.sourceBadge = sourceBadge
     }
 
@@ -258,7 +406,7 @@ public struct PosterCardCell: View {
                 RemotePosterView(
                     url: video.poster,
                     title: video.title,
-                    headers: headers,
+                    site: site,
                     cornerRadius: 16
                 )
                 .aspectRatio(2.0 / 3.0, contentMode: .fit)
@@ -289,7 +437,7 @@ public struct PosterCardCell: View {
                 RoundedRectangle(cornerRadius: 16, style: .continuous)
                     .strokeBorder(
                         isFocused ? Color.white : TvTheme.glassStroke,
-                        lineWidth: isFocused ? 2.5 : 1.1
+                        lineWidth: isFocused ? 5 : 1.1
                     )
             )
             .shadow(

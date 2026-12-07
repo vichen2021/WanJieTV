@@ -63,6 +63,12 @@ final class MobileBottomSheet {
             this.animatedDismiss = animatedDismiss;
         }
 
+        void setOnUserDismissInitiated(Runnable onUserDismissInitiated) {
+            if (dialog instanceof SheetDialog) {
+                ((SheetDialog) dialog).setOnUserDismissInitiated(onUserDismissInitiated);
+            }
+        }
+
         Dialog dialog() {
             return dialog;
         }
@@ -115,6 +121,17 @@ final class MobileBottomSheet {
         return Math.round(windowHeightPx * 0.76f);
     }
 
+    /** Pure-JVM safe sheet max-height bounding ratio cap against top/bottom system bars. */
+    static int computeSafeSheetMaxHeightPx(int windowHeightPx, int topInsetPx, int bottomInsetPx) {
+        if (windowHeightPx <= 0) return 0;
+        int ratioCap = computeMaxSheetHeightPx(windowHeightPx);
+        int safeBudget =
+                Math.max(
+                        120,
+                        windowHeightPx - Math.max(0, topInsetPx) - Math.max(0, bottomInsetPx) - 12);
+        return Math.min(ratioCap, safeBudget);
+    }
+
     /** Pure-JVM remaining scroll-body budget after subtracting non-scroll chrome heights. */
     static int computeRemainingScrollHeightPx(
             int maxSheetHeightPx, int chromeHeightPx, int minScrollBodyPx) {
@@ -128,6 +145,15 @@ final class MobileBottomSheet {
 
     static Dialog show(MainActivity a, String title, View content) {
         return show(a, title, null, null, null, content, true);
+    }
+
+    static SheetHandle showCustom(
+            MainActivity a, String title, View content, final Runnable onDismiss) {
+        SheetHandle handle = showHandle(a, title, null, null, null, content, true);
+        if (handle.dialog != null && onDismiss != null) {
+            handle.dialog.setOnDismissListener(d -> onDismiss.run());
+        }
+        return handle;
     }
 
     static Dialog show(
@@ -160,17 +186,21 @@ final class MobileBottomSheet {
         final FrameLayout backdrop = new FrameLayout(a);
         backdrop.setTag(DRAWER_TAG);
         backdrop.setBackgroundColor(p.scrimBackdrop);
-        backdrop.setOnClickListener(v -> dlg.dismissAnimated());
+        backdrop.setOnClickListener(v -> dlg.dismissByUser());
 
         boolean portrait = a.isPortrait();
-        int winW = a.windowWidth();
+        int dmW = a.getResources().getDisplayMetrics().widthPixels;
+        int winW =
+                a.windowWidth() > 0 && dmW > 0
+                        ? Math.min(a.windowWidth(), dmW)
+                        : Math.max(a.windowWidth(), dmW);
         int winH = a.windowHeight();
         int sheetWidth =
                 portrait
                         ? ViewGroup.LayoutParams.MATCH_PARENT
-                        : Math.min(Math.max(a.dp(320), winW - a.dp(48)), a.dp(520));
-        int maxH = computeMaxSheetHeightPx(winH);
+                        : Math.min(Math.max(a.dp(300), winW - a.dp(48)), a.dp(520));
         int navInset = a.navigationBarHeight();
+        int maxH = computeSafeSheetMaxHeightPx(winH, a.statusBarHeight(), navInset);
 
         final MaxHeightLinearLayout sheet = new MaxHeightLinearLayout(a, maxH, a.dp(100));
         sheet.setTag(DRAWER_TAG);
@@ -240,7 +270,7 @@ final class MobileBottomSheet {
             }
 
             FrameLayout closeBtn =
-                    buildCloseButton(a, p.bgSubtle, p.textSecondary, dlg::dismissAnimated);
+                    buildCloseButton(a, p.bgSubtle, p.textSecondary, dlg::dismissByUser);
             header.addView(closeBtn, new LinearLayout.LayoutParams(a.dp(32), a.dp(32)));
 
             LinearLayout.LayoutParams hlp = new LinearLayout.LayoutParams(-1, -2);
@@ -249,7 +279,7 @@ final class MobileBottomSheet {
         }
 
         attachSheetContent(a, sheet, content, allowScroll);
-        sheet.bindInteractiveDismiss(a, backdrop, false, dlg::dismissAnimated);
+        sheet.bindInteractiveDismiss(a, backdrop, false, dlg::dismissByUser);
         dlg.attachSheetViews(backdrop, sheet);
 
         FrameLayout.LayoutParams sheetLp =
@@ -269,7 +299,7 @@ final class MobileBottomSheet {
         dlg.show();
         finalizeSheetWindow(dlg, false);
         animateSheetIn(a, backdrop, sheet, false);
-        return new SheetHandle(dlg, subtitleView, actionBtn, dlg::dismissAnimated);
+        return new SheetHandle(dlg, subtitleView, actionBtn, dlg::dismissProgrammatically);
     }
 
     /** Clean borderless Inset Grouped picker sheet with accent selection + vector checkmark. */
@@ -478,11 +508,29 @@ final class MobileBottomSheet {
      */
     static Dialog showPlayerSheet(
             MainActivity a, String title, View content, boolean preferSideInLandscape) {
-        return showPlayerHandle(a, title, content, preferSideInLandscape).dialog;
+        return showPlayerHandle(a, title, content, preferSideInLandscape, null).dialog;
+    }
+
+    static Dialog showPlayerSheet(
+            MainActivity a,
+            String title,
+            View content,
+            boolean preferSideInLandscape,
+            Runnable onBack) {
+        return showPlayerHandle(a, title, content, preferSideInLandscape, onBack).dialog;
     }
 
     static SheetHandle showPlayerHandle(
             MainActivity a, String title, View content, boolean preferSideInLandscape) {
+        return showPlayerHandle(a, title, content, preferSideInLandscape, null);
+    }
+
+    static SheetHandle showPlayerHandle(
+            MainActivity a,
+            String title,
+            View content,
+            boolean preferSideInLandscape,
+            final Runnable onBack) {
         if (isActivityGone(a)) {
             return new SheetHandle(null, null, null, null);
         }
@@ -503,7 +551,11 @@ final class MobileBottomSheet {
 
         final MaxHeightLinearLayout sheet =
                 new MaxHeightLinearLayout(
-                        a, sideMode ? 0 : computeMaxSheetHeightPx(winH), a.dp(100));
+                        a,
+                        sideMode
+                                ? winH
+                                : computeSafeSheetMaxHeightPx(winH, a.statusBarHeight(), navInset),
+                        a.dp(100));
         sheet.setTag(DRAWER_TAG);
         sheet.setOrientation(LinearLayout.VERTICAL);
         sheet.setClickable(true);
@@ -534,6 +586,24 @@ final class MobileBottomSheet {
         if (title != null && !title.isEmpty()) {
             LinearLayout header = a.row();
             header.setGravity(Gravity.CENTER_VERTICAL);
+            if (onBack != null) {
+                FrameLayout backBtn = new FrameLayout(a);
+                backBtn.setTag("mobile-sheet-back-btn");
+                backBtn.setContentDescription("返回上一级");
+                backBtn.setBackground(a.bg(0x22FFFFFF, 999));
+                backBtn.addView(
+                        MobileIcons.create(a, MobileIcons.IC_BACK, 16f, 0xFFF3F5F9),
+                        new FrameLayout.LayoutParams(a.dp(16), a.dp(16), Gravity.CENTER));
+                MobileMotion.bindPress(backBtn, 0.90f);
+                backBtn.setOnClickListener(
+                        v -> {
+                            dlg.dismiss();
+                            onBack.run();
+                        });
+                LinearLayout.LayoutParams blp = new LinearLayout.LayoutParams(a.dp(30), a.dp(30));
+                blp.rightMargin = a.dp(10);
+                header.addView(backBtn, blp);
+            }
             TextView titleView = a.text(title, 16.5f, 0xFFF3F5F9);
             titleView.setTypeface(null, Typeface.BOLD);
             titleView.setSingleLine(true);
@@ -622,6 +692,7 @@ final class MobileBottomSheet {
         }
         if (allowScroll) {
             MaxHeightScrollView scroll = new MaxHeightScrollView(a);
+            scroll.setFillViewport(true);
             scroll.setVerticalScrollBarEnabled(false);
             scroll.setOverScrollMode(View.OVER_SCROLL_IF_CONTENT_SCROLLS);
             scroll.addView(
@@ -716,6 +787,8 @@ final class MobileBottomSheet {
         private View backdrop;
         private MaxHeightLinearLayout sheet;
         private boolean dismissing;
+        private Runnable onUserDismissInitiated;
+        private boolean userDismissFired;
 
         SheetDialog(MainActivity a, boolean sideMode) {
             super(a);
@@ -723,14 +796,35 @@ final class MobileBottomSheet {
             this.sideMode = sideMode;
         }
 
+        void setOnUserDismissInitiated(Runnable hook) {
+            this.onUserDismissInitiated = hook;
+        }
+
         void attachSheetViews(View backdrop, MaxHeightLinearLayout sheet) {
             this.backdrop = backdrop;
             this.sheet = sheet;
         }
 
+        private void fireUserDismissOnce() {
+            if (userDismissFired) return;
+            userDismissFired = true;
+            Runnable hook = onUserDismissInitiated;
+            if (hook != null) {
+                try {
+                    hook.run();
+                } catch (Throwable ignored) {
+                }
+            }
+        }
+
         @Override
         public void onBackPressed() {
-            cancel();
+            dismissByUser();
+        }
+
+        @Override
+        public void cancel() {
+            dismissByUser();
         }
 
         @Override
@@ -738,6 +832,15 @@ final class MobileBottomSheet {
             if (dismissing) {
                 return;
             }
+            dismissAnimated();
+        }
+
+        void dismissByUser() {
+            fireUserDismissOnce();
+            dismissAnimated();
+        }
+
+        void dismissProgrammatically() {
             dismissAnimated();
         }
 
@@ -821,7 +924,7 @@ final class MobileBottomSheet {
         private Runnable onDismissRequest;
         private int touchSlop;
         private boolean tracking;
-        private boolean startedInScrollBody;
+        private ScrollView touchedScrollBody;
         private float downRawX;
         private float downRawY;
         private float startTranslation;
@@ -868,10 +971,21 @@ final class MobileBottomSheet {
             super.onDetachedFromWindow();
         }
 
-        private boolean isTouchInsideScrollBody(MotionEvent ev) {
-            if (scrollBody == null || scrollBody.getVisibility() != View.VISIBLE) return false;
-            float y = ev.getY();
-            return y >= scrollBody.getTop() && y <= scrollBody.getBottom();
+        // Some panels supply their own scroll view below a fixed header.
+        private ScrollView scrollBodyAt(View view, float x, float y) {
+            if (!(view instanceof ViewGroup)) return null;
+            ViewGroup group = (ViewGroup) view;
+            for (int i = group.getChildCount() - 1; i >= 0; i--) {
+                View child = group.getChildAt(i);
+                if (child.getVisibility() != View.VISIBLE) continue;
+                float cx = x + group.getScrollX() - child.getX();
+                float cy = y + group.getScrollY() - child.getY();
+                if (cx >= 0 && cy >= 0 && cx < child.getWidth() && cy < child.getHeight()) {
+                    ScrollView nested = scrollBodyAt(child, cx, cy);
+                    if (nested != null) return nested;
+                }
+            }
+            return view instanceof ScrollView ? (ScrollView) view : null;
         }
 
         private boolean hasScrollableHorizontalChild(View v, float localX, float localY) {
@@ -910,7 +1024,7 @@ final class MobileBottomSheet {
                 tracking = false;
                 downRawX = ev.getRawX();
                 downRawY = ev.getRawY();
-                startedInScrollBody = isTouchInsideScrollBody(ev);
+                touchedScrollBody = scrollBodyAt(this, ev.getX(), ev.getY());
                 startTranslation = sideMode ? getTranslationX() : getTranslationY();
                 recycleVelocity();
                 velocityTracker = VelocityTracker.obtain();
@@ -938,13 +1052,8 @@ final class MobileBottomSheet {
                     }
                 } else {
                     if (Math.abs(dy) > touchSlop && Math.abs(dy) > Math.abs(dx) * 1.25f) {
-                        if (!startedInScrollBody) {
-                            tracking = true;
-                            downRawY = ev.getRawY();
-                            startTranslation = getTranslationY();
-                            return true;
-                        }
-                        if (dy > 0f && scrollBody != null && scrollBody.getScrollY() <= 0) {
+                        if (touchedScrollBody == null
+                                || (dy > 0f && !touchedScrollBody.canScrollVertically(-1))) {
                             tracking = true;
                             downRawY = ev.getRawY();
                             startTranslation = getTranslationY();

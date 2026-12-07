@@ -747,6 +747,10 @@ final class SettingsScreen {
             String title = v.title == null ? "" : v.title.trim();
             String id = v.id == null ? "" : v.id.toLowerCase(java.util.Locale.ROOT);
             String act = v.action == null ? "" : v.action.toLowerCase(java.util.Locale.ROOT);
+            if ("bili".equals(target)
+                    && (BiliPlayback.removesAccount(title)
+                            || BiliPlayback.removesAccount(act)
+                            || BiliPlayback.removesAccount(id))) continue;
             if (title.contains("清除") || title.contains("重置") || id.contains("clear")) {
                 continue;
             }
@@ -1958,13 +1962,21 @@ final class SettingsScreen {
                             a, !PlayerHudPrefs.isStartSpecHudEnabled(a));
                     a.refresh();
                 });
+        boolean slimOn =
+                a.isTvDevice()
+                        ? PlayerHudPrefs.isSlimProgressEnabled(a)
+                        : PlayerHudPrefs.isUnifiedSlimProgressEnabled(a, a.mobilePrefs());
         link(
                 "播放中底部细进度条",
-                PlayerHudPrefs.isSlimProgressEnabled(a) ? "开启" : "关闭",
+                slimOn ? "开启" : "关闭",
                 "setting-" + PlayerHudPrefs.KEY_SLIM_PROGRESS,
                 () -> {
-                    PlayerHudPrefs.setSlimProgressEnabled(
-                            a, !PlayerHudPrefs.isSlimProgressEnabled(a));
+                    boolean next = !slimOn;
+                    if (a.isTvDevice()) {
+                        PlayerHudPrefs.setSlimProgressEnabled(a, next);
+                    } else {
+                        PlayerHudPrefs.setUnifiedSlimProgressEnabled(a, a.mobilePrefs(), next);
+                    }
                     a.refresh();
                 });
         link(
@@ -2092,8 +2104,7 @@ final class SettingsScreen {
                 dmSummary,
                 "setting-danmu-panel",
                 () -> {
-                    android.app.AlertDialog dlg =
-                            DanmuSettingsPanel.showDialog(a, a.isTvDevice(), null);
+                    android.app.Dialog dlg = DanmuSettingsPanel.showDialog(a, a.isTvDevice(), null);
                     dlg.setOnDismissListener(
                             d -> {
                                 if (!a.isFinishing()

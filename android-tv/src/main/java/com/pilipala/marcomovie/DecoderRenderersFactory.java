@@ -1,6 +1,7 @@
 package com.pilipala.marcomovie;
 
 import android.content.Context;
+import android.media.MediaCodec;
 import android.media.MediaCodecInfo.CodecCapabilities;
 import android.media.MediaCrypto;
 import android.media.MediaFormat;
@@ -10,12 +11,20 @@ import androidx.media3.common.C;
 import androidx.media3.common.ColorInfo;
 import androidx.media3.common.Format;
 import androidx.media3.common.MimeTypes;
+import androidx.media3.common.audio.AudioProcessor;
+import androidx.media3.common.util.Util;
+import androidx.media3.decoder.av1.Libgav1VideoRenderer;
+import androidx.media3.decoder.ffmpeg.FfmpegLibrary;
 import androidx.media3.exoplayer.DecoderReuseEvaluation;
 import androidx.media3.exoplayer.DefaultRenderersFactory;
 import androidx.media3.exoplayer.ExoPlaybackException;
 import androidx.media3.exoplayer.FormatHolder;
 import androidx.media3.exoplayer.Renderer;
 import androidx.media3.exoplayer.RendererCapabilities;
+import androidx.media3.exoplayer.audio.AudioRendererEventListener;
+import androidx.media3.exoplayer.audio.AudioSink;
+import androidx.media3.exoplayer.audio.DefaultAudioSink;
+import androidx.media3.exoplayer.audio.MediaCodecAudioRenderer;
 import androidx.media3.exoplayer.mediacodec.MediaCodecAdapter;
 import androidx.media3.exoplayer.mediacodec.MediaCodecInfo;
 import androidx.media3.exoplayer.mediacodec.MediaCodecSelector;
@@ -37,12 +46,19 @@ final class DecoderRenderersFactory extends DefaultRenderersFactory {
     private final Context appContext;
     private final int mode;
     private final boolean displaySupportsDolbyVision;
+    private final TvAudioEffectProcessor audioEffectProcessor;
 
     DecoderRenderersFactory(Context context, int decoderMode) {
+        this(context, decoderMode, null);
+    }
+
+    DecoderRenderersFactory(
+            Context context, int decoderMode, TvAudioEffectProcessor audioEffectProcessor) {
         super(context);
         DecoderSupport.configure();
         appContext = context.getApplicationContext();
         mode = decoderMode;
+        this.audioEffectProcessor = audioEffectProcessor;
         displaySupportsDolbyVision = hasDisplayDolbyVisionSupport(appContext);
         setEnableDecoderFallback(true);
         setExtensionRendererMode(
@@ -63,6 +79,261 @@ final class DecoderRenderersFactory extends DefaultRenderersFactory {
                 || lower.contains("ffmpeg")
                 || lower.contains("libvpx")
                 || lower.contains("dav1d");
+    }
+
+    /**
+     * Cinema/surround audio codecs (Dolby AC-3/E-AC-3/Atmos, DTS/DTS-HD/DTS:X, TrueHD) that AOSP
+     * does not decode natively and that many TV vendor OMX codecs (e.g. {@code
+     * OMX.amlogic.audio.decoder.ac3/eac3} on Xiaomi/Amlogic TVs) silently output as all-zero PCM
+     * when driven through standard Media3 AudioTrack PCM playback.
+     */
+    static boolean isCinemaAudioMime(String mime) {
+        if (mime == null || mime.isEmpty()) return false;
+        return MimeTypes.AUDIO_AC3.equals(mime)
+                || MimeTypes.AUDIO_E_AC3.equals(mime)
+                || MimeTypes.AUDIO_E_AC3_JOC.equals(mime)
+                || MimeTypes.AUDIO_DTS.equals(mime)
+                || MimeTypes.AUDIO_DTS_HD.equals(mime)
+                || MimeTypes.AUDIO_DTS_EXPRESS.equals(mime)
+                || MimeTypes.AUDIO_DTS_X.equals(mime)
+                || MimeTypes.AUDIO_TRUEHD.equals(mime);
+    }
+
+    static boolean isSilentOrUnreliableVendorAudioCodec(String codecName, String mime) {
+        if (codecName == null || codecName.isEmpty()) return false;
+        String lower = codecName.toLowerCase(Locale.ROOT);
+        if (lower.startsWith("omx.amlogic.audio.") || lower.startsWith("c2.amlogic.audio.")) {
+            return true;
+        }
+        if (isCinemaAudioMime(mime)
+                && !lower.startsWith("omx.google.")
+                && !lower.startsWith("c2.android.")) {
+            return true;
+        }
+        return false;
+    }
+
+    /**
+     * Optional package-private AudioProcessor hook for real-sink PCM verification on test devices.
+     * Always {@code null} during normal production playback.
+     */
+    static volatile AudioProcessor diagnosticAudioProcessor;
+
+    /**
+     * Returns whether bundled {@code FfmpegAudioRenderer} can actually handle {@code format}
+     * instead of returning {@code FORMAT_UNSUPPORTED_DRM} or {@code FORMAT_UNSUPPORTED_SUBTYPE}.
+     *
+     * <p>Encrypted tracks ({@code format.cryptoType != C.CRYPTO_TYPE_NONE} or non-null {@code
+     * drmInitData}) ALWAYS return {@code false}, even when {@code requiresSecureDecoder} is {@code
+     * false} (e.g. Widevine L3 / ClearKey), so platform decoders remain intact for DRM playback.
+     */
+    static boolean canFfmpegHandleAudioFormat(
+            Format format,
+            String queriedMime,
+            boolean requiresSecureDecoder,
+            boolean tunneling,
+            boolean ffmpegAvailable,
+            boolean ffmpegSupportsMime,
+            boolean sinkSupportsPcm) {
+        if (format == null
+                || requiresSecureDecoder
+                || tunneling
+                || !ffmpegAvailable
+                || !ffmpegSupportsMime
+                || !sinkSupportsPcm) {
+            return false;
+        }
+        if (format.cryptoType != C.CRYPTO_TYPE_NONE || format.drmInitData != null) {
+            return false;
+        }
+        String effectiveMime =
+                (queriedMime != null && !queriedMime.isEmpty())
+                        ? queriedMime
+                        : format.sampleMimeType;
+        return effectiveMime != null && effectiveMime.startsWith("audio/");
+    }
+
+    /**
+     * Format-aware audio decoder filter: drops silent/unreliable vendor OMX audio decoders ONLY
+     * when {@link #canFfmpegHandleAudioFormat} confirms the bundled FFmpeg renderer can decode
+     * this exact clear track to a supported PCM sink format.
+     */
+    static List<MediaCodecInfo> filterAudioDecodersForFormat(
+            Format format,
+            String queriedMime,
+            List<MediaCodecInfo> raw,
+            boolean requiresSecureDecoder,
+            boolean tunneling,
+            boolean ffmpegAvailable,
+            boolean ffmpegSupportsMime,
+            boolean sinkSupportsPcm) {
+        if (!canFfmpegHandleAudioFormat(
+                format,
+                queriedMime,
+                requiresSecureDecoder,
+                tunneling,
+                ffmpegAvailable,
+                ffmpegSupportsMime,
+                sinkSupportsPcm)) {
+            return raw;
+        }
+        String effectiveMime =
+                (queriedMime != null && !queriedMime.isEmpty())
+                        ? queriedMime
+                        : format.sampleMimeType;
+        return filterAudioDecodersForFfmpegFallback(effectiveMime, raw, tunneling, true);
+    }
+
+    /**
+     * Filters out vendor OMX/Codec2 audio decoders known to emit silent all-zero PCM on Android TV
+     * devices whenever the bundled FFmpeg audio extension can decode {@code mime} cleanly to PCM.
+     */
+    static List<MediaCodecInfo> filterAudioDecodersForFfmpegFallback(
+            String mime, List<MediaCodecInfo> raw, boolean tunneling, boolean ffmpegSupportsMime) {
+        if (tunneling
+                || !ffmpegSupportsMime
+                || mime == null
+                || !mime.startsWith("audio/")
+                || raw == null
+                || raw.isEmpty()) {
+            return raw;
+        }
+        List<MediaCodecInfo> filtered = new ArrayList<>(raw.size());
+        for (MediaCodecInfo codec : raw) {
+            if (codec != null && !isSilentOrUnreliableVendorAudioCodec(codec.name, mime)) {
+                filtered.add(codec);
+            }
+        }
+        return filtered;
+    }
+
+    @Override
+    protected AudioSink buildAudioSink(
+            Context context, boolean enableFloatOutput, boolean enableAudioTrackPlaybackParams) {
+        AudioProcessor diag = diagnosticAudioProcessor;
+        if (audioEffectProcessor == null && diag == null) {
+            return super.buildAudioSink(context, enableFloatOutput, enableAudioTrackPlaybackParams);
+        }
+        AudioProcessor[] processors;
+        if (audioEffectProcessor != null && diag != null) {
+            processors = new AudioProcessor[] {audioEffectProcessor, diag};
+        } else if (audioEffectProcessor != null) {
+            processors = new AudioProcessor[] {audioEffectProcessor};
+        } else {
+            processors = new AudioProcessor[] {diag};
+        }
+        return new DefaultAudioSink.Builder(context)
+                .setEnableFloatOutput(enableFloatOutput)
+                .setEnableAudioTrackPlaybackParams(enableAudioTrackPlaybackParams)
+                .setAudioProcessors(processors)
+                .build();
+    }
+
+    @Override
+    protected void buildAudioRenderers(
+            Context context,
+            int extensionRendererMode,
+            MediaCodecSelector mediaCodecSelector,
+            boolean enableDecoderFallback,
+            AudioSink audioSink,
+            Handler eventHandler,
+            AudioRendererEventListener eventListener,
+            ArrayList<Renderer> out) {
+        super.buildAudioRenderers(
+                context,
+                extensionRendererMode,
+                mediaCodecSelector,
+                enableDecoderFallback,
+                audioSink,
+                eventHandler,
+                eventListener,
+                out);
+        final boolean ffmpegExtensionEnabled = extensionRendererMode != EXTENSION_RENDERER_MODE_OFF;
+        MediaCodecAudioRenderer drmAwareAudioRenderer =
+                new MediaCodecAudioRenderer(
+                        context,
+                        getCodecAdapterFactory(),
+                        mediaCodecSelector,
+                        enableDecoderFallback,
+                        eventHandler,
+                        eventListener,
+                        audioSink) {
+                    private MediaCodecSelector wrapForFormat(
+                            final MediaCodecSelector delegate, final Format format) {
+                        return (mime, secure, tunneling) -> {
+                            List<MediaCodecInfo> raw =
+                                    delegate.getDecoderInfos(mime, secure, tunneling);
+                            if (!ffmpegExtensionEnabled
+                                    || secure
+                                    || tunneling
+                                    || format == null
+                                    || format.drmInitData != null
+                                    || format.cryptoType != C.CRYPTO_TYPE_NONE
+                                    || raw.isEmpty()) return raw;
+                            boolean hasVendorFallback = false;
+                            for (MediaCodecInfo codec : raw) {
+                                if (isSilentOrUnreliableVendorAudioCodec(codec.name, mime)) {
+                                    hasVendorFallback = true;
+                                    break;
+                                }
+                            }
+                            if (!hasVendorFallback) return raw;
+                            boolean sinkSupportsPcm =
+                                    (audioSink.supportsFormat(
+                                                    Util.getPcmFormat(
+                                                            C.ENCODING_PCM_16BIT,
+                                                            format.channelCount,
+                                                            format.sampleRate))
+                                            || audioSink.supportsFormat(
+                                                    Util.getPcmFormat(
+                                                            C.ENCODING_PCM_FLOAT,
+                                                            format.channelCount,
+                                                            format.sampleRate)));
+                            boolean ffmpegAvail = sinkSupportsPcm && FfmpegLibrary.isAvailable();
+                            String checkMime =
+                                    (format.sampleMimeType != null
+                                                    && !format.sampleMimeType.isEmpty())
+                                            ? format.sampleMimeType
+                                            : mime;
+                            boolean ffmpegSupports =
+                                    ffmpegAvail
+                                            && FfmpegLibrary.supportsFormat(checkMime)
+                                            && (checkMime.equals(mime)
+                                                    || FfmpegLibrary.supportsFormat(mime));
+                            return filterAudioDecodersForFormat(
+                                    format,
+                                    mime,
+                                    raw,
+                                    secure,
+                                    tunneling,
+                                    ffmpegAvail,
+                                    ffmpegSupports,
+                                    sinkSupportsPcm);
+                        };
+                    }
+
+                    @Override
+                    protected int supportsFormat(MediaCodecSelector selector, Format format)
+                            throws MediaCodecUtil.DecoderQueryException {
+                        return super.supportsFormat(wrapForFormat(selector, format), format);
+                    }
+
+                    @Override
+                    protected List<MediaCodecInfo> getDecoderInfos(
+                            MediaCodecSelector selector,
+                            Format format,
+                            boolean requiresSecureDecoder)
+                            throws MediaCodecUtil.DecoderQueryException {
+                        return super.getDecoderInfos(
+                                wrapForFormat(selector, format), format, requiresSecureDecoder);
+                    }
+                };
+        for (int i = 0; i < out.size(); i++) {
+            if (out.get(i) instanceof MediaCodecAudioRenderer) {
+                out.set(i, drmAwareAudioRenderer);
+                break;
+            }
+        }
     }
 
     private static boolean isDolbyVisionConfigRecord(byte[] buf) {
@@ -113,11 +384,7 @@ final class DecoderRenderersFactory extends DefaultRenderersFactory {
         return format.buildUpon().setSampleMimeType(MimeTypes.VIDEO_DOLBY_VISION).build();
     }
 
-    static boolean hasNativeDolbyVisionDecoder() {
-        return hasNativeDolbyVisionDecoder(null);
-    }
-
-    static boolean hasNativeDolbyVisionDecoder(Format format) {
+    private boolean hasNativeDolbyVisionDecoder(Format format) {
         try {
             Format dvFormat = format != null ? ensureDolbyVisionMime(format) : null;
             boolean requireProfile5 = dvFormat != null && isDolbyVisionProfile5(dvFormat);
@@ -126,7 +393,7 @@ final class DecoderRenderersFactory extends DefaultRenderersFactory {
                 if (!info.hardwareAccelerated || isSoftwareCodec(info)) continue;
                 if (!requireProfile5) return true;
                 try {
-                    if (info.isFormatSupported(dvFormat)) return true;
+                    if (info.isFormatSupported(appContext, dvFormat)) return true;
                 } catch (Throwable ignored) {
                 }
                 // Check CodecProfileLevel for DolbyVisionProfileDvheStn (0x20 = Profile 5)
@@ -262,7 +529,7 @@ final class DecoderRenderersFactory extends DefaultRenderersFactory {
                 .build();
     }
 
-    static Format fallbackVideoFormat(Format format) {
+    private Format fallbackVideoFormat(Format format) {
         if (format == null) return null;
         if (isDolbyVisionProfile5(format)) {
             return ensureDolbyVisionMime(format);
@@ -289,6 +556,19 @@ final class DecoderRenderersFactory extends DefaultRenderersFactory {
         return hw;
     }
 
+    /**
+     * Avoids sending dynamic {@code KEY_OPERATING_RATE} reconfigurations when playback speed
+     * changes on Android TV SoCs whose OMX/Codec2 hardware decoders stall or stutter at >60fps
+     * operating-rate hints.
+     */
+    static float resolveTvCodecOperatingRate(
+            float targetPlaybackSpeed, float defaultOperatingRate) {
+        if (Math.abs(targetPlaybackSpeed - 1.0f) > 0.01f) {
+            return -1.0f;
+        }
+        return defaultOperatingRate;
+    }
+
     private static void appendUnique(List<MediaCodecInfo> target, List<MediaCodecInfo> additions) {
         if (additions == null) return;
         for (MediaCodecInfo info : additions) {
@@ -302,6 +582,54 @@ final class DecoderRenderersFactory extends DefaultRenderersFactory {
             }
             if (!exists) target.add(info);
         }
+    }
+
+    /** A background TV surface can still own the hardware buffers during the foreground handoff. */
+    private MediaCodecAdapter.Factory videoAdapterFactory() {
+        MediaCodecAdapter.Factory delegate = getCodecAdapterFactory();
+        return new MediaCodecAdapter.Factory() {
+            private boolean retriedAllocation;
+
+            @Override
+            public MediaCodecAdapter createAdapter(MediaCodecAdapter.Configuration config)
+                    throws java.io.IOException {
+                try {
+                    return delegate.createAdapter(config);
+                } catch (MediaCodec.CodecException error) {
+                    if (retriedAllocation
+                            || config.surface == null
+                            || !config.surface.isValid()
+                            || !retryUhdAllocation(
+                                    error.getErrorCode(),
+                                    config.codecInfo.hardwareAccelerated,
+                                    config.codecInfo.mimeType,
+                                    config.format.width,
+                                    config.format.height)) {
+                        throw error;
+                    }
+                    retriedAllocation = true;
+                    // Media3 creates the adapter on its playback thread. The failed adapter has
+                    // already released its codec. Leave time for the previous surface to retire.
+                    try {
+                        Thread.sleep(650);
+                    } catch (InterruptedException interrupted) {
+                        Thread.currentThread().interrupt();
+                        throw error;
+                    }
+                    if (!config.surface.isValid()) throw error;
+                    return delegate.createAdapter(config);
+                }
+            }
+        };
+    }
+
+    static boolean retryUhdAllocation(
+            int errorCode, boolean hardware, String mime, int width, int height) {
+        return (errorCode == MediaCodec.CodecException.ERROR_INSUFFICIENT_RESOURCE
+                        || errorCode == -12)
+                && hardware
+                && MimeTypes.VIDEO_H265.equals(mime)
+                && (width >= 3840 || height >= 2160);
     }
 
     @Override
@@ -323,7 +651,7 @@ final class DecoderRenderersFactory extends DefaultRenderersFactory {
         MediaCodecVideoRenderer doviFallbackRenderer =
                 new MediaCodecVideoRenderer(
                         context,
-                        getCodecAdapterFactory(),
+                        videoAdapterFactory(),
                         selector,
                         joiningMs,
                         fallback,
@@ -532,14 +860,25 @@ final class DecoderRenderersFactory extends DefaultRenderersFactory {
                     }
 
                     @Override
+                    protected float getCodecOperatingRateV23(
+                            float targetPlaybackSpeed, Format format, Format[] streamFormats) {
+                        float base =
+                                super.getCodecOperatingRateV23(
+                                        targetPlaybackSpeed, format, streamFormats);
+                        return resolveTvCodecOperatingRate(targetPlaybackSpeed, base);
+                    }
+
+                    @Override
                     protected DecoderReuseEvaluation onInputFormatChanged(FormatHolder formatHolder)
                             throws ExoPlaybackException {
                         if (formatHolder != null && formatHolder.format != null) {
                             if (isDolbyVisionProfile5(formatHolder.format)) {
                                 formatHolder.format = ensureDolbyVisionMime(formatHolder.format);
-                            } else if (mode == 2
-                                    || !displaySupportsDolbyVision
-                                    || !hasNativeDolbyVisionDecoder(formatHolder.format)) {
+                            } else if (MimeTypes.VIDEO_DOLBY_VISION.equals(
+                                            formatHolder.format.sampleMimeType)
+                                    && (mode == 2
+                                            || !displaySupportsDolbyVision
+                                            || !hasNativeDolbyVisionDecoder(formatHolder.format))) {
                                 formatHolder.format = toBaseLayerFormat(formatHolder.format);
                             }
                         }
@@ -549,6 +888,17 @@ final class DecoderRenderersFactory extends DefaultRenderersFactory {
         for (int i = 0; i < out.size(); i++) {
             if (out.get(i) instanceof MediaCodecVideoRenderer) {
                 out.set(i, doviFallbackRenderer);
+                // Media3 1.10 discovers libdav1d by name. The TV APK ships libgav1 instead.
+                if (effectiveMode != EXTENSION_RENDERER_MODE_OFF) {
+                    int av1Index = effectiveMode == EXTENSION_RENDERER_MODE_PREFER ? i : out.size();
+                    out.add(
+                            av1Index,
+                            new Libgav1VideoRenderer(
+                                    joiningMs,
+                                    handler,
+                                    listener,
+                                    MAX_DROPPED_VIDEO_FRAME_COUNT_TO_NOTIFY));
+                }
                 break;
             }
         }

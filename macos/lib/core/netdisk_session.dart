@@ -192,6 +192,17 @@ class NetdiskSession {
           // Actual opaque refresh tokens need not decode as JSON.
         }
         return _value(token) && token.length >= 16 && !token.contains('=');
+      case 'pan115':
+        return _value(pairs['UID'] ?? '') ||
+            _value(pairs['CID'] ?? '') ||
+            _value(pairs['SEID'] ?? '') ||
+            credential.trim().length >= 16;
+      case 'thunder':
+      case 'tianyi':
+      case 'guangya':
+      case 'yidong':
+      case 'pikpak':
+        return credential.trim().length >= 8;
       default:
         return false;
     }

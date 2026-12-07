@@ -99,6 +99,10 @@ public final class DandanplayProvider implements DanmuProvider {
                 }
             };
 
+    interface RateLimitObserver {
+        void onDispatchAcquired(String originKey, long monotonicMs);
+    }
+
     private final List<String> configuredOrigins;
     private final Set<String> originWhitelist;
     private final String appId;
@@ -106,6 +110,15 @@ public final class DandanplayProvider implements DanmuProvider {
     private final int maxConcurrency;
     private final long minRequestIntervalMs;
     private final ConcurrentHashMap<String, Long> domainNextAllowedMs = new ConcurrentHashMap<>();
+    private volatile RateLimitObserver rateLimitObserver;
+
+    void setRateLimitObserver(RateLimitObserver observer) {
+        this.rateLimitObserver = observer;
+    }
+
+    static long monotonicNowMs() {
+        return System.nanoTime() / 1_000_000L;
+    }
 
     public DandanplayProvider() {
         this(DEFAULT_SERVER_URLS, "", "", DEFAULT_MAX_CONCURRENCY, DEFAULT_MIN_REQUEST_INTERVAL_MS);
@@ -253,6 +266,12 @@ public final class DandanplayProvider implements DanmuProvider {
         if (trimmed.isEmpty()) return null;
         while (trimmed.endsWith("/")) {
             trimmed = trimmed.substring(0, trimmed.length() - 1);
+        }
+        if (trimmed.toLowerCase(Locale.ROOT).endsWith("/api/v2")) {
+            trimmed = trimmed.substring(0, trimmed.length() - 7);
+            while (trimmed.endsWith("/")) {
+                trimmed = trimmed.substring(0, trimmed.length() - 1);
+            }
         }
         try {
             URI uri = URI.create(trimmed);
@@ -503,9 +522,205 @@ public final class DandanplayProvider implements DanmuProvider {
     private List<Candidate> matchOrSearchSingleOrigin(
             String origin, MatchQuery query, CancellationToken token) throws IOException {
         if (token != null) token.throwIfCancelled();
-        List<Candidate> matched = tryMatchEndpoint(origin, query, token);
-        if (!matched.isEmpty()) return matched;
-        return trySearchEpisodesEndpoint(origin, query, token);
+        List<Candidate> matched = Collections.emptyList();
+        try {
+            matched = tryMatchEndpoint(origin, query, token);
+        } catch (IOException ignored) {
+        }
+        double topConf = 0.0;
+        for (Candidate c : matched) {
+            if (c.confidence > topConf) topConf = c.confidence;
+        }
+        if (!matched.isEmpty() && topConf >= 0.55) {
+            return matched;
+        }
+        List<Candidate> searched = Collections.emptyList();
+        try {
+            searched = trySearchEpisodesEndpoint(origin, query, token);
+        } catch (IOException e) {
+            if (matched.isEmpty()) throw e;
+        }
+        if (matched.isEmpty()) return searched;
+        if (searched.isEmpty()) return matched;
+        List<Candidate> combined = new ArrayList<>(matched.size() + searched.size());
+        Set<String> seen = new LinkedHashSet<>();
+        for (Candidate c : matched) {
+            if (seen.add(c.boundEpisodeId)) combined.add(c);
+        }
+        for (Candidate c : searched) {
+            if (seen.add(c.boundEpisodeId)) combined.add(c);
+        }
+        sortCandidatesByConfidence(combined);
+        return combined;
+    }
+
+    static void sortCandidatesByConfidence(List<Candidate> list) {
+        if (list == null || list.size() <= 1) return;
+        Collections.sort(
+                list,
+                new Comparator<Candidate>() {
+                    @Override
+                    public int compare(Candidate a, Candidate b) {
+                        return Double.compare(b.confidence, a.confidence);
+                    }
+                });
+    }
+
+    /**
+     * Extracts explicit season number from an anime or episode title (standalone; no external
+     * helper dependency). Returns {@code 0} when no explicit season marker is present.
+     */
+    static int extractSeasonFromTitle(String title) {
+        if (title == null || title.trim().isEmpty()) return 0;
+        String s = title.trim();
+        Matcher cnNum = Pattern.compile("第\\s*(\\d{1,2})\\s*[季部]").matcher(s);
+        if (cnNum.find()) {
+            try {
+                return Integer.parseInt(cnNum.group(1));
+            } catch (NumberFormatException ignored) {
+            }
+        }
+        Matcher cnWord = Pattern.compile("第\\s*([一二三四五六七八九十两]{1,3})\\s*[季部]").matcher(s);
+        if (cnWord.find()) {
+            int val = parseSmallChineseNum(cnWord.group(1));
+            if (val > 0) return val;
+        }
+        Matcher enSeason = Pattern.compile("(?i)(?:season|series)\\s*0?(\\d{1,2})\\b").matcher(s);
+        if (enSeason.find()) {
+            try {
+                return Integer.parseInt(enSeason.group(1));
+            } catch (NumberFormatException ignored) {
+            }
+        }
+        Matcher sTag =
+                Pattern.compile("(?i)(?:^|[\\s\\[_\\-·(（])S0?(\\d{1,2})(?:E\\d+|[\\s\\]_\\-·)）]|$)")
+                        .matcher(s);
+        if (sTag.find()) {
+            try {
+                return Integer.parseInt(sTag.group(1));
+            } catch (NumberFormatException ignored) {
+            }
+        }
+        Matcher trailingDigit = Pattern.compile("[\\u4e00-\\u9fff\\s](\\d{1,2})$").matcher(s);
+        if (trailingDigit.find()) {
+            try {
+                int v = Integer.parseInt(trailingDigit.group(1));
+                if (v >= 2 && v <= 20) return v;
+            } catch (NumberFormatException ignored) {
+            }
+        }
+        return 0;
+    }
+
+    private static int parseSmallChineseNum(String raw) {
+        if (raw == null || raw.isEmpty()) return 0;
+        if ("十".equals(raw)) return 10;
+        if (raw.length() == 1) return chineseDigit(raw.charAt(0));
+        if (raw.length() == 2 && raw.charAt(0) == '十') {
+            int ones = chineseDigit(raw.charAt(1));
+            return ones > 0 ? 10 + ones : 0;
+        }
+        if (raw.length() == 2 && raw.charAt(1) == '十') {
+            int tens = chineseDigit(raw.charAt(0));
+            return tens > 0 ? tens * 10 : 0;
+        }
+        if (raw.length() == 3 && raw.charAt(1) == '十') {
+            int tens = chineseDigit(raw.charAt(0));
+            int ones = chineseDigit(raw.charAt(2));
+            return (tens > 0 && ones > 0) ? tens * 10 + ones : 0;
+        }
+        return 0;
+    }
+
+    private static int chineseDigit(char c) {
+        switch (c) {
+            case '一':
+                return 1;
+            case '二':
+            case '两':
+                return 2;
+            case '三':
+                return 3;
+            case '四':
+                return 4;
+            case '五':
+                return 5;
+            case '六':
+                return 6;
+            case '七':
+                return 7;
+            case '八':
+                return 8;
+            case '九':
+                return 9;
+            default:
+                return 0;
+        }
+    }
+
+    static int extractEpisodeFromTitle(String epTitle) {
+        if (epTitle == null || epTitle.trim().isEmpty()) return 0;
+        String s = epTitle.trim();
+        Matcher m1 = Pattern.compile("第\\s*0*(\\d{1,4})\\s*[集话話期回]").matcher(s);
+        if (m1.find()) {
+            try {
+                return Integer.parseInt(m1.group(1));
+            } catch (NumberFormatException ignored) {
+            }
+        }
+        Matcher m2 =
+                Pattern.compile("(?i)(?:^|[\\s\\[_\\-S\\d])E(?:P)?\\s*0*(\\d{1,4})\\b").matcher(s);
+        if (m2.find()) {
+            try {
+                return Integer.parseInt(m2.group(1));
+            } catch (NumberFormatException ignored) {
+            }
+        }
+        Matcher m3 = Pattern.compile("^0*(\\d{1,4})(?:[\\s\\.\\-:]|$)").matcher(s);
+        if (m3.find()) {
+            try {
+                return Integer.parseInt(m3.group(1));
+            } catch (NumberFormatException ignored) {
+            }
+        }
+        return 0;
+    }
+
+    static double adjustCandidateConfidence(
+            double baseConf, MatchQuery query, String animeTitle, String epTitle) {
+        double score = baseConf;
+        if (query == null) return score;
+        int wantSeason =
+                query.seasonNumber > 0 ? query.seasonNumber : extractSeasonFromTitle(query.title);
+        int candSeason = extractSeasonFromTitle(animeTitle);
+        if (candSeason == 0) {
+            candSeason = extractSeasonFromTitle(epTitle);
+        }
+        if (wantSeason >= 2) {
+            if (candSeason == wantSeason) {
+                score += 0.22;
+            } else if (candSeason > 0) {
+                score -= 0.55;
+            } else {
+                // Unmarked title almost always represents Season 1 when user asks for Season >= 2.
+                score -= 0.40;
+            }
+        } else if (wantSeason == 1) {
+            if (candSeason >= 2) {
+                score -= 0.45;
+            } else {
+                score += 0.05;
+            }
+        }
+        if (query.episodeIndex > 0) {
+            int candEp = extractEpisodeFromTitle(epTitle);
+            if (candEp == query.episodeIndex) {
+                score += 0.08;
+            } else if (candEp > 0) {
+                score -= 0.25;
+            }
+        }
+        return Math.max(0.05, Math.min(1.0, score));
     }
 
     private List<Candidate> tryMatchEndpoint(
@@ -536,12 +751,13 @@ public final class DandanplayProvider implements DanmuProvider {
                 String epId = stringifyId(m.opt("episodeId"));
                 if (epId.isEmpty()) continue;
                 String animeId = stringifyId(m.opt("animeId"));
-                String animeTitle = m.optString("animeTitle", query.title);
-                String epTitle = m.optString("episodeTitle", query.episodeTitle);
-                double conf =
+                String animeTitle = m.optString("animeTitle", "").trim();
+                String epTitle = m.optString("episodeTitle", "").trim();
+                double baseConf =
                         m.has("confidence")
                                 ? m.optDouble("confidence", exact ? 1.0 : 0.85)
                                 : (exact ? 1.0 : 0.85);
+                double conf = adjustCandidateConfidence(baseConf, query, animeTitle, epTitle);
                 out.add(
                         new Candidate(
                                 origin,
@@ -551,6 +767,7 @@ public final class DandanplayProvider implements DanmuProvider {
                                 epTitle,
                                 conf));
             }
+            sortCandidatesByConfidence(out);
             return out;
         } catch (JSONException e) {
             return Collections.emptyList();
@@ -561,10 +778,43 @@ public final class DandanplayProvider implements DanmuProvider {
             String origin, MatchQuery query, CancellationToken token) throws IOException {
         String cleanTitle = cleanTitle(query.title);
         if (cleanTitle.isEmpty()) return Collections.emptyList();
+        int wantSeason =
+                query.seasonNumber > 0 ? query.seasonNumber : extractSeasonFromTitle(query.title);
+        List<Candidate> out = fetchSearchEpisodesOnce(origin, cleanTitle, query, token);
+        if (wantSeason >= 2 && extractSeasonFromTitle(cleanTitle) != wantSeason) {
+            boolean hasStrongSeasonHit = false;
+            for (Candidate c : out) {
+                if (extractSeasonFromTitle(c.animeTitle) == wantSeason
+                        || extractSeasonFromTitle(c.episodeTitle) == wantSeason) {
+                    hasStrongSeasonHit = true;
+                    break;
+                }
+            }
+            if (!hasStrongSeasonHit) {
+                try {
+                    List<Candidate> seasonExtra =
+                            fetchSearchEpisodesOnce(
+                                    origin, cleanTitle + " 第" + wantSeason + "季", query, token);
+                    Set<String> seen = new LinkedHashSet<>();
+                    for (Candidate c : out) seen.add(c.boundEpisodeId);
+                    for (Candidate c : seasonExtra) {
+                        if (seen.add(c.boundEpisodeId)) out.add(c);
+                    }
+                } catch (IOException ignored) {
+                }
+            }
+        }
+        sortCandidatesByConfidence(out);
+        return out;
+    }
+
+    private List<Candidate> fetchSearchEpisodesOnce(
+            String origin, String searchAnime, MatchQuery query, CancellationToken token)
+            throws IOException {
         StringBuilder url =
                 new StringBuilder(origin)
                         .append("/api/v2/search/episodes?anime=")
-                        .append(percentEncode(cleanTitle));
+                        .append(percentEncode(searchAnime));
         if (query.episodeIndex > 0) {
             url.append("&episode=").append(query.episodeIndex);
         }
@@ -572,7 +822,7 @@ public final class DandanplayProvider implements DanmuProvider {
         try {
             JSONObject root = new JSONObject(response);
             JSONArray animes = root.optJSONArray("animes");
-            if (animes == null) return Collections.emptyList();
+            if (animes == null) return new ArrayList<>();
             List<Candidate> out = new ArrayList<>();
             for (int i = 0; i < animes.length(); i++) {
                 JSONObject anime = animes.optJSONObject(i);
@@ -587,6 +837,7 @@ public final class DandanplayProvider implements DanmuProvider {
                     String epId = stringifyId(ep.opt("episodeId"));
                     if (epId.isEmpty()) continue;
                     String epTitle = ep.optString("episodeTitle", "");
+                    double conf = adjustCandidateConfidence(0.70, query, animeTitle, epTitle);
                     out.add(
                             new Candidate(
                                     origin,
@@ -594,12 +845,12 @@ public final class DandanplayProvider implements DanmuProvider {
                                     animeTitle,
                                     encodeBoundEpisodeId(origin, epId),
                                     epTitle,
-                                    0.70));
+                                    conf));
                 }
             }
             return out;
         } catch (JSONException e) {
-            return Collections.emptyList();
+            return new ArrayList<>();
         }
     }
 
@@ -764,26 +1015,36 @@ public final class DandanplayProvider implements DanmuProvider {
     // HTTP Transport, Rate Limiting, Optional Signature & Cancellation
     // -------------------------------------------------------------------------
 
+    /**
+     * Enforces per-origin monotonic rate limiting ({@link #minRequestIntervalMs} minimum spacing
+     * between consecutive dispatch acquisitions AND post-response cooldown floor, plus full HTTP
+     * 429 {@code Retry-After} backoff). Uses monotonic {@link System#nanoTime()} to avoid
+     * wall-clock skew.
+     */
     private void awaitDomainRateLimit(String rateLimitKey, CancellationToken token)
             throws IOException {
         if (minRequestIntervalMs <= 0L && !domainNextAllowedMs.containsKey(rateLimitKey)) return;
         while (true) {
             if (token != null) token.throwIfCancelled();
-            long now = System.currentTimeMillis();
+            long now = monotonicNowMs();
             Long allowedAt = domainNextAllowedMs.get(rateLimitKey);
-            long target = allowedAt == null ? 0L : allowedAt.longValue();
-            if (now >= target) {
+            long remainingMs = allowedAt == null ? 0L : (allowedAt.longValue() - now);
+            if (remainingMs <= 0L) {
                 long next = now + minRequestIntervalMs;
-                if (allowedAt == null) {
-                    if (domainNextAllowedMs.putIfAbsent(rateLimitKey, next) == null) {
-                        return;
+                boolean acquired =
+                        allowedAt == null
+                                ? domainNextAllowedMs.putIfAbsent(rateLimitKey, next) == null
+                                : domainNextAllowedMs.replace(rateLimitKey, allowedAt, next);
+                if (acquired) {
+                    RateLimitObserver observer = rateLimitObserver;
+                    if (observer != null) {
+                        observer.onDispatchAcquired(rateLimitKey, now);
                     }
-                } else if (domainNextAllowedMs.replace(rateLimitKey, allowedAt, next)) {
                     return;
                 }
                 continue;
             }
-            long sleepMs = Math.min(target - now, 50L);
+            long sleepMs = Math.min(remainingMs, 50L);
             try {
                 Thread.sleep(Math.max(1L, sleepMs));
             } catch (InterruptedException e) {
@@ -793,18 +1054,23 @@ public final class DandanplayProvider implements DanmuProvider {
         }
     }
 
-    private void recordBackoff(String rateLimitKey, long retryAfterMs) {
-        long deadline = System.currentTimeMillis() + Math.max(minRequestIntervalMs, retryAfterMs);
+    private void advanceDomainNextAllowed(String rateLimitKey, long delayMs) {
+        if (delayMs <= 0L) return;
+        long deadline = monotonicNowMs() + delayMs;
         while (true) {
             Long prev = domainNextAllowedMs.get(rateLimitKey);
             if (prev == null) {
                 if (domainNextAllowedMs.putIfAbsent(rateLimitKey, deadline) == null) return;
-            } else if (prev.longValue() >= deadline) {
+            } else if (prev.longValue() - deadline >= 0L) {
                 return;
             } else if (domainNextAllowedMs.replace(rateLimitKey, prev, deadline)) {
                 return;
             }
         }
+    }
+
+    private void recordBackoff(String rateLimitKey, long retryAfterMs) {
+        advanceDomainNextAllowed(rateLimitKey, Math.max(minRequestIntervalMs, retryAfterMs));
     }
 
     private String executeHttp(
@@ -906,6 +1172,12 @@ public final class DandanplayProvider implements DanmuProvider {
                 throw e;
             } finally {
                 if (token != null) token.removeCancelHook(cancelHook);
+                // Refresh post-response monotonic cooldown floor so slow cold-start TCP/TLS
+                // handshakes on request N cannot cause request N+1 to burst onto the upstream
+                // server below minRequestIntervalMs (never shortens an active 429 Retry-After).
+                if (minRequestIntervalMs > 0L && (token == null || !token.isCancelled())) {
+                    advanceDomainNextAllowed(originKey, minRequestIntervalMs);
+                }
                 conn.disconnect();
             }
         }
@@ -1189,10 +1461,26 @@ public final class DandanplayProvider implements DanmuProvider {
     private static String buildCleanFileName(MatchQuery query) {
         String t = cleanTitle(query.title);
         if (t.isEmpty()) return "";
+        if (query.seasonNumber > 0 && query.episodeIndex > 0) {
+            String sStr =
+                    query.seasonNumber < 10
+                            ? ("S0" + query.seasonNumber)
+                            : ("S" + query.seasonNumber);
+            String eStr =
+                    query.episodeIndex < 10
+                            ? ("E0" + query.episodeIndex)
+                            : ("E" + query.episodeIndex);
+            return t + " " + sStr + eStr;
+        }
         if (query.episodeIndex > 0) {
             return t
                     + " E"
                     + (query.episodeIndex < 10 ? "0" + query.episodeIndex : query.episodeIndex);
+        }
+        if (query.seasonNumber > 0) {
+            return t
+                    + " S"
+                    + (query.seasonNumber < 10 ? "0" + query.seasonNumber : query.seasonNumber);
         }
         String ep = cleanTitle(query.episodeTitle);
         if (!ep.isEmpty() && !ep.equalsIgnoreCase(t)) {

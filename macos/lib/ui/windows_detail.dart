@@ -56,43 +56,56 @@ extension _WindowsDetail on _DetailScreenState {
             return Stack(
               children: [
                 // Full-bleed scrollable cinema detail page starting at y = 0
-                ListView(
-                  padding: const EdgeInsets.only(bottom: 48),
-                  children: [
-                    _windowsImmersiveHero(
-                      context,
-                      box: box,
-                      pad: pad,
-                      topInset: topInset,
-                      heroHeight: heroHeight,
-                      compact: compact,
-                      bookmark: bookmark,
-                    ),
-                    Padding(
-                      padding: EdgeInsets.fromLTRB(pad, 14, pad, 0),
-                      child: Column(
-                        crossAxisAlignment: CrossAxisAlignment.stretch,
-                        children: [
-                          _windowsCollapsibleControlsPanel(bookmark),
-                          if (hasCastSection)
-                            CastAvatarSection(
-                              title: _effectiveLookupTitle.isNotEmpty
-                                  ? _effectiveLookupTitle
-                                  : _video.title,
-                              actorRaw: _video.actor,
-                              year: _effectiveLookupYear,
-                              doubanId: _effectiveDoubanId,
-                              wantMotionComic: _effectiveWantMotionComic,
-                              forceDark: true,
-                              allowExternalLookup:
-                                  !_activeSite.isEffectivelyPrivate,
-                              padding: EdgeInsets.zero,
-                              containerMargin: const EdgeInsets.only(top: 28),
-                            ),
-                        ],
+                NotificationListener<ScrollNotification>(
+                  onNotification: (notification) {
+                    if (notification.metrics.axis == Axis.vertical) {
+                      final rawPixels = notification.metrics.pixels
+                          .clamp(-320.0, 600.0)
+                          .toDouble();
+                      if (_heroScrollOffset.value != rawPixels) {
+                        _heroScrollOffset.value = rawPixels;
+                      }
+                    }
+                    return false;
+                  },
+                  child: ListView(
+                    padding: const EdgeInsets.only(bottom: 48),
+                    children: [
+                      _windowsImmersiveHero(
+                        context,
+                        box: box,
+                        pad: pad,
+                        topInset: topInset,
+                        heroHeight: heroHeight,
+                        compact: compact,
+                        bookmark: bookmark,
                       ),
-                    ),
-                  ],
+                      Padding(
+                        padding: EdgeInsets.fromLTRB(pad, 14, pad, 0),
+                        child: Column(
+                          crossAxisAlignment: CrossAxisAlignment.stretch,
+                          children: [
+                            _windowsCollapsibleControlsPanel(bookmark),
+                            if (hasCastSection)
+                              CastAvatarSection(
+                                title: _effectiveLookupTitle.isNotEmpty
+                                    ? _effectiveLookupTitle
+                                    : _video.title,
+                                actorRaw: _video.actor,
+                                year: _effectiveLookupYear,
+                                doubanId: _effectiveDoubanId,
+                                wantMotionComic: _effectiveWantMotionComic,
+                                forceDark: true,
+                                allowExternalLookup:
+                                    !_activeSite.isEffectivelyPrivate,
+                                padding: EdgeInsets.zero,
+                                containerMargin: const EdgeInsets.only(top: 28),
+                              ),
+                          ],
+                        ),
+                      ),
+                    ],
+                  ),
                 ),
                 // Floating translucent top navigation overlay over the full-bleed poster
                 Positioned(
@@ -243,31 +256,19 @@ extension _WindowsDetail on _DetailScreenState {
       ],
     );
 
-    final editorialInfo = Column(
+    final hasBadgeRow = (douban != null && douban >= 2 && douban <= 10) ||
+        (rt != null && rt >= 1 && rt <= 100) ||
+        _effectiveWantMotionComic ||
+        (_scrapeOverride != null &&
+            (_scrapeOverride!.hasWorkBinding ||
+                _scrapeOverride!.hasEpisodeCalibration)) ||
+        specBadges.isNotEmpty;
+
+    final editorialMeta = Column(
       mainAxisSize: MainAxisSize.min,
       crossAxisAlignment: CrossAxisAlignment.start,
       children: [
-        Text(
-          _video.title,
-          maxLines: 2,
-          overflow: TextOverflow.ellipsis,
-          style: TextStyle(
-            color: Colors.white,
-            fontSize: compact ? 26 : 38,
-            height: 1.15,
-            letterSpacing: -0.5,
-            fontWeight: FontWeight.w800,
-            shadows: const [
-              Shadow(
-                color: Color(0x99000000),
-                blurRadius: 18,
-                offset: Offset(0, 3),
-              ),
-            ],
-          ),
-        ),
-        if (metaLine.isNotEmpty) ...[
-          const SizedBox(height: 8),
+        if (metaLine.isNotEmpty)
           Text(
             metaLine,
             maxLines: 1,
@@ -279,15 +280,8 @@ extension _WindowsDetail on _DetailScreenState {
               height: 1.4,
             ),
           ),
-        ],
-        if ((douban != null && douban >= 2 && douban <= 10) ||
-            (rt != null && rt >= 1 && rt <= 100) ||
-            _effectiveWantMotionComic ||
-            (_scrapeOverride != null &&
-                (_scrapeOverride!.hasWorkBinding ||
-                    _scrapeOverride!.hasEpisodeCalibration)) ||
-            specBadges.isNotEmpty) ...[
-          const SizedBox(height: 10),
+        if (hasBadgeRow) ...[
+          if (metaLine.isNotEmpty) const SizedBox(height: 10),
           Wrap(
             spacing: 10,
             runSpacing: 6,
@@ -378,7 +372,7 @@ extension _WindowsDetail on _DetailScreenState {
             ),
           ),
         ],
-        const SizedBox(height: 18),
+        const SizedBox(height: 16),
         actionButtons,
         if (bookmark != null) ...[
           const SizedBox(height: 10),
@@ -406,189 +400,256 @@ extension _WindowsDetail on _DetailScreenState {
         : (compact
             ? math.max(260.0, box.maxWidth - pad * 2)
             : math.min(640.0, box.maxWidth * 0.62));
+    final double bottomPad = compact ? 14.0 : 22.0;
+    double estimatedMetaH = (compact ? 58.0 : 52.0) + 18.0;
+    if (metaLine.isNotEmpty) estimatedMetaH += 26.0;
+    if (hasBadgeRow) estimatedMetaH += 34.0;
+    if (synopsis.isNotEmpty && !compact) estimatedMetaH += 56.0;
+    if (bookmark != null) estimatedMetaH += 28.0;
+    final double maxAllowedMetaH = math.max(
+      96.0,
+      heroHeight - (topInset + 64.0) - bottomPad - (compact ? 64.0 : 104.0),
+    );
+    final double metaBandHeight =
+        estimatedMetaH.clamp(84.0, maxAllowedMetaH).toDouble();
 
     return SizedBox(
+      key: const ValueKey('windows-detail-poster'),
       width: double.infinity,
       height: heroHeight,
-      child: Stack(
-        fit: StackFit.expand,
-        children: [
-          // Orientation-aware full-bleed hero stage:
-          // - True HD landscape still -> crisp unobstructed widescreen cinema hero
-          // - Portrait-only fallback -> deep poster-matched ambient blur canvas
-          //   (paired with an uncropped framed 2:3 key-art card on the right).
-          Positioned.fill(
-            key: _transitionPosterKey,
-            child: LandscapePosterImage(
-              key: const ValueKey('windows-detail-poster'),
-              url: _effectivePosterUrl,
-              title: _effectiveLookupTitle,
-              year: _effectiveLookupYear,
-              preferredBackdropUrl: _effectiveBackdropUrl,
-              preferredDoubanId: _effectiveDoubanId,
-              preferredDoubanIsTv: _effectiveDoubanIsTv,
-              wantMotionComic: _effectiveWantMotionComic,
-              allowExternalLookup: !_activeSite.isEffectivelyPrivate,
-              fit: BoxFit.cover,
-              alignment: Alignment.topCenter,
-              blurPortraitFallback: true,
-              onBytesLoaded: (bytes) {
-                if (mounted && !identical(_loadedPosterBytes, bytes)) {
-                  _updateWindowsState(() {
-                    _loadedPosterBytes = bytes;
-                    _loadedPosterIdentity = _currentPosterIdentity;
-                  });
-                }
-              },
-              onLandscapeStatusChanged: (hasLandscape) {
-                if (mounted && _windowsHeroHasLandscape != hasLandscape) {
-                  _updateWindowsState(
-                    () => _windowsHeroHasLandscape = hasLandscape,
-                  );
-                }
-              },
-              placeholder: const ColoredBox(
-                color: Color(0xFF141923),
-                child: Center(
-                  child: Icon(
-                    CupertinoIcons.film,
-                    color: Color(0x55FFFFFF),
-                    size: 56,
+      child: KeyedSubtree(
+        key: _transitionPosterKey,
+        child: ThreePlaneParallaxHero(
+          scrollOffsetListenable: _heroScrollOffset,
+          plane2ScaleAlignment: Alignment.bottomLeft,
+          plane0: Stack(
+            fit: StackFit.expand,
+            children: [
+              // Orientation-aware full-bleed hero stage:
+              // - True HD landscape still -> crisp unobstructed widescreen cinema hero
+              // - Portrait-only fallback -> deep poster-matched ambient blur canvas
+              //   (paired with an uncropped framed 2:3 key-art card on the right).
+              LandscapePosterImage(
+                url: _effectivePosterUrl,
+                title: _effectiveLookupTitle,
+                year: _effectiveLookupYear,
+                preferredBackdropUrl: _effectiveBackdropUrl,
+                preferredDoubanId: _effectiveDoubanId,
+                preferredDoubanIsTv: _effectiveDoubanIsTv,
+                wantMotionComic: _effectiveWantMotionComic,
+                allowExternalLookup: !_activeSite.isEffectivelyPrivate,
+                preferCleanTextlessBackdrop: true,
+                fit: BoxFit.cover,
+                alignment: Alignment.topCenter,
+                blurPortraitFallback: true,
+                onBytesLoaded: (bytes) {
+                  if (mounted && !identical(_loadedPosterBytes, bytes)) {
+                    _updateWindowsState(() {
+                      _loadedPosterBytes = bytes;
+                      _loadedPosterIdentity = _currentPosterIdentity;
+                    });
+                  }
+                },
+                onLandscapeStatusChanged: (hasLandscape) {
+                  if (mounted && _windowsHeroHasLandscape != hasLandscape) {
+                    _updateWindowsState(
+                      () => _windowsHeroHasLandscape = hasLandscape,
+                    );
+                  }
+                },
+                placeholder: const ColoredBox(
+                  color: Color(0xFF141923),
+                  child: Center(
+                    child: Icon(
+                      CupertinoIcons.film,
+                      color: Color(0x55FFFFFF),
+                      size: 56,
+                    ),
                   ),
                 ),
               ),
-            ),
-          ),
-          // Feather-light top gradient solely for floating back/source pills
-          const DecoratedBox(
-            decoration: BoxDecoration(
-              gradient: LinearGradient(
-                begin: Alignment.topCenter,
-                end: Alignment.bottomCenter,
-                colors: [
-                  Color(0x5E0A0D13),
-                  Color(0x140A0D13),
-                  Color(0x000A0D13),
-                ],
-                stops: [0.0, 0.10, 0.22],
-              ),
-            ),
-          ),
-          // Localized lower-zone gradient fade ONLY where title, intro & action
-          // buttons sit — keeping the entire upper HD poster bright & intact.
-          const DecoratedBox(
-            decoration: BoxDecoration(
-              gradient: LinearGradient(
-                begin: Alignment.topCenter,
-                end: Alignment.bottomCenter,
-                colors: [
-                  Color(0x000A0D13),
-                  Color(0x000A0D13),
-                  Color(0x6E0A0D13),
-                  Color(0xD60A0D13),
-                  _cinemaCanvas,
-                ],
-                stops: [0.0, 0.46, 0.64, 0.84, 1.0],
-              ),
-            ),
-          ),
-          // Subtle localized bottom-left radial cushion behind text for legibility
-          // without dimming the upper or right portions of the poster.
-          if (!compact)
-            const DecoratedBox(
-              decoration: BoxDecoration(
-                gradient: RadialGradient(
-                  center: Alignment(-0.85, 0.95),
-                  radius: 0.95,
-                  colors: [
-                    Color(0xA60A0D13),
-                    Color(0x400A0D13),
-                    Color(0x000A0D13),
-                  ],
-                  stops: [0.0, 0.48, 1.0],
-                ),
-              ),
-            ),
-          // When only a portrait 2:3 poster is available (no authentic landscape
-          // still exists), showcase the complete uncropped key-art poster in a
-          // crisp museum-framed floating card on the right over the ambient blur.
-          if (showFramedPortraitCard)
-            Positioned(
-              right: pad,
-              bottom: compact ? 18 : 28,
-              width: framedPosterWidth,
-              height: framedPosterHeight,
-              child: Container(
-                key: const ValueKey('windows-detail-framed-poster'),
+              // Feather-light top gradient solely for floating back/source pills
+              const DecoratedBox(
                 decoration: BoxDecoration(
-                  borderRadius: BorderRadius.circular(16),
-                  boxShadow: const [
-                    BoxShadow(
-                      color: Color(0x99000000),
-                      blurRadius: 38,
-                      spreadRadius: 2,
-                      offset: Offset(0, 18),
-                    ),
-                  ],
+                  gradient: LinearGradient(
+                    begin: Alignment.topCenter,
+                    end: Alignment.bottomCenter,
+                    colors: [
+                      Color(0x5E0A0D13),
+                      Color(0x140A0D13),
+                      Color(0x000A0D13),
+                    ],
+                    stops: [0.0, 0.10, 0.22],
+                  ),
                 ),
-                child: ClipRRect(
-                  borderRadius: BorderRadius.circular(16),
-                  child: Stack(
-                    fit: StackFit.expand,
-                    children: [
-                      PosterImage(
-                        url: _effectivePosterUrl,
-                        title: _effectiveLookupTitle,
-                        year: _effectiveLookupYear,
-                        fit: BoxFit.cover,
-                        highRes: true,
-                        placeholder: const ColoredBox(
-                          color: Color(0xFF18202D),
-                          child: Center(
-                            child: Icon(
-                              CupertinoIcons.film,
-                              color: Color(0x55FFFFFF),
-                              size: 36,
+              ),
+              // Localized lower-zone gradient fade ONLY where title, intro & action
+              // buttons sit — keeping the entire upper HD poster bright & intact.
+              const DecoratedBox(
+                decoration: BoxDecoration(
+                  gradient: LinearGradient(
+                    begin: Alignment.topCenter,
+                    end: Alignment.bottomCenter,
+                    colors: [
+                      Color(0x000A0D13),
+                      Color(0x000A0D13),
+                      Color(0x6E0A0D13),
+                      Color(0xD60A0D13),
+                      _cinemaCanvas,
+                    ],
+                    stops: [0.0, 0.46, 0.64, 0.84, 1.0],
+                  ),
+                ),
+              ),
+              // Subtle localized bottom-left radial cushion behind text for legibility
+              // without dimming the upper or right portions of the poster.
+              if (!compact)
+                const DecoratedBox(
+                  decoration: BoxDecoration(
+                    gradient: RadialGradient(
+                      center: Alignment(-0.85, 0.95),
+                      radius: 0.95,
+                      colors: [
+                        Color(0xA60A0D13),
+                        Color(0x400A0D13),
+                        Color(0x000A0D13),
+                      ],
+                      stops: [0.0, 0.48, 1.0],
+                    ),
+                  ),
+                ),
+            ],
+          ),
+          plane1: Stack(
+            fit: StackFit.expand,
+            children: [
+              // When only a portrait 2:3 poster is available (no authentic landscape
+              // still exists), showcase the complete uncropped key-art poster in a
+              // crisp museum-framed floating card on the right over the ambient blur.
+              if (showFramedPortraitCard)
+                Positioned(
+                  right: pad,
+                  bottom: compact ? 18 : 28,
+                  width: framedPosterWidth,
+                  height: framedPosterHeight,
+                  child: Container(
+                    key: const ValueKey('windows-detail-framed-poster'),
+                    decoration: BoxDecoration(
+                      borderRadius: BorderRadius.circular(16),
+                      boxShadow: const [
+                        BoxShadow(
+                          color: Color(0x99000000),
+                          blurRadius: 38,
+                          spreadRadius: 2,
+                          offset: Offset(0, 18),
+                        ),
+                      ],
+                    ),
+                    child: ClipRRect(
+                      borderRadius: BorderRadius.circular(16),
+                      child: Stack(
+                        fit: StackFit.expand,
+                        children: [
+                          PosterImage(
+                            url: _effectivePosterUrl,
+                            title: _effectiveLookupTitle,
+                            year: _effectiveLookupYear,
+                            fit: BoxFit.cover,
+                            highRes: true,
+                            placeholder: const ColoredBox(
+                              color: Color(0xFF18202D),
+                              child: Center(
+                                child: Icon(
+                                  CupertinoIcons.film,
+                                  color: Color(0x55FFFFFF),
+                                  size: 36,
+                                ),
+                              ),
                             ),
                           ),
-                        ),
-                      ),
-                      DecoratedBox(
-                        decoration: BoxDecoration(
-                          borderRadius: BorderRadius.circular(16),
-                          border: Border.all(
-                            color: const Color(0x3DFFFFFF),
-                            width: 1,
+                          DecoratedBox(
+                            decoration: BoxDecoration(
+                              borderRadius: BorderRadius.circular(16),
+                              border: Border.all(
+                                color: const Color(0x3DFFFFFF),
+                                width: 1,
+                              ),
+                            ),
                           ),
-                        ),
+                        ],
                       ),
-                    ],
+                    ),
+                  ),
+                ),
+              // Editorial metadata & CTA lowered into the bottom content band
+              Padding(
+                padding: EdgeInsets.fromLTRB(
+                  pad,
+                  topInset + 64,
+                  pad,
+                  bottomPad,
+                ),
+                child: Align(
+                  alignment: Alignment.bottomLeft,
+                  child: ConstrainedBox(
+                    constraints: BoxConstraints(
+                      maxWidth: editorialMaxWidth,
+                      maxHeight: metaBandHeight,
+                    ),
+                    child: SingleChildScrollView(
+                      physics: const ClampingScrollPhysics(),
+                      child: editorialMeta,
+                    ),
                   ),
                 ),
               ),
-            ),
-          // Editorial metadata & CTA lowered into the bottom content band
-          Padding(
+            ],
+          ),
+          plane2: Padding(
             padding: EdgeInsets.fromLTRB(
               pad,
               topInset + 64,
               pad,
-              compact ? 14 : 22,
+              bottomPad + metaBandHeight + 8.0,
             ),
             child: Align(
               alignment: Alignment.bottomLeft,
               child: ConstrainedBox(
-                constraints: BoxConstraints(
-                  maxWidth: editorialMaxWidth,
-                ),
-                child: SingleChildScrollView(
-                  physics: const ClampingScrollPhysics(),
-                  child: editorialInfo,
+                constraints: BoxConstraints(maxWidth: editorialMaxWidth),
+                child: StylizedClearLogoTitle(
+                  title: _effectiveLookupTitle.isNotEmpty
+                      ? _effectiveLookupTitle
+                      : _video.title,
+                  year: _effectiveLookupYear,
+                  preferTv: _effectiveDoubanIsTv,
+                  isPrivate: _activeSite.isEffectivelyPrivate,
+                  maxLogoHeight: compact ? 52.0 : 84.0,
+                  maxLogoWidth: math.min(editorialMaxWidth, 420.0),
+                  alignment: Alignment.bottomLeft,
+                  fallbackTitleBuilder: (_) => Text(
+                    _video.title,
+                    maxLines: 2,
+                    overflow: TextOverflow.ellipsis,
+                    style: TextStyle(
+                      color: Colors.white,
+                      fontSize: compact ? 26 : 38,
+                      height: 1.15,
+                      letterSpacing: -0.5,
+                      fontWeight: FontWeight.w800,
+                      shadows: const [
+                        Shadow(
+                          color: Color(0x99000000),
+                          blurRadius: 18,
+                          offset: Offset(0, 3),
+                        ),
+                      ],
+                    ),
+                  ),
                 ),
               ),
             ),
           ),
-        ],
+        ),
       ),
     );
   }

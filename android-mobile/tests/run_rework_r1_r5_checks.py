@@ -282,14 +282,18 @@ public class MainActivity extends android.app.Activity {
     public Screen current;
     public int generation;
     public int fullscreenPlaybackSession;
+    public PlaybackController.InlineReturn fullscreenInlineReturn;
+    public PlaybackController.LivePlayerHandoff pendingLiveHandoff;
+    public String inlineReturnLeaseId = "";
     public MobileInlinePlayer inlinePlayer;
     public TvMarkerHost markerHost;
     public PlayerChrome playerChrome;
     public final SeekGesture seekGesture = new SeekGesture();
     public TouchPlayerGesture touchPlayerGesture;
     public MobilePlayerOverlay mobilePlayerOverlay;
+    public FoldableTabletopController foldableTabletop;
     public WatchHistory.Entry playingBookmark;
-    public com.pilipala.emby.EmbyLibrary.Reporter embyReporter;
+    public MobileEmbyLibrary.Reporter embyReporter;
     public boolean miniMode;
     public MiniDetails miniDetails;
     public PlaybackControls playbackControls;
@@ -775,18 +779,35 @@ public class MainActivity extends android.app.Activity {
     public TvMarkerHost markerHost;
     public PlayerChrome playerChrome;
     public PlaybackControls playbackControls;
+    public PlaybackController.InlineReturn fullscreenInlineReturn;
+    public PlaybackController.LivePlayerHandoff pendingLiveHandoff;
+    public String inlineReturnLeaseId = "";
+    public int biliAuthRequest;
+    public int biliGuestGeneration = -1;
+    public java.lang.ref.WeakReference<Cms.Line> biliGuestLine = new java.lang.ref.WeakReference<>(null);
+    public WatchHistory.Entry historyFallbackBookmark;
+    public boolean historyFallbackInFlight;
+    public String migratingHistoryOldKey;
+    public final java.util.Map<String, SourceEngine> engines = new java.util.LinkedHashMap<>();
+    public SourceEngine engineAwaitingAccountRefresh;
+    public boolean playerLocked;
+    public boolean controlsVisible;
     public MobileInlinePlayer inlinePlayer;
     public TouchPlayerGesture touchPlayerGesture;
     public MobilePlayerOverlay mobilePlayerOverlay;
+    public FoldableTabletopController foldableTabletop;
     public WatchHistory.Entry playingBookmark;
-    public com.pilipala.emby.EmbyLibrary.Reporter embyReporter;
+    public MobileEmbyLibrary.Reporter embyReporter;
     public Cms.Config config;
     public SharedPreferences prefs;
     public Cms.Episode openedEpisode;
     public final AtomicInteger openPlayerCount = new AtomicInteger();
     public final List<String> recordedHistoryEpisodes = new ArrayList<>();
 
-    MainActivity() { current.player = true; }
+    MainActivity() {
+        current.player = true;
+        engines.put("fixture", engine(null));
+    }
     void toast(String s) {}
     void notice(String s) {}
     void clearLiveNumber() {}

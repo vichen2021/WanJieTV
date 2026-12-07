@@ -29,23 +29,24 @@ final class HomeAmbient extends View {
     };
 
     private static final float ORB_UNIT = 100f;
-    private static final float MORPH_SECONDS = 0.42f;
-    private static final int TV_CACHE_W = 192;
-    private static final int TV_CACHE_H = 108;
+    static final float MORPH_SECONDS = 0.45f;
+    private static final int TV_CACHE_W = 320;
+    private static final int TV_CACHE_H = 180;
 
     final MainActivity a;
     final LruCache<String, int[]> colors = new LruCache<>(64);
 
-    private final Paint basePaint = new Paint(Paint.ANTI_ALIAS_FLAG | Paint.DITHER_FLAG);
-    private final Paint orb1Paint = new Paint(Paint.ANTI_ALIAS_FLAG | Paint.DITHER_FLAG);
-    private final Paint orb2Paint = new Paint(Paint.ANTI_ALIAS_FLAG | Paint.DITHER_FLAG);
-    private final Paint orb3Paint = new Paint(Paint.ANTI_ALIAS_FLAG | Paint.DITHER_FLAG);
-    private final Paint cacheDrawPaint = new Paint(Paint.FILTER_BITMAP_FLAG | Paint.DITHER_FLAG);
-    private final Paint cacheCrossfadePaint =
-            new Paint(Paint.FILTER_BITMAP_FLAG | Paint.DITHER_FLAG);
+    private final Paint basePaint = new Paint(Paint.ANTI_ALIAS_FLAG);
+    private final Paint orb1Paint = new Paint(Paint.ANTI_ALIAS_FLAG);
+    private final Paint orb2Paint = new Paint(Paint.ANTI_ALIAS_FLAG);
+    private final Paint orb3Paint = new Paint(Paint.ANTI_ALIAS_FLAG);
+    private final Paint cacheDrawPaint = new Paint(Paint.FILTER_BITMAP_FLAG);
+    private final Paint cacheCrossfadePaint = new Paint(Paint.FILTER_BITMAP_FLAG);
     private final RectF dstRect = new RectF();
     private Bitmap cachedPrevBitmap;
     private Bitmap cachedCurrBitmap;
+    private Bitmap cachedScratchA;
+    private Bitmap cachedScratchB;
     private boolean cachedBitmapDirty = true;
 
     ImageView wanted;
@@ -68,6 +69,8 @@ final class HomeAmbient extends View {
     private boolean shadersDirty = true;
     private int lastBaseW = -1, lastBaseH = -1;
     boolean loopRunning;
+    private boolean stagePaused, navigationPaused, hasDeferredColors;
+    private int deferredLeft, deferredRight;
     private float scrollReveal = 1f;
 
     static float computeScrollReveal(int scrollY, int heroHeightPx) {
@@ -82,6 +85,11 @@ final class HomeAmbient extends View {
     }
 
     void followHeroColors(int first, int second) {
+        wanted = null;
+        if (pending != null) {
+            removeCallbacks(pending);
+            pending = null;
+        }
         if (!adaptivePosterMode) return;
         transition(first, second);
     }
@@ -275,7 +283,7 @@ final class HomeAmbient extends View {
     }
 
     void posterReady(ImageView image) {
-        if (!adaptivePosterMode || image != wanted) return;
+        if (navigationPaused || !adaptivePosterMode || image != wanted) return;
         if (pending != null) removeCallbacks(pending);
         pending =
                 () -> {
@@ -322,11 +330,12 @@ final class HomeAmbient extends View {
                                 }
                             });
                 };
-        postDelayed(pending, a.reduced ? 0 : (a.isTvDevice() ? 180 : 80));
+        postDelayed(pending, a.reduced ? 0 : (a.isTvDevice() ? 260 : 80));
     }
 
     static int sample(Bitmap bitmap, int side) {
         double red = 0, green = 0, blue = 0, weight = 0;
+        double paleRed = 0, paleGreen = 0, paleBlue = 0, paleWeight = 0;
         float[] hsv = new float[3];
         int bw = bitmap.getWidth(), bh = bitmap.getHeight();
         for (int y = 0; y < 20; y++) {
@@ -336,25 +345,115 @@ final class HomeAmbient extends View {
                 int c = bitmap.getPixel(px, py);
                 Color.colorToHSV(c, hsv);
                 if (Color.alpha(c) < 128 || hsv[2] < 0.08f || hsv[2] > 0.96f) continue;
+                if (hsv[1] < 0.14f && hsv[2] > 0.78f) {
+                    double pw = 0.04;
+                    paleRed += Color.red(c) * pw;
+                    paleGreen += Color.green(c) * pw;
+                    paleBlue += Color.blue(c) * pw;
+                    paleWeight += pw;
+                    continue;
+                }
                 double satBoost = hsv[1] * hsv[1] * 3.8;
-                double midBright = Math.max(0.3, 1.0 - Math.abs(hsv[2] - 0.56) * 0.65);
-                double w = 0.05 + satBoost * midBright;
+                double midBright = Math.max(0.28, 1.0 - Math.abs(hsv[2] - 0.50) * 0.72);
+                double w = (hsv[1] < 0.18f && hsv[2] > 0.72f ? 0.02 : 0.05) + satBoost * midBright;
                 red += Color.red(c) * w;
                 green += Color.green(c) * w;
                 blue += Color.blue(c) * w;
                 weight += w;
             }
         }
-        if (weight == 0) return side == 0 ? 0xff1f76b8 : 0xff7042b8;
+        if (weight == 0) {
+            if (paleWeight > 0) {
+                red = paleRed;
+                green = paleGreen;
+                blue = paleBlue;
+                weight = paleWeight;
+            } else {
+                return side == 0 ? 0xff1f76b8 : 0xff7042b8;
+            }
+        }
         Color.colorToHSV(
                 Color.rgb(
                         Math.min(255, (int) (red / weight)),
                         Math.min(255, (int) (green / weight)),
                         Math.min(255, (int) (blue / weight))),
                 hsv);
-        hsv[1] = Math.max(0.46f, Math.min(0.94f, hsv[1] * 1.32f));
-        hsv[2] = Math.max(0.58f, Math.min(0.84f, 0.54f + hsv[2] * 0.34f));
+        hsv[1] = Math.max(0.42f, Math.min(0.92f, hsv[1] * 1.28f));
+        float maxV = hsv[1] < 0.48f ? 0.50f : 0.62f;
+        hsv[2] = Math.max(0.38f, Math.min(maxV, 0.38f + hsv[2] * 0.28f));
         return Color.HSVToColor(hsv);
+    }
+
+    /**
+     * Samples the dominant ambient color along the lower melting band (52%..96% height) of a
+     * widescreen hero still so the full-screen {@link HomeAmbient} canvas seamlessly continues the
+     * feathered bottom edge with unified hue continuity. Falls back cleanly to {@link
+     * #sample(Bitmap, int)} if the lower band contains no usable chromatic pixels.
+     */
+    static int sampleHeroBottomEdge(Bitmap bitmap, int side) {
+        int half = side == 0 ? 0 : 1;
+        if (bitmap == null || bitmap.isRecycled()) {
+            return half == 0 ? 0xff1f76b8 : 0xff7042b8;
+        }
+        int bw = bitmap.getWidth(), bh = bitmap.getHeight();
+        if (bw <= 0 || bh <= 0) {
+            return half == 0 ? 0xff1f76b8 : 0xff7042b8;
+        }
+        try {
+            double red = 0, green = 0, blue = 0, weight = 0;
+            double paleRed = 0, paleGreen = 0, paleBlue = 0, paleWeight = 0;
+            float[] hsv = new float[3];
+            int yStart = Math.max(0, Math.min(bh - 1, Math.round(bh * 0.52f)));
+            int yEnd = Math.max(yStart, Math.min(bh - 1, Math.round(bh * 0.96f)));
+            int bandH = Math.max(1, yEnd - yStart);
+            for (int y = 0; y < 12; y++) {
+                int py = Math.min(bh - 1, yStart + (y * 2 + 1) * bandH / 24);
+                for (int x = 0; x < 12; x++) {
+                    int px = Math.min(bw - 1, (x * 2 + 1 + half * 24) * bw / 48);
+                    int c = bitmap.getPixel(px, py);
+                    Color.colorToHSV(c, hsv);
+                    if (Color.alpha(c) < 128 || hsv[2] < 0.08f || hsv[2] > 0.96f) continue;
+                    if (hsv[1] < 0.14f && hsv[2] > 0.78f) {
+                        double pw = 0.04;
+                        paleRed += Color.red(c) * pw;
+                        paleGreen += Color.green(c) * pw;
+                        paleBlue += Color.blue(c) * pw;
+                        paleWeight += pw;
+                        continue;
+                    }
+                    double satBoost = hsv[1] * hsv[1] * 3.8;
+                    double midBright = Math.max(0.28, 1.0 - Math.abs(hsv[2] - 0.50) * 0.72);
+                    double w =
+                            (hsv[1] < 0.18f && hsv[2] > 0.72f ? 0.02 : 0.05) + satBoost * midBright;
+                    red += Color.red(c) * w;
+                    green += Color.green(c) * w;
+                    blue += Color.blue(c) * w;
+                    weight += w;
+                }
+            }
+            if (weight == 0) {
+                if (paleWeight > 0) {
+                    red = paleRed;
+                    green = paleGreen;
+                    blue = paleBlue;
+                    weight = paleWeight;
+                } else {
+                    return sample(bitmap, half);
+                }
+            }
+            Color.colorToHSV(
+                    Color.rgb(
+                            Math.min(255, (int) (red / weight)),
+                            Math.min(255, (int) (green / weight)),
+                            Math.min(255, (int) (blue / weight))),
+                    hsv);
+            hsv[1] = Math.max(0.42f, Math.min(0.92f, hsv[1] * 1.28f));
+            float maxV = hsv[1] < 0.48f ? 0.50f : 0.62f;
+            hsv[2] = Math.max(0.38f, Math.min(maxV, 0.38f + hsv[2] * 0.28f));
+            return Color.HSVToColor(hsv);
+        } catch (Throwable ignored) {
+            return half == 0 ? 0xff1f76b8 : 0xff7042b8;
+        }
     }
 
     static int mix(int from, int to, float f) {
@@ -401,7 +500,19 @@ final class HomeAmbient extends View {
     }
 
     void transition(int first, int second) {
-        if (left == first && right == second) return;
+        if (navigationPaused) {
+            deferredLeft = first;
+            deferredRight = second;
+            hasDeferredColors = true;
+            return;
+        }
+        if (left == first && right == second) {
+            if (a.reduced && morphProgress < 1f) {
+                snapColors(first, second);
+                syncMotionLoop();
+            }
+            return;
+        }
         applied++;
         startLeft = curLeft;
         startRight = curRight;
@@ -411,6 +522,7 @@ final class HomeAmbient extends View {
         targetMid = deriveTertiary(first, second);
         if (a.reduced) {
             snapColors(first, second);
+            syncMotionLoop();
             if (!a.isTvDevice() && a.root != null) {
                 com.pilipala.glass.GlassworkSurface.invalidateBackdrop(a.root);
             }
@@ -426,17 +538,33 @@ final class HomeAmbient extends View {
         invalidate();
     }
 
+    private Bitmap acquireTvScratchBitmap() {
+        if (cachedScratchA == null || cachedScratchA.isRecycled()) {
+            cachedScratchA = Bitmap.createBitmap(TV_CACHE_W, TV_CACHE_H, Bitmap.Config.ARGB_8888);
+            return cachedScratchA;
+        }
+        if (cachedCurrBitmap == cachedScratchA) {
+            if (cachedScratchB == null || cachedScratchB.isRecycled()) {
+                cachedScratchB =
+                        Bitmap.createBitmap(TV_CACHE_W, TV_CACHE_H, Bitmap.Config.ARGB_8888);
+            }
+            return cachedScratchB;
+        }
+        return cachedScratchA;
+    }
+
     private Bitmap renderCachedField(int first, int second) {
         float eff = effectiveStrength();
         int mid = deriveTertiary(first, second);
         Bitmap b;
         try {
-            b = Bitmap.createBitmap(TV_CACHE_W, TV_CACHE_H, Bitmap.Config.ARGB_8888);
+            b = acquireTvScratchBitmap();
         } catch (Throwable ignored) {
             return null;
         }
+        b.eraseColor(0xff0b0e16);
         Canvas c = new Canvas(b);
-        Paint p = new Paint(Paint.ANTI_ALIAS_FLAG | Paint.DITHER_FLAG);
+        Paint p = new Paint(Paint.ANTI_ALIAS_FLAG);
         p.setShader(
                 new LinearGradient(
                         0,
@@ -533,7 +661,7 @@ final class HomeAmbient extends View {
         int mid = deriveTertiary(first, second);
         Bitmap b = Bitmap.createBitmap(w, h, Bitmap.Config.ARGB_8888);
         Canvas c = new Canvas(b);
-        Paint p = new Paint(Paint.ANTI_ALIAS_FLAG | Paint.DITHER_FLAG);
+        Paint p = new Paint(Paint.ANTI_ALIAS_FLAG);
         p.setShader(
                 new LinearGradient(
                         0,
@@ -563,7 +691,9 @@ final class HomeAmbient extends View {
     }
 
     private boolean shouldAnimate() {
-        if (!isAttachedToWindow()
+        if (navigationPaused
+                || stagePaused
+                || !isAttachedToWindow()
                 || getVisibility() != View.VISIBLE
                 || getWindowVisibility() != View.VISIBLE
                 || a.reduced
@@ -578,6 +708,52 @@ final class HomeAmbient extends View {
         return true;
     }
 
+    void setNavigationPaused(boolean paused) {
+        if (navigationPaused == paused) return;
+        navigationPaused = paused;
+        if (paused) {
+            if (pending != null) removeCallbacks(pending);
+            pending = null;
+            // The TV renderer now draws a single existing texture instead of compositing two.
+            if (morphProgress < 1f) {
+                morphProgress = 1f;
+                curLeft = left;
+                curRight = right;
+                curMid = targetMid;
+                cachedPrevBitmap = null;
+                invalidate();
+            }
+        } else if (!stagePaused && isAttachedToWindow()) {
+            if (wanted != null) posterReady(wanted);
+            else if (hasDeferredColors) transition(deferredLeft, deferredRight);
+        }
+        hasDeferredColors = false;
+        syncMotionLoop();
+    }
+
+    /**
+     * Pauses/resumes ambient animation when Home is occluded behind a retained fullscreen TV stage
+     * sibling without toggling {@code View.INVISIBLE} (avoiding full-tree Drawable invalidation).
+     */
+    void setStagePaused(boolean paused) {
+        if (stagePaused == paused) return;
+        stagePaused = paused;
+        if (paused) {
+            if (pending != null) {
+                removeCallbacks(pending);
+                pending = null;
+            }
+            if (morphProgress < 1f) {
+                morphProgress = 1f;
+                curLeft = left;
+                curRight = right;
+                curMid = targetMid;
+                cachedPrevBitmap = null;
+            }
+        }
+        syncMotionLoop();
+    }
+
     private void syncMotionLoop() {
         if (shouldAnimate()) {
             if (!loopRunning) {
@@ -589,6 +765,14 @@ final class HomeAmbient extends View {
             loopRunning = false;
             MotionLoop.remove(driftStep);
         }
+    }
+
+    @Override
+    public boolean hasOverlappingRendering() {
+        if (a != null && a.isTvDevice()) {
+            return morphProgress < 1f && cachedPrevBitmap != null && !cachedPrevBitmap.isRecycled();
+        }
+        return super.hasOverlappingRendering();
     }
 
     @Override

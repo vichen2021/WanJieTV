@@ -8,22 +8,166 @@ import android.widget.TextView;
 
 /** Shared frame clock and velocity-preserving focus/press springs. No layout animation. */
 final class FocusMotion {
+    static final float TV_SPRING_FREQ = 17.5f;
+    static final float TV_SPRING_THRESH = 0.002f;
     private static DecelerateInterpolator tvDecelCache;
+    private static android.view.animation.Interpolator tvSpringCurveCache;
+    private static Object tvZeroShadowOutline;
+
+    static void applyZeroShadowOutline(View view) {
+        if (view == null || android.os.Build.VERSION.SDK_INT < 21) return;
+        try {
+            if (tvZeroShadowOutline == null) {
+                tvZeroShadowOutline =
+                        new ViewOutlineProvider() {
+                            @Override
+                            public void getOutline(View v, android.graphics.Outline outline) {
+                                outline.setRect(0, 0, v.getWidth(), v.getHeight());
+                                outline.setAlpha(0f);
+                            }
+                        };
+            }
+            ViewOutlineProvider provider = (ViewOutlineProvider) tvZeroShadowOutline;
+            if (view.getOutlineProvider() != provider) {
+                view.setOutlineProvider(provider);
+            }
+            if (view.getElevation() != 0f) {
+                view.setElevation(0f);
+            }
+        } catch (Throwable ignored) {
+        }
+    }
+
+    interface ProgressCallback {
+        void apply(float progress);
+    }
+
+    static final class SpringHandle {
+        final MainActivity a;
+        final View view;
+        final MotionSpring spring = new MotionSpring(0f, TV_SPRING_FREQ, TV_SPRING_THRESH);
+        final float scaleGain;
+        final ProgressCallback callback;
+        MotionLoop.Step animator;
+        boolean focused;
+
+        SpringHandle(MainActivity a, View view, float scaleGain, ProgressCallback callback) {
+            this.a = a;
+            this.view = view;
+            this.scaleGain = Math.max(1f, scaleGain);
+            this.callback = callback;
+            UiCompat.setDefaultFocusHighlightEnabled(view, false);
+            if (a != null && a.isTvDevice()) {
+                applyZeroShadowOutline(view);
+            }
+            view.addOnAttachStateChangeListener(
+                    new View.OnAttachStateChangeListener() {
+                        @Override
+                        public void onViewAttachedToWindow(View v) {
+                            unclipAncestors(v);
+                        }
+
+                        @Override
+                        public void onViewDetachedFromWindow(View v) {
+                            stop();
+                            spring.snap(focused ? 1f : 0f);
+                            applyFrame();
+                        }
+                    });
+            applyFrame();
+        }
+
+        void stop() {
+            if (animator != null) {
+                MotionLoop.remove(animator);
+                animator = null;
+            }
+        }
+
+        void setFocused(boolean nextFocused) {
+            focused = nextFocused;
+            spring.target(nextFocused ? 1f : 0f);
+            if (nextFocused) unclipAncestors(view);
+            boolean reduced = isReducedMotion(a);
+            if (reduced || !view.isAttachedToWindow()) {
+                stop();
+                spring.snap(spring.target);
+                applyFrame();
+                return;
+            }
+            if (animator == null && spring.step(0f)) {
+                animator =
+                        seconds -> {
+                            if (!view.isAttachedToWindow()) {
+                                animator = null;
+                                return false;
+                            }
+                            if (isReducedMotion(a)) {
+                                spring.snap(spring.target);
+                                applyFrame();
+                                animator = null;
+                                return false;
+                            }
+                            boolean moving = spring.step(seconds);
+                            applyFrame();
+                            if (!moving) animator = null;
+                            return moving;
+                        };
+                MotionLoop.add(animator);
+            } else {
+                applyFrame();
+            }
+        }
+
+        void refresh() {
+            applyFrame();
+        }
+
+        private void applyFrame() {
+            float p = Math.max(0f, Math.min(1f, spring.value));
+            boolean reduced = isReducedMotion(a);
+            float scale = reduced ? 1f : (1f + (scaleGain - 1f) * p);
+            if (view.getScaleX() != scale) view.setScaleX(scale);
+            if (view.getScaleY() != scale) view.setScaleY(scale);
+            if (android.os.Build.VERSION.SDK_INT >= 21 && a != null && a.isTvDevice()) {
+                float tz = (!reduced && scaleGain > 1.001f) ? p * a.dp(2) : 0f;
+                if (view.getTranslationZ() != tz) view.setTranslationZ(tz);
+            }
+            if (callback != null) {
+                callback.apply(p);
+            }
+        }
+    }
+
+    static SpringHandle bindCustomSpring(
+            MainActivity a, View view, float scaleGain, ProgressCallback callback) {
+        return new SpringHandle(a, view, scaleGain, callback);
+    }
 
     private static DecelerateInterpolator tvDecel() {
         if (tvDecelCache == null) tvDecelCache = new DecelerateInterpolator();
         return tvDecelCache;
     }
 
+    static android.view.animation.Interpolator tvSpringCurve() {
+        if (tvSpringCurveCache == null) {
+            tvSpringCurveCache =
+                    android.os.Build.VERSION.SDK_INT >= 21
+                            ? new android.view.animation.PathInterpolator(0.22f, 1.0f, 0.36f, 1.0f)
+                            : tvDecel();
+        }
+        return tvSpringCurveCache;
+    }
+
     static final class State {
         final GradientDrawable background = new GradientDrawable();
-        final MotionSpring emphasis = new MotionSpring(0, 30, .0025f),
-                compression = new MotionSpring(0, 40, .0025f);
+        final MotionSpring emphasis = new MotionSpring(0, TV_SPRING_FREQ, TV_SPRING_THRESH),
+                compression = new MotionSpring(0, 36f, .0025f);
         MotionLoop.Step animator;
         int targetColor, color, stroke, text, normal, active, idleText, activeText, radiusPx;
         int appliedRadiusPx = -1, strokeWidthPx = -1;
         float scale = 1, elevation, gain = 1;
-        boolean ready, pressed, border, unclipped;
+        boolean ready, pressed, border, unclipped, tvMode;
         String focusFrameGroup;
     }
 
@@ -75,7 +219,9 @@ final class FocusMotion {
                     || "source-picker".equals(tag)
                     || "account-panel".equals(tag)
                     || "plugin-dialog-card".equals(tag)
-                    || "netdisk-qr-bubble".equals(tag)) {
+                    || "netdisk-qr-bubble".equals(tag)
+                    || "search-right-panel".equals(tag)
+                    || "search-keyboard-scroll".equals(tag)) {
                 break;
             }
             if (!hasDirectScrollChild(g)) {
@@ -155,6 +301,8 @@ final class FocusMotion {
         state.activeText = activeText;
         state.border = border;
         state.gain = gain;
+        state.tvMode = a != null && a.isTvDevice();
+        if (state.tvMode) applyZeroShadowOutline(view);
         state.radiusPx = a.dp(radius);
         if (state.appliedRadiusPx != state.radiusPx && view.getWidth() == 0) {
             state.appliedRadiusPx = state.radiusPx;
@@ -193,54 +341,20 @@ final class FocusMotion {
 
     static void transition(MainActivity a, View view, State state) {
         boolean reduced = isReducedMotion(a);
+        if (a != null && a.isTvDevice()) {
+            state.tvMode = true;
+            applyZeroShadowOutline(view);
+        }
         if (reduced || !view.isAttachedToWindow()) {
             cancel(state);
             view.animate().cancel();
             state.emphasis.snap(state.emphasis.target);
             state.compression.snap(state.compression.target);
-            paint(view, state, reduced);
-            return;
-        }
-        // On Android TV, snap static background/stroke/text colors once so the View's
-        // DisplayList never rebuilds per frame, and animate only GPU-composited scale/alpha
-        // on the RenderThread. When TvScrollView's gliding TvFocusFrame wraps a transparent
-        // poster card, suppress the duplicate static stroke so only the smooth gliding ring draws.
-        if (a != null && a.isTvDevice()) {
-            cancel(state);
-            state.emphasis.snap(state.emphasis.target);
-            state.compression.snap(state.compression.target);
-            float f = Math.max(0f, Math.min(1f, state.emphasis.value));
-            float p = Math.max(0f, Math.min(1f, state.compression.value));
-            int color = lerpColor(state.normal, state.active, f);
-            boolean suppressStaticRing = hasScrollFocusFrame(view);
-            int outline =
-                    suppressStaticRing ? 0x00f5f5f7 : resolveStrokeColor(state.border, f, false);
-            int text = resolveTextColor(view, state, color, f);
-            applyStaticAppearance(view, state, color, outline, text);
-            float targetScale = resolveScale(state.gain, f, p, false);
-            float targetAlpha = 1f - .1f * p;
-            state.scale = targetScale;
-            state.elevation = 0;
-            view.animate().cancel();
-            if (Math.abs(view.getScaleX() - targetScale) > 0.001f
-                    || Math.abs(view.getScaleY() - targetScale) > 0.001f
-                    || Math.abs(view.getAlpha() - targetAlpha) > 0.001f) {
-                view.animate()
-                        .scaleX(targetScale)
-                        .scaleY(targetScale)
-                        .alpha(targetAlpha)
-                        .setDuration(120)
-                        .setInterpolator(tvDecel())
-                        .start();
-            } else {
-                if (view.getScaleX() != targetScale) view.setScaleX(targetScale);
-                if (view.getScaleY() != targetScale) view.setScaleY(targetScale);
-                if (view.getAlpha() != targetAlpha) view.setAlpha(targetAlpha);
-            }
+            paint(a, view, state, reduced);
             return;
         }
         if (!state.emphasis.step(0) && !state.compression.step(0)) {
-            paint(view, state, false);
+            paint(a, view, state, false);
             return;
         }
         if (state.animator != null) return;
@@ -253,13 +367,13 @@ final class FocusMotion {
                     if (isReducedMotion(a)) {
                         state.emphasis.snap(state.emphasis.target);
                         state.compression.snap(state.compression.target);
-                        paint(view, state, true);
+                        paint(a, view, state, true);
                         state.animator = null;
                         return false;
                     }
                     boolean moving = state.emphasis.step(seconds);
                     moving |= state.compression.step(seconds);
-                    paint(view, state, false);
+                    paint(a, view, state, false);
                     if (!moving) state.animator = null;
                     return moving;
                 };
@@ -279,68 +393,71 @@ final class FocusMotion {
         return false;
     }
 
-    private static int resolveTextColor(View view, State state, int color, float f) {
-        int text = f < .5f ? state.idleText : state.activeText;
-        if (view instanceof TextView && Color.alpha(color) > 220) {
+    private static float resolveEffectiveGain(MainActivity a, View view, State state) {
+        if (a == null || !a.isTvDevice()) {
+            return state.gain;
+        }
+        if (state.gain <= 1.001f) {
+            return 1f;
+        }
+        if ("home-curated-hero-play".equals(view.getTag())) {
+            return Math.min(state.gain, 1.032f);
+        }
+        int w = view.getWidth();
+        if (w >= a.dp(360)) {
+            return Math.min(state.gain, 1.022f);
+        }
+        if (w >= a.dp(160)) {
+            return Math.min(Math.max(state.gain, 1.028f), 1.038f);
+        }
+        return Math.min(Math.max(state.gain, 1.036f), 1.052f);
+    }
+
+    private static int resolveActiveTextColor(View view, State state) {
+        int activeResolved = state.activeText;
+        if (view instanceof TextView && Color.alpha(state.active) > 220) {
             float light =
-                    (Color.red(color) * .299f
-                            + Color.green(color) * .587f
-                            + Color.blue(color) * .114f);
-            text =
+                    (Color.red(state.active) * .299f
+                            + Color.green(state.active) * .587f
+                            + Color.blue(state.active) * .114f);
+            activeResolved =
                     light > 150
                             ? MainActivity.DARK
                             : state.activeText == MainActivity.DARK
                                     ? MainActivity.WHITE
                                     : state.activeText;
         }
-        return text;
-    }
-
-    private static void applyStaticAppearance(
-            View view, State state, int color, int stroke, int text) {
-        if (state.color != color) {
-            state.background.setColor(color);
-            state.color = color;
-        }
-        int maxRadius =
-                view.getWidth() > 0 && view.getHeight() > 0
-                        ? Math.min(view.getWidth(), view.getHeight()) / 2
-                        : state.radiusPx;
-        int effectiveRadius = Math.min(state.radiusPx, maxRadius);
-        if (state.stroke != stroke) {
-            int sw =
-                    state.strokeWidthPx > 0
-                            ? state.strokeWidthPx
-                            : Math.max(
-                                    1,
-                                    Math.round(
-                                            view.getResources().getDisplayMetrics().density * 2));
-            state.background.setStroke(sw, stroke);
-            state.stroke = stroke;
-        }
-        if (state.appliedRadiusPx != effectiveRadius) {
-            state.background.setCornerRadius(effectiveRadius);
-            state.appliedRadiusPx = effectiveRadius;
-        }
-        if (view instanceof TextView && ((TextView) view).getCurrentTextColor() != text)
-            ((TextView) view).setTextColor(text);
-        if (view.getElevation() != 0) view.setElevation(0);
-        state.text = text;
+        return activeResolved;
     }
 
     static void paint(View view, State state, boolean reduced) {
+        paint(null, view, state, reduced);
+    }
+
+    static void paint(MainActivity a, View view, State state, boolean reduced) {
         float f = Math.max(0, Math.min(1, state.emphasis.value)),
                 p = Math.max(0, Math.min(1, state.compression.value));
-        int color = lerpColor(state.normal, state.active, f),
-                outline = resolveStrokeColor(state.border, f, reduced);
-        int text = resolveTextColor(view, state, color, f);
+        int color = lerpColor(state.normal, state.active, f);
+        boolean suppressRing = a != null && a.isTvDevice() && hasScrollFocusFrame(view);
+        int outline = suppressRing ? 0x00f5f5f7 : resolveStrokeColor(state.border, f, reduced);
+        int activeResolved = resolveActiveTextColor(view, state);
+        int text =
+                reduced
+                        ? (f < .5f ? state.idleText : activeResolved)
+                        : lerpColor(state.idleText, activeResolved, f);
+        float effectiveGain = resolveEffectiveGain(a, view, state);
+        if (android.os.Build.VERSION.SDK_INT >= 21 && a != null && a.isTvDevice()) {
+            applyZeroShadowOutline(view);
+            float tz = (!reduced && effectiveGain > 1.001f) ? f * a.dp(2) : 0f;
+            if (view.getTranslationZ() != tz) view.setTranslationZ(tz);
+        }
         apply(
                 view,
                 state,
                 color,
                 outline,
                 text,
-                resolveScale(state.gain, f, p, reduced),
+                resolveScale(effectiveGain, f, p, reduced),
                 0,
                 1 - .1f * p);
     }
@@ -369,7 +486,7 @@ final class FocusMotion {
             boolean endpoint =
                     newAlpha == 0
                             || stroke == MotionTokens.TV_FOCUS_STROKE_ARGB
-                            || Math.abs(newAlpha - oldAlpha) >= 64;
+                            || Math.abs(newAlpha - oldAlpha) >= 8;
             if (endpoint) {
                 int sw =
                         state.strokeWidthPx > 0
@@ -409,5 +526,42 @@ final class FocusMotion {
     static void key(MainActivity a, View view, int key, KeyEvent event) {
         if (key == KeyEvent.KEYCODE_DPAD_CENTER || key == KeyEvent.KEYCODE_ENTER)
             press(a, view, event.getAction() == KeyEvent.ACTION_DOWN);
+    }
+
+    /** Soft 3.5dp Apple TV-style damped boundary nudge when D-pad hits a navigation edge. */
+    static void nudgeBoundary(MainActivity a, View view, int keyCode) {
+        if (a == null || view == null || isReducedMotion(a) || !view.isAttachedToWindow()) {
+            return;
+        }
+        float d = a.dp(3.5f);
+        float dx = 0f;
+        float dy = 0f;
+        if (keyCode == KeyEvent.KEYCODE_DPAD_LEFT) dx = -d;
+        else if (keyCode == KeyEvent.KEYCODE_DPAD_RIGHT) dx = d;
+        else if (keyCode == KeyEvent.KEYCODE_DPAD_UP) dy = -d;
+        else if (keyCode == KeyEvent.KEYCODE_DPAD_DOWN) dy = d;
+        else return;
+
+        view.animate().cancel();
+        view.animate()
+                .translationX(dx)
+                .translationY(dy)
+                .setDuration(60L)
+                .setInterpolator(tvDecel())
+                .withEndAction(
+                        () -> {
+                            if (view.isAttachedToWindow()) {
+                                view.animate()
+                                        .translationX(0f)
+                                        .translationY(0f)
+                                        .setDuration(140L)
+                                        .setInterpolator(tvSpringCurve())
+                                        .start();
+                            } else {
+                                view.setTranslationX(0f);
+                                view.setTranslationY(0f);
+                            }
+                        })
+                .start();
     }
 }

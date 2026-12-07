@@ -79,7 +79,11 @@ class SpiderGatewayClient {
       'X-Marco-Gateway-Protocol': protocolId,
       if (jsonBody) 'Content-Type': 'application/json; charset=utf-8',
     };
-    final tok = config.token.trim();
+    // Android phones and boxes display their 16 hex digits in four groups.
+    final input = config.token.trim();
+    final tok = RegExp(r'^[0-9a-fA-F]{4}(?: [0-9a-fA-F]{4}){3}$').hasMatch(input)
+        ? input.replaceAll(' ', '')
+        : input;
     if (tok.isNotEmpty) {
       h['Authorization'] = 'Bearer $tok';
     }
@@ -152,11 +156,19 @@ class SpiderGatewayClient {
           message: '目标地址未返回合法的 Marco 蜘蛛网关健康信息',
         );
       }
-      final ok = doc['ok'] != false;
+      final protocol = (doc['protocol'] ?? '').toString().trim();
+      if (protocol != protocolId) {
+        return SpiderGatewayHealth(
+          ok: false,
+          protocol: protocol,
+          latencyMs: sw.elapsedMilliseconds,
+          message: '目标设备未返回兼容的蜘蛛网关协议',
+        );
+      }
+      final ok = doc['ok'] == true;
       final deviceName = (doc['deviceName'] ?? doc['name'] ?? '').toString().trim();
       final engine = (doc['engine'] ?? 'spider-gateway').toString().trim();
       final supportsSo = doc['supportsNativeSo'] == true;
-      final protocol = (doc['protocol'] ?? protocolId).toString().trim();
       return SpiderGatewayHealth(
         ok: ok,
         protocol: protocol,
@@ -183,6 +195,23 @@ class SpiderGatewayClient {
     }
   }
 
+  static Object _extensionForAndroid(CmsSite site) {
+    final raw = site.rawExtension;
+    if (raw != null) {
+      final trimmed = raw.trim();
+      return trimmed.startsWith('./') || trimmed.startsWith('../') ? site.ext : raw;
+    }
+    final ext = site.ext.trimLeft();
+    if (ext.startsWith('{') || ext.startsWith('[')) {
+      try {
+        return jsonDecode(ext) as Object;
+      } on FormatException {
+        // Hand-entered plugin extensions can also be plain text.
+      }
+    }
+    return site.ext;
+  }
+
   /// Invokes a spider method (`home` / `homeVod` / `category` / `search` / `detail` / `play`)
   /// on the user's BYO Spider Gateway and returns CMS-shaped JSON text.
   static Future<String> invoke(
@@ -205,10 +234,10 @@ class SpiderGatewayClient {
       'site': <String, dynamic>{
         'key': site.sourceKey,
         'name': site.name,
-        'api': site.sourceApi,
+        'api': site.api,
         'type': site.type,
-        'ext': site.rawExtension ?? site.ext,
-        'jar': site.jar,
+        'ext': _extensionForAndroid(site),
+        'jar': site.pluginReference,
         'spider': site.spider,
         'playUrl': site.playUrl,
       },
@@ -235,6 +264,9 @@ class SpiderGatewayClient {
             detail = errDoc['error'].toString().trim();
           }
         } catch (_) {}
+        if (site.needsAndroidCatPaw && detail.contains('暂不支持该站点类型')) {
+          throw const FormatException('Android 网关未找到该 CatPaw 站点，请在网关导入并启用同一份服务包');
+        }
         throw FormatException('蜘蛛网关执行失败：$detail');
       }
       if (resp.bodyBytes.length > maxResponseBytes) {

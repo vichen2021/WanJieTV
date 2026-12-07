@@ -48,6 +48,7 @@ class SourcePlayback {
 
   static Future<CmsEpisode> decode(Map raw, CmsEpisode episode,
       {required Future<Uri> Function(String) localUrl,
+      bool Function(Uri)? allowMediaUri,
       Map<String,String> sourceHeaders = const {}, Uri? sourceOrigin}) async {
     if (needsParse(raw['parse']) || needsParse(raw['jx'])) {
       throw const FormatException('此线路还需要网页解析，请选择其他播放线路');
@@ -131,7 +132,8 @@ class SourcePlayback {
       if (uri == null ||
           !const ['http', 'https', 'rtsp', 'rtmp', 'catpaw']
               .contains(uri.scheme) ||
-          uri.host.isEmpty) {
+          uri.host.isEmpty ||
+          (allowMediaUri != null && !allowMediaUri(uri))) {
         return null;
       }
       return (url: text, uri: uri, inlineHeaders: inline);

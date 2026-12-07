@@ -15,12 +15,15 @@ class NetdiskDriveInfo {
   final String appHint;
   final String linePrefix;
 
+  final bool supportsQr;
+
   const NetdiskDriveInfo({
     required this.key,
     required this.tvName,
     required this.providerName,
     required this.appHint,
     required this.linePrefix,
+    this.supportsQr = false,
   });
 
   static const List<NetdiskDriveInfo> all = [
@@ -30,6 +33,7 @@ class NetdiskDriveInfo {
       providerName: '夸克网盘',
       appHint: '请使用手机「夸克 App」扫描二维码登录',
       linePrefix: '夸父智1',
+      supportsQr: true,
     ),
     NetdiskDriveInfo(
       key: 'uc',
@@ -37,6 +41,7 @@ class NetdiskDriveInfo {
       providerName: 'UC网盘',
       appHint: '请使用手机「UC浏览器 App」扫描二维码登录',
       linePrefix: '优汐智1',
+      supportsQr: true,
     ),
     NetdiskDriveInfo(
       key: 'baidu',
@@ -44,6 +49,7 @@ class NetdiskDriveInfo {
       providerName: '百度网盘',
       appHint: '请使用手机「百度网盘 App」扫描二维码登录',
       linePrefix: '嘟嘟无限2',
+      supportsQr: true,
     ),
     NetdiskDriveInfo(
       key: 'ali',
@@ -51,6 +57,49 @@ class NetdiskDriveInfo {
       providerName: '阿里云盘',
       appHint: '请使用手机「阿里云盘 App」扫描二维码登录',
       linePrefix: '阿狸原画',
+      supportsQr: true,
+    ),
+    NetdiskDriveInfo(
+      key: 'pan115',
+      tvName: '我的115',
+      providerName: '115 网盘',
+      appHint: '支持粘贴 UID/CID/SEID Cookie，并一键同步到全部片源配置中心',
+      linePrefix: '115原画',
+    ),
+    NetdiskDriveInfo(
+      key: 'thunder',
+      tvName: '我的迅雷',
+      providerName: '迅雷云盘',
+      appHint: '支持粘贴迅雷云盘 Cookie / Token，并一键同步到全部片源配置中心',
+      linePrefix: '迅雷原画',
+    ),
+    NetdiskDriveInfo(
+      key: 'tianyi',
+      tvName: '我的天翼',
+      providerName: '天翼云盘',
+      appHint: '支持粘贴天翼云盘 COOKIE_LOGIN_USER / Cookie，并一键同步至多仓子仓',
+      linePrefix: '天翼原画',
+    ),
+    NetdiskDriveInfo(
+      key: 'guangya',
+      tvName: '我的光鸭',
+      providerName: '光鸭网盘',
+      appHint: '支持粘贴光鸭 / 夸父系网盘 Cookie 或 Token，并同步到全部片源配置中心',
+      linePrefix: '光鸭原画',
+    ),
+    NetdiskDriveInfo(
+      key: 'yidong',
+      tvName: '我的移动',
+      providerName: '移动云盘',
+      appHint: '支持粘贴中国移动云盘 Cookie / Authorization Token',
+      linePrefix: '移动原画',
+    ),
+    NetdiskDriveInfo(
+      key: 'pikpak',
+      tvName: '我的PikPak',
+      providerName: 'PikPak',
+      appHint: '支持粘贴 PikPak Refresh Token / Cookie，一键同步至片源配置中心',
+      linePrefix: 'PikPak原画',
     ),
   ];
 
@@ -242,6 +291,16 @@ class NetdiskService {
           throw const FormatException('阿里云盘登录凭据无效，请重试');
         }
         return normalized;
+      case 'pan115':
+      case 'thunder':
+      case 'tianyi':
+      case 'guangya':
+      case 'yidong':
+      case 'pikpak':
+        if (!NetdiskSession.isUsable(driveKey, trimmed)) {
+          throw const FormatException('网盘凭据格式无效，请粘贴完整的 Cookie 或 Token');
+        }
+        return trimmed;
       default:
         throw const FormatException('未知的网盘类型');
     }
@@ -288,7 +347,9 @@ class NetdiskService {
   }
 
   static String statusLabel(StorageService storage, String driveKey) {
-    return isLoggedIn(storage, driveKey) ? '已登录+启用中' : '未登录 · 点击扫码';
+    if (isLoggedIn(storage, driveKey)) return '已登录+启用中';
+    final info = NetdiskDriveInfo.byKey(driveKey);
+    return info.supportsQr ? '未登录 · 支持扫码/网页/Cookie' : '未配置 · 点击进入配置';
   }
 
   /// Retained for API compatibility. The UI renders qrContent locally; login

@@ -7,11 +7,13 @@ import android.net.Uri;
 import android.os.*;
 import android.view.*;
 import android.widget.FrameLayout;
+
+import org.json.*;
+
 import java.io.*;
 import java.net.*;
 import java.util.*;
 import java.util.concurrent.*;
-import org.json.*;
 
 /** Same-signed test APK only. Synthetic fixture URLs are passed by the operator. */
 public final class DecoderProbe extends Instrumentation {
@@ -53,42 +55,25 @@ public final class DecoderProbe extends Instrumentation {
                     new Intent(context, MainActivity.class)
                             .addFlags(Intent.FLAG_ACTIVITY_NEW_TASK));
             if (!launched.await(15, TimeUnit.SECONDS)) throw new IOException("Activity timeout");
-            result.put("capabilities", DecoderSupport.capabilities());
-            JSONArray cases = new JSONArray(read(args.getString("base") + "cases.json"));
-            JSONArray outcomes = new JSONArray();
-            result.put("cases", outcomes);
-            boolean all = true;
-            for (int i = 0; i < cases.length(); i++) {
-                JSONObject spec = cases.getJSONObject(i),
-                        item =
-                                new JSONObject()
-                                        .put("file", spec.getString("file"))
-                                        .put("mode", spec.getInt("mode"));
-                outcomes.put(item);
-                try {
-                    runCase(spec, item);
-                    all &= item.optBoolean("passed");
-                } catch (Throwable error) {
-                    item.put("passed", false).put("exception", error.getClass().getSimpleName());
-                    all = false;
-                } finally {
-                    if (player != null) {
-                        player.release();
-                        player = null;
-                    }
-                }
-                report("case", item.toString());
+            if (args.containsKey("pauseScreenCase")) {
+                runPauseScreenCase(args.getString("pauseScreenCase"), result);
+            } else if (args.containsKey("surfaceCase")) {
+                runSurfaceCase(args.getString("surfaceCase"), result);
+            } else {
+                runDecoderCases(result);
             }
-            result.put("passed", all);
         } catch (Throwable error) {
             try {
+                result.put("passed", false);
                 result.put("error", error.getClass().getSimpleName() + ": " + error.getMessage());
             } catch (Exception ignored) {
             }
         } finally {
             if (player != null) player.release();
             if (surface != null) surface.release();
-            if (activity != null)
+            if (activity != null
+                    && !args.containsKey("surfaceCase")
+                    && !args.containsKey("pauseScreenCase"))
                 runOnMainSync(
                         () ->
                                 activity.getWindow()
@@ -102,6 +87,294 @@ public final class DecoderProbe extends Instrumentation {
         for (int n = 0; n < encoded.length(); n += 60000)
             report("result_part", encoded.substring(n, Math.min(n + 60000, encoded.length())));
         finish(Activity.RESULT_OK, new Bundle());
+    }
+
+    void runDecoderCases(JSONObject result) throws Exception {
+        result.put("capabilities", DecoderSupport.capabilities());
+        JSONArray cases = new JSONArray(read(args.getString("base") + "cases.json"));
+        JSONArray outcomes = new JSONArray();
+        result.put("cases", outcomes);
+        boolean all = true;
+        for (int i = 0; i < cases.length(); i++) {
+            JSONObject spec = cases.getJSONObject(i),
+                    item =
+                            new JSONObject()
+                                    .put("file", spec.getString("file"))
+                                    .put("mode", spec.getInt("mode"));
+            outcomes.put(item);
+            try {
+                runCase(spec, item);
+                all &= item.optBoolean("passed");
+            } catch (Throwable error) {
+                item.put("passed", false).put("exception", error.getClass().getSimpleName());
+                all = false;
+            } finally {
+                if (player != null) {
+                    player.release();
+                    player = null;
+                }
+            }
+            report("case", item.toString());
+        }
+        result.put("passed", all);
+    }
+
+    private interface UiCondition {
+        boolean met();
+    }
+
+    private void awaitUi(String description, UiCondition condition) throws IOException {
+        long deadline = SystemClock.elapsedRealtime() + 15000;
+        boolean[] met = {false};
+        do {
+            runOnMainSync(() -> met[0] = condition.met());
+            if (met[0]) return;
+            SystemClock.sleep(100);
+        } while (SystemClock.elapsedRealtime() < deadline);
+        throw new IOException(description);
+    }
+
+    /** Exercises the actual playback screen with isolated preferences and a generated local clip. */
+    private void runPauseScreenCase(String filename, JSONObject result) throws Exception {
+        if (filename == null || !filename.matches("[a-zA-Z0-9._-]+"))
+            throw new IOException("Invalid fixture");
+        File media = new File(activity.getExternalFilesDir(null), filename);
+        if (!media.isFile()) throw new IOException("Missing fixture");
+        awaitUi("TV home not ready", () -> activity.layoutReady && activity.foreground);
+        SharedPreferences original = activity.prefs;
+        SharedPreferences fixture = activity.getSharedPreferences("pause_screen_probe", 0);
+        try {
+            for (int engine : new int[] {0, 1, 3}) {
+                fixture.edit().clear().putInt(Prefs.PLAYER_ENGINE, engine).commit();
+                runOnMainSync(
+                        () -> {
+                            activity.prefs = fixture;
+                            Cms.Site site = new Cms.Site();
+                            site.key = "screen-probe";
+                            site.name = "屏保测试";
+                            site.api = "";
+                            Cms.Video video = new Cms.Video();
+                            video.title = "屏保测试";
+                            Cms.Episode episode = new Cms.Episode();
+                            episode.name = "测试片段";
+                            episode.url = Uri.fromFile(media).toString();
+                            MainActivity.Screen page =
+                                    new MainActivity.Screen(
+                                            () -> activity.playerPage(site, video, episode));
+                            page.player = true;
+                            activity.open(page, false);
+                        });
+                awaitUi(
+                        "Playback did not start: " + engine,
+                        () ->
+                                activity.prepared
+                                        && activity.player != null
+                                        && activity.player.isPlaying()
+                                        && activity.playbackLayer.getKeepScreenOn());
+                String backend = activity.player.getClass().getSimpleName();
+                String expected =
+                        engine == 0 ? "MoviePlayer" : engine == 1 ? "SystemPlayer" : "MpvPlayer";
+                if (!expected.equals(backend))
+                    throw new IOException("Expected " + expected + ", got " + backend);
+                runOnMainSync(activity::togglePlayback);
+                awaitUi(
+                        "Pause held screen: " + backend,
+                        () ->
+                                !activity.player.isPlaying()
+                                        && !activity.playbackLayer.getKeepScreenOn());
+                runOnMainSync(activity::togglePlayback);
+                awaitUi(
+                        "Resume did not keep screen on: " + backend,
+                        () ->
+                                activity.player.isPlaying()
+                                        && activity.playbackLayer.getKeepScreenOn());
+                if (engine == 0 && "true".equals(args.getString("taskReturn"))) {
+                    checkTaskReturn(false);
+                    runOnMainSync(activity::togglePlayback);
+                    checkTaskReturn(true);
+                    runOnMainSync(activity::togglePlayback);
+                }
+                fixture.edit().putBoolean(Prefs.TV_PAUSE_SCREENSAVER, false).commit();
+                runOnMainSync(activity::togglePlayback);
+                awaitUi(
+                        "Opt-out failed: " + backend,
+                        () ->
+                                !activity.player.isPlaying()
+                                        && activity.playbackLayer.getKeepScreenOn());
+                runOnMainSync(activity::releasePlayer);
+                awaitUi(
+                        "Exit held screen: " + backend,
+                        () -> !activity.playbackLayer.getKeepScreenOn());
+                report("pause_screen", backend + " passed");
+                result.put(backend, true);
+            }
+            result.put("passed", true);
+        } finally {
+            runOnMainSync(
+                    () -> {
+                        activity.releasePlayer();
+                        activity.prefs = original;
+                    });
+        }
+    }
+
+    /** Invoke with -e taskReturn true and a pauseScreenCase video longer than 20 seconds. */
+    private void checkTaskReturn(boolean paused) throws Exception {
+        awaitUi(
+                "Missing initial frame",
+                () ->
+                        activity.prepared
+                                && activity.player != null
+                                && activity.player.getCurrentPosition() > 1200
+                                && activity.player.isPlaying() != paused);
+        MoviePlayer prior = activity.player;
+        int before = prior.getCurrentPosition();
+        Intent home =
+                new Intent(Intent.ACTION_MAIN)
+                        .addCategory(Intent.CATEGORY_HOME)
+                        .addFlags(Intent.FLAG_ACTIVITY_NEW_TASK);
+        getTargetContext().startActivity(home);
+        awaitUi(
+                "Codec retained after leaving playback",
+                () ->
+                        !activity.foreground
+                                && activity.player == null
+                                && activity.stoppedTvPlayback != null);
+        PlaybackController.StoppedPlayback saved = activity.stoppedTvPlayback;
+        if (saved.playOnReturn == paused || saved.position < before - 500) {
+            throw new IOException("Lost playback position or play intent on stop");
+        }
+        Intent launcher =
+                getTargetContext()
+                        .getPackageManager()
+                        .getLeanbackLaunchIntentForPackage(getTargetContext().getPackageName());
+        if (launcher == null) throw new IOException("Missing TV launcher");
+        getTargetContext().startActivity(launcher);
+        awaitUi(
+                "Did not recreate foreground player",
+                () ->
+                        activity.foreground
+                                && activity.prepared
+                                && activity.player != null
+                                && activity.player != prior
+                                && activity.player.isPlaying() != paused
+                                && activity.player.getCurrentPosition() >= saved.position - 500
+                                && activity.player.decoderDiagnostics().optInt("video_rendered")
+                                        > 0);
+        int position = activity.player.getCurrentPosition();
+        int frames = activity.player.decoderDiagnostics().optInt("video_rendered");
+        if (paused) {
+            SystemClock.sleep(1000);
+            if (Math.abs(activity.player.getCurrentPosition() - position) > 100) {
+                throw new IOException(
+                        "Playback resumed after returning to a manually paused video");
+            }
+            runOnMainSync(activity::togglePlayback);
+        }
+        awaitUi(
+                "Audio clock advanced without continuous picture",
+                () ->
+                        activity.player != null
+                                && activity.player.getCurrentPosition() > position + 600
+                                && activity.player.decoderDiagnostics().optInt("video_rendered")
+                                        >= frames + 7);
+        if (paused) runOnMainSync(activity::togglePlayback);
+    }
+
+    /**
+     * Plays a local fixture from the target's external files directory without changing settings.
+     */
+    void runSurfaceCase(String filename, JSONObject result) throws Exception {
+        if (filename == null || !filename.matches("[A-Za-z0-9][A-Za-z0-9._-]*"))
+            throw new IOException("Expected a local fixture filename");
+        File external = activity.getExternalFilesDir(null);
+        if (external == null || !new File(external, filename).isFile())
+            throw new IOException("Missing surface fixture " + filename);
+        File file = new File(external, filename);
+        CountDownLatch attached = new CountDownLatch(1);
+        VideoOutput[] output = new VideoOutput[1];
+        java.util.concurrent.atomic.AtomicReference<Surface> live =
+                new java.util.concurrent.atomic.AtomicReference<>();
+        try {
+            runOnMainSync(
+                    () -> {
+                        output[0] = new VideoOutput(activity, false);
+                        output[0].setKeepScreenOn(true);
+                        output[0].listen(
+                                new VideoOutput.Listener() {
+                                    public void available(Surface value) {
+                                        live.set(value);
+                                        attached.countDown();
+                                    }
+
+                                    public void destroyed() {
+                                        live.set(null);
+                                    }
+                                });
+                        activity.addContentView(output[0], new FrameLayout.LayoutParams(-1, -1));
+                    });
+            if (!attached.await(10, TimeUnit.SECONDS)) throw new IOException("No output surface");
+            Surface target = live.get();
+            boolean dedicated = output[0].usesSurfaceView();
+            result.put("file", filename)
+                    .put("output", output[0].outputName())
+                    .put("surface_view", dedicated);
+            if (!dedicated || target == null || !target.isValid())
+                throw new IOException("Expected a live SurfaceView");
+            player = new MoviePlayer(activity, 0);
+            player.setSurface(target);
+            player.setDataSource(activity, Uri.fromFile(file), Collections.emptyMap());
+            player.setOnPreparedListener(p -> p.start());
+            java.util.concurrent.atomic.AtomicBoolean failed =
+                    new java.util.concurrent.atomic.AtomicBoolean();
+            player.setOnErrorListener(
+                    (p, code, extra) -> {
+                        failed.set(true);
+                        return true;
+                    });
+            player.prepareAsync();
+            long until = SystemClock.elapsedRealtime() + 30000;
+            while (!player.hasRenderedFirstFrameOnCurrentSurface()
+                    && !failed.get()
+                    && SystemClock.elapsedRealtime() < until) SystemClock.sleep(75);
+            int start = player.getCurrentPosition();
+            if (player.hasRenderedFirstFrameOnCurrentSurface()) SystemClock.sleep(2200);
+            int advanced = player.getCurrentPosition() - start;
+            JSONObject info = player.decoderDiagnostics();
+            boolean firstFrame =
+                    player.hasRenderedFirstFrameOnCurrentSurface()
+                            && live.get() == target
+                            && target.isValid();
+            boolean hevc4k =
+                    "video/hevc".equals(info.optString("video_mime"))
+                            && info.optInt("width") == 3840
+                            && info.optInt("height") == 2160;
+            int lumaBits = info.optInt("luma_bitdepth", -1);
+            // Some old platform codecs omit bit depth. Use the independently identified Main10
+            // fixture in that case, but reject any selected track reported as another bit depth.
+            result.put("decoder", info)
+                    .put("first_frame_on_surface", firstFrame)
+                    .put("advanced_ms", advanced)
+                    .put("error", player.getLastError())
+                    .put(
+                            "passed",
+                            firstFrame
+                                    && hevc4k
+                                    && advanced >= 1000
+                                    && (lumaBits <= 0 || lumaBits == 10)
+                                    && info.optInt("video_rendered") > 1
+                                    && !failed.get());
+        } finally {
+            if (player != null) {
+                player.release();
+                player = null;
+            }
+            runOnMainSync(
+                    () -> {
+                        if (output[0] != null && output[0].getParent() instanceof ViewGroup)
+                            ((ViewGroup) output[0].getParent()).removeView(output[0]);
+                    });
+        }
     }
 
     void freshSurface() throws Exception {
@@ -226,12 +499,19 @@ public final class DecoderProbe extends Instrumentation {
             SystemClock.sleep(350);
             item.put("pause_stable", Math.abs(player.getCurrentPosition() - paused) < 150);
             player.setSpeed(1.25f);
+            boolean checkSoftwarePicture = spec.opt("video") instanceof String;
+            int framesBeforeSeek = player.decoderDiagnostics().optInt("video_rendered");
             player.seekTo(7000);
             player.start();
             long limit = SystemClock.elapsedRealtime() + 7000;
             while (SystemClock.elapsedRealtime() < limit
-                    && (player.getCurrentPosition() < 7500 || !player.isPlaying()))
-                SystemClock.sleep(100);
+                    && (player.getCurrentPosition() < 7500
+                            || !player.isPlaying()
+                            || (checkSoftwarePicture
+                                    && player.decoderDiagnostics().optInt("video_rendered")
+                                            <= framesBeforeSeek))) SystemClock.sleep(100);
+            int newFrames = player.decoderDiagnostics().optInt("video_rendered") - framesBeforeSeek;
+            item.put("video_frames_after_seek", newFrames);
             item.put("seek_resume", player.getCurrentPosition() >= 7500 && player.isPlaying())
                     .put("seek_position", player.getCurrentPosition());
             if (spec.has("audio_mime"))
@@ -251,6 +531,7 @@ public final class DecoderProbe extends Instrumentation {
                     item.getBoolean("advanced")
                             && item.getBoolean("pause_stable")
                             && item.getBoolean("seek_resume")
+                            && (!checkSoftwarePicture || newFrames > 0)
                             && colors.size() > 20
                             && info.optInt("audio_rendered") > 0
                             && info.optInt("video_rendered") > 0

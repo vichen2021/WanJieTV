@@ -13,12 +13,14 @@ import 'package:flutter/foundation.dart';
 import 'package:flutter/gestures.dart';
 import 'package:flutter/material.dart';
 import 'package:flutter/services.dart';
+import 'package:media_kit/media_kit.dart' show Player;
 import '../core/cms_client.dart';
 import '../core/catpaw_host.dart';
 import 'package:url_launcher/url_launcher.dart';
 import 'add_resource_library_sheet.dart';
 import '../core/cms_parser.dart';
 import '../core/config_center_bridge.dart';
+import '../core/ai_lab_passcode.dart';
 import '../core/ai_service.dart';
 import '../core/app_update.dart';
 import '../core/app_notice_service.dart';
@@ -44,12 +46,16 @@ import '../core/app_log.dart';
 import '../core/search_source_notice.dart';
 import '../core/windows_tray_service.dart';
 import '../core/windows_video_quality.dart';
+import '../core/windows_window_bounds.dart';
 import '../core/wogg_source.dart';
+import '../core/work_aggregation.dart';
 import 'apple_theme.dart';
 import 'app_notices.dart';
 import 'app_account.dart';
 import 'app_services.dart';
 import 'app_library.dart';
+import 'ios_ai_lab_sheets.dart';
+import 'ios_launch_splash.dart';
 import 'cloud_sync_panel.dart';
 import 'curated_discovery_section.dart';
 import 'detail_screen.dart';
@@ -57,12 +63,16 @@ import 'ios_filter_sheet.dart';
 import 'ios_glass_popover.dart' show activeIosGlassPopoverCount;
 import 'ios_ai_settings_page.dart';
 import 'ios_download_groups_view.dart';
+import 'ios_drive_priority_sheet.dart';
 import 'ios_history_poster_wall.dart';
 import 'ios_liquid_glass.dart';
 import 'ios_press_slide_menu.dart';
 import 'ios_search_page.dart';
 import 'ios_settings.dart';
 import 'ios_update_sheet.dart';
+import 'windows_ai_lab_panel.dart';
+import 'windows_update_notice.dart';
+import 'windows_update_sheet.dart';
 import 'live_station_badge.dart';
 import 'macos_update_sheet.dart';
 import 'media_folder_browser_page.dart';
@@ -73,18 +83,397 @@ import 'netdisk_sheet.dart';
 import 'official_channel_notice.dart';
 import 'onboarding/onboarding_prefs.dart';
 import 'onboarding/onboarding_screen.dart';
+import 'player/ios_player_toolbar_sheet.dart';
 import 'player_screen.dart';
 import 'poster_expand_route.dart';
+import 'ohos_library_panes.dart';
+import 'ohos_hero_artwork.dart';
+import 'ohos_mobile_controls.dart';
+import 'ohos_native_dock.dart';
 import 'poster_image.dart';
 import 'release_notes_view.dart';
 import 'source_verification_dialog.dart';
 import 'spider_extensions_panel.dart';
 import 'windows_appearance.dart';
 part 'windows_shell.dart';
+/// Immutable per-task privacy & grouping identity resolved once per refresh by
+/// [OfflineDownloadsResolver].
+class OfflineTaskResolution {
+  final CmsSite playbackSite;
+  final CmsSite? canonicalSite;
+  final bool isIntrinsicPrivate;
+  final String groupDomainKey;
+
+  const OfflineTaskResolution({
+    required this.playbackSite,
+    required this.canonicalSite,
+    required this.isIntrinsicPrivate,
+    required this.groupDomainKey,
+  });
+}
+
+/// Shared per-refresh source index and per-task resolution cache for offline
+/// downloads filtering, grouping, cover privacy checks, and playback queues.
+///
+/// Builds key/subscription indices in a single pass (`O(sites)`) and caches
+/// each [DownloadTask]'s [OfflineTaskResolution] for the duration of the
+/// refresh so filtering + grouping + row rendering never rescans all sites per
+/// task (`O(sites + tasks)` instead of `O(tasks * sites)`).
+class OfflineDownloadsResolver {
+  final bool privacySessionUnlocked;
+  final Map<String, List<SubscriptionEntry>> _subsById;
+  final Map<String, List<CmsSite>> _sitesByKey;
+  final Set<String> _subIdsWithSites;
+  final Map<DownloadTask, OfflineTaskResolution> _cache =
+      Map<DownloadTask, OfflineTaskResolution>.identity();
+  int _siteReadCount;
+
+  OfflineDownloadsResolver._({
+    required this.privacySessionUnlocked,
+    required Map<String, List<SubscriptionEntry>> subsById,
+    required Map<String, List<CmsSite>> sitesByKey,
+    required Set<String> subIdsWithSites,
+    required int initialSiteReads,
+  })  : _subsById = subsById,
+        _sitesByKey = sitesByKey,
+        _subIdsWithSites = subIdsWithSites,
+        _siteReadCount = initialSiteReads;
+
+  /// Total site inspections performed during index construction and per-task
+  /// candidate lookup.
+  int get siteReadCount => _siteReadCount;
+
+  factory OfflineDownloadsResolver.build({
+    CmsConfig? currentConfig,
+    StorageService? storage,
+    Iterable<SubscriptionEntry>? subscriptions,
+    Iterable<CmsSite>? allKnownSites,
+    required bool privacySessionUnlocked,
+  }) {
+    final effectiveSubs = subscriptions?.toList(growable: false) ??
+        storage?.getSubscriptions() ??
+        const <SubscriptionEntry>[];
+    final subsById = <String, List<SubscriptionEntry>>{};
+    for (final s in effectiveSubs) {
+      final id = s.id.trim();
+      if (id.isEmpty) continue;
+      subsById.putIfAbsent(id, () => <SubscriptionEntry>[]).add(s);
+    }
+
+    final knownSites = allKnownSites?.toList(growable: false) ??
+        storage?.loadAllKnownSitesForOfflinePrivacy() ??
+        const <CmsSite>[];
+    final sitesByKey = <String, List<CmsSite>>{};
+    final subIdsWithSites = <String>{};
+    final seenCandidateSigs = <String>{};
+    var reads = 0;
+
+    void indexCandidate(CmsSite s) {
+      reads++;
+      final subId = s.subscriptionId.trim();
+      final normApi = AdaptiveShell._normalizeOfflineSiteApi(s.api);
+      final normSourceApi = AdaptiveShell._normalizeOfflineSiteApi(s.sourceApi);
+      final sig =
+          '$subId|${s.key}|${s.sourceKey}|$normApi|$normSourceApi|${s.type}|${s.isEffectivelyPrivate}|${s.group}';
+      if (!seenCandidateSigs.add(sig)) return;
+      if (subId.isNotEmpty) {
+        subIdsWithSites.add(subId);
+      }
+      if (s.key.isNotEmpty) {
+        sitesByKey.putIfAbsent(s.key, () => <CmsSite>[]).add(s);
+      }
+      if (s.sourceKey.isNotEmpty && s.sourceKey != s.key) {
+        sitesByKey.putIfAbsent(s.sourceKey, () => <CmsSite>[]).add(s);
+      }
+    }
+
+    if (currentConfig != null) {
+      for (final s in currentConfig.sites) {
+        indexCandidate(s);
+      }
+    }
+    for (final s in knownSites) {
+      indexCandidate(s);
+    }
+
+    return OfflineDownloadsResolver._(
+      privacySessionUnlocked: privacySessionUnlocked,
+      subsById: subsById,
+      sitesByKey: sitesByKey,
+      subIdsWithSites: subIdsWithSites,
+      initialSiteReads: reads,
+    );
+  }
+
+  OfflineTaskResolution resolve(DownloadTask task) {
+    final cached = _cache[task];
+    if (cached != null) return cached;
+
+    final stored = task.sourceSite;
+    final taskEffectiveApi = AdaptiveShell._normalizeOfflineSiteApi(
+      (stored != null && stored.api.trim().isNotEmpty)
+          ? stored.api
+          : task.siteApi,
+    );
+    final taskOriginalApi = AdaptiveShell._normalizeOfflineSiteApi(
+      (stored != null && stored.sourceApi.trim().isNotEmpty)
+          ? stored.sourceApi
+          : taskEffectiveApi,
+    );
+    final rawTaskApi = AdaptiveShell._normalizeOfflineSiteApi(task.siteApi);
+    final taskApiSet = <String>{
+      if (taskEffectiveApi.isNotEmpty) taskEffectiveApi,
+      if (taskOriginalApi.isNotEmpty) taskOriginalApi,
+      if (rawTaskApi.isNotEmpty) rawTaskApi,
+    };
+    final taskType = stored?.type ?? task.siteType;
+    final taskSubId = (stored?.subscriptionId ?? '').trim();
+    final taskHasApiOverride = stored != null &&
+        stored.originalApi != null &&
+        AdaptiveShell._normalizeOfflineSiteApi(stored.originalApi!).isNotEmpty &&
+        AdaptiveShell._normalizeOfflineSiteApi(stored.originalApi!) !=
+            AdaptiveShell._normalizeOfflineSiteApi(stored.api);
+
+    final matchingSubs = taskSubId.isEmpty
+        ? const <SubscriptionEntry>[]
+        : (_subsById[taskSubId] ?? const <SubscriptionEntry>[]);
+    final subConfirmedPrivate =
+        matchingSubs.any((s) => s.isEffectivelyPrivate);
+    final subConfirmedPublic = matchingSubs.isNotEmpty &&
+        matchingSubs.every((s) => !s.isEffectivelyPrivate);
+
+    final keySet = <String>{
+      task.siteKey,
+      if (stored != null) stored.key,
+      if (stored != null && stored.sourceKey.isNotEmpty) stored.sourceKey,
+    }..removeWhere((e) => e.isEmpty);
+
+    final keyMatches = <CmsSite>[];
+    final seenSites = Set<CmsSite>.identity();
+    for (final key in keySet) {
+      final bucket = _sitesByKey[key];
+      if (bucket == null) continue;
+      for (final s in bucket) {
+        _siteReadCount++;
+        if (seenSites.add(s)) {
+          keyMatches.add(s);
+        }
+      }
+    }
+
+    Set<String> siteApiSet(CmsSite s) => <String>{
+          AdaptiveShell._normalizeOfflineSiteApi(s.api),
+          AdaptiveShell._normalizeOfflineSiteApi(s.sourceApi),
+        }..removeWhere((e) => e.isEmpty);
+
+    bool hasApiOverride(CmsSite s) {
+      if (s.originalApi == null) return false;
+      final orig = AdaptiveShell._normalizeOfflineSiteApi(s.originalApi!);
+      final cur = AdaptiveShell._normalizeOfflineSiteApi(s.api);
+      return orig.isNotEmpty && orig != cur;
+    }
+
+    bool matchesApiAndType(CmsSite s) {
+      final sApis = siteApiSet(s);
+      if (!sApis.any(taskApiSet.contains)) return false;
+      if (taskType < 0 || s.type == taskType) return true;
+      // SiteOverride.applyTo may alter `s.type` when overriding `api`; match
+      // via the immutable original `sourceApi` when an API override is active
+      // on either the live site or the stored snapshot.
+      if (hasApiOverride(s) || taskHasApiOverride) {
+        final origNorm = AdaptiveShell._normalizeOfflineSiteApi(s.sourceApi);
+        if (origNorm.isNotEmpty && taskApiSet.contains(origNorm)) {
+          return true;
+        }
+      }
+      return false;
+    }
+
+    List<CmsSite> narrowed = keyMatches;
+    if (narrowed.isNotEmpty && taskSubId.isNotEmpty) {
+      final subMatches = narrowed
+          .where((s) => s.subscriptionId.trim() == taskSubId)
+          .toList();
+      if (subMatches.isNotEmpty) {
+        narrowed = subMatches;
+      } else if (matchingSubs.isNotEmpty) {
+        narrowed = const <CmsSite>[];
+      } else if (taskApiSet.isNotEmpty) {
+        narrowed = narrowed
+            .where((s) => s.subscriptionId.trim().isEmpty)
+            .toList();
+      } else {
+        narrowed = const <CmsSite>[];
+      }
+    }
+    final preApiNarrowed = narrowed;
+    if (narrowed.isNotEmpty && taskApiSet.isNotEmpty) {
+      narrowed = narrowed.where(matchesApiAndType).toList();
+    } else if (narrowed.isNotEmpty && taskType >= 0) {
+      narrowed = narrowed.where((s) => s.type == taskType).toList();
+    }
+
+    final anyPrivateMatch = narrowed.any((s) => s.isEffectivelyPrivate);
+    final distinctOrigins = <String>{
+      for (final s in narrowed)
+        '${s.type}|${AdaptiveShell._normalizeOfflineSiteApi(s.sourceApi)}|${AdaptiveShell._normalizeOfflineSiteApi(s.api)}|${s.subscriptionId.trim()}|${s.isEffectivelyPrivate}',
+    };
+    final hasConflictingMatches = distinctOrigins.length > 1;
+    final hasPreApiConflict = narrowed.isEmpty && preApiNarrowed.isNotEmpty;
+
+    final bool identityConfirmedPublic;
+    if (stored != null) {
+      if (stored.isEffectivelyPrivate ||
+          subConfirmedPrivate ||
+          anyPrivateMatch ||
+          hasConflictingMatches ||
+          hasPreApiConflict) {
+        identityConfirmedPublic = false;
+      } else if (narrowed.isNotEmpty) {
+        identityConfirmedPublic = true;
+      } else {
+        final subHasNoParsedSites = subConfirmedPublic &&
+            matchingSubs.every((s) => s.rawContent.trim().isEmpty) &&
+            !_subIdsWithSites.contains(taskSubId);
+        identityConfirmedPublic = subHasNoParsedSites;
+      }
+    } else {
+      final legacyApiCorroborated = taskApiSet.isNotEmpty ||
+          (keyMatches.length == 1 &&
+              narrowed.length == 1 &&
+              siteApiSet(narrowed.first).isEmpty &&
+              (taskType < 0 || narrowed.first.type == taskType));
+      identityConfirmedPublic = !subConfirmedPrivate &&
+          narrowed.isNotEmpty &&
+          !anyPrivateMatch &&
+          !hasConflictingMatches &&
+          legacyApiCorroborated;
+    }
+
+    final isIntrinsicPrivate = !identityConfirmedPublic;
+    final effectivePrivate = privacySessionUnlocked || isIntrinsicPrivate;
+    final canonicalSite =
+        (narrowed.isNotEmpty && !hasConflictingMatches) ? narrowed.first : null;
+    final base = stored ?? canonicalSite;
+    final playbackSite = base != null
+        ? base.copyWith(isPrivate: effectivePrivate)
+        : CmsSite(
+            key: task.siteKey,
+            name: task.siteName,
+            type: task.siteType,
+            api: task.siteApi,
+            isPrivate: effectivePrivate,
+          );
+
+    // Anchor group identity on the confirmed original source (`sourceKey` +
+    // `sourceApi` / `originalApi` + `subscriptionId` + canonical `type`) so
+    // episodes downloaded before and after an API override stay in one group
+    // and one playback queue, while distinct subscriptions, siteTypes, and URL
+    // paths (such as `/media` vs `/media/`) remain strictly isolated.
+    final originSite = canonicalSite ?? stored;
+    final originSubId =
+        (originSite != null && originSite.subscriptionId.trim().isNotEmpty)
+            ? originSite.subscriptionId.trim()
+            : (stored?.subscriptionId ?? '').trim();
+    final originSourceKey =
+        (originSite != null && originSite.sourceKey.isNotEmpty)
+            ? originSite.sourceKey
+            : task.siteKey;
+    final rawOriginApi =
+        (originSite != null && originSite.sourceApi.trim().isNotEmpty)
+            ? originSite.sourceApi
+            : ((originSite != null && originSite.api.trim().isNotEmpty)
+                ? originSite.api
+                : task.siteApi);
+    final normOriginApi = AdaptiveShell._normalizeOfflineSiteApi(rawOriginApi);
+    final originType = originSite?.type ?? task.siteType;
+    final privacyDomain = isIntrinsicPrivate ? 'priv' : 'pub';
+
+    final String groupDomainKey;
+    if (task.sourceSite == null &&
+        normOriginApi.isEmpty &&
+        originSubId.isEmpty) {
+      groupDomainKey = 'unconfirmed\u0001${task.id}';
+    } else {
+      final originSig =
+          '$privacyDomain\u0001$originSubId\u0001$originType\u0001$normOriginApi\u0001$originSourceKey';
+      final videoId = task.videoId.trim();
+      if (videoId.isNotEmpty) {
+        groupDomainKey = 'v\u0001$originSig\u0001$videoId';
+      } else {
+        final title = task.title.trim();
+        groupDomainKey =
+            title.isNotEmpty ? 't\u0001$originSig\u0001$title' : 'u\u0001${task.id}';
+      }
+    }
+
+    final result = OfflineTaskResolution(
+      playbackSite: playbackSite,
+      canonicalSite: canonicalSite,
+      isIntrinsicPrivate: isIntrinsicPrivate,
+      groupDomainKey: groupDomainKey,
+    );
+    _cache[task] = result;
+    return result;
+  }
+
+  bool isPrivate(DownloadTask task) =>
+      resolve(task).playbackSite.isEffectivelyPrivate;
+
+  String groupKeyOf(DownloadTask task) => resolve(task).groupDomainKey;
+
+  List<DownloadTask> filterVisible(Iterable<DownloadTask> tasks) {
+    if (privacySessionUnlocked) {
+      return List<DownloadTask>.of(tasks);
+    }
+    return <DownloadTask>[
+      for (final t in tasks)
+        if (!isPrivate(t)) t,
+    ];
+  }
+
+  ({CmsSite site, List<DownloadTask> queue, int startIndex}) buildPlaybackQueue(
+    DownloadTask tapped,
+    Iterable<DownloadTask> sameGroupCompleted,
+  ) {
+    final tappedRes = resolve(tapped);
+    final tappedSite = tappedRes.playbackSite;
+    if (!privacySessionUnlocked && tappedSite.isEffectivelyPrivate) {
+      return (site: tappedSite, queue: const <DownloadTask>[], startIndex: -1);
+    }
+    final tappedGroupKey = tappedRes.groupDomainKey;
+
+    final filtered = <DownloadTask>[];
+    for (final item in sameGroupCompleted) {
+      if (item.filePath.isEmpty || item.lineName != tapped.lineName) continue;
+      final itemRes = resolve(item);
+      if (!tappedSite.isEffectivelyPrivate) {
+        if (itemRes.playbackSite.isEffectivelyPrivate) continue;
+      } else if (!privacySessionUnlocked) {
+        continue;
+      }
+      if (itemRes.groupDomainKey != tappedGroupKey) continue;
+      filtered.add(item);
+    }
+    filtered.sort((a, b) {
+      final epCmp = a.episodeIndex.compareTo(b.episodeIndex);
+      if (epCmp != 0) return epCmp;
+      return a.createdAt.compareTo(b.createdAt);
+    });
+    final start = filtered.indexWhere((x) => x.id == tapped.id);
+    return (
+      site: tappedSite,
+      queue: filtered,
+      startIndex: start,
+    );
+  }
+}
+
 /// Apple HIG adaptive shell:
 /// - macOS / iPadOS / Desktop (`width >= 700`): Translucent sidebar with traffic-light inset & source card
 /// - iOS (`width < 700`): Frosted-glass top navigation bar and translucent Cupertino bottom tab bar
 class AdaptiveShell extends StatefulWidget {
+  final ValueListenable<int>? ohosCoveringTransitions;
   final StorageService storage;
   final CmsClient client;
   final AppNoticeService? notices;
@@ -108,9 +497,14 @@ class AdaptiveShell extends StatefulWidget {
   final Future<bool> Function(Uri uri)? onOpenExternalUrlForTest;
   @visibleForTesting
   final Future<void> Function(String text)? onCopyTextForTest;
+  @visibleForTesting
+  final Player Function({required bool embedded})? debugPlayerFactoryForTest;
+  @visibleForTesting
+  final Widget? debugVideoSurfaceForTest;
 
   const AdaptiveShell({
     super.key,
+    this.ohosCoveringTransitions,
     required this.storage,
     required this.client,
     this.notices,
@@ -125,10 +519,198 @@ class AdaptiveShell extends StatefulWidget {
     this.windowCloseTotalBudgetForTest,
     this.onOpenExternalUrlForTest,
     this.onCopyTextForTest,
+    this.debugPlayerFactoryForTest,
+    this.debugVideoSurfaceForTest,
   });
 
   static const Duration defaultWindowCloseBudget =
       Duration(milliseconds: 1400);
+
+  /// Normalizes only the case-insensitive URI parts (scheme, host, default
+  /// HTTP/HTTPS port, and bare root `/`) while preserving exact case and
+  /// non-root trailing slashes in path, query, and fragment so distinct
+  /// endpoints such as `/media` vs `/media/` or case-differing paths remain
+  /// completely separate.
+  static String _normalizeOfflineSiteApi(String raw) {
+    final trimmed = raw.trim();
+    if (trimmed.isEmpty) return '';
+    final parsed = Uri.tryParse(trimmed);
+    if (parsed != null && parsed.hasScheme && parsed.hasAuthority) {
+      final scheme = parsed.scheme.toLowerCase();
+      final host = parsed.host.toLowerCase();
+      final isDefaultPort = !parsed.hasPort ||
+          (scheme == 'http' && parsed.port == 80) ||
+          (scheme == 'https' && parsed.port == 443);
+      final authority = parsed.userInfo.isNotEmpty
+          ? '${parsed.userInfo}@$host${isDefaultPort ? '' : ':${parsed.port}'}'
+          : '$host${isDefaultPort ? '' : ':${parsed.port}'}';
+      final path = parsed.path == '/' ? '' : parsed.path;
+      final query = parsed.hasQuery ? '?${parsed.query}' : '';
+      final fragment = parsed.hasFragment ? '#${parsed.fragment}' : '';
+      return '$scheme://$authority$path$query$fragment';
+    }
+    return trimmed == '/' ? '' : trimmed;
+  }
+
+  /// Builds a shared per-refresh index and per-task resolution cache so
+  /// filtering, grouping, privacy checks, and playback queue construction over
+  /// large task/site lists run in linear time (`O(sites + tasks)`) while always
+  /// reflecting the latest subscription/privacy/override state.
+  @visibleForTesting
+  static OfflineDownloadsResolver createOfflineDownloadsResolver({
+    CmsConfig? currentConfig,
+    StorageService? storage,
+    Iterable<SubscriptionEntry>? subscriptions,
+    Iterable<CmsSite>? allKnownSites,
+    required bool privacySessionUnlocked,
+  }) =>
+      OfflineDownloadsResolver.build(
+        currentConfig: currentConfig,
+        storage: storage,
+        subscriptions: subscriptions,
+        allKnownSites: allKnownSites,
+        privacySessionUnlocked: privacySessionUnlocked,
+      );
+
+  /// Records the site-inspection count of the most recent Downloads list
+  /// refresh in `_buildDownloadsList` for regression tests verifying linear
+  /// scaling across large task/site sets.
+  @visibleForTesting
+  static int debugLastDownloadsRefreshSiteReads = 0;
+
+  /// Reconstructs the playback [CmsSite] for a single offline [DownloadTask],
+  /// verifying saved `sourceSite`, original source identity (`sourceKey` /
+  /// `sourceApi`), `siteApi`, `siteType`, and `subscriptionId` against all
+  /// matching candidates in [currentConfig] and ALL persisted subscriptions
+  /// (including disabled subscriptions and overridden/hidden sites via
+  /// [storage] / [subscriptions] / [allKnownSites]). Never re-trusts a stale
+  /// `sourceSite.isPrivate == false` when no current matching public site can
+  /// be confirmed; fails closed (`isPrivate: true`) on missing, disabled-private,
+  /// ambiguous, or conflicting identity.
+  @visibleForTesting
+  static CmsSite resolveOfflinePlaybackSite(
+    DownloadTask task, {
+    CmsConfig? currentConfig,
+    StorageService? storage,
+    Iterable<SubscriptionEntry>? subscriptions,
+    Iterable<CmsSite>? allKnownSites,
+    bool privacySessionUnlocked = false,
+    OfflineDownloadsResolver? resolver,
+  }) {
+    final effectiveResolver = resolver ??
+        OfflineDownloadsResolver.build(
+          currentConfig: currentConfig,
+          storage: storage,
+          subscriptions: subscriptions,
+          allKnownSites: allKnownSites,
+          privacySessionUnlocked: privacySessionUnlocked,
+        );
+    return effectiveResolver.resolve(task).playbackSite;
+  }
+
+  /// Returns whether a single offline [DownloadTask] must be treated as private
+  /// under the canonical per-item identity rules.
+  @visibleForTesting
+  static bool isOfflineTaskPrivate(
+    DownloadTask task, {
+    CmsConfig? currentConfig,
+    StorageService? storage,
+    Iterable<SubscriptionEntry>? subscriptions,
+    Iterable<CmsSite>? allKnownSites,
+    bool privacySessionUnlocked = false,
+    OfflineDownloadsResolver? resolver,
+  }) {
+    final effectiveResolver = resolver ??
+        OfflineDownloadsResolver.build(
+          currentConfig: currentConfig,
+          storage: storage,
+          subscriptions: subscriptions,
+          allKnownSites: allKnownSites,
+          privacySessionUnlocked: privacySessionUnlocked,
+        );
+    return effectiveResolver.isPrivate(task);
+  }
+
+  /// Computes a source- and privacy-domain-isolated grouping key for [task]
+  /// anchored on the confirmed canonical original source identity (`sourceKey`
+  /// and `sourceApi` / `originalApi`) so editing a site's API override never
+  /// splits episodes of the same series, while two subscriptions reusing the
+  /// same `siteKey` and `videoId`, distinct endpoints like `/media` vs
+  /// `/media/`, empty `videoId` movies with different titles, or same `videoId`
+  /// across different `siteType`s remain strictly isolated.
+  @visibleForTesting
+  static String offlineTaskGroupDomainKey(
+    DownloadTask task, {
+    CmsConfig? currentConfig,
+    StorageService? storage,
+    Iterable<SubscriptionEntry>? subscriptions,
+    Iterable<CmsSite>? allKnownSites,
+    OfflineDownloadsResolver? resolver,
+  }) {
+    final effectiveResolver = resolver ??
+        OfflineDownloadsResolver.build(
+          currentConfig: currentConfig,
+          storage: storage,
+          subscriptions: subscriptions,
+          allKnownSites: allKnownSites,
+          privacySessionUnlocked: false,
+        );
+    return effectiveResolver.groupKeyOf(task);
+  }
+
+  /// Filters the offline downloads list using the exact same per-item privacy
+  /// identity rules used by playback and episode switching, sharing a single
+  /// source index across all [tasks].
+  @visibleForTesting
+  static List<DownloadTask> filterVisibleOfflineTasks(
+    Iterable<DownloadTask> tasks, {
+    CmsConfig? currentConfig,
+    StorageService? storage,
+    Iterable<SubscriptionEntry>? subscriptions,
+    Iterable<CmsSite>? allKnownSites,
+    required bool privacySessionUnlocked,
+    OfflineDownloadsResolver? resolver,
+  }) {
+    if (privacySessionUnlocked) {
+      return List<DownloadTask>.of(tasks);
+    }
+    final effectiveResolver = resolver ??
+        OfflineDownloadsResolver.build(
+          currentConfig: currentConfig,
+          storage: storage,
+          subscriptions: subscriptions,
+          allKnownSites: allKnownSites,
+          privacySessionUnlocked: false,
+        );
+    return effectiveResolver.filterVisible(tasks);
+  }
+
+  /// Builds a privacy-safe offline playback queue for [tapped] from
+  /// [sameGroupCompleted], reusing the exact list grouping key
+  /// ([offlineTaskGroupDomainKey]) anchored on confirmed original source
+  /// identity and verifying EVERY episode individually via a shared resolver.
+  @visibleForTesting
+  static ({CmsSite site, List<DownloadTask> queue, int startIndex})
+      buildOfflinePlaybackQueue(
+    DownloadTask tapped,
+    Iterable<DownloadTask> sameGroupCompleted, {
+    CmsConfig? currentConfig,
+    StorageService? storage,
+    Iterable<SubscriptionEntry>? subscriptions,
+    Iterable<CmsSite>? allKnownSites,
+    required bool privacySessionUnlocked,
+    OfflineDownloadsResolver? resolver,
+  }) {
+    final effectiveResolver = resolver ??
+        OfflineDownloadsResolver.build(
+          currentConfig: currentConfig,
+          storage: storage,
+          subscriptions: subscriptions,
+          allKnownSites: allKnownSites,
+          privacySessionUnlocked: privacySessionUnlocked,
+        );
+    return effectiveResolver.buildPlaybackQueue(tapped, sameGroupCompleted);
+  }
 
   @visibleForTesting
   static Future<void> runWindowCloseSequence({
@@ -139,6 +721,8 @@ class AdaptiveShell extends StatefulWidget {
     required Future<void> Function() closeScripts,
     required Future<void> Function() destroyWindow,
     Future<void> Function()? hideWindow,
+    Future<void> Function()? prepareExit,
+    VoidCallback? onBeforeDestroyWindow,
     Duration totalBudget = defaultWindowCloseBudget,
   }) async {
     final sw = Stopwatch()..start();
@@ -179,6 +763,13 @@ class AdaptiveShell extends StatefulWidget {
             (_) => hideWindow(),
           );
         }
+        if (prepareExit != null) {
+          await runBounded(
+            'prepareExit',
+            const Duration(milliseconds: 900),
+            (_) => prepareExit(),
+          );
+        }
         await runBounded(
           'flushPendingHistory',
           const Duration(milliseconds: 300),
@@ -205,6 +796,11 @@ class AdaptiveShell extends StatefulWidget {
     } on Object catch (e) {
       debugPrint('AdaptiveShell: onWindowClose total budget reached: $e');
     } finally {
+      if (onBeforeDestroyWindow != null) {
+        onBeforeDestroyWindow();
+      } else if (prepareExit != null) {
+        WindowsTrayService.markNativeWindowDestroying();
+      }
       try {
         await setPreventClose(false)
             .timeout(const Duration(milliseconds: 150));
@@ -226,6 +822,7 @@ class _AdaptiveShellState extends State<AdaptiveShell>
     with WindowListener, WidgetsBindingObserver, TickerProviderStateMixin {
   bool _windowListenerAttached = false;
   bool _isClosingWindow = false;
+  bool _isHidingToTray = false;
   Future<void>? _closingHistoryFlush;
   int _tabIndex = 0;
   String _windowsPage = 'home';
@@ -310,6 +907,12 @@ class _AdaptiveShellState extends State<AdaptiveShell>
   bool _liveHideUnreachable = false;
   // Favorites / History segmented index
   int _librarySegment = 0;
+  (CmsSite, CmsVideo)? _ohosLibrarySelection;
+
+  void _dismissLibraryDetail() {
+    if (_ohosLibrarySelection == null) return;
+    setState(() => _ohosLibrarySelection = null);
+  }
   bool _dockCollapsed = false;
   bool _dockStableCollapsed = false;
   bool _homeUserDragging = false;
@@ -389,48 +992,142 @@ class _AdaptiveShellState extends State<AdaptiveShell>
         ),
       ];
   List<IosNativeMenuItem> _buildDockTabNativeMenuItems(int tabIndex) {
+    final latestWatch =
+        (!_privateSessionUnlocked && _cachedWatchHistory.isNotEmpty)
+            ? _cachedWatchHistory.first
+            : null;
     return switch (tabIndex) {
-      0 => const <IosNativeMenuItem>[
-          IosNativeMenuItem(
+      0 => <IosNativeMenuItem>[
+          const IosNativeMenuItem(
+            id: 'search',
+            title: '搜索影片',
+            symbol: 'magnifyingglass',
+            section: 0,
+          ),
+          const IosNativeMenuItem(
+            id: 'switch_source',
+            title: '切换片源',
+            symbol: 'arrow.triangle.2.circlepath',
+            section: 0,
+          ),
+          const IosNativeMenuItem(
+            id: 'refresh_home',
+            title: '刷新主页',
+            symbol: 'arrow.clockwise',
+            section: 1,
+          ),
+          const IosNativeMenuItem(
             id: 'top',
             title: '回到顶部',
             symbol: 'arrow.up.to.line',
+            section: 1,
           ),
         ],
-      1 => const <IosNativeMenuItem>[
-          IosNativeMenuItem(
+      1 => <IosNativeMenuItem>[
+          const IosNativeMenuItem(
+            id: 'import_live',
+            title: '导入直播源',
+            symbol: 'plus.circle',
+            section: 0,
+          ),
+          const IosNativeMenuItem(
             id: 'manage_live',
             title: '管理直播源',
             symbol: 'antenna.radiowaves.left.and.right',
+            section: 0,
+          ),
+          const IosNativeMenuItem(
+            id: 'refresh_live',
+            title: '刷新频道列表',
+            symbol: 'arrow.clockwise',
+            section: 1,
+          ),
+          IosNativeMenuItem(
+            id: 'toggle_live_unreachable',
+            title: '隐藏失效频道',
+            symbol: _liveHideUnreachable ? 'eye.slash.fill' : 'eye.slash',
+            checked: _liveHideUnreachable,
+            section: 1,
           ),
         ],
       2 => <IosNativeMenuItem>[
+          if (latestWatch != null)
+            IosNativeMenuItem(
+              id: 'resume_latest',
+              title: '继续上次播放',
+              subtitle: latestWatch.title,
+              symbol: 'play.fill',
+              section: 0,
+            ),
           const IosNativeMenuItem(
             id: 'favorites',
             title: '收藏',
             symbol: 'heart.fill',
+            section: 1,
           ),
           if (!_privateSessionUnlocked)
             const IosNativeMenuItem(
               id: 'history',
               title: '观看历史',
               symbol: 'clock.fill',
+              section: 1,
+            ),
+          const IosNativeMenuItem(
+            id: 'downloads',
+            title: '离线下载',
+            symbol: 'arrow.down.circle.fill',
+            section: 1,
+          ),
+          const IosNativeMenuItem(
+            id: 'lib_add_library',
+            title: '添加资源库',
+            symbol: 'plus.circle',
+            section: 2,
             ),
         ],
-      3 => const <IosNativeMenuItem>[
-          IosNativeMenuItem(
+      3 => <IosNativeMenuItem>[
+          const IosNativeMenuItem(
             id: 'add_library',
             title: '添加资源库',
             symbol: 'plus.circle',
+            section: 0,
           ),
-          IosNativeMenuItem(
+          const IosNativeMenuItem(
+            id: 'manage_subscriptions',
+            title: '管理订阅',
+            symbol: 'square.stack.3d.up',
+            section: 0,
+          ),
+          const IosNativeMenuItem(
             id: 'netdisk_accounts',
             title: '网盘账号',
             symbol: 'cloud.fill',
+            section: 0,
+          ),
+          if (!_privateSessionUnlocked)
+            const IosNativeMenuItem(
+              id: 'cloud_sync',
+              title: '多端同步',
+              symbol: 'icloud.and.arrow.up',
+              section: 1,
+            ),
+          if (!_privateSessionUnlocked &&
+              isIosAiFeatureSupported &&
+              AiService.instance.isLabUnlocked)
+            const IosNativeMenuItem(
+              id: 'ai_assistant',
+              title: 'AI 观影实验室',
+              symbol: 'sparkles',
+              section: 1,
           ),
         ],
       _ => const <IosNativeMenuItem>[],
     };
+  }
+
+  void _syncNativeDockMenuItemsIfMounted() {
+    if (!mounted || !_useRootNativeTabChrome) return;
+    unawaited(IosLiquidGlassBridge.updateRootTabItems(_buildIosNativeDockItems()));
   }
 
   List<IosSlideMenuAction> _buildDockTabSlideMenuActions(int tabIndex) =>
@@ -440,16 +1137,31 @@ class _AdaptiveShellState extends State<AdaptiveShell>
   /// page switch first moves the Dock selection to this tab so the native and
   /// Flutter Dock highlights always follow where the user actually lands.
   static int? _dockMenuActionOwnerTab(String actionId) => switch (actionId) {
-        'top' => 0,
-        'manage_live' => 1,
-        'favorites' || 'history' => 2,
-        'add_library' || 'netdisk_accounts' => 3,
+        'top' || 'search' || 'switch_source' || 'refresh_home' => 0,
+        'import_live' ||
+        'manage_live' ||
+        'refresh_live' ||
+        'toggle_live_unreachable' =>
+          1,
+        'resume_latest' ||
+        'favorites' ||
+        'history' ||
+        'downloads' ||
+        'lib_add_library' =>
+          2,
+        'add_library' ||
+        'manage_subscriptions' ||
+        'netdisk_accounts' ||
+        'cloud_sync' ||
+        'ai_assistant' =>
+          3,
         _ => null,
       };
 
   void _handleDockTabMenuAction(int tabIndex, String actionId) {
     if (!mounted) return;
-    if (actionId == 'history' && _privateSessionUnlocked) {
+    if ((actionId == 'history' || actionId == 'resume_latest') &&
+        _privateSessionUnlocked) {
       _showAppleNotice('隐私空间已开启', '隐私空间不记录也不展示普通观看历史。');
       return;
     }
@@ -459,6 +1171,8 @@ class _AdaptiveShellState extends State<AdaptiveShell>
       _librarySegment = 0;
     } else if (actionId == 'history') {
       _librarySegment = 1;
+    } else if (actionId == 'downloads') {
+      _librarySegment = 2;
     }
     // Canonical selection path: pops Curated, updates `_tabIndex` /
     // `_selectedTabIndexNotifier`, pushes `setRootTabSelectedIndex` with a
@@ -468,14 +1182,68 @@ class _AdaptiveShellState extends State<AdaptiveShell>
       case 'top':
         _scrollHomeToTop();
         return;
+      case 'search':
+        _showGlobalSearchSheet();
+        return;
+      case 'switch_source':
+        _showSitePickerDialog();
+        return;
+      case 'refresh_home':
+        _loadSiteHome(bypassSnapshot: true);
+        return;
+      case 'import_live':
+        unawaited(_showStandaloneLiveImportSheet());
+        return;
       case 'manage_live':
         _showLiveSourceManagerSheet();
+        return;
+      case 'refresh_live':
+        if (_visibleLives.isNotEmpty) {
+          final idx = _selectedLiveSource.clamp(0, _visibleLives.length - 1);
+          unawaited(_loadLivePlaylist(idx, forceRefresh: true));
+        }
+        return;
+      case 'toggle_live_unreachable':
+        final next = !_liveHideUnreachable;
+        setState(() => _liveHideUnreachable = next);
+        unawaited(widget.storage.setLiveHideUnreachable(next));
+        _syncNativeDockMenuItemsIfMounted();
+        return;
+      case 'resume_latest':
+        if (_cachedWatchHistory.isNotEmpty) {
+          final latest = _cachedWatchHistory.first;
+          _openSyncedMediaEntry(
+            history: latest,
+            siteKey: latest.site,
+            videoId: latest.id,
+            title: latest.title,
+            poster: latest.poster,
+            remarks: latest.episode,
+          );
+        }
+        return;
+      case 'lib_add_library':
+        unawaited(_showImportConfigDialog(iosBackLabel: '片库'));
         return;
       case 'add_library':
         unawaited(_showImportConfigDialog(iosBackLabel: '设置'));
         return;
+      case 'manage_subscriptions':
+        unawaited(_showSubscriptionManagerSheet(iosBackLabel: '设置'));
+        return;
       case 'netdisk_accounts':
         _openConfigCenterPage(initialFocus: 'netdisk', iosBackLabel: '设置');
+        return;
+      case 'cloud_sync':
+        unawaited(_openCloudSyncCenter(iosBackLabel: '设置'));
+        return;
+      case 'ai_assistant':
+        if (_privateSessionUnlocked) return;
+        unawaited(
+          _trackSecondaryRoute<void>(
+            () => pushIosAiSettingsPage(context, backLabel: '设置'),
+          ),
+        );
         return;
     }
   }
@@ -597,7 +1365,17 @@ class _AdaptiveShellState extends State<AdaptiveShell>
   BuildContext? _officialCommunityOriginContext;
   ModalRoute<dynamic>? _officialCommunityOriginRoute;
   int? _officialCommunityOriginTabIndex;
+  bool _openingOfficialDonateLink = false;
+  int _officialDonateActionToken = 0;
+  BuildContext? _officialDonateOriginContext;
+  ModalRoute<dynamic>? _officialDonateOriginRoute;
+  int? _officialDonateOriginTabIndex;
   bool _startupOnboardingChecked = false;
+  bool _windowsPostUpdateChecked = false;
+  bool get _isWindowsPostUpdateNoticeHost =>
+      !kIsWeb &&
+      !OhosRuntime.isOhos &&
+      defaultTargetPlatform == TargetPlatform.windows;
   bool get _isMacOS =>
       !kIsWeb &&
       defaultTargetPlatform == TargetPlatform.macOS &&
@@ -655,7 +1433,8 @@ class _AdaptiveShellState extends State<AdaptiveShell>
         );
       }
     }
-    unawaited(_loadInstalledVersion());
+    unawaited(CuratedDiscoveryService.warmFromDisk());
+    _installedVersionFuture = _loadInstalledVersion();
     if (!kIsWeb &&
         defaultTargetPlatform == TargetPlatform.iOS &&
         !OhosRuntime.isOhos &&
@@ -707,9 +1486,19 @@ class _AdaptiveShellState extends State<AdaptiveShell>
     );
     activeAppleModalSheetCount.addListener(_onRootOverlayVisibilityChanged);
     activeIosGlassPopoverCount.addListener(_onRootOverlayVisibilityChanged);
+    if (_isWindowsPostUpdateNoticeHost) {
+      AiLabPasscodeStore.instance.addListener(_onWindowsAiLabStateChanged);
+      AiService.instance.addListener(_onWindowsAiLabStateChanged);
+      unawaited(AiLabPasscodeStore.instance.ensureLoaded());
+      unawaited(AiService.instance.ensureLoaded());
+    }
     if (!kIsWeb &&
         defaultTargetPlatform == TargetPlatform.iOS &&
         !OhosRuntime.isOhos) {
+      AiLabPasscodeStore.instance.addListener(_onWindowsAiLabStateChanged);
+      AiService.instance.addListener(_onWindowsAiLabStateChanged);
+      unawaited(AiLabPasscodeStore.instance.ensureLoaded());
+      unawaited(AiService.instance.ensureLoaded());
       unawaited(
         DiskBlockCache.shared.setCapacityMb(
           widget.storage.mediaDiskCacheLimitMb,
@@ -896,6 +1685,7 @@ class _AdaptiveShellState extends State<AdaptiveShell>
         : 0.0;
     _dockStableCollapsed = clamped == 0 && targetProgress >= 0.5;
     setState(() {
+      if (_tabIndex == 2 && clamped != 2) _ohosLibrarySelection = null;
       _tabIndex = clamped;
       _dockCollapsed = targetProgress >= 0.5;
     });
@@ -1003,40 +1793,162 @@ class _AdaptiveShellState extends State<AdaptiveShell>
     }
   }
 
-  Future<void> _runStartupPrompts() async {
-    if (!mounted) return;
-    await _runFirstLaunchPrompts();
+  void _onWindowsAiLabStateChanged() {
+    if (mounted) setState(() {});
   }
 
-  Future<void> _runFirstLaunchPrompts() async {
+  Future<String> _resolveInstalledAppVersionTag() async {
+    if (OhosRuntime.isOhos) return '';
+    try {
+      final info = await PackageInfo.fromPlatform();
+      return WindowsPostUpdateNoticePrefs.normalizeVersionTag(
+        info.version,
+        info.buildNumber,
+      );
+    } catch (_) {
+      return '';
+    }
+  }
+
+  final Set<Timer> _startupTimers = <Timer>{};
+
+  Future<T> _awaitCancellableTimeout<T>(
+    Future<T> future,
+    Duration timeout,
+    T Function() onTimeout,
+  ) {
+    final completer = Completer<T>();
+    Timer? timer;
+    timer = Timer(timeout, () {
+      _startupTimers.remove(timer);
+      if (!completer.isCompleted) {
+        completer.complete(onTimeout());
+      }
+    });
+    _startupTimers.add(timer);
+    future.then(
+      (value) {
+        timer?.cancel();
+        _startupTimers.remove(timer);
+        if (!completer.isCompleted) {
+          completer.complete(value);
+        }
+      },
+      onError: (Object error, StackTrace stackTrace) {
+        timer?.cancel();
+        _startupTimers.remove(timer);
+        if (!completer.isCompleted) {
+          completer.completeError(error, stackTrace);
+        }
+      },
+    );
+    return completer.future;
+  }
+
+  Future<String> _resolveInstalledAppVersion() async {
+    final info = await _resolveInstalledAppVersionInfo();
+    if (info.displayVersion.isNotEmpty) return info.displayVersion;
+    final cur = _currentAppVersion.trim();
+    if (cur.isNotEmpty && cur != '读取中' && cur != '未知') {
+      return cur;
+    }
+    return '';
+  }
+
+  bool _hasCompletedInitialSetup(OnboardingPrefs prefs) =>
+      _hasExistingLocalUserData() ||
+      prefs.doneVersion >= OnboardingPrefs.currentVersion;
+
+  Future<void> _runStartupPrompts() async {
+    if (!mounted) return;
+    if (_isWindowsPostUpdateNoticeHost) {
+      await _runWindowsPostUpdateNoticePrompt();
+      if (!mounted) return;
+    }
+    await _runUnifiedStartupPromptCoordinator();
+  }
+
+  Future<void> _runUnifiedStartupPromptCoordinator() async {
     if (_startupOnboardingChecked || !mounted) return;
     _startupOnboardingChecked = true;
-    // Only launch first-run prompts on fresh installs without existing configs
-    // (never hijack corruption recovery alerts or upgraded installations).
-    if (_config != null ||
-        widget.storage.getSubscriptions().isNotEmpty ||
-        widget.storage.isSubscriptionsCorrupted ||
+    if (widget.storage.isSubscriptionsCorrupted ||
         widget.storage.isHistoryCorrupted) {
       return;
     }
-    final OnboardingPrefs prefs;
+    final OnboardingPrefs? loadedPrefs;
     try {
-      prefs = await OnboardingPrefs.load().timeout(const Duration(seconds: 3));
+      loadedPrefs = await _awaitCancellableTimeout<OnboardingPrefs?>(
+        OnboardingPrefs.load(),
+        const Duration(seconds: 3),
+        () => null,
+      );
     } catch (e) {
       debugPrint('OnboardingPrefs load skipped on cold launch: $e');
       return;
     }
-    if (!mounted) return;
-    if (_config != null ||
-        widget.storage.getSubscriptions().isNotEmpty ||
+    if (loadedPrefs == null || !mounted) return;
+    final prefs = loadedPrefs;
+
+    final isIosPostUpdateHost =
+        defaultTargetPlatform == TargetPlatform.iOS && !OhosRuntime.isOhos;
+    final hasCompletedSetup = _hasCompletedInitialSetup(prefs);
+    final hasPostUpdateCandidateState =
+        hasCompletedSetup || prefs.lastSeenAppVersion.isNotEmpty;
+
+    // 1. iOS post-update welcome check for existing / previously stamped installs.
+    // Kept strictly independent of `officialChannelNoticeVersion` vs `doneVersion`
+    // so:
+    //  - Windows fresh installs that just confirmed the Windows notice still
+    //    proceed to OnboardingScreen.
+    //  - iOS fresh installs whose OnboardingScreen was interrupted after
+    //    confirming OfficialChannelNoticeDialog resume OnboardingScreen on next
+    //    launch without re-popping the notice or post-update welcome on the same build.
+    if (isIosPostUpdateHost && hasPostUpdateCandidateState) {
+      final installedInfo = await _awaitCancellableTimeout<
+          ({String displayVersion, String versionToken})>(
+        _installedVersionFuture ?? _resolveInstalledAppVersionInfo(),
+        const Duration(seconds: 3),
+        () => (
+          displayVersion: (_currentAppVersion != '读取中' &&
+                  _currentAppVersion != '未知')
+              ? _currentAppVersion
+              : '',
+          versionToken: _installedVersionToken,
+        ),
+      );
+      if (!mounted ||
         widget.storage.isSubscriptionsCorrupted ||
         widget.storage.isHistoryCorrupted) {
       return;
     }
-    final isFreshInstall = prefs.doneVersion < OnboardingPrefs.currentVersion;
-    if (isFreshInstall &&
-        prefs.shouldShowOfficialChannelNotice() &&
-        !_officialNoticeOpen) {
+      final displayVersion = installedInfo.displayVersion.trim();
+      final versionToken = installedInfo.versionToken.trim().isNotEmpty
+          ? installedInfo.versionToken.trim()
+          : displayVersion;
+      if (versionToken.isNotEmpty) {
+        await prefs.migrateLegacyBareVersionTokenIfNeeded(versionToken);
+        if (!mounted) return;
+      }
+      var showedPostUpdate = false;
+      if (displayVersion.isNotEmpty && versionToken.isNotEmpty) {
+        showedPostUpdate = await _maybeShowPostUpdateWelcomeIfNeeded(
+          prefs: prefs,
+          displayVersion: displayVersion,
+          versionToken: versionToken,
+        );
+      }
+      if (!mounted) return;
+      // Existing users (with data or finished onboarding), or installs that
+      // just saw PostUpdateWelcomeDialog, stop here cleanly.
+      if (hasCompletedSetup || showedPostUpdate) {
+        return;
+      }
+    } else if (hasCompletedSetup) {
+      return;
+    }
+
+    // 2. First-run Official Channel safety notice (only when not yet acknowledged).
+    if (prefs.shouldShowOfficialChannelNotice() && !_officialNoticeOpen) {
       final frameReady = Completer<void>();
       WidgetsBinding.instance.addPostFrameCallback((_) {
         if (!frameReady.isCompleted) frameReady.complete();
@@ -1044,8 +1956,7 @@ class _AdaptiveShellState extends State<AdaptiveShell>
       await frameReady.future;
       if (!mounted ||
           _officialNoticeOpen ||
-          _config != null ||
-          widget.storage.getSubscriptions().isNotEmpty ||
+          _hasCompletedInitialSetup(prefs) ||
           widget.storage.isSubscriptionsCorrupted ||
           widget.storage.isHistoryCorrupted) {
         return;
@@ -1059,6 +1970,32 @@ class _AdaptiveShellState extends State<AdaptiveShell>
           urlOpener: widget.onOpenExternalUrlForTest,
           onConfirm: () async {
             persisted = await prefs.markOfficialChannelNoticeSeen();
+            var token = _installedVersionToken.trim();
+            if (token.isEmpty && isIosPostUpdateHost) {
+              final resolved = await _awaitCancellableTimeout<
+                  ({String displayVersion, String versionToken})>(
+                _installedVersionFuture ?? _resolveInstalledAppVersionInfo(),
+                const Duration(milliseconds: 500),
+                () => (
+                  displayVersion: (_currentAppVersion != '读取中' &&
+                          _currentAppVersion != '未知')
+                      ? _currentAppVersion
+                      : '',
+                  versionToken: _installedVersionToken,
+                ),
+              );
+              token = resolved.versionToken.trim().isNotEmpty
+                  ? resolved.versionToken.trim()
+                  : resolved.displayVersion.trim();
+            }
+            if (token.isEmpty &&
+                _currentAppVersion != '读取中' &&
+                _currentAppVersion != '未知') {
+              token = _currentAppVersion.trim();
+            }
+            if (token.isNotEmpty) {
+              await prefs.markPostUpdateNoticeSeen(token);
+            }
             return persisted;
           },
         );
@@ -1072,9 +2009,11 @@ class _AdaptiveShellState extends State<AdaptiveShell>
       }
       if (!mounted || !acknowledged) return;
     }
+
+    // 3. First-run Onboarding (independent of OfficialChannelNoticeSeen so
+    // Windows fresh installs and interrupted iOS first-run onboarding both enter).
     if (OhosRuntime.isOhos || !prefs.shouldShowOnboarding()) return;
-    if (_config != null ||
-        widget.storage.getSubscriptions().isNotEmpty ||
+    if (_hasExistingLocalUserData() ||
         widget.storage.isSubscriptionsCorrupted ||
         widget.storage.isHistoryCorrupted) {
       return;
@@ -1083,6 +2022,82 @@ class _AdaptiveShellState extends State<AdaptiveShell>
       if (!mounted || _onboardingRouteOpen) return;
       unawaited(_openOnboardingRoute(preloadedPrefs: prefs));
     });
+  }
+
+  Future<void> _runWindowsPostUpdateNoticePrompt() async {
+    if (_windowsPostUpdateChecked || !mounted) return;
+    _windowsPostUpdateChecked = true;
+    if (_privateSessionUnlocked ||
+        widget.storage.isSubscriptionsCorrupted ||
+        widget.storage.isHistoryCorrupted) {
+      return;
+    }
+    final currentTag = await _resolveInstalledAppVersionTag();
+    if (currentTag.isEmpty || !mounted) return;
+    final WindowsPostUpdateNoticePrefs postUpdatePrefs;
+    OnboardingPrefs? onboardingPrefs;
+    try {
+      postUpdatePrefs = await WindowsPostUpdateNoticePrefs.load()
+          .timeout(const Duration(seconds: 3));
+      onboardingPrefs = await OnboardingPrefs.load()
+          .timeout(const Duration(seconds: 3));
+    } catch (e) {
+      debugPrint('WindowsPostUpdateNoticePrefs load skipped on launch: $e');
+      return;
+    }
+    if (!mounted ||
+        _officialNoticeOpen ||
+        _privateSessionUnlocked ||
+        widget.storage.isSubscriptionsCorrupted ||
+        widget.storage.isHistoryCorrupted) {
+      return;
+    }
+    if (!postUpdatePrefs.shouldShowForVersion(currentTag)) {
+      return;
+    }
+    final frameReady = Completer<void>();
+    WidgetsBinding.instance.addPostFrameCallback((_) {
+      if (!frameReady.isCompleted) frameReady.complete();
+    });
+    await frameReady.future;
+    if (!mounted ||
+        _officialNoticeOpen ||
+        _privateSessionUnlocked ||
+        widget.storage.isSubscriptionsCorrupted ||
+        widget.storage.isHistoryCorrupted) {
+      return;
+    }
+    final isUpgrade = postUpdatePrefs.lastSeenVersion.isNotEmpty ||
+        _config != null ||
+        widget.storage.getSubscriptions().isNotEmpty ||
+        (onboardingPrefs.doneVersion >= OnboardingPrefs.currentVersion);
+    final displayVersion =
+        WindowsPostUpdateNoticePrefs.displayVersionFromTag(currentTag);
+    _officialNoticeOpen = true;
+    var persisted = false;
+    try {
+      await showWindowsPostUpdateNoticeDialog(
+        context,
+        isUpgrade: isUpgrade,
+        versionLabel: displayVersion,
+        urlOpener: widget.onOpenExternalUrlForTest,
+        onConfirm: () async {
+          persisted = await postUpdatePrefs.markVersionSeen(currentTag);
+          if (onboardingPrefs != null &&
+              onboardingPrefs.shouldShowOfficialChannelNotice()) {
+            await onboardingPrefs.markOfficialChannelNoticeSeen();
+          }
+          return persisted;
+        },
+      );
+    } finally {
+      _officialNoticeOpen = false;
+    }
+    if (!persisted) {
+      debugPrint(
+        'WindowsPostUpdateNotice: acknowledged for current session; preference write did not persist.',
+      );
+    }
   }
 
   bool _isSettingsOriginActive(
@@ -1239,18 +2254,274 @@ class _AdaptiveShellState extends State<AdaptiveShell>
     }
   }
 
+  Future<void> _openOfficialDonateLink({BuildContext? originContext}) async {
+    final targetContext = originContext ?? context;
+    if (_openingOfficialDonateLink &&
+        _officialDonateOriginContext != null &&
+        _officialDonateOriginTabIndex != null &&
+        _isSettingsOriginActive(
+          _officialDonateOriginContext!,
+          _officialDonateOriginRoute,
+          _officialDonateOriginTabIndex!,
+        )) {
+      return;
+    }
+    final token = ++_officialDonateActionToken;
+    final originRoute = ModalRoute.of(targetContext);
+    final originTabIndex = _tabIndex;
+    final startClipboardEpoch = officialExplicitClipboardEpoch;
+    _openingOfficialDonateLink = true;
+    _officialDonateOriginContext = targetContext;
+    _officialDonateOriginRoute = originRoute;
+    _officialDonateOriginTabIndex = originTabIndex;
+    try {
+      final opened = await launchExternalOfficialUrl(
+        OfficialChannelInfo.officialDonateUri,
+        urlOpener: widget.onOpenExternalUrlForTest,
+      );
+      if (opened) {
+        return;
+      }
+      if (token != _officialDonateActionToken ||
+          officialExplicitClipboardEpoch != startClipboardEpoch ||
+          !_isSettingsOriginActive(
+            targetContext,
+            originRoute,
+            originTabIndex,
+          ) ||
+          !targetContext.mounted) {
+        return;
+      }
+      final copied = await copyOfficialChannelText(
+        OfficialChannelInfo.officialDonateUrl,
+      );
+      if (token != _officialDonateActionToken ||
+          officialExplicitClipboardEpoch != startClipboardEpoch ||
+          !_isSettingsOriginActive(
+            targetContext,
+            originRoute,
+            originTabIndex,
+          ) ||
+          !targetContext.mounted) {
+        return;
+      }
+      if (copied) {
+        await showAppleNativeAlert(
+          targetContext,
+          title: '已复制官网捐赠区链接',
+          message: '请在浏览器中打开：${OfficialChannelInfo.officialDonateUrl}',
+          actions: const [
+            AppleNativeAlertAction(id: 'ok', title: '好', isDefault: true),
+          ],
+        );
+        return;
+      }
+      await showOfficialChannelManualCopyDialog(
+        targetContext,
+        title: '无法自动打开或复制链接',
+        message: '请手动选取以下官网捐赠区地址，并在浏览器中打开：',
+        selectableValue: OfficialChannelInfo.officialDonateUrl,
+      );
+    } finally {
+      if (token == _officialDonateActionToken) {
+        _openingOfficialDonateLink = false;
+        _officialDonateOriginContext = null;
+        _officialDonateOriginRoute = null;
+        _officialDonateOriginTabIndex = null;
+      }
+    }
+  }
+
   Future<void> _openOfficialNoticeDialogFromSettings() async {
     if (!mounted || _officialNoticeOpen) return;
     _officialNoticeOpen = true;
     try {
+      if (_isWindowsPostUpdateNoticeHost) {
+        final displayVer =
+            (_currentAppVersion == '读取中' || _currentAppVersion == '未知')
+                ? ''
+                : _currentAppVersion;
+        await showWindowsPostUpdateNoticeDialog(
+          context,
+          isUpgrade: false,
+          versionLabel: displayVer,
+          urlOpener: widget.onOpenExternalUrlForTest,
+          barrierDismissible: true,
+        );
+      } else {
       await showOfficialChannelNoticeDialog(
         context,
         urlOpener: widget.onOpenExternalUrlForTest,
         barrierDismissible: true,
       );
+      }
     } finally {
       _officialNoticeOpen = false;
     }
+  }
+
+  Future<void> _deleteWindowsHistoryEntryWithUndo(
+    WatchHistoryEntry entry,
+  ) async {
+    await widget.storage.removeWatchHistoryItem(entry.site, entry.id);
+    if (!mounted) return;
+    _cachedWatchHistory = widget.storage.getWatchHistory();
+    setState(() {});
+    _showWindowsUndoHistoryBanner(entry);
+  }
+
+  void _showWindowsUndoHistoryBanner(WatchHistoryEntry entry) {
+    if (!mounted) return;
+    _dismissUndoHistoryBanner();
+    final overlay = Overlay.maybeOf(context, rootOverlay: true);
+    if (overlay == null) return;
+    late OverlayEntry bannerEntry;
+    bannerEntry = OverlayEntry(
+      builder: (_) => Positioned(
+        left: 24,
+        right: 24,
+        bottom: 24,
+        child: Center(
+          child: ConstrainedBox(
+            constraints: const BoxConstraints(maxWidth: 440),
+            child: Material(
+              type: MaterialType.transparency,
+              child: Container(
+                key: const ValueKey('windows-undo-history-banner'),
+                padding: const EdgeInsets.symmetric(
+                  horizontal: 16,
+                  vertical: 11,
+                ),
+                decoration: BoxDecoration(
+                  color: const Color(0xF21A202C),
+                  borderRadius: BorderRadius.circular(14),
+                  border: Border.all(
+                    color: Colors.white.withValues(alpha: 0.14),
+                  ),
+                  boxShadow: const [
+                    BoxShadow(
+                      color: Color(0x44000000),
+                      blurRadius: 18,
+                      offset: Offset(0, 6),
+                    ),
+                  ],
+                ),
+                child: Row(
+                  children: [
+                    Expanded(
+                      child: Text(
+                        '已删除「${entry.title}」的观看记录',
+                        maxLines: 1,
+                        overflow: TextOverflow.ellipsis,
+                        style: const TextStyle(
+                          color: Colors.white,
+                          fontSize: 13.2,
+                          fontWeight: FontWeight.w500,
+                        ),
+                      ),
+                    ),
+                    const SizedBox(width: 10),
+                    TextButton(
+                      key: const ValueKey('windows-undo-history-action'),
+                      onPressed: () async {
+                        _dismissUndoHistoryBanner();
+                        await widget.storage.restoreWatchHistoryEntry(entry);
+                        if (!mounted) return;
+                        _cachedWatchHistory = widget.storage.getWatchHistory();
+                        setState(() {});
+                      },
+                      style: TextButton.styleFrom(
+                        foregroundColor: const Color(0xFF6FA8FF),
+                        padding: const EdgeInsets.symmetric(
+                          horizontal: 10,
+                          vertical: 4,
+                        ),
+                      ),
+                      child: const Text(
+                        '撤销',
+                        style: TextStyle(fontWeight: FontWeight.w700),
+                      ),
+                    ),
+                  ],
+                ),
+              ),
+            ),
+          ),
+        ),
+      ),
+    );
+    _undoHistoryOverlayEntry = bannerEntry;
+    overlay.insert(bannerEntry);
+    _undoHistoryTimer = Timer(const Duration(seconds: 3), () {
+      if (_undoHistoryOverlayEntry == bannerEntry) {
+        _dismissUndoHistoryBanner();
+      }
+    });
+  }
+
+  Future<void> _openWindowsAiSearchDialog() async {
+    if (!mounted ||
+        _privateSessionUnlocked ||
+        !AiLabPasscodeStore.instance.isUnlocked) {
+      return;
+    }
+    await showWindowsAiSearchDialog(
+      context,
+      isPrivateSession: _privateSessionUnlocked,
+      onOpenSettings: () {
+        if (!mounted) return;
+        setState(() {
+          _windowsSettings = 'AI 实验室';
+          _windowsPage = 'settings';
+        });
+      },
+      onPickTitle: (title) {
+        if (!mounted) return;
+        setState(() {
+          _windowsPage = 'search';
+          _searchController.text = title;
+        });
+        _runGlobalSearch(title);
+      },
+    );
+  }
+
+  Future<void> _openWindowsAiPicksDialog() async {
+    if (!mounted ||
+        _privateSessionUnlocked ||
+        !AiLabPasscodeStore.instance.isUnlocked) {
+      return;
+    }
+    final recentTitles = _cachedWatchHistory
+        .map((e) => e.title)
+        .where((t) => t.trim().isNotEmpty)
+        .toList(growable: false);
+    final favoriteTitles = widget.storage
+        .getFavorites()
+        .map((f) => f.title)
+        .where((t) => t.trim().isNotEmpty)
+        .toList(growable: false);
+    await showWindowsAiPicksDialog(
+      context,
+      recentTitles: recentTitles,
+      favoriteTitles: favoriteTitles,
+      isPrivateSession: _privateSessionUnlocked,
+      onOpenSettings: () {
+        if (!mounted) return;
+        setState(() {
+          _windowsSettings = 'AI 实验室';
+          _windowsPage = 'settings';
+        });
+      },
+      onPickTitle: (title) {
+        if (!mounted) return;
+        setState(() {
+          _windowsPage = 'search';
+          _searchController.text = title;
+        });
+        _runGlobalSearch(title);
+      },
+    );
   }
 
   Future<void> _openOnboardingRoute({
@@ -1402,6 +2673,8 @@ class _AdaptiveShellState extends State<AdaptiveShell>
     if (mounted) setState(() {});
   }
   void _openSyncedMediaEntry({
+    WatchHistoryEntry? history,
+    bool fromLibrary = false,
     required String siteKey,
     required String videoId,
     required String title,
@@ -1412,16 +2685,19 @@ class _AdaptiveShellState extends State<AdaptiveShell>
     String? sourceCardId,
   }) {
     final pool = _visibleSupportedSites;
+    bool matches(CmsSite s) => history == null
+        ? s.key == siteKey
+        : widget.storage.matchesHistorySite(history, s);
     CmsSite? matched;
     for (final s in pool) {
-      if (s.key == siteKey && s.supported) {
+      if (matches(s) && s.supported) {
         matched = s;
         break;
       }
     }
     if (matched == null) {
       for (final s in pool) {
-        if (s.key == siteKey) {
+        if (matches(s)) {
           matched = s;
           break;
         }
@@ -1432,14 +2708,17 @@ class _AdaptiveShellState extends State<AdaptiveShell>
         _showAppleNotice(matched.name, matched.unsupportedReason);
         return;
       }
+      final video = CmsVideo(id: videoId, title: title, poster: poster, remarks: remarks);
+      if (fromLibrary && OhosRuntime.isOhos && _tabIndex == 2 &&
+          (MediaQuery.sizeOf(context).width >= 840 || OhosRuntime.deviceProfile.isTabletOr2In1) &&
+          !videoId.startsWith('mmfolder://') && !videoId.startsWith('netdisk_qr:')) {
+        final site = matched;
+        setState(() => _ohosLibrarySelection = (site, video));
+        return;
+      }
       _openVideoDetail(
         matched,
-        CmsVideo(
-          id: videoId,
-          title: title,
-          poster: poster,
-          remarks: remarks,
-        ),
+        video,
         sourceContext: sourceContext,
         sourceRadius: sourceRadius,
         sourceCardId: sourceCardId,
@@ -1467,12 +2746,64 @@ class _AdaptiveShellState extends State<AdaptiveShell>
   }
 
   @override
+  void onWindowMoved() {
+    if (!kIsWeb && Platform.isWindows) {
+      WindowsWindowBoundsController.shared?.scheduleCapture();
+    }
+  }
+
+  @override
+  void onWindowResized() {
+    if (!kIsWeb && Platform.isWindows) {
+      WindowsWindowBoundsController.shared?.scheduleCapture();
+    }
+  }
+
+  @override
+  void onWindowMaximize() {
+    if (!kIsWeb && Platform.isWindows) {
+      unawaited(WindowsWindowBoundsController.shared?.captureAndPersist());
+    }
+  }
+
+  @override
+  void onWindowUnmaximize() {
+    if (!kIsWeb && Platform.isWindows) {
+      WindowsWindowBoundsController.shared?.scheduleCapture(
+        debounce: const Duration(milliseconds: 120),
+      );
+    }
+  }
+
+  Future<void> _captureWindowsBoundsBeforeHideOrExit() async {
+    if (kIsWeb || !Platform.isWindows) return;
+    final ctrl = WindowsWindowBoundsController.shared;
+    if (ctrl == null) return;
+    try {
+      await ctrl
+          .captureAndPersist(immediate: true)
+          .timeout(const Duration(milliseconds: 200));
+    } catch (_) {}
+  }
+
+  bool get _isWindowsDesktopHost =>
+      !kIsWeb &&
+      !OhosRuntime.isOhos &&
+      (Platform.environment.containsKey('FLUTTER_TEST')
+          ? defaultTargetPlatform == TargetPlatform.windows
+          : Platform.isWindows);
+
+  @override
   Future<void> onWindowClose() async {
-    if (!kIsWeb &&
-        (Platform.isWindows || defaultTargetPlatform == TargetPlatform.windows) &&
+    if (_isClosingWindow || _isHidingToTray) return;
+    if (_isWindowsDesktopHost &&
         widget.storage.windowsCloseAction == 'tray') {
+      _isHidingToTray = true;
+      try {
+        await _captureWindowsBoundsBeforeHideOrExit();
       unawaited(widget.storage.flushPendingHistory());
-      final hidden = await WindowsTrayService.hideToTray(tooltip: 'Marco Movie');
+        final hidden =
+            await WindowsTrayService.hideToTray(tooltip: 'Marco Movie');
       if (hidden) {
         return;
       }
@@ -1480,16 +2811,30 @@ class _AdaptiveShellState extends State<AdaptiveShell>
         await windowManager.minimize();
         return;
       } catch (_) {}
+      } finally {
+        _isHidingToTray = false;
+      }
     }
     await _executeWindowExit();
+  }
+
+  Future<void> _destroyDesktopWindow() async {
+    if (_isWindowsDesktopHost) {
+      final destroyed = await WindowsTrayService.destroyWindow();
+      if (destroyed) return;
+    }
+    await windowManager.destroy();
   }
 
   Future<void> _executeWindowExit() async {
     if (_isClosingWindow) return;
     _isClosingWindow = true;
-    if (!kIsWeb &&
-        (Platform.isWindows || defaultTargetPlatform == TargetPlatform.windows)) {
+    final isWindowsDesktop = _isWindowsDesktopHost;
+    if (isWindowsDesktop) {
+      await _captureWindowsBoundsBeforeHideOrExit();
+      if (widget.onDestroyWindowForTest == null) {
       unawaited(WindowsTrayService.removeTray());
+    }
     }
     await AdaptiveShell.runWindowCloseSequence(
       setPreventClose: (prevent) => widget.onSetPreventCloseForTest != null
@@ -1498,6 +2843,13 @@ class _AdaptiveShellState extends State<AdaptiveShell>
       hideWindow: widget.onDestroyWindowForTest != null
           ? null
           : () => windowManager.hide(),
+      prepareExit: !isWindowsDesktop
+          ? null
+          : () => WindowsTrayService.runBeforeExitHooks(
+                timeout: const Duration(milliseconds: 900),
+              ),
+      onBeforeDestroyWindow:
+          isWindowsDesktop ? WindowsTrayService.markNativeWindowDestroying : null,
       flushHistory: _flushPendingHistoryForCloseOrDispose,
       flushSync: (timeout) => widget.onFlushSyncForTest != null
           ? widget.onFlushSyncForTest!(timeout)
@@ -1510,7 +2862,7 @@ class _AdaptiveShellState extends State<AdaptiveShell>
           : CmsClient.closeScriptSessions(),
       destroyWindow: () => widget.onDestroyWindowForTest != null
           ? widget.onDestroyWindowForTest!()
-          : windowManager.destroy(),
+          : _destroyDesktopWindow(),
       totalBudget: widget.windowCloseTotalBudgetForTest ??
           AdaptiveShell.defaultWindowCloseBudget,
     );
@@ -1596,6 +2948,7 @@ class _AdaptiveShellState extends State<AdaptiveShell>
         _cachedWatchHistory = widget.storage.getWatchHistory();
     _liveHideUnreachable = widget.storage.liveHideUnreachable;
       });
+      _syncNativeDockMenuItemsIfMounted();
     }
   }
   @override
@@ -1652,6 +3005,9 @@ class _AdaptiveShellState extends State<AdaptiveShell>
     );
     activeAppleModalSheetCount.removeListener(_onRootOverlayVisibilityChanged);
     activeIosGlassPopoverCount.removeListener(_onRootOverlayVisibilityChanged);
+    AiLabPasscodeStore.instance.removeListener(_onWindowsAiLabStateChanged);
+    AiService.instance.removeListener(_onWindowsAiLabStateChanged);
+    AiService.instance.setPrivacySessionActive(false);
     if (_useRootNativeTabChrome) {
       unawaited(IosLiquidGlassBridge.setRootTabVisible(false, animated: false));
     }
@@ -1672,14 +3028,17 @@ class _AdaptiveShellState extends State<AdaptiveShell>
       _windowListenerAttached = false;
       if (!kIsWeb && Platform.isWindows) {
         WindowsTrayService.detach();
+        if (!_isClosingWindow) {
         unawaited(WindowsTrayService.removeTray());
       }
     }
+    }
     if (!kIsWeb &&
+        (widget.onSetPreventCloseForTest != null ||
+            (!_isClosingWindow &&
         (Platform.isWindows ||
             Platform.isMacOS ||
-            Platform.isLinux ||
-            widget.onSetPreventCloseForTest != null)) {
+                    Platform.isLinux)))) {
       unawaited(
         (widget.onSetPreventCloseForTest != null
                 ? widget.onSetPreventCloseForTest!(false)
@@ -1690,14 +3049,20 @@ class _AdaptiveShellState extends State<AdaptiveShell>
       );
     }
     _installedVersionTimer?.cancel();
+    for (final t in _startupTimers) {
+      t.cancel();
+    }
+    _startupTimers.clear();
     _cancelCatalogue();
     if (_liveAbort != null && !_liveAbort!.isCompleted) _liveAbort!.complete();
     if (_liveProbeAbort != null && !_liveProbeAbort!.isCompleted) {
       _liveProbeAbort!.complete();
     }
     _searchSubscription?.cancel();
+    if (!_isClosingWindow) {
     unawaited(CatPawHost.instance.close());
     unawaited(CmsClient.closeScriptSessions());
+    }
     _searchController.dispose();
     _searchStateRevision.dispose();
     _liveSearchController.dispose();
@@ -1782,8 +3147,16 @@ class _AdaptiveShellState extends State<AdaptiveShell>
       _activeSite = availableSites.firstWhere(
         (s) => s.key == preferredKey,
         orElse: () => availableSites.firstWhere(
+          CspBridge.isPrimaryPlayableVodSite,
+          orElse: () => availableSites.firstWhere(
+            (s) =>
+                !CspBridge.isBannerNoticeSite(s) &&
+                !CspBridge.isDoubanSearchUtilitySite(s),
+            orElse: () => availableSites.firstWhere(
           (s) => !CspBridge.isBannerNoticeSite(s),
           orElse: () => availableSites.first,
+        ),
+          ),
         ),
       );
       if (_privateSessionUnlocked) {
@@ -1868,8 +3241,17 @@ class _AdaptiveShellState extends State<AdaptiveShell>
     }
     final candidates = videos
         .where((v) => !v.id.startsWith('netdisk_qr:') && v.title.trim().isNotEmpty)
-        .take(6);
-    for (final v in candidates) {
+        .take(6)
+        .toList(growable: false);
+    // Warm direct CMS poster URLs immediately so visible cards render first,
+    // then run heavier external HD upgrades after initial shelves settle.
+    PosterLoader.prefetchUrls(
+      candidates.map((v) => v.poster),
+      limit: 6,
+    );
+    Future<void>.delayed(const Duration(milliseconds: 900), () {
+      if (!mounted) return;
+      for (final v in candidates.take(4)) {
       unawaited(
         PosterLoader.loadHdByTitle(
           v.title,
@@ -1879,6 +3261,7 @@ class _AdaptiveShellState extends State<AdaptiveShell>
         ).catchError((_) => Uint8List(0)),
       );
     }
+    });
   }
 
   Color _resolveHeroAmbientColor(CmsVideo video, ApplePalette palette) {
@@ -2969,6 +4352,9 @@ class _AdaptiveShellState extends State<AdaptiveShell>
       });
     }
   }
+  final _ohosFeaturedAnchor = GlobalKey();
+  PosterExpandRoute<void>? _ohosOpenDetail;
+
   void _openVideoDetail(
     CmsSite site,
     CmsVideo video, {
@@ -2977,7 +4363,9 @@ class _AdaptiveShellState extends State<AdaptiveShell>
     String? sourceCardId,
     String? sourcePosterUrl,
     bool isFullBleedHero = false,
+    bool playOnOpen = false,
     Color? ambientColor,
+    List<WorkSourceRef> initialSources = const [],
   }) {
     if (!CuratedDiscoveryService.isCuratedSite(site) && !site.supported) {
       _showAppleNotice(site.name, site.unsupportedReason);
@@ -3025,6 +4413,19 @@ class _AdaptiveShellState extends State<AdaptiveShell>
       );
       return;
     }
+    final ohos = OhosRuntime.isOhos && !OhosRuntime.isSmartScreenHardware;
+    if (ohos && _ohosOpenDetail != null) return;
+    BuildContext? anchor = ohos && sourceContext == context ? null : sourceContext;
+    if (ohos && anchor == null) {
+      final featuredContext = _ohosFeaturedAnchor.currentContext;
+      final featured = featuredContext?.widget;
+      if (featured is OhosFeaturedHero && featured.site.historySourceId == site.historySourceId &&
+          featured.video.id == video.id) {
+        anchor = featuredContext;
+      }
+    }
+    final source = anchor;
+    final painted = ohos ? PosterExpandRoute.paintedCoverOf(source) : null;
     FocusManager.instance.primaryFocus?.unfocus();
     if (_searchSubscription != null) {
       _searchEpoch++;
@@ -3048,6 +4449,9 @@ class _AdaptiveShellState extends State<AdaptiveShell>
           initialVideo: video,
           client: widget.client,
           storage: widget.storage,
+          initialSources: initialSources,
+          playOnOpen: playOnOpen,
+          initialPoster: painted,
         );
     final usePosterExpand =
         (defaultTargetPlatform == TargetPlatform.iOS ||
@@ -3055,7 +4459,7 @@ class _AdaptiveShellState extends State<AdaptiveShell>
         !OhosRuntime.isOhos &&
         sourceContext != null;
     final initialRect =
-        usePosterExpand ? PosterExpandRoute.captureRect(sourceContext) : null;
+        (usePosterExpand || ohos) ? PosterExpandRoute.captureRect(source) : null;
     final isLandscapeCuratedCard = initialRect != null &&
         CuratedDiscoveryService.isCuratedSite(site) &&
         initialRect.width > initialRect.height * 1.15;
@@ -3065,7 +4469,35 @@ class _AdaptiveShellState extends State<AdaptiveShell>
         : (isLandscapeCuratedCard
             ? CuratedDiscoveryService.backdropFor(video)
             : video.poster);
-    final Route<void> route = initialRect != null
+    final Route<void> route;
+    if (ohos) {
+      final harmonyRoute = PosterExpandRoute<void>(
+        harmony: true,
+        solidFade: !ohosInteractiveMaterials(context) || initialRect == null,
+        builder: detailBuilder,
+        initialSourceRect: initialRect ?? Rect.zero,
+        sourceRectResolver: () {
+          final rect = PosterExpandRoute.captureRect(source);
+          if (rect == null || source == null) return null;
+          final card = source.widget;
+          if (card is OhosFeaturedHero && (card.site.historySourceId != site.historySourceId ||
+              card.video.id != video.id)) return null;
+          final owner = source.findAncestorWidgetOfExactType<PosterExpandSourceCard>();
+          return owner != null && sourceCardId != null && owner.cardId != sourceCardId ? null : rect;
+        },
+        sourceCardId: sourceCardId,
+        sourceBorderRadius: isFullBleedHero ? 0 : sourceRadius,
+        paintedPoster: painted,
+        isFullBleedHero: isFullBleedHero,
+        ambientColor: const Color(0xFF10151C),
+      );
+      _ohosOpenDetail = harmonyRoute;
+      harmonyRoute.completed.whenComplete(() {
+        if (identical(_ohosOpenDetail, harmonyRoute)) _ohosOpenDetail = null;
+      });
+      route = harmonyRoute;
+    } else {
+      route = initialRect != null
         ? PosterExpandRoute<void>(
             initialSourceRect: initialRect,
             sourceRectResolver: () =>
@@ -3073,8 +4505,13 @@ class _AdaptiveShellState extends State<AdaptiveShell>
             sourceBorderRadius: isFullBleedHero ? 0.0 : sourceRadius,
             sourceCardId: sourceCardId,
             posterUrl: effectivePosterUrl,
-            title: site.isEffectivelyPrivate ? '' : video.title,
-            year: site.isEffectivelyPrivate ? '' : video.year,
+            title: (site.isEffectivelyPrivate || _privateSessionUnlocked)
+                ? ''
+                : video.title,
+            year: (site.isEffectivelyPrivate || _privateSessionUnlocked)
+                ? ''
+                : video.year,
+            isPrivate: site.isEffectivelyPrivate || _privateSessionUnlocked,
             isFullBleedHero: isFullBleedHero,
             strictHighResPoster: isFullBleedHero,
             forBackdrop: isLandscapeCuratedCard,
@@ -3084,7 +4521,16 @@ class _AdaptiveShellState extends State<AdaptiveShell>
             ambientColor: ambientColor ?? const Color(0xFF0E1016),
             builder: detailBuilder,
           )
+        : OhosRuntime.isOhos
+            ? PageRouteBuilder<void>(
+                pageBuilder: (context, _, __) => detailBuilder(context),
+                transitionDuration: const Duration(milliseconds: 160),
+                reverseTransitionDuration: const Duration(milliseconds: 140),
+                transitionsBuilder: (_, animation, __, child) =>
+                    FadeTransition(opacity: animation, child: child),
+              )
         : buildApplePageRoute<void>(builder: detailBuilder);
+    }
     _trackSecondaryRoute<void>(() => Navigator.of(context).push(route)).then((_) {
       if (mounted) setState(() {});
     });
@@ -3297,6 +4743,12 @@ class _AdaptiveShellState extends State<AdaptiveShell>
       );
       final merged = await widget.storage.upsertSubscriptions(entries);
       _reloadSavedConfig();
+      final limitation = (!kIsWeb && !Platform.isAndroid)
+          ? CspBridge.buildSubscriptionRuntimeLimitationNotice(entries)
+          : null;
+      if (limitation != null) {
+        _showAppleNotice(limitation.title, limitation.message);
+      } else {
       final totalSiteCount = merged?.publicSupportedSites.length ?? 0;
       final availSiteCount = merged?.publicAvailableSiteCount ?? 0;
       final liveCount = merged?.publicLives.length ?? 0;
@@ -3305,6 +4757,7 @@ class _AdaptiveShellState extends State<AdaptiveShell>
         '本次成功导入 ${entries.length} 个订阅源，当前 可用 $availSiteCount / 共 $totalSiteCount 个片源'
         '${liveCount > 0 ? "、$liveCount 个直播源" : ""}。',
       );
+      }
     } catch (e) {
       _showImportConfigDialog(initialInput: text, initialError: '剪贴板内容未能直接导入：$e');
     }
@@ -3655,6 +5108,33 @@ class _AdaptiveShellState extends State<AdaptiveShell>
     _reloadFilteredListing(page: 1);
   }
 
+  (String, String)? _ohosFeaturedSelection;
+  double _ohosFeaturedDrag = 0;
+
+  WatchHistoryEntry? _ohosBookmark(CmsSite site, CmsVideo video) {
+    if (_privateSessionUnlocked || site.isEffectivelyPrivate) return null;
+    for (final entry in _cachedWatchHistory) {
+      if (entry.id == video.id && widget.storage.matchesHistorySite(entry, site)) {
+        return entry;
+      }
+    }
+    return null;
+  }
+
+  Future<void> _showOhosNavigationActions(int tab) async {
+    final actions = _buildDockTabNativeMenuItems(tab);
+    final selected = await showModalBottomSheet<String>(context: context,
+      useSafeArea: true, builder: (sheet) => ListView(shrinkWrap: true,
+        children: [
+          for (final action in actions)
+            ListTile(title: Text(action.title),
+              onTap: () => Navigator.pop(sheet, action.id)),
+        ],
+      ),
+    );
+    if (mounted && selected != null) _handleDockTabMenuAction(tab, selected);
+  }
+
   bool get _isDesktop {
     if (kIsWeb) return false;
     if (OhosRuntime.isOhos &&
@@ -3673,16 +5153,39 @@ class _AdaptiveShellState extends State<AdaptiveShell>
     }
     final size = MediaQuery.sizeOf(context);
     final useSidebar =
-        _isDesktop ? (size.width >= 700) : (size.width > size.height);
+        OhosRuntime.isOhos ? size.width >= 840
+            : _isDesktop ? (size.width >= 700) : (size.width > size.height);
     const dockItems = _iosDockFallbackItems;
     final nativeDockItems = _buildIosNativeDockItems();
     final safeTabIndex = _tabIndex.clamp(0, dockItems.length - 1);
-    final Widget activePage = switch (safeTabIndex) {
+    final bookPanes = OhosRuntime.isOhos && safeTabIndex == 2
+        ? OhosLibraryPanes.bookPanesFor(MediaQuery.of(context))
+        : null;
+    final wideLibrary = useSidebar || bookPanes != null;
+    final selection = _ohosLibrarySelection;
+    final detailVisible = safeTabIndex == 2 && OhosRuntime.isOhos && selection != null &&
+        selection.$1.isEffectivelyPrivate == _privateSessionUnlocked;
+    Widget buildPage(BuildContext context) => switch (safeTabIndex) {
       1 => _buildLiveTab(context, useSidebar: useSidebar),
+      2 when OhosRuntime.isOhos => OhosLibraryPanes(
+          wide: wideLibrary,
+          bookPanes: bookPanes,
+          browser: (pane) => _buildFavoritesHistoryTab(pane, useSidebar: wideLibrary),
+          detail: detailVisible ? DetailScreen(
+            key: ValueKey((selection.$1.historySourceId, selection.$2.id)),
+            site: selection.$1, initialVideo: selection.$2,
+            client: widget.client, storage: widget.storage,
+            onCloseDetail: _dismissLibraryDetail,
+          ) : null,
+          onCloseDetail: _dismissLibraryDetail,
+        ),
       2 => _buildFavoritesHistoryTab(context, useSidebar: useSidebar),
       3 => _buildSettingsTab(context, useSidebar: useSidebar),
       _ => _buildHomeTab(context, useSidebar: useSidebar),
     };
+    // Read the floating bar's content inset from inside the Scaffold.
+    final activePage = OhosRuntime.isOhos ? Builder(builder: buildPage) : buildPage(context);
+    final hideDockForKeyboard = OhosRuntime.isOhos && MediaQuery.viewInsetsOf(context).bottom > 0;
     final ambientPoster = safeTabIndex == 0 && _homeVideos.isNotEmpty
         ? _homeVideos.first.poster
         : '';
@@ -3721,20 +5224,19 @@ class _AdaptiveShellState extends State<AdaptiveShell>
         }
       }
     }
-    return CallbackShortcuts(
-      bindings: <ShortcutActivator, VoidCallback>{
-        const SingleActivator(LogicalKeyboardKey.keyF, control: true):
-            _showGlobalSearchSheet,
-        const SingleActivator(LogicalKeyboardKey.keyF, meta: true):
-            _showGlobalSearchSheet,
-      },
-      child: Focus(
-        autofocus: true,
-        child: Scaffold(
-      backgroundColor: ApplePalette.of(context).background,
-      extendBody: true,
-      bottomNavigationBar: (useSidebar || _useRootNativeTabChrome)
-          ? null
+    final dock = OhosRuntime.isOhos
+        ? (_privacyPortalAnimating
+            ? const SizedBox.shrink()
+            : ValueListenableBuilder<int>(
+                valueListenable: widget.ohosCoveringTransitions ?? const AlwaysStoppedAnimation(0),
+                builder: (context, exiting, _) => OhosNativeDock(
+                  covered: exiting > 0,
+                  selectedIndex: safeTabIndex,
+                  onSelect: _handleRootNativeTabSelected,
+                  onHomeReselect: _scrollHomeToTop,
+                  onLongPress: _showOhosNavigationActions,
+                ),
+              ))
           : Center(
               heightFactor: 1,
               child: AppleLiquidGlassDock(
@@ -3751,7 +5253,23 @@ class _AdaptiveShellState extends State<AdaptiveShell>
                 collapsed: _dockCollapsed && safeTabIndex == 0,
                 scrollProgress: safeTabIndex == 0 ? _dockScrollProgress : null,
               ),
-            ),
+    );
+    return CallbackShortcuts(
+      bindings: <ShortcutActivator, VoidCallback>{
+        const SingleActivator(LogicalKeyboardKey.keyF, control: true):
+            _showGlobalSearchSheet,
+        const SingleActivator(LogicalKeyboardKey.keyF, meta: true):
+            _showGlobalSearchSheet,
+      },
+      child: Focus(
+        autofocus: true,
+        child: Scaffold(
+      backgroundColor: ApplePalette.of(context).background,
+      extendBody: true,
+      bottomNavigationBar: (_useRootNativeTabChrome || hideDockForKeyboard || (detailVisible && !wideLibrary) ||
+              (useSidebar && !OhosRuntime.isOhos))
+          ? null
+          : dock,
       body: Stack(
         fit: StackFit.expand,
         children: [
@@ -3759,7 +5277,7 @@ class _AdaptiveShellState extends State<AdaptiveShell>
           // blurred ambient artwork of the featured title on the home tab.
           RepaintBoundary(
             child: AnimatedSwitcher(
-              duration: (isWindowsDesktopUi ||
+              duration: (isWindowsDesktopUi || OhosRuntime.isOhos ||
                       Ios27ConcentricGeometry.isReduceMotion(context))
                   ? Duration.zero
                   : const Duration(milliseconds: 600),
@@ -3768,10 +5286,11 @@ class _AdaptiveShellState extends State<AdaptiveShell>
                   '$ambientPoster|${widget.storage.wallpaperPreset}|$customWallUrl|${widget.storage.ambientGlowEnabled}|$blurSigma',
                 ),
                 preset: widget.storage.wallpaperPreset,
+                animate: !OhosRuntime.isOhos,
                 customWallpaper: customWallWidget,
                 showAmbientArtwork: widget.storage.ambientGlowEnabled,
                 blurSigma: blurSigma,
-                artwork: ambientPoster.isEmpty && ambientTitle.isEmpty
+                artwork: OhosRuntime.isOhos || (ambientPoster.isEmpty && ambientTitle.isEmpty)
                     ? null
                     : Opacity(
                         opacity: 0.55,
@@ -3792,7 +5311,7 @@ class _AdaptiveShellState extends State<AdaptiveShell>
           Padding(
             padding: EdgeInsets.only(
               top: (useSidebar && _useRootNativeTabChrome) ? 62.0 : 0.0,
-              right: (useSidebar && !_useRootNativeTabChrome)
+              right: (useSidebar && !_useRootNativeTabChrome && !OhosRuntime.isOhos)
                   ? AppleLiquidGlassDock.landscapeFootprint(context)
                   : 0,
             ),
@@ -3801,7 +5320,7 @@ class _AdaptiveShellState extends State<AdaptiveShell>
           // iPhone / iPad style Dock:
           // - Portrait: bottom floating rounded-rectangle dock
           // - Landscape: right-side vertical dock
-          if (useSidebar && !_useRootNativeTabChrome)
+          if (useSidebar && !_useRootNativeTabChrome && !OhosRuntime.isOhos)
             Positioned(
               top: 0,
               bottom: 0,
@@ -3853,7 +5372,8 @@ class _AdaptiveShellState extends State<AdaptiveShell>
     return SafeArea(
       top: false,
       bottom: false,
-      right: !useSidebar,
+      left: !OhosRuntime.isOhos,
+      right: !useSidebar && !OhosRuntime.isOhos,
       child: LayoutBuilder(
         builder: (context, constraints) {
           final maxH =
@@ -3873,6 +5393,15 @@ class _AdaptiveShellState extends State<AdaptiveShell>
               .where((v) => !v.id.startsWith('netdisk_qr:'))
               .take(6)
               .toList(growable: false);
+          final homeSite = _activeSite;
+          final ohosCandidates = OhosRuntime.isOhos && homeSite != null &&
+                  widget.storage.showHeroBanner && !CspBridge.isMyDriveSite(homeSite) &&
+                  _primaryTab == 'recommend' && !_currentFilter.hasSubFilter && _currentPage == 1
+              ? _homeVideos.where((v) => v.tag != 'media-folder' &&
+                  !v.id.startsWith('mmfolder://') && !v.id.startsWith('netdisk_qr:'))
+                  .take(8).toList(growable: false)
+              : const <CmsVideo>[];
+          final showOhosHero = ohosCandidates.isNotEmpty;
           final showIosImmersiveHero =
               isIosMobileHome &&
               _activeSite != null &&
@@ -3880,6 +5409,9 @@ class _AdaptiveShellState extends State<AdaptiveShell>
               !CspBridge.isMyDriveSite(_activeSite!) &&
               heroCandidates.isNotEmpty;
           final compactHeader = constraints.maxWidth < 600;
+          final separateHomeFilters = compactHeader && showOhosHero &&
+              !_privateSessionUnlocked && widget.storage.showContinueWatching &&
+              history.any((entry) => entry.resumePosition > 0);
           final depotLabel = compactHeader
               ? ''
               : (widget.storage.activeDepotName.isEmpty
@@ -3996,6 +5528,7 @@ class _AdaptiveShellState extends State<AdaptiveShell>
               ],
               Flexible(
                 child: IosNativeGlassButton(
+                  key: OhosRuntime.isOhos ? const ValueKey('ohos-home-source') : null,
                   style: 'capsule',
                   symbol: _privateSessionUnlocked
                       ? 'lock.shield.fill'
@@ -4034,7 +5567,7 @@ class _AdaptiveShellState extends State<AdaptiveShell>
             constraints: constraints,
             compactHeader: compactHeader,
             sourceControls: sourceControls,
-            overImmersiveHero: showIosImmersiveHero,
+            overImmersiveHero: showIosImmersiveHero || showOhosHero,
           );
           final iosHeroHeight = viewport.iosHomeHeroHeight(maxH);
           final heroHeightChanged =
@@ -4536,7 +6069,7 @@ class _AdaptiveShellState extends State<AdaptiveShell>
                   ...buildIosConfigurableBodySlivers(),
                 ] else ...[
                   SliverPadding(
-                    padding: EdgeInsets.only(top: topSafePad),
+                    padding: EdgeInsets.only(top: showOhosHero ? 0 : topSafePad),
                     sliver: CupertinoSliverRefreshControl(
                       onRefresh: _refreshCurrentHomeView,
                     ),
@@ -4544,7 +6077,7 @@ class _AdaptiveShellState extends State<AdaptiveShell>
                   SliverPadding(
                     padding: EdgeInsets.fromLTRB(
                       0,
-                      _isMacOS ? 38 : 12,
+                      showOhosHero ? 0 : (_isMacOS ? 38 : 12),
                       0,
                       12,
                     ),
@@ -4552,7 +6085,18 @@ class _AdaptiveShellState extends State<AdaptiveShell>
                       child: Column(
                         crossAxisAlignment: CrossAxisAlignment.start,
                         children: [
-                          Padding(
+                          if (showOhosHero && homeSite != null)
+                            Stack(children: [
+                              _buildOhosHomeHero(homeSite, ohosCandidates),
+                              Positioned(
+                                top: 0, left: 0, right: 0,
+                                child: SafeArea(bottom: false,
+                                  child: Padding(padding: EdgeInsets.symmetric(
+                                    horizontal: horizontalPad, vertical: 8),
+                                    child: topHeaderRow)),
+                              ),
+                            ])
+                          else Padding(
                             padding: EdgeInsets.symmetric(
                               horizontal: horizontalPad,
                             ),
@@ -4593,7 +6137,7 @@ class _AdaptiveShellState extends State<AdaptiveShell>
                               topSpacing: 18,
                             ),
                           ] else ...[
-                            if (!_privateSessionUnlocked &&
+                            if (!OhosRuntime.isOhos && !_privateSessionUnlocked &&
                                 widget.storage.showContinueWatching &&
                                 history.isNotEmpty)
                               _buildHomeHistoryShelf(
@@ -4602,7 +6146,7 @@ class _AdaptiveShellState extends State<AdaptiveShell>
                                 horizontalPad: horizontalPad,
                                 topSpacing: 20,
                               ),
-                            if (widget.storage.showHeroBanner &&
+                            if (!OhosRuntime.isOhos && widget.storage.showHeroBanner &&
                                 !CspBridge.isMyDriveSite(_activeSite!) &&
                                 _homeVideos.isNotEmpty &&
                                 !_homeVideos.first.id.startsWith('netdisk_qr:') &&
@@ -4621,6 +6165,15 @@ class _AdaptiveShellState extends State<AdaptiveShell>
                                 ),
                               ),
                             ],
+                            if (OhosRuntime.isOhos && !_privateSessionUnlocked &&
+                                widget.storage.showContinueWatching &&
+                                history.any((entry) => entry.resumePosition > 0))
+                              _buildHomeHistoryShelf(
+                                context,
+                                history: history.where((entry) => entry.resumePosition > 0).toList(),
+                                horizontalPad: horizontalPad,
+                                topSpacing: 20,
+                              ),
                             if (CspBridge.isMyDriveSite(_activeSite!)) ...[
                               const SizedBox(height: 16),
                               Padding(
@@ -4630,6 +6183,7 @@ class _AdaptiveShellState extends State<AdaptiveShell>
                                 child: _buildMyDriveNetdiskBanner(_activeSite!),
                               ),
                             ],
+                            if (!separateHomeFilters)
                             _buildHomeCategoryFilterSection(
                               context,
                               horizontalPad: horizontalPad,
@@ -4641,6 +6195,19 @@ class _AdaptiveShellState extends State<AdaptiveShell>
                       ),
                     ),
                   ),
+                  if (separateHomeFilters)
+                    // Let the next section scroll in as a complete row. At
+                    // rest its buttons would otherwise peek around the Dock.
+                    SliverLayoutBuilder(builder: (context, sliver) {
+                      return SliverToBoxAdapter(
+                        child: _buildHomeCategoryFilterSection(
+                          context,
+                          horizontalPad: horizontalPad,
+                          activeFilterCount: activeFilterCount,
+                          topSpacing: math.max(6, maxH - sliver.precedingScrollExtent),
+                        ),
+                      );
+                    }),
                   if (_activeSite != null) ...[
                     if (showCuratedDiscovery) ...[
                       SliverToBoxAdapter(
@@ -4684,7 +6251,9 @@ class _AdaptiveShellState extends State<AdaptiveShell>
                     ],
                     ...buildSourceCatalogSlivers(),
                     SliverToBoxAdapter(
-                      child: SizedBox(height: useSidebar ? 12 : 96),
+                      child: SizedBox(height: OhosRuntime.isOhos
+                          ? MediaQuery.paddingOf(context).bottom + 16
+                          : useSidebar ? 12 : 96),
                     ),
                   ] else if (!_privateSessionUnlocked &&
                       widget.storage.showCuratedDiscovery) ...[
@@ -4940,7 +6509,7 @@ class _AdaptiveShellState extends State<AdaptiveShell>
                     ),
                   ),
                 ),
-              maskedScroll,
+              if (showOhosHero) autoPagingScrollView else maskedScroll,
               if (showIosImmersiveHero)
                 Positioned(
                   top: 0,
@@ -4977,6 +6546,18 @@ class _AdaptiveShellState extends State<AdaptiveShell>
                 ),
             ],
           );
+          if (showOhosHero) {
+            return ValueListenableBuilder<bool>(
+              valueListenable: _iosHomeStatusBarDark,
+              child: homeStack,
+              builder: (context, pastHero, child) => AnnotatedRegion<SystemUiOverlayStyle>(
+                value: (pastHero && !ApplePalette.isDarkOf(context)
+                        ? SystemUiOverlayStyle.dark : SystemUiOverlayStyle.light)
+                    .copyWith(statusBarColor: Colors.transparent),
+                child: child!,
+              ),
+            );
+          }
           if (!showIosImmersiveHero) {
             return homeStack;
           }
@@ -5080,6 +6661,11 @@ class _AdaptiveShellState extends State<AdaptiveShell>
         ],
         const SizedBox(width: 8),
         Expanded(child: sourceControls),
+        if (OhosRuntime.isOhos && MediaQuery.sizeOf(context).width < 840)
+          IconButton(key: const ValueKey('ohos-home-search'), tooltip: '搜索',
+            onPressed: _showGlobalSearchSheet,
+            icon: const Icon(Icons.search_rounded, size: 23)),
+
         const SizedBox(width: 6),
         Builder(
           builder: (context) {
@@ -5207,7 +6793,7 @@ class _AdaptiveShellState extends State<AdaptiveShell>
                 headerInkOverride.computeLuminance() > 0.48
             ? headerInkOverride.withValues(alpha: 0.86)
             : AppleColors.systemBlue);
-    return Column(
+    final shelf = Column(
       crossAxisAlignment: CrossAxisAlignment.start,
       children: [
         SizedBox(height: topSpacing),
@@ -5216,7 +6802,7 @@ class _AdaptiveShellState extends State<AdaptiveShell>
           child: Row(
             children: [
               Text(
-                '历史记录',
+                OhosRuntime.isOhos ? '继续观看' : '历史记录',
                 style: TextStyle(
                   color: titleColor,
                   fontSize: 19,
@@ -5262,6 +6848,9 @@ class _AdaptiveShellState extends State<AdaptiveShell>
         ),
       ],
     );
+    if (!OhosRuntime.isOhos) return shelf;
+    return OhosScrollLayer(key: const ValueKey('ohos-history-scroll-layer'),
+      offset: _rexBackdropScrollOffset, distance: 4, child: shelf);
   }
 
   Widget _buildHomeSourceUpdatesHeader(
@@ -5688,12 +7277,16 @@ class _AdaptiveShellState extends State<AdaptiveShell>
                                     alignment: const Alignment(0.0, -0.08),
                                     child: PosterImage(
                                       url: featured.poster,
-                                      title: site.isEffectivelyPrivate
+                                      title: (_privateSessionUnlocked ||
+                                              site.isEffectivelyPrivate)
                                           ? ''
                                           : featured.title,
-                                      year: site.isEffectivelyPrivate
+                                      year: (_privateSessionUnlocked ||
+                                              site.isEffectivelyPrivate)
                                           ? ''
                                           : featured.year,
+                                      isPrivate: _privateSessionUnlocked ||
+                                          site.isEffectivelyPrivate,
                                       highRes: true,
                                       strictHighRes: true,
                                       fit: BoxFit.cover,
@@ -6310,7 +7903,9 @@ class _AdaptiveShellState extends State<AdaptiveShell>
             child: AppleGlassSurface(
               padding: const EdgeInsets.all(28),
               borderRadius: BorderRadius.circular(26),
-              color: const Color(0xCC16171D),
+              color: ApplePalette.isDarkOf(context)
+                  ? const Color(0xCC16171D)
+                  : const Color(0xF2FFFFFF),
               child: Column(
                 mainAxisSize: MainAxisSize.min,
                 children: [
@@ -7040,6 +8635,7 @@ class _AdaptiveShellState extends State<AdaptiveShell>
                                     ? Colors.white.withValues(alpha: 0.08)
                                     : const Color(0x140F172A),
                                 onTap: () => _openSyncedMediaEntry(
+                                  history: entry,
                                   siteKey: entry.site,
                                   videoId: entry.id,
                                   title: entry.title,
@@ -7150,6 +8746,41 @@ class _AdaptiveShellState extends State<AdaptiveShell>
     );
   }
 
+  Widget _buildOhosHomeHero(CmsSite site, List<CmsVideo> candidates) {
+    final source = site.historySourceId;
+    String identity(CmsVideo video) => video.id.isEmpty ? video.title : video.id;
+    final selected = _ohosFeaturedSelection;
+    final index = selected?.$1 == source
+        ? math.max(0, candidates.indexWhere((video) => identity(video) == selected!.$2))
+        : 0;
+    final featured = candidates[index];
+    return GestureDetector(
+      key: const ValueKey('ohos-featured-swipe'),
+      behavior: HitTestBehavior.opaque,
+      onHorizontalDragStart: candidates.length < 2 ? null : (_) => _ohosFeaturedDrag = 0,
+      onHorizontalDragUpdate: candidates.length < 2 ? null : (event) {
+        _ohosFeaturedDrag += event.primaryDelta ?? 0;
+      },
+      onHorizontalDragEnd: candidates.length < 2 ? null : (event) {
+        final velocity = event.primaryVelocity ?? 0;
+        if (_ohosFeaturedDrag.abs() < 44 && velocity.abs() < 350) return;
+        final direction = _ohosFeaturedDrag.abs() >= 44 ? _ohosFeaturedDrag : velocity;
+        final next = (index + (direction < 0 ? 1 : -1)) % candidates.length;
+        setState(() => _ohosFeaturedSelection = (source, identity(candidates[next])));
+      },
+      child: OhosFeaturedHero(
+        key: _ohosFeaturedAnchor,
+        site: site,
+        video: featured,
+        scrollOffset: _rexBackdropScrollOffset,
+        playLabel: ohosPlayLabel(_ohosBookmark(site, featured)),
+        onChangeSource: _showSitePickerDialog,
+        onOpen: () => _openVideoDetail(site, featured),
+        onPlay: () => _openVideoDetail(site, featured, playOnOpen: true),
+      ),
+    );
+  }
+
   Widget _buildHeroShowcaseCard(
     CmsSite site,
     CmsVideo featured, {
@@ -7219,8 +8850,16 @@ class _AdaptiveShellState extends State<AdaptiveShell>
                         ),
                         child: PosterImage(
                           url: featured.poster,
-                          title: featured.title,
-                          year: featured.year,
+                          title: (_privateSessionUnlocked ||
+                                  site.isEffectivelyPrivate)
+                              ? ''
+                              : featured.title,
+                          year: (_privateSessionUnlocked ||
+                                  site.isEffectivelyPrivate)
+                              ? ''
+                              : featured.year,
+                          isPrivate: _privateSessionUnlocked ||
+                              site.isEffectivelyPrivate,
                           highRes: !isWindowsDesktopUi,
                           forBackdrop: true,
                           placeholder: const SizedBox.shrink(),
@@ -7279,12 +8918,16 @@ class _AdaptiveShellState extends State<AdaptiveShell>
                               ],
                               child: PosterImage(
                                 url: featured.poster,
-                                title: site.isEffectivelyPrivate
+                                title: (_privateSessionUnlocked ||
+                                        site.isEffectivelyPrivate)
                                     ? ''
                                     : featured.title,
-                                year: site.isEffectivelyPrivate
+                                year: (_privateSessionUnlocked ||
+                                        site.isEffectivelyPrivate)
                                     ? ''
                                     : featured.year,
+                                isPrivate: _privateSessionUnlocked ||
+                                    site.isEffectivelyPrivate,
                                 highRes: true,
                                 strictHighRes: true,
                                 placeholder: _buildPosterPlaceholder(),
@@ -7862,9 +9505,10 @@ class _AdaptiveShellState extends State<AdaptiveShell>
     );
     return ApplePressableScale(
       key: ValueKey('cw_${entry.site}_${entry.id}'),
-      pressedScale: 0.96,
+      pressedScale: OhosRuntime.isOhos ? 1 : 0.96,
       pressedOpacity: 0.92,
       onTap: () => _openSyncedMediaEntry(
+        history: entry,
         siteKey: entry.site,
         videoId: entry.id,
         title: entry.title,
@@ -7873,7 +9517,7 @@ class _AdaptiveShellState extends State<AdaptiveShell>
         sourceRadius: 11.0,
         sourceCardId: cwCardId,
       ),
-      child: isDark
+      child: isDark && !OhosRuntime.isOhos
           ? AppleGlassSurface(
               borderRadius: BorderRadius.circular(18),
               padding: const EdgeInsets.symmetric(horizontal: 10, vertical: 9),
@@ -8162,10 +9806,11 @@ class _AdaptiveShellState extends State<AdaptiveShell>
     final cardKey =
         '${cardIdPrefix}_${site.key}_${video.id.isNotEmpty ? video.id : video.title}_${badge ?? ""}';
     BuildContext? posterCtx;
+    final quiet = OhosRuntime.isOhos && cardIdPrefix == 'vcard';
     return RepaintBoundary(
       key: includeOuterKey ? ValueKey(cardKey) : null,
       child: ApplePressableScale(
-        pressedScale: 0.945,
+        pressedScale: quiet ? 1.0 : 0.945,
         pressedOpacity: 0.90,
         onTap: onTapWithSource != null
             ? () => onTapWithSource(posterCtx ?? context, 20.0, cardKey)
@@ -8187,10 +9832,11 @@ class _AdaptiveShellState extends State<AdaptiveShell>
                   builder: (ctx) {
                     posterCtx = ctx;
                     return AppleSmoothClipCard(
-                      borderRadius: 20,
+                      borderRadius: quiet ? 12 : 20,
                       backgroundColor: const Color(0xFF1C1C20),
-                      rimStrength: 0.86,
-                      boxShadow: const [
+                      rimStrength: quiet ? 0 : 0.86,
+                      borderColor: quiet ? Colors.transparent : null,
+                      boxShadow: quiet ? null : const [
                         BoxShadow(
                           color: Color(0x36000000),
                           blurRadius: 12,
@@ -8209,12 +9855,16 @@ class _AdaptiveShellState extends State<AdaptiveShell>
                                 )
                               : PosterImage(
                                   url: video.poster,
-                                  title: site.isEffectivelyPrivate
+                                  title: (_privateSessionUnlocked ||
+                                          site.isEffectivelyPrivate)
                                       ? ''
                                       : video.title,
-                                  year: site.isEffectivelyPrivate
+                                  year: (_privateSessionUnlocked ||
+                                          site.isEffectivelyPrivate)
                                       ? ''
                                       : video.year,
+                                  isPrivate: _privateSessionUnlocked ||
+                                      site.isEffectivelyPrivate,
                                   placeholder: _buildPosterPlaceholder(),
                                 ),
                           if (badge != null && badge.isNotEmpty)
@@ -8435,6 +10085,7 @@ class _AdaptiveShellState extends State<AdaptiveShell>
     _searchSubscription?.cancel();
     _searchResults.clear();
     _searchController.clear();
+    AiService.instance.setPrivacySessionActive(true);
     setState(() {
       _privateSessionUnlocked = true;
       _privacyPortalAnimating = true;
@@ -8442,6 +10093,7 @@ class _AdaptiveShellState extends State<AdaptiveShell>
       _tabIndex = 0;
       _windowsPage = 'home';
     });
+    _syncNativeDockMenuItemsIfMounted();
     _syncRootTabVisibility(animated: true);
     _reloadSavedConfig();
   }
@@ -8449,12 +10101,15 @@ class _AdaptiveShellState extends State<AdaptiveShell>
   void _exitPrivacySpace() {
     HapticFeedback.lightImpact();
     widget.storage.clearPrivateVideoSkipRecords();
+    PosterLoader.clearPrivateCache();
     _searchSubscription?.cancel();
     _searchResults.clear();
     _searchController.clear();
+    AiService.instance.setPrivacySessionActive(false);
     setState(() {
       _privateSessionUnlocked = false;
     });
+    _syncNativeDockMenuItemsIfMounted();
     _reloadSavedConfig(bypassHomeSnapshot: true);
   }
 
@@ -9069,6 +10724,9 @@ class _AdaptiveShellState extends State<AdaptiveShell>
           setState(() {
             _privateSessionUnlocked = false;
           });
+          AiService.instance.setPrivacySessionActive(false);
+          PosterLoader.clearPrivateCache();
+          _syncNativeDockMenuItemsIfMounted();
           _reloadSavedConfig();
         },
         child: const Text(
@@ -9213,6 +10871,8 @@ class _AdaptiveShellState extends State<AdaptiveShell>
                           _privateSessionUnlocked = true;
                           _activeSite = s;
                         });
+                        AiService.instance.setPrivacySessionActive(true);
+                        _syncNativeDockMenuItemsIfMounted();
                         _loadSiteHome();
                       },
                     );
@@ -9241,6 +10901,8 @@ class _AdaptiveShellState extends State<AdaptiveShell>
                             _tabIndex = 1;
                             _windowsPage = 'live';
                           });
+                          AiService.instance.setPrivacySessionActive(true);
+                          _syncNativeDockMenuItemsIfMounted();
                           final idx = _visibleLives.indexWhere(
                             (l) => l.url == privateLives[i].url,
                           );
@@ -9837,6 +11499,9 @@ class _AdaptiveShellState extends State<AdaptiveShell>
               isLive: true,
               liveGroups: catalogGroups,
               initialLiveChannel: ch,
+              debugPlayer:
+                  widget.debugPlayerFactoryForTest?.call(embedded: false),
+              debugVideoSurface: widget.debugVideoSurfaceForTest,
             ),
           ),
         ),
@@ -11025,6 +12690,7 @@ class _AdaptiveShellState extends State<AdaptiveShell>
                     onTap: () {
                       Navigator.of(ctx).pop();
                       _openSyncedMediaEntry(
+                        history: h,
                         siteKey: h.site,
                         videoId: h.id,
                         title: h.title,
@@ -11068,6 +12734,21 @@ class _AdaptiveShellState extends State<AdaptiveShell>
         ),
       );
     }
+    final selection = OhosRuntime.isOhos && useSidebar ? _ohosLibrarySelection : null;
+    Widget highlight(Widget item, bool selected) {
+      if (!selected) return item;
+      return Semantics(
+        selected: true,
+        child: DecoratedBox(
+          position: DecorationPosition.foreground,
+          decoration: BoxDecoration(
+            border: Border.all(color: AppleColors.systemBlue, width: 2),
+            borderRadius: BorderRadius.circular(12),
+          ),
+          child: item,
+        ),
+      );
+    }
     final favorites =
         widget.storage.getFavorites(forPrivate: _privateSessionUnlocked);
     final history = _privateSessionUnlocked
@@ -11104,6 +12785,74 @@ class _AdaptiveShellState extends State<AdaptiveShell>
                 ),
                 const SizedBox(width: 8),
                 if (!_privateSessionUnlocked && _librarySegment != 2)
+                if (isIosAiFeatureSupported &&
+                    !_privateSessionUnlocked &&
+                    AiService.instance.isLabUnlocked &&
+                    AiService.instance.config.moodCurationEnabled)
+                  Padding(
+                    padding: const EdgeInsets.only(right: 12),
+                    child: CupertinoButton(
+                      key: const ValueKey('library-open-ai-sommelier'),
+                      padding: EdgeInsets.zero,
+                      minSize: 28,
+                      onPressed: () {
+                        final histTitles = widget.storage
+                            .getWatchHistory()
+                            .map((h) => h.title)
+                            .toList();
+                        final favTitles = widget.storage
+                            .getFavorites()
+                            .map((f) => f.title)
+                            .toList();
+                        final activeSite = _activeSite;
+                        final snap = <(CmsSite, CmsVideo)>[
+                          if (activeSite != null)
+                            for (final v in _homeVideos.take(40))
+                              (activeSite, v),
+                        ];
+                        unawaited(
+                          showIosAiMoodSommelierSheet(
+                            context,
+                            recentHistoryTitles: histTitles,
+                            favoriteTitles: favTitles,
+                            availableLibrarySnapshot: snap,
+                            onSelectPick: (pick) {
+                              if (pick.matchedSite != null &&
+                                  pick.matchedVideo != null) {
+                                _openVideoDetail(
+                                  pick.matchedSite!,
+                                  pick.matchedVideo!,
+                                );
+                              } else {
+                                _searchController.text = pick.title;
+                                _showGlobalSearchSheet();
+                                unawaited(_runGlobalSearch(pick.title));
+                              }
+                            },
+                          ),
+                        );
+                      },
+                      child: const Row(
+                        mainAxisSize: MainAxisSize.min,
+                        children: [
+                          Icon(
+                            CupertinoIcons.sparkles,
+                            color: AppleColors.systemPurple,
+                            size: 15,
+                          ),
+                          SizedBox(width: 4),
+                          Text(
+                            'AI 策展',
+                            style: TextStyle(
+                              color: AppleColors.systemPurple,
+                              fontSize: 13,
+                              fontWeight: FontWeight.w600,
+                            ),
+                          ),
+                        ],
+                      ),
+                    ),
+                  ),
                   Padding(
                     padding: const EdgeInsets.only(right: 12),
                     child: CupertinoButton(
@@ -11292,6 +13041,7 @@ class _AdaptiveShellState extends State<AdaptiveShell>
                               cardIdPrefix: 'fav_$i',
                               onTapWithSource: (posterCtx, radius, cardId) =>
                                   _openSyncedMediaEntry(
+                                fromLibrary: true,
                                 siteKey: fav.site,
                                 videoId: fav.id,
                                 title: fav.title,
@@ -11304,7 +13054,8 @@ class _AdaptiveShellState extends State<AdaptiveShell>
                             );
                             return (matched != null && !matched.supported)
                                 ? Opacity(opacity: 0.55, child: card)
-                                : card;
+                                : highlight(card, selection != null && selection.$1.key == fav.site &&
+                                    selection.$2.id == fav.id);
                           },
                         ))
                   : (_privateSessionUnlocked
@@ -11360,6 +13111,8 @@ class _AdaptiveShellState extends State<AdaptiveShell>
                               placeholderBuilder: _buildPosterPlaceholder,
                               onOpen: (h, posterCtx, radius, cardId) =>
                                   _openSyncedMediaEntry(
+                                fromLibrary: true,
+                                history: h,
                                 siteKey: h.site,
                                 videoId: h.id,
                                 title: h.title,
@@ -11405,12 +13158,14 @@ class _AdaptiveShellState extends State<AdaptiveShell>
                                 final resolvedPoster = _resolveHistoryPoster(h);
                                 final histCardId =
                                     'lib_hist_${h.site}_${h.id}_$idx';
-                                return _SwipeToDeleteHistoryTile(
+                                final tile = _SwipeToDeleteHistoryTile(
                                   key: ValueKey('lib_hist_${h.site}_${h.id}'),
                                   entry: h,
                                   posterUrl: resolvedPoster,
                                   sourceCardId: histCardId,
                                   onTap: () => _openSyncedMediaEntry(
+                                    fromLibrary: true,
+                                    history: h,
                                     siteKey: h.site,
                                     videoId: h.id,
                                     title: h.title,
@@ -11418,6 +13173,8 @@ class _AdaptiveShellState extends State<AdaptiveShell>
                                   ),
                                   onTapWithSource: (posterCtx, radius, cardId) =>
                                       _openSyncedMediaEntry(
+                                    fromLibrary: true,
+                                    history: h,
                                     siteKey: h.site,
                                     videoId: h.id,
                                     title: h.title,
@@ -11437,6 +13194,8 @@ class _AdaptiveShellState extends State<AdaptiveShell>
                                     }
                                   },
                                 );
+                                return highlight(tile, selection != null && selection.$2.id == h.id &&
+                                    widget.storage.matchesHistorySite(h, selection.$1));
                               },
                             )))),
             ),
@@ -11476,8 +13235,14 @@ class _AdaptiveShellState extends State<AdaptiveShell>
   Widget _buildDownloadsList({required bool useSidebar}) {
     final service = DownloadService.instance;
     return AnimatedBuilder(
-      animation: service,
+      animation: Listenable.merge(<Listenable>[
+        service,
+        widget.storage.configRevisionNotifier,
+      ]),
       builder: (context, _) {
+        if (service.isInitializing) {
+          return const Center(child: CupertinoActivityIndicator(radius: 12));
+        }
         if (!service.isReady) {
           return Center(
             child: Text(
@@ -11486,7 +13251,20 @@ class _AdaptiveShellState extends State<AdaptiveShell>
             ),
           );
         }
-        final tasks = service.tasks;
+        final liveConfig = widget.storage.loadSavedConfig();
+        final resolver = AdaptiveShell.createOfflineDownloadsResolver(
+          currentConfig: liveConfig,
+          storage: widget.storage,
+          privacySessionUnlocked: _privateSessionUnlocked,
+        );
+        final tasks = resolver.filterVisible(service.tasks);
+        // Pre-populate per-task resolutions once for this refresh so grouping,
+        // privacy checks, and row builds reuse cached results with 0 extra
+        // site scans, and record the total site-read count for tests.
+        for (final t in tasks) {
+          resolver.resolve(t);
+        }
+        AdaptiveShell.debugLastDownloadsRefreshSiteReads = resolver.siteReadCount;
         if (tasks.isEmpty) {
           return Center(
             child: Column(
@@ -11519,7 +13297,7 @@ class _AdaptiveShellState extends State<AdaptiveShell>
             ),
           );
         }
-        final active = service.activeCount;
+        final active = tasks.where((t) => t.isActive).length;
         final hasPaused = tasks.any((t) => t.status == DownloadStatus.paused);
         return ListView(
           padding: EdgeInsets.only(bottom: useSidebar ? 24 : 124),
@@ -11538,10 +13316,22 @@ class _AdaptiveShellState extends State<AdaptiveShell>
                     ),
                     const Spacer(),
                     CupertinoButton(
+                      key: const ValueKey('ios-downloads-bulk-toggle'),
                       padding: EdgeInsets.zero,
                       minSize: 26,
-                      onPressed:
-                          active > 0 ? service.pauseAll : service.resumeAll,
+                      onPressed: active > 0
+                          ? () => service.pauseTasks(
+                                tasks
+                                    .where((t) => t.isActive)
+                                    .map((t) => t.id),
+                              )
+                          : () => service.resumeTasks(
+                                tasks
+                                    .where(
+                                      (t) => t.status == DownloadStatus.paused,
+                                    )
+                                    .map((t) => t.id),
+                              ),
                       child: Text(
                         active > 0 ? '全部暂停' : '全部继续',
                         style: const TextStyle(
@@ -11557,8 +13347,11 @@ class _AdaptiveShellState extends State<AdaptiveShell>
               IosDownloadGroupsView(
                 key: const ValueKey('ios-download-groups-view'),
                 tasks: tasks,
-                singleRowBuilder: _buildDownloadRow,
+                singleRowBuilder: (t) => _buildDownloadRow(t, resolver: resolver),
                 placeholderBuilder: _buildPosterPlaceholder,
+                groupKeyBuilder: resolver.groupKeyOf,
+                isTaskPrivate: (t) =>
+                    _privateSessionUnlocked || resolver.isPrivate(t),
                 onPlay: _playDownloaded,
                 onPause: (t) => service.pause(t.id),
                 onResume: (t) => service.resume(t.id),
@@ -11571,7 +13364,9 @@ class _AdaptiveShellState extends State<AdaptiveShell>
               )
             else
               AppleGroupedSection(
-                children: [for (final t in tasks) _buildDownloadRow(t)],
+                children: [
+                  for (final t in tasks) _buildDownloadRow(t, resolver: resolver),
+                ],
               ),
             if (service.rootPath.isNotEmpty)
               Padding(
@@ -11589,10 +13384,22 @@ class _AdaptiveShellState extends State<AdaptiveShell>
       },
     );
   }
-  Widget _buildDownloadRow(DownloadTask t) {
+  Widget _buildDownloadRow(
+    DownloadTask t, {
+    OfflineDownloadsResolver? resolver,
+  }) {
     final service = DownloadService.instance;
     final done = t.status == DownloadStatus.completed;
     final failed = t.status == DownloadStatus.failed;
+    final isTaskPrivate = _privateSessionUnlocked ||
+        (resolver != null
+            ? resolver.isPrivate(t)
+            : AdaptiveShell.isOfflineTaskPrivate(
+                t,
+                currentConfig: _config,
+                storage: widget.storage,
+                privacySessionUnlocked: _privateSessionUnlocked,
+              ));
     final statusColor = failed
         ? AppleColors.systemRed
         : (done ? AppleColors.systemGreen : ApplePalette.of(context).labelSecondary);
@@ -11625,7 +13432,8 @@ class _AdaptiveShellState extends State<AdaptiveShell>
                   height: 56,
                   child: PosterImage(
                     url: t.poster,
-                    title: t.title,
+                    title: isTaskPrivate ? '' : t.title,
+                    isPrivate: isTaskPrivate,
                     placeholder: _buildPosterPlaceholder(),
                   ),
                 ),
@@ -11760,18 +13568,20 @@ class _AdaptiveShellState extends State<AdaptiveShell>
     );
   }
   void _playDownloaded(DownloadTask t) {
-    final completed = DownloadService.instance
-        .completedFor(t.siteKey, t.videoId)
-        .where((x) => x.lineName == t.lineName && x.filePath.isNotEmpty)
-        .toList();
-    if (completed.isEmpty) return;
-    final start = completed.indexWhere((x) => x.id == t.id);
-    final site = CmsSite(
-      key: t.siteKey,
-      name: t.siteName,
-      type: t.siteType,
-      api: t.siteApi,
+    final completedAll = DownloadService.instance.tasks
+        .where((x) => x.status == DownloadStatus.completed)
+        .toList()
+      ..sort((a, b) => a.episodeIndex.compareTo(b.episodeIndex));
+    final built = AdaptiveShell.buildOfflinePlaybackQueue(
+      t,
+      completedAll,
+      currentConfig: widget.storage.loadSavedConfig(),
+      storage: widget.storage,
+      privacySessionUnlocked: _privateSessionUnlocked,
     );
+    if (built.queue.isEmpty) return;
+    final start = built.startIndex;
+    final site = built.site;
     final video = CmsVideo(
       id: t.videoId,
       title: t.title,
@@ -11780,7 +13590,7 @@ class _AdaptiveShellState extends State<AdaptiveShell>
         CmsLine(
           name: t.lineName,
           episodes: [
-            for (final x in completed)
+            for (final x in built.queue)
               CmsEpisode(name: x.episodeName, url: x.filePath),
           ],
         ),
@@ -12117,6 +13927,21 @@ class _AdaptiveShellState extends State<AdaptiveShell>
                 ],
               ),
               const SizedBox(height: 22),
+              if (OhosRuntime.isOhos) ...[
+                AppleGroupedSection(
+                  children: [
+                    _buildSettingsQuickActionRow(
+                      key: const ValueKey('ohos-open-spider-extensions'),
+                      icon: CupertinoIcons.personalhotspot,
+                      iconBgColor: AppleColors.systemTeal,
+                      title: '蜘蛛扩展与网关',
+                      subtitle: '配对局域网 Android 手机或盒子，管理脚本扩展包',
+                      onTap: () => _openSpiderExtensionsPage(iosBackLabel: '设置'),
+                    ),
+                  ],
+                ),
+                const SizedBox(height: 22),
+              ],
               AppleGroupedSection(
                 header: '云盘与快捷工具',
                 footer: isWindowsDesktopUi
@@ -12902,6 +14727,9 @@ class _AdaptiveShellState extends State<AdaptiveShell>
           '大容量预读缓冲',
           '画面比例',
           '画质与线路',
+          '默认播放来源与盘序',
+          '切换盘序',
+          '网盘顺序',
           '4K',
           '1080P',
         ],
@@ -12909,6 +14737,29 @@ class _AdaptiveShellState extends State<AdaptiveShell>
           IosPlaybackEngineSettingsSection(
             storage: storage,
             onChanged: refresh,
+          ),
+          const SizedBox(height: 20),
+          IosSettingsGroup(
+            header: '默认播放来源与网盘排序',
+            footer: '自定义默认首选网盘（夸克 / UC / 百度 / 阿里）与手动拖拽排序，打开影片详情时将自动命中排在前面的可用网盘线路。',
+            children: [
+              IosSettingsRow(
+                key: const ValueKey('ios-settings-open-drive-priority'),
+                icon: CupertinoIcons.arrow_up_arrow_down_circle_fill,
+                iconColor: AppleColors.systemBlue,
+                title: '默认播放来源与盘序',
+                trailingText: formatPlaybackSourcePrioritySummary(storage),
+                showChevron: true,
+                onTap: () async {
+                  await showPlaybackSourcePrioritySheet(
+                    context,
+                    storage,
+                    onChanged: refresh,
+                  );
+                  refresh();
+                },
+              ),
+            ],
           ),
           const SizedBox(height: 20),
           choices(
@@ -13038,11 +14889,14 @@ class _AdaptiveShellState extends State<AdaptiveShell>
         SettingsPane(
           'hud',
           '播放界面与手势',
-          '起播规格提示、细进度条、跳过倒计时与双击手势',
+          '自定义底部工具栏按钮排序、细进度条、跳过倒计时与双击手势',
           CupertinoIcons.hand_draw_fill,
           AppleColors.systemBlue,
           sectionGroup: 'ia-playback',
           keywords: const [
+            '工具栏',
+            '按钮排序',
+            '自定义工具栏',
             '两侧双击手势',
             '长按倍速松手恢复',
             '隐藏控制栏时显示细进度条',
@@ -13050,7 +14904,34 @@ class _AdaptiveShellState extends State<AdaptiveShell>
             '起播规格提示',
             '跳过片头/片尾 3 秒倒计时',
           ],
-          content: IosPlayerHudSettingsSection(onChanged: refresh),
+          content: stack([
+            if (isIosNative) ...[
+              IosSettingsGroup(
+                header: '播放器工具栏按钮与排序',
+                footer: '自由添加、移除或拖拽排序播放页底部的快捷按钮（默认包含选集、线路、倍速、弹幕/字幕、画面、播放器、音轨、片头片尾、更多）。',
+                children: [
+                  IosSettingsRow(
+                    key: const ValueKey('ios-settings-customize-player-toolbar'),
+                    icon: CupertinoIcons.slider_horizontal_below_rectangle,
+                    iconColor: AppleColors.systemBlue,
+                    title: '自定义播放器工具栏按钮',
+                    trailingText: '${storage.iosPlayerToolbarItems.length} 项',
+                    showChevron: true,
+                    onTap: () async {
+                      await showIosPlayerToolbarCustomizeSheet(
+                        context,
+                        storage: storage,
+                        onChanged: (_) => refresh(),
+                      );
+                      refresh();
+                    },
+                  ),
+                ],
+              ),
+              const SizedBox(height: 20),
+            ],
+            IosPlayerHudSettingsSection(onChanged: refresh),
+          ]),
         ),
       // ─────────────────────────── 外观与主页 ───────────────────────────
       SettingsPane(
@@ -13284,26 +15165,63 @@ class _AdaptiveShellState extends State<AdaptiveShell>
         ]),
       ),
       // ────────────────────────────── 通用 ──────────────────────────────
-      if (isIosNative)
+      if (isIosNative && !_privateSessionUnlocked)
         SettingsPane(
           'ai',
-          'AI 助手',
-          '自备密钥开启自然语言找片与文件名智能清洗（本机钥匙串加密存储）',
-          CupertinoIcons.sparkles,
+          'AI 观影实验室',
+          AiService.instance.isLabUnlocked
+              ? (AiService.instance.activePasscodePayload?.summaryBadgeZh ??
+                  '已开启内测 · 智能双语字幕、防剧透导览与 AI 找片')
+              : '内测中 · 输入口令开启',
+          AiService.instance.isLabUnlocked
+              ? CupertinoIcons.sparkles
+              : CupertinoIcons.lock_shield_fill,
           AppleColors.systemPurple,
           sectionGroup: 'ia-general',
-          trailingText: AiService.instance.isConfigured ? '已启用' : '未配置',
-          keywords: const [
+          trailingText: AiService.instance.statusSummaryZh,
+          keywords: AiService.instance.isLabUnlocked
+              ? const [
+                  'AI 观影实验室',
+                  'AI 实验室',
             'AI 助手',
+                  '内测',
+                  '口令',
             '大模型',
             '自然语言找片',
             'AI 找片',
             '文件名智能清洗',
             '标题智能清洗',
+                  'AI 字幕',
+                  '前情提要',
+                ]
+              : const [
+                  'AI 观影实验室',
+                  'AI 实验室',
+                  'AI 助手',
+                  '内测',
+                  '口令',
+                  '自然语言找片',
+                  'AI 找片',
           ],
           onOpen: () => _trackSecondaryRoute<void>(
             () async {
-              await pushIosAiSettingsPage(context, backLabel: '设置');
+              await AiService.instance.ensureLoaded();
+              if (!mounted) return;
+              if (!AiService.instance.isLabUnlocked) {
+                final unlocked = await showIosAiLabPasscodeSheet(
+                  context,
+                  urlLauncherOverride: widget.onOpenExternalUrlForTest,
+                );
+                _syncNativeDockMenuItemsIfMounted();
+                refresh();
+                if (!unlocked || !mounted) return;
+              }
+              await pushIosAiSettingsPage(
+                context,
+                backLabel: '设置',
+                urlLauncherOverride: widget.onOpenExternalUrlForTest,
+              );
+              _syncNativeDockMenuItemsIfMounted();
               refresh();
             },
           ),
@@ -13311,7 +15229,7 @@ class _AdaptiveShellState extends State<AdaptiveShell>
       SettingsPane(
         'about',
         '关于与更新',
-        '版本与软件更新、新手引导、诊断日志、联系反馈（${OfficialChannelInfo.authorSocialName}）与官网交流群',
+        '版本与软件更新、支持开发者、新手引导、诊断日志与联系反馈（${OfficialChannelInfo.authorSocialName}）',
         CupertinoIcons.info_circle_fill,
         systemGray,
         sectionGroup: 'ia-general',
@@ -13320,6 +15238,10 @@ class _AdaptiveShellState extends State<AdaptiveShell>
           '检查版本更新',
           '软件更新',
           '打开官方下载站',
+          '捐赠',
+          '赞助',
+          '支持开发者',
+          '打赏',
           '重新查看新手引导',
           '导出诊断日志包',
           '联系反馈作者',
@@ -13354,6 +15276,10 @@ class _AdaptiveShellState extends State<AdaptiveShell>
             installedVersion: _currentAppVersion,
             embedded: true,
             autoCheck: false,
+          ),
+          const SizedBox(height: 20),
+          IosSupportDeveloperCard(
+            urlOpener: widget.onOpenExternalUrlForTest,
           ),
           const SizedBox(height: 24),
           IosSettingsGroup(
@@ -14664,62 +16590,140 @@ class _AdaptiveShellState extends State<AdaptiveShell>
   }
 
   String _currentAppVersion = '读取中';
+  String _installedVersionToken = '';
+  Future<({String displayVersion, String versionToken})>? _installedVersionFuture;
   Timer? _installedVersionTimer;
 
-  Future<String> _resolveInstalledAppVersion() async {
+  bool _hasExistingLocalUserData() {
+    if (_config != null) return true;
+    if (widget.storage.getSubscriptions().isNotEmpty) return true;
+    if (widget.storage.getWatchHistory().isNotEmpty) return true;
+    if (widget.storage.getFavorites().isNotEmpty) return true;
+    if (widget.storage.hasAnyNetdiskLoggedIn) return true;
+    return false;
+  }
+
+  Future<({String displayVersion, String versionToken})>
+      _resolveInstalledAppVersionInfo() async {
     if (OhosRuntime.isOhos) {
       final ohosPkg = await OhosRuntime.getPackageInfo();
       if (ohosPkg != null && ohosPkg.version.isNotEmpty) {
-        return ohosPkg.version;
+        final v = ohosPkg.version.trim();
+        return (displayVersion: v, versionToken: v);
       }
     }
     try {
       final info = await PackageInfo.fromPlatform();
-      if (info.version.trim().isNotEmpty) {
-        return info.version.trim();
-      }
-    } catch (_) {}
-    return '';
-  }
-
-  Future<void> _loadInstalledVersion() async {
-    _installedVersionTimer = Timer(const Duration(seconds: 3), () {
-      if (mounted) setState(() => _currentAppVersion = '未知');
-    });
-    try {
-      final version = await _resolveInstalledAppVersion();
-      _installedVersionTimer?.cancel();
-      if (mounted) {
-        setState(
-          () => _currentAppVersion = version.isNotEmpty ? version : '未知',
+      final v = info.version.trim();
+      if (v.isNotEmpty) {
+        final token = OnboardingPrefs.normalizeVersionToken(
+          v,
+          buildNumber: info.buildNumber,
+        );
+        return (
+          displayVersion: v,
+          versionToken: token.isNotEmpty ? token : v,
         );
       }
+    } catch (_) {}
+    return (displayVersion: '', versionToken: '');
+  }
+
+  Future<({String displayVersion, String versionToken})>
+      _loadInstalledVersion() async {
+    _installedVersionTimer = Timer(const Duration(seconds: 3), () {
+      if (mounted && _currentAppVersion == '读取中') {
+        setState(() => _currentAppVersion = '未知');
+      }
+    });
+    try {
+      final resolved = await _resolveInstalledAppVersionInfo();
+      _installedVersionTimer?.cancel();
+      final version = resolved.displayVersion;
+      final token = resolved.versionToken;
+      if (mounted) {
+        setState(() {
+          _currentAppVersion = version.isNotEmpty ? version : '未知';
+          _installedVersionToken = token;
+        });
+      }
+      return resolved;
     } catch (_) {
       _installedVersionTimer?.cancel();
       if (mounted) setState(() => _currentAppVersion = '未知');
+      return (displayVersion: '', versionToken: '');
+    }
+  }
+
+  Future<bool> _maybeShowPostUpdateWelcomeIfNeeded({
+    required OnboardingPrefs prefs,
+    required String displayVersion,
+    required String versionToken,
+  }) async {
+    try {
+      if (widget.storage.isSubscriptionsCorrupted ||
+          widget.storage.isHistoryCorrupted) {
+        return false;
+      }
+      final inFlutterTest =
+          !kIsWeb && Platform.environment.containsKey('FLUTTER_TEST');
+      if (inFlutterTest &&
+          prefs.lastSeenAppVersion.isEmpty &&
+          !OnboardingPrefs.debugEnablePostUpdateAutoPopInTest) {
+        return false;
+      }
+      final existingUser = _hasExistingLocalUserData();
+      if (!mounted ||
+          !prefs.shouldShowPostUpdateNotice(
+            versionToken,
+            hasExistingUserData: existingUser,
+          )) {
+        return false;
+      }
+      final frameReady = Completer<void>();
+      WidgetsBinding.instance.addPostFrameCallback((_) {
+        if (!frameReady.isCompleted) frameReady.complete();
+      });
+      await frameReady.future;
+      // Wait for IosLaunchCurtainHost's real completion event instead of a
+      // hardcoded 420 ms sleep so the dialog never races behind the curtain.
+      await IosLaunchCurtainHost.waitUntilCurtainCompleted();
+      if (!mounted ||
+          _officialNoticeOpen ||
+          _onboardingRouteOpen ||
+          _privateSessionUnlocked ||
+          !prefs.shouldShowPostUpdateNotice(
+            versionToken,
+            hasExistingUserData: _hasExistingLocalUserData(),
+          )) {
+        return false;
+      }
+      _officialNoticeOpen = true;
+      try {
+        await showPostUpdateWelcomeDialog(
+          context,
+          version: displayVersion,
+          urlOpener: widget.onOpenExternalUrlForTest,
+          onConfirm: () async {
+            final saved = await prefs.markPostUpdateNoticeSeen(versionToken);
+            if (prefs.shouldShowOfficialChannelNotice()) {
+              await prefs.markOfficialChannelNoticeSeen();
+            }
+            return saved;
+          },
+        );
+        return true;
+      } finally {
+        _officialNoticeOpen = false;
+      }
+    } catch (e) {
+      debugPrint('PostUpdateWelcomeDialog skipped: $e');
+      return false;
     }
   }
 
   static String _formatCleanReleaseNotes(String raw) =>
       ReleaseNotesSummary.formatPlainText(raw);
-
-  static bool _isRemoteVersionNewer(String remote, String current) {
-    List<int> parseParts(String v) => v
-        .replaceAll(RegExp(r'^[vV]'), '')
-        .split(RegExp(r'[^0-9]+'))
-        .where((s) => s.isNotEmpty)
-        .map((s) => int.tryParse(s) ?? 0)
-        .toList();
-    final r = parseParts(remote);
-    final c = parseParts(current);
-    final len = math.max(r.length, c.length);
-    for (var i = 0; i < len; i++) {
-      final rv = i < r.length ? r[i] : 0;
-      final cv = i < c.length ? c[i] : 0;
-      if (rv != cv) return rv > cv;
-    }
-    return false;
-  }
 
   Future<T?> _openIosOrModalPage<T>({
     required String title,
@@ -14775,6 +16779,19 @@ class _AdaptiveShellState extends State<AdaptiveShell>
         context: context,
         title: '检查版本更新',
         builder: (_) => MacosUpdateSheet(installedVersion: _currentAppVersion),
+      );
+      return;
+    }
+    if (!kIsWeb &&
+        !OhosRuntime.isOhos &&
+        defaultTargetPlatform == TargetPlatform.windows) {
+      showAppleModalSheet<void>(
+        context: context,
+        title: '检查版本更新',
+        builder: (_) => WindowsUpdateSheet(
+          installedVersion: _currentAppVersion,
+          readVersion: _resolveInstalledAppVersion,
+        ),
       );
       return;
     }
@@ -15629,6 +17646,33 @@ class _AdaptiveShellState extends State<AdaptiveShell>
                       trailing: Row(
                         mainAxisSize: MainAxisSize.min,
                         children: [
+                          if (sub.format == 'Emby' || sub.id.startsWith('emby_'))
+                            CupertinoButton(
+                              key: ValueKey('edit-emby-sub-${sub.id}'),
+                              padding: const EdgeInsets.only(right: 4),
+                              minimumSize: const Size(28, 28),
+                              onPressed: () async {
+                                final saved = await showEmbyLibraryFormPage(
+                                  context: ctx,
+                                  storage: widget.storage,
+                                  editingSubscription: sub,
+                                  initialGroup: sub.group,
+                                  initialIsPrivate: sub.isEffectivelyPrivate,
+                                  backLabel: '订阅管理',
+                                  onSaved: () {
+                                    if (mounted) _reloadSavedConfig();
+                                  },
+                                );
+                                if (saved && ctx.mounted) {
+                                  setSheetState(() {});
+                                }
+                              },
+                              child: const Icon(
+                                CupertinoIcons.pencil,
+                                color: AppleColors.systemGreen,
+                                size: 18,
+                              ),
+                            ),
                           CupertinoSwitch(
                             value: sub.enabled,
                             activeTrackColor: AppleColors.systemGreen,
@@ -17594,22 +19638,29 @@ class _AdaptiveShellState extends State<AdaptiveShell>
                       return;
                     }
                     if (inPrivacyMode) {
+                      AiService.instance.setPrivacySessionActive(true);
                       setState(() {
                         _privateSessionUnlocked = true;
                         _selectedPrivateSiteKey = s.key;
                         _activeSite = s;
                       });
                     } else {
+                      final wasPrivate = _privateSessionUnlocked;
                       widget.storage.setSelectedSiteKey(s.key);
                       unawaited(CmsClient.retainScriptSessions(
                         (_config?.scriptOwners ?? const <CmsSite>[])
                             .where((site) => !site.isEffectivelyPrivate),
                       ));
+                      AiService.instance.setPrivacySessionActive(false);
+                      if (wasPrivate) {
+                        PosterLoader.clearPrivateCache();
+                      }
                       setState(() {
                         _privateSessionUnlocked = false;
                         _activeSite = s;
                       });
                     }
+                    _syncNativeDockMenuItemsIfMounted();
                     _loadSiteHome();
                   },
                 ),
@@ -17663,9 +19714,19 @@ class _AdaptiveShellState extends State<AdaptiveShell>
             allSites.any((s) => s.isCatPaw) ? _showCatPawSettings : null,
         onLibraryAdded: () {
           if (!initialIsPrivate) {
+            if (_privateSessionUnlocked) {
+              PosterLoader.clearPrivateCache();
+            }
             _privateSessionUnlocked = false;
+            AiService.instance.setPrivacySessionActive(false);
+            _syncNativeDockMenuItemsIfMounted();
           }
           _reloadSavedConfig();
+        },
+        onImportNotice: (title, message) {
+          if (mounted) {
+            _showAppleNotice(title, message);
+          }
         },
         onNeedsPrivacyPassword: () async {
           _showSetPrivacyPasswordDialog(

@@ -3,6 +3,7 @@ import 'dart:ui' show lerpDouble;
 
 import 'package:flutter/gestures.dart' show DragStartBehavior;
 import 'package:flutter/material.dart';
+import 'package:flutter/rendering.dart' show RenderImage;
 
 import 'motion/ios27_springs.dart';
 import 'poster_image.dart';
@@ -102,6 +103,9 @@ class PosterExpandSourceCard extends StatelessWidget {
 ///   opacity fade when `MediaQuery.disableAnimationsOf(context)` is enabled.
 class PosterExpandRoute<T> extends PageRoute<T> {
   final WidgetBuilder builder;
+  final ImageProvider? paintedPoster;
+  final bool harmony;
+  final bool solidFade;
   final Rect initialSourceRect;
   final Rect? Function()? sourceRectResolver;
   final double sourceBorderRadius;
@@ -109,6 +113,7 @@ class PosterExpandRoute<T> extends PageRoute<T> {
   final String posterUrl;
   final String title;
   final String year;
+  final bool isPrivate;
   final bool isFullBleedHero;
   final bool strictHighResPoster;
   final bool forBackdrop;
@@ -157,10 +162,14 @@ class PosterExpandRoute<T> extends PageRoute<T> {
     required this.initialSourceRect,
     this.sourceRectResolver,
     this.sourceBorderRadius = 14.0,
+    this.paintedPoster,
+    this.harmony = false,
+    this.solidFade = false,
     this.sourceCardId,
     this.posterUrl = '',
     this.title = '',
     this.year = '',
+    this.isPrivate = false,
     this.isFullBleedHero = false,
     this.strictHighResPoster = false,
     this.forBackdrop = false,
@@ -193,9 +202,35 @@ class PosterExpandRoute<T> extends PageRoute<T> {
     }
   }
 
+  /// Read the provider supplying the visible cover. The source subtree is a
+  /// single card. Ignore the smaller badges and transparent title artwork.
+  static ImageProvider? paintedCoverOf(BuildContext? source) {
+    if (source is! Element || !source.mounted) return null;
+    ImageProvider? best;
+    double area = 0;
+    void visit(Element element) {
+      if (element.widget is RawImage) {
+        final render = element.findRenderObject();
+        final image = element.findAncestorWidgetOfExactType<Image>();
+        if (render is RenderImage && render.attached && render.hasSize &&
+            render.image != null && image != null && image.fit == BoxFit.cover) {
+          final size = render.size.width * render.size.height;
+          if (size > area) {
+            area = size;
+            best = image.image;
+          }
+        }
+        return;
+      }
+      element.visitChildren(visit);
+    }
+    visit(source);
+    return best;
+  }
+
   void _claimSourceCard() {
     final id = sourceCardId;
-    if (id != null && id.isNotEmpty) {
+    if (!solidFade && id != null && id.isNotEmpty) {
       _claimedRegistry = true;
       PosterExpandRegistry.claim(id);
     }
@@ -260,10 +295,14 @@ class PosterExpandRoute<T> extends PageRoute<T> {
   bool get maintainState => true;
 
   @override
-  Duration get transitionDuration => Ios27Spring.smooth.nominalDuration;
+  Duration get transitionDuration => harmony
+      ? Duration(milliseconds: solidFade ? 140 : 310)
+      : Ios27Spring.smooth.nominalDuration;
 
   @override
-  Duration get reverseTransitionDuration => Ios27Spring.smooth.nominalDuration;
+  Duration get reverseTransitionDuration => harmony
+      ? Duration(milliseconds: solidFade ? 140 : 250)
+      : Ios27Spring.smooth.nominalDuration;
 
   double _gestureRadiusBumpFor(double p, {required bool fullBleed}) {
     final lift = fullBleed ? 32.0 : 20.0;
@@ -290,6 +329,16 @@ class PosterExpandRoute<T> extends PageRoute<T> {
     final nav = navigator;
     if (ctrl == null || nav == null) return;
     final releaseVal = ctrl.value.clamp(0.0, 1.0);
+    if (harmony) {
+      if (releaseVal <= 0.5 && isCurrent) {
+        nav.pop();
+      } else {
+        ctrl.animateTo(1.0, duration: Duration(milliseconds: (150 * (1 - releaseVal)).round()),
+          curve: Curves.easeOutCubic);
+      }
+      nav.didStopUserGesture();
+      return;
+    }
     final shouldPop = velocity > 380.0 || releaseVal < 0.72;
     _gestureReleaseRawT = releaseVal;
     _gestureReleaseRadiusOffset = _gestureRadiusBumpFor(
@@ -333,6 +382,11 @@ class PosterExpandRoute<T> extends PageRoute<T> {
 
   void _cancelInteractiveZoom() {
     final ctrl = controller;
+    if (harmony) {
+      ctrl?.animateTo(1.0, duration: const Duration(milliseconds: 140), curve: Curves.easeOutCubic);
+      navigator?.didStopUserGesture();
+      return;
+    }
     if (ctrl != null) {
       final releaseVal = ctrl.value.clamp(0.0, 1.0);
       _gestureReleaseRawT = releaseVal;
@@ -358,7 +412,7 @@ class PosterExpandRoute<T> extends PageRoute<T> {
     required AnimationStatus status,
     required bool isGesture,
   }) {
-    if (isGesture) return rawT;
+    if (isGesture || harmony) return rawT;
     if (_gestureUsingSpringSimulation) {
       // Controller is already driven directly by SpringSimulation.
       return rawT;
@@ -485,7 +539,7 @@ class PosterExpandRoute<T> extends PageRoute<T> {
           .toDouble();
       return (
         rect: Rect.fromLTWH(clampedLeft, clampedTop, clampedW, clampedH),
-        hasLiveAnchor: true,
+        hasLiveAnchor: !harmony,
       );
     }
     final w = screen.width * 0.28;
@@ -501,7 +555,7 @@ class PosterExpandRoute<T> extends PageRoute<T> {
   }
 
   bool get _hasSharedPoster =>
-      posterUrl.trim().isNotEmpty || title.trim().isNotEmpty;
+      harmony ? paintedPoster != null : posterUrl.trim().isNotEmpty || (!isPrivate && title.trim().isNotEmpty);
 
   @override
   Widget buildTransitions(
@@ -510,7 +564,10 @@ class PosterExpandRoute<T> extends PageRoute<T> {
     Animation<double> secondaryAnimation,
     Widget child,
   ) {
-    if (Ios27ConcentricGeometry.isReduceMotion(context)) {
+    if (solidFade || Ios27ConcentricGeometry.isReduceMotion(context)) {
+      if (harmony) {
+        return FadeTransition(opacity: animation, child: ColoredBox(color: ambientColor, child: child));
+      }
       return FadeTransition(
         opacity: CurvedAnimation(
           parent: animation,
@@ -557,6 +614,10 @@ class PosterExpandRoute<T> extends PageRoute<T> {
         );
 
         final target = _resolveLiveTargetRect(screen);
+        if (harmony && !target.hasLiveAnchor &&
+            (isGesture || animation.status == AnimationStatus.reverse)) {
+          return Opacity(opacity: p, child: ColoredBox(color: ambientColor, child: pageChild));
+        }
         final sourceRect = target.rect;
         final effectiveFullBleedHero = isFullBleedHero ||
             (sourceBorderRadius <= 0.5 &&
@@ -635,12 +696,16 @@ class PosterExpandRoute<T> extends PageRoute<T> {
   Widget _sharedPosterLayer() {
     return _cachedSharedPoster ??= RepaintBoundary(
       key: _sharedPosterKey,
-      child: PosterImage(
+      child: paintedPoster != null
+          ? Image(image: paintedPoster!, fit: BoxFit.cover, alignment: posterAlignment,
+              excludeFromSemantics: true, errorBuilder: (_, __, ___) => ColoredBox(color: ambientColor))
+          : PosterImage(
         url: posterUrl,
-        title: title,
-        year: year,
-        highRes: true,
-        strictHighRes: strictHighResPoster,
+        title: isPrivate ? '' : title,
+        year: isPrivate ? '' : year,
+        isPrivate: isPrivate,
+        highRes: !isPrivate,
+        strictHighRes: !isPrivate && strictHighResPoster,
         forBackdrop: forBackdrop,
         fadeIn: false,
         fit: BoxFit.cover,
@@ -892,6 +957,8 @@ class _PosterExpandZoomGestureWrapperState<T>
 
   bool get _canStartGesture {
     if (widget.route.isFirst || !widget.route.isCurrent) return false;
+    if (widget.route.harmony && (widget.route.animation?.status != AnimationStatus.completed ||
+        widget.route.popDisposition == RoutePopDisposition.doNotPop)) return false;
     final nav = widget.route.navigator;
     return nav != null && !nav.userGestureInProgress;
   }

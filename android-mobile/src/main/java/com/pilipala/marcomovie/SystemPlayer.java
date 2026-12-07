@@ -28,6 +28,9 @@ public final class SystemPlayer extends MoviePlayer {
     private final AudioManager audio;
     private final List<File> captionFiles = new ArrayList<>();
     private final Set<Integer> externalTracks = new HashSet<>();
+    private final Map<Integer, String> externalTrackLabels = new HashMap<>();
+    private final Set<Integer> replacedExternalTracks = new HashSet<>();
+    private int activeAiTrackIndex = -1;
     private MediaPlayer nativePlayer;
     private OnPreparedListener preparedListener;
     private OnCompletionListener completionListener;
@@ -169,7 +172,10 @@ public final class SystemPlayer extends MoviePlayer {
                 () -> {
                     check();
                     mediaUri = uri;
-                    headers = Collections.unmodifiableMap(new LinkedHashMap<>(requestHeaders));
+                    Map<String, String> sanitized =
+                            ProxyAddress.sanitizeLoopbackHeaders(
+                                    uri != null ? uri.getHost() : null, requestHeaders);
+                    headers = Collections.unmodifiableMap(new LinkedHashMap<>(sanitized));
                     nativePlayer.setDataSource(context, uri, headers);
                     return null;
                 });
@@ -179,8 +185,11 @@ public final class SystemPlayer extends MoviePlayer {
     public void setSurface(Surface surface) {
         onMain(
                 () -> {
-                    check();
-                    nativePlayer.setSurface(surface);
+                    if (released || nativePlayer == null) return null;
+                    try {
+                        nativePlayer.setSurface(surface);
+                    } catch (Throwable ignored) {
+                    }
                     return null;
                 });
     }
@@ -594,6 +603,19 @@ public final class SystemPlayer extends MoviePlayer {
                 });
     }
 
+    /** Pure-JVM helper hiding replaced AI subtitle indices so MediaPlayer never shows dupes. */
+    static List<Integer> filterVisibleTrackIndices(
+            List<Integer> rawIndices, Set<Integer> replacedIndices) {
+        List<Integer> out = new ArrayList<>();
+        if (rawIndices == null) return out;
+        for (Integer idx : rawIndices) {
+            if (idx != null && (replacedIndices == null || !replacedIndices.contains(idx))) {
+                out.add(idx);
+            }
+        }
+        return out;
+    }
+
     private List<Integer> tracks(int type) {
         List<Integer> matching = new ArrayList<>();
         if (!prepared) return matching;
@@ -607,7 +629,7 @@ public final class SystemPlayer extends MoviePlayer {
                             || nativeType == MediaPlayer.TrackInfo.MEDIA_TRACK_TYPE_SUBTITLE)
                     && textMime(mime(info[i]))) matching.add(i);
         }
-        return matching;
+        return type == 3 ? filterVisibleTrackIndices(matching, replacedExternalTracks) : matching;
     }
 
     private static String mime(MediaPlayer.TrackInfo track) {
@@ -641,7 +663,13 @@ public final class SystemPlayer extends MoviePlayer {
                         if (language == null || language.equals("und"))
                             language = type == 1 ? "音轨" : "字幕";
                         String label = language + " " + (labels.size() + 1);
-                        if (externalTracks.contains(index)) label = "外挂SRT · " + language;
+                        if (externalTracks.contains(index)) {
+                            String custom = externalTrackLabels.get(index);
+                            label =
+                                    custom != null && !custom.trim().isEmpty()
+                                            ? custom.trim()
+                                            : ("外挂SRT · " + language);
+                        }
                         int selected = nativePlayer.getSelectedTrack(track.getTrackType());
                         labels.add((selected == index ? "✓ " : "") + label);
                     }
@@ -651,6 +679,9 @@ public final class SystemPlayer extends MoviePlayer {
 
     @Override
     public void selectTrack(int type, int index) {
+        if (type == 3) {
+            subtitleMountGen.incrementAndGet();
+        }
         onMain(
                 () -> {
                     check();
@@ -674,8 +705,95 @@ public final class SystemPlayer extends MoviePlayer {
                 });
     }
 
+    private final java.util.concurrent.atomic.AtomicLong subtitleMountGen =
+            new java.util.concurrent.atomic.AtomicLong(0L);
+
+    @Override
+    public void cancelPendingSubtitleMount() {
+        subtitleMountGen.incrementAndGet();
+    }
+
+    @Override
+    public boolean isAppGeneratedAiSubtitleTrack(int trackIndex) {
+        if (trackIndex < 0) return false;
+        return onMain(
+                () -> {
+                    if (released || !prepared || activeAiTrackIndex < 0) return false;
+                    List<Integer> matching = tracks(3);
+                    if (trackIndex >= matching.size()) return false;
+                    return matching.get(trackIndex) == activeAiTrackIndex;
+                });
+    }
+
     @Override
     public void addExternalSubtitle(Uri uri, String name, String declaredMime) {
+        AiSubtitleTranslator.cancelActiveTranslation();
+        addExternalSubtitleInternal(uri, name, declaredMime, false, null);
+    }
+
+    @Override
+    public boolean upsertAiGeneratedSubtitle(
+            Uri uri,
+            String name,
+            String declaredMime,
+            boolean reloadMediaSource,
+            Runnable onMounted) {
+        return upsertExternalSubtitleInternal(
+                uri, name, declaredMime, reloadMediaSource, onMounted, true);
+    }
+
+    @Override
+    public boolean upsertExternalSubtitle(
+            Uri uri,
+            String name,
+            String declaredMime,
+            boolean reloadMediaSource,
+            Runnable onMounted) {
+        AiSubtitleTranslator.cancelActiveTranslation();
+        return upsertExternalSubtitleInternal(
+                uri, name, declaredMime, reloadMediaSource, onMounted, false);
+    }
+
+    private boolean upsertExternalSubtitleInternal(
+            Uri uri,
+            String name,
+            String declaredMime,
+            boolean reloadMediaSource,
+            Runnable onMounted,
+            boolean appGeneratedAi) {
+        if (!reloadMediaSource) {
+            // Progressive non-final updates render smoothly via SubtitleOverlayView without
+            // bloating MediaPlayer's append-only timed-text track table or interrupting playback.
+            onMain(
+                    () -> {
+                        check();
+                        if (prepared) {
+                            for (int nativeType :
+                                    new int[] {
+                                        MediaPlayer.TrackInfo.MEDIA_TRACK_TYPE_TIMEDTEXT,
+                                        MediaPlayer.TrackInfo.MEDIA_TRACK_TYPE_SUBTITLE
+                                    }) {
+                                int selected = nativePlayer.getSelectedTrack(nativeType);
+                                if (selected >= 0) nativePlayer.deselectTrack(selected);
+                            }
+                            caption("");
+                        }
+                        return null;
+                    });
+            return false;
+        }
+        addExternalSubtitleInternal(uri, name, declaredMime, appGeneratedAi, onMounted);
+        // Async load: keep live SubtitleOverlayView active until onMounted fires after
+        // addTimedTextSource + selectTrack succeed on the main thread.
+        return false;
+    }
+
+    private void addExternalSubtitleInternal(
+            Uri uri,
+            String name,
+            String declaredMime,
+            boolean replacePriorAiTrack,
+            Runnable onMounted) {
         String type = MediaOptions.subtitleMime(uri.toString(), declaredMime);
         if (!"application/x-subrip".equals(type))
             throw new IllegalArgumentException("系统播放器仅支持外挂SRT字幕；请选择Media3播放其他字幕格式");
@@ -685,6 +803,8 @@ public final class SystemPlayer extends MoviePlayer {
                     if (!prepared) throw new IllegalStateException("请等待视频开始播放");
                     return null;
                 });
+        final String safeName = name == null ? "" : name.trim();
+        final long mountTicket = subtitleMountGen.incrementAndGet();
         Thread load =
                 new Thread(
                         () -> {
@@ -699,11 +819,12 @@ public final class SystemPlayer extends MoviePlayer {
                                     byte[] buffer = new byte[8192];
                                     int total = 0, n;
                                     while ((n = in.read(buffer)) != -1) {
-                                        if (released)
-                                            throw new InterruptedIOException("Player released");
+                                        if (released || subtitleMountGen.get() != mountTicket)
+                                            throw new InterruptedIOException(
+                                                    "Subtitle load cancelled");
                                         total += n;
-                                        if (total > 2 * 1024 * 1024)
-                                            throw new IOException("字幕文件超过2MiB");
+                                        if (total > AiAssistantService.MAX_DISK_CACHE_BYTES)
+                                            throw new IOException("字幕文件超过4MiB");
                                         out.write(buffer, 0, n);
                                     }
                                 }
@@ -711,11 +832,24 @@ public final class SystemPlayer extends MoviePlayer {
                                 posted =
                                         main.post(
                                                 () -> {
-                                                    if (released || !prepared) {
+                                                    if (released
+                                                            || !prepared
+                                                            || subtitleMountGen.get()
+                                                                    != mountTicket) {
                                                         ready.delete();
                                                         return;
                                                     }
                                                     try {
+                                                        if (replacePriorAiTrack
+                                                                && activeAiTrackIndex >= 0) {
+                                                            replacedExternalTracks.add(
+                                                                    activeAiTrackIndex);
+                                                            try {
+                                                                nativePlayer.deselectTrack(
+                                                                        activeAiTrackIndex);
+                                                            } catch (Exception ignored) {
+                                                            }
+                                                        }
                                                         int before =
                                                                 nativePlayer.getTrackInfo().length;
                                                         nativePlayer.addTimedTextSource(
@@ -725,14 +859,26 @@ public final class SystemPlayer extends MoviePlayer {
                                                         captionFiles.add(ready);
                                                         MediaPlayer.TrackInfo[] tracks =
                                                                 nativePlayer.getTrackInfo();
+                                                        boolean selectedNew = false;
                                                         for (int i = before; i < tracks.length; i++)
                                                             if (tracks[i].getTrackType()
                                                                     == MediaPlayer.TrackInfo
                                                                             .MEDIA_TRACK_TYPE_TIMEDTEXT) {
                                                                 externalTracks.add(i);
+                                                                if (!safeName.isEmpty()) {
+                                                                    externalTrackLabels.put(
+                                                                            i, safeName);
+                                                                }
+                                                                if (replacePriorAiTrack) {
+                                                                    activeAiTrackIndex = i;
+                                                                }
                                                                 nativePlayer.selectTrack(i);
+                                                                selectedNew = true;
                                                                 break;
                                                             }
+                                                        if (selectedNew && onMounted != null) {
+                                                            onMounted.run();
+                                                        }
                                                     } catch (Exception unsupported) {
                                                         ready.delete();
                                                         lastError =
@@ -740,10 +886,15 @@ public final class SystemPlayer extends MoviePlayer {
                                                                         + unsupported
                                                                                 .getClass()
                                                                                 .getSimpleName();
+                                                        AppLog.w(
+                                                                "SystemPlayer",
+                                                                "addTimedTextSource failed",
+                                                                unsupported);
                                                     }
                                                 });
                             } catch (Exception error) {
                                 lastError = "外挂SRT字幕读取失败：" + error.getClass().getSimpleName();
+                                AppLog.w("SystemPlayer", "subtitle load failed", error);
                             } finally {
                                 if (!posted && file != null) file.delete();
                             }

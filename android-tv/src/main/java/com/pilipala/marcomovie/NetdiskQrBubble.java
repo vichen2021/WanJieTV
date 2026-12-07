@@ -6,18 +6,10 @@ import android.content.Context;
 import android.graphics.Bitmap;
 import android.graphics.Canvas;
 import android.graphics.Color;
-import android.graphics.ColorFilter;
-import android.graphics.Paint;
-import android.graphics.Path;
-import android.graphics.PixelFormat;
-import android.graphics.Rect;
-import android.graphics.RectF;
-import android.graphics.Typeface;
 import android.graphics.drawable.BitmapDrawable;
 import android.graphics.drawable.ColorDrawable;
 import android.graphics.drawable.Drawable;
 import android.graphics.drawable.GradientDrawable;
-import android.os.Build;
 import android.os.Handler;
 import android.os.Looper;
 import android.os.SystemClock;
@@ -35,6 +27,7 @@ import android.widget.ImageView;
 import android.widget.LinearLayout;
 import android.widget.PopupWindow;
 import android.widget.TextView;
+
 import java.lang.ref.WeakReference;
 
 /**
@@ -51,7 +44,7 @@ final class NetdiskQrBubble {
     static final int EDGE_BOTTOM = 3;
 
     private static final long ARM_TTL_MS = 30000L;
-    private static final long MIN_AUTO_CLOSE_SUCCESS_MS = 1200L;
+    private static final long SAVE_GRACE_MS = 3200L;
 
     static final class BubblePlacement {
         final int x;
@@ -86,7 +79,17 @@ final class NetdiskQrBubble {
         final String driveKey;
         final String driveLabel;
         final Runnable onLoginSuccess;
-        final String baselineFingerprint;
+        final Cms.Config config;
+        final Cms.Site panelCenter;
+        final java.util.Set<String> baseline;
+        boolean verifiedPanStore;
+        SourceEngine panEngine;
+        boolean exclusivePanStore;
+        boolean pluginWindowClosed;
+        Cms.Site source;
+        long confirmationAt;
+        long lastCheckAt;
+        boolean checking;
         final long armedAtMs;
         long capturedAtMs;
         PopupWindow popup;
@@ -107,20 +110,23 @@ final class NetdiskQrBubble {
         boolean completed;
         boolean closing;
         Runnable pollTask;
+        RemoteInputServer lanInputServer;
 
         ActiveSession(
                 MainActivity a,
                 View anchor,
                 String driveKey,
                 String driveLabel,
-                String baselineFingerprint,
+                java.util.Set<String> baseline,
                 Runnable onLoginSuccess) {
             this.activityRef = new WeakReference<>(a);
+            this.config = a.config;
+            this.panelCenter = AccountPanel.findConfigCenterSite(a);
             this.anchorRef = new WeakReference<>(anchor);
             this.driveKey = driveKey == null ? "" : driveKey;
             this.driveLabel =
                     driveLabel == null || driveLabel.trim().isEmpty() ? "网盘扫码" : driveLabel.trim();
-            this.baselineFingerprint = baselineFingerprint == null ? "" : baselineFingerprint;
+            this.baseline = baseline;
             this.onLoginSuccess = onLoginSuccess;
             this.armedAtMs = SystemClock.uptimeMillis();
         }
@@ -222,7 +228,11 @@ final class NetdiskQrBubble {
                 || t.contains("错误")
                 || t.contains("过期")
                 || t.contains("超时")
-                || t.contains("未登录")) {
+                || t.contains("未登录")
+                || t.contains("待确认")
+                || t.contains("请确认")
+                || t.contains("等待")
+                || t.contains("请在手机")) {
             return false;
         }
         return t.contains("登录成功")
@@ -255,6 +265,11 @@ final class NetdiskQrBubble {
         return (SystemClock.uptimeMillis() - s.armedAtMs) <= ARM_TTL_MS;
     }
 
+    static boolean isBubblePopupShowing() {
+        ActiveSession s = active;
+        return s != null && !s.closing && !s.completed && s.popup != null && s.popup.isShowing();
+    }
+
     static boolean hasActiveCapturedWindow() {
         ActiveSession s = active;
         if (s == null || s.closing || s.completed) return false;
@@ -274,16 +289,83 @@ final class NetdiskQrBubble {
             String driveKey,
             String driveLabel,
             Runnable onLoginSuccess) {
+        arm(a, anchor, driveKey, driveLabel, null, onLoginSuccess);
+    }
+
+    static void arm(
+            MainActivity a,
+            View anchor,
+            String driveKey,
+            String driveLabel,
+            Cms.Site source,
+            Runnable onLoginSuccess) {
         if (a == null || anchor == null || !anchor.isAttachedToWindow()) return;
         dismissActive(false);
-        String baseline = AccountPanel.captureCredentialFingerprint(a, driveKey);
+        java.util.Set<String> baseline = new java.util.HashSet<>();
         ActiveSession session =
                 new ActiveSession(a, anchor, driveKey, driveLabel, baseline, onLoginSuccess);
         active = session;
+        bindSource(a, source);
         if (!session.driveKey.isEmpty()) {
             a.toast("正在获取 " + session.driveLabel + " 二维码…");
         }
         startPolling(session);
+    }
+
+    static void bindSource(MainActivity a, Cms.Site source) {
+        ActiveSession session = active;
+        if (session == null || session.activityRef.get() != a) return;
+        if (!hasCurrentCenter(a, session)
+                || (session.capturedAtMs > 0 && session.source != source)) {
+            dismissActive(false);
+            return;
+        }
+        if (session.source != source) {
+            session.verifiedPanStore = false;
+            session.panEngine = null;
+            session.baseline.clear();
+        }
+        session.source = source;
+        if (source == null) return;
+        synchronized (a) {
+            SourceEngine engine = a.engines.get(source.key);
+            if (session.verifiedPanStore) {
+                if (engine != session.panEngine) {
+                    dismissActive(false);
+                    return;
+                }
+                if (session.exclusivePanStore) {
+                    session.exclusivePanStore = solePanEngine(a, engine);
+                }
+                return;
+            }
+            if (!AccountPanel.isVerifiedPanEngine(engine)) return;
+            session.panEngine = engine;
+            session.exclusivePanStore = solePanEngine(a, engine);
+        }
+        session.baseline.addAll(
+                NetdiskCookieSync.qrLoginRecords(a, session.driveKey, true).keySet());
+        session.verifiedPanStore = true;
+    }
+
+    private static boolean hasCurrentCenter(MainActivity a, ActiveSession session) {
+        return a.config == session.config
+                && AccountPanel.findConfigCenterSite(a) == session.panelCenter;
+    }
+
+    private static boolean solePanEngine(MainActivity a, SourceEngine owner) {
+        for (SourceEngine engine : a.engines.values()) {
+            if (engine != owner && AccountPanel.isVerifiedPanEngine(engine)) return false;
+        }
+        return true;
+    }
+
+    private static boolean mayUsePanReceipt(ActiveSession session) {
+        return session.verifiedPanStore
+                && session.exclusivePanStore
+                && !session.userCancelled
+                && !isFailureStatusText(session.lastCapturedStatus)
+                && (isSuccessStatusText(session.lastCapturedStatus) || session.pluginWindowClosed);
     }
 
     /**
@@ -303,8 +385,11 @@ final class NetdiskQrBubble {
             dismissActive(false);
             return false;
         }
+        bindSource(a, session.source);
+        if (active != session) return false;
         ViewGroup prevDecor =
                 session.capturedDecorRef != null ? session.capturedDecorRef.get() : null;
+        if (prevDecor != null && prevDecor != decor) return false;
         if (prevDecor == decor && session.popup != null && session.popup.isShowing()) {
             syncCapturedWindow(a, decor);
             return true;
@@ -320,6 +405,7 @@ final class NetdiskQrBubble {
         suppressSpiderWindow(a, decor);
 
         syncCapturedWindow(a, decor);
+        AccountPanel.setTvOverlaySuspended(a, false, decor);
         startPolling(session);
         return true;
     }
@@ -329,9 +415,18 @@ final class NetdiskQrBubble {
      * type:"qrcode"} while a netdisk button is armed.
      */
     static boolean tryShowForStructuredAction(
-            MainActivity a, String title, String msg, String imageUrl, String qrText) {
+            MainActivity a,
+            Cms.Site source,
+            String title,
+            String msg,
+            String imageUrl,
+            String qrText) {
         ActiveSession session = active;
         if (session == null || session.closing || session.completed) return false;
+        // A late action from an earlier source must not open a second unbound QR dialog.
+        if (session.source != source) return true;
+        bindSource(a, session.source);
+        if (active != session) return false;
         View anchor = session.anchorRef.get();
         if (anchor == null || !anchor.isAttachedToWindow()) return false;
         if (session.popup == null || !session.popup.isShowing()) {
@@ -343,8 +438,13 @@ final class NetdiskQrBubble {
         if (session.statusView != null && msg != null && !msg.isEmpty()) {
             session.statusView.setText(msg);
         }
+        if (msg != null && !msg.isEmpty()) {
+            session.lastCapturedStatus = msg;
+            if (isSuccessStatusText(msg) && session.confirmationAt == 0L)
+                session.confirmationAt = SystemClock.uptimeMillis();
+        }
         if (session.qrView != null) {
-            int sz = a.dp(156);
+            int sz = a.dp(188);
             if (qrText != null && !qrText.isEmpty()) {
                 try {
                     Bitmap bmp = TvQrInputHelper.renderQrBitmap(qrText, sz);
@@ -358,6 +458,107 @@ final class NetdiskQrBubble {
         session.capturedAtMs = SystemClock.uptimeMillis();
         startPolling(session);
         return true;
+    }
+
+    /**
+     * Opens the exact same tight 1:1 square QR bubble bound to a short-lived local {@link
+     * RemoteInputServer} so phones on the same Wi-Fi can paste & push Cookie / Refresh Token for
+     * cloud drives whose upstream spider lacks native QR polling (e.g. when active config center is
+     * {@code csp_MyDrive} and user taps 115 / PikPak / Thunder / 189 / 139 / 123).
+     */
+    static boolean showLanCookieBubble(
+            final MainActivity a,
+            final View anchor,
+            final String driveKey,
+            final String driveLabel,
+            final Runnable onLoginSuccess) {
+        if (a == null || anchor == null || !anchor.isAttachedToWindow() || a.isFinishing()) {
+            return false;
+        }
+        dismissActive(false);
+        java.util.Set<String> baseline = new java.util.HashSet<>();
+        ActiveSession session =
+                new ActiveSession(a, anchor, driveKey, driveLabel, baseline, onLoginSuccess);
+        active = session;
+        return attachLanCookieServerToSession(a, anchor, session);
+    }
+
+    static boolean fallbackActiveToLanCookieBubble(final MainActivity a) {
+        ActiveSession session = active;
+        if (session == null || session.closing || session.completed) return false;
+        View anchor = session.anchorRef.get();
+        if (anchor == null || !anchor.isAttachedToWindow()) {
+            dismissActive(false);
+            return false;
+        }
+        return attachLanCookieServerToSession(a, anchor, session);
+    }
+
+    private static boolean attachLanCookieServerToSession(
+            final MainActivity a, final View anchor, final ActiveSession session) {
+        if (a == null || anchor == null || session == null || a.isFinishing()) return false;
+        if (session.lanInputServer != null) {
+            try {
+                session.lanInputServer.close();
+            } catch (Throwable ignored) {
+            }
+            session.lanInputServer = null;
+        }
+        try {
+            String ip = PhoneConfigDialog.lanAddress();
+            RemoteInputServer.FieldSpec spec =
+                    new RemoteInputServer.FieldSpec(
+                            session.driveLabel + " 凭据配置",
+                            "粘贴 " + session.driveLabel + " Cookie 或 Token。提交后仅保存，可在网盘账号页手动同步。",
+                            "",
+                            true,
+                            false,
+                            false,
+                            RemoteInputServer.DEFAULT_MAX_CHARS);
+            RemoteInputServer server =
+                    new RemoteInputServer(
+                            spec,
+                            (text, clear) ->
+                                    a.ui.post(
+                                            () -> {
+                                                if (a.isFinishing()
+                                                        || active != session
+                                                        || !hasCurrentCenter(a, session)) return;
+                                                if (clear
+                                                        || text == null
+                                                        || text.trim().isEmpty()) {
+                                                    a.toast("未提交有效凭据");
+                                                    return;
+                                                }
+                                                boolean saved =
+                                                        NetdiskCookieSync.saveDirectDriveCredential(
+                                                                a, session.driveKey, text.trim());
+                                                if (!saved) {
+                                                    a.toast("凭据格式无效（请粘贴完整 Cookie 或 Token）");
+                                                    return;
+                                                }
+                                                completeWithSuccess(session, true);
+                                            }));
+            session.lanInputServer = server;
+            String url = server.address(ip);
+            String hint = session.driveLabel + " · 手机扫码填凭据";
+            if (session.popup == null || !session.popup.isShowing()) {
+                showBubbleWindow(a, anchor, session, hint);
+            } else if (session.statusView != null) {
+                session.statusView.setText(hint);
+            }
+            if (session.qrView != null) {
+                Bitmap bmp = TvQrInputHelper.renderQrBitmap(url, a.dp(188));
+                if (bmp != null) session.qrView.setImageBitmap(bmp);
+            }
+            session.capturedAtMs = SystemClock.uptimeMillis();
+            startPolling(session);
+            return true;
+        } catch (Throwable err) {
+            dismissActive(false);
+            a.toast("未检测到局域网连接，请确认电视已连网");
+            return false;
+        }
     }
 
     static void syncCapturedWindow(MainActivity a, ViewGroup decor) {
@@ -395,9 +596,8 @@ final class NetdiskQrBubble {
             if (session.statusView != null && !status.contentEquals(session.statusView.getText())) {
                 session.statusView.setText(status);
             }
-            if (isSuccessStatusText(status)) {
-                completeWithSuccess(session);
-                return;
+            if (isSuccessStatusText(status) && session.confirmationAt == 0L) {
+                session.confirmationAt = SystemClock.uptimeMillis();
             }
         }
 
@@ -411,15 +611,20 @@ final class NetdiskQrBubble {
         }
     }
 
-    /** Called when a plugin triggers {@code RefreshEvent.config()} after login completes. */
+    /** A general configuration refresh can precede the account write or be unrelated to login. */
     static void onPluginConfigRefreshed() {
         final ActiveSession session = active;
-        if (session == null || session.closing || session.completed) return;
+        if (session == null || session.closing || session.completed || session.capturedAtMs <= 0L) {
+            return;
+        }
         mainHandler()
                 .post(
                         () -> {
-                            if (active == session && !session.closing && !session.completed) {
-                                completeWithSuccess(session);
+                            if (active == session
+                                    && !session.closing
+                                    && !session.completed
+                                    && session.capturedAtMs > 0L) {
+                                session.lastCheckAt = 0L;
                             }
                         });
     }
@@ -454,6 +659,13 @@ final class NetdiskQrBubble {
         if (session.pollTask != null) {
             mainHandler().removeCallbacks(session.pollTask);
             session.pollTask = null;
+        }
+        if (session.lanInputServer != null) {
+            try {
+                session.lanInputServer.close();
+            } catch (Throwable ignored) {
+            }
+            session.lanInputServer = null;
         }
         ViewGroup capturedDecor =
                 session.capturedDecorRef != null ? session.capturedDecorRef.get() : null;
@@ -499,18 +711,22 @@ final class NetdiskQrBubble {
         }
     }
 
-    private static void completeWithSuccess(final ActiveSession session) {
+    private static void completeWithSuccess(final ActiveSession session, boolean directEntry) {
         if (session == null || session.completed || session.closing) return;
         session.completed = true;
         if (session.pollTask != null) {
             mainHandler().removeCallbacks(session.pollTask);
             session.pollTask = null;
         }
+        if (session.lanInputServer != null) {
+            try {
+                session.lanInputServer.close();
+            } catch (Throwable ignored) {
+            }
+            session.lanInputServer = null;
+        }
         final MainActivity a = session.activityRef.get();
         if (a != null && !a.isFinishing()) {
-            if (!session.driveKey.isEmpty()) {
-                AccountPanel.markDriveLoggedIn(a, session.driveKey, true);
-            }
             if (session.statusView != null) {
                 session.statusView.setText("✓ 扫码成功");
                 session.statusView.setTextColor(0xff34d399);
@@ -518,7 +734,10 @@ final class NetdiskQrBubble {
             if (session.onLoginSuccess != null) {
                 session.onLoginSuccess.run();
             }
-            a.toast(session.driveLabel + " 扫码成功");
+            a.toast(
+                    directEntry
+                            ? session.driveLabel + " 凭据已保存，可手动同步到全部源"
+                            : session.driveLabel + " 扫码成功");
         }
         mainHandler()
                 .postDelayed(
@@ -539,6 +758,53 @@ final class NetdiskQrBubble {
                         320);
     }
 
+    private static void checkPersistedLogin(MainActivity a, ActiveSession session) {
+        long now = SystemClock.uptimeMillis();
+        if (session.confirmationAt == 0L || session.checking || now - session.lastCheckAt < 650L)
+            return;
+        if (!mayUsePanReceipt(session)) {
+            if (now - session.confirmationAt >= SAVE_GRACE_MS) finishWithoutCredential(a, session);
+            return;
+        }
+        final java.util.Set<String> baseline = new java.util.HashSet<>(session.baseline);
+        session.checking = true;
+        session.lastCheckAt = now;
+        a.worker.execute(
+                () -> {
+                    String changed =
+                            NetdiskCookieSync.newQrLogin(
+                                    baseline,
+                                    NetdiskCookieSync.qrLoginRecords(a, session.driveKey, true));
+                    a.ui.post(
+                            () -> {
+                                session.checking = false;
+                                if (active != session
+                                        || session.completed
+                                        || session.closing
+                                        || a.isFinishing()
+                                        || !hasCurrentCenter(a, session)) return;
+                                bindSource(a, session.source);
+                                if (active != session || !mayUsePanReceipt(session)) return;
+                                if (!changed.isEmpty()
+                                        && NetdiskCookieSync.saveDirectDriveCredential(
+                                                a, session.driveKey, changed)) {
+                                    completeWithSuccess(session, false);
+                                } else if (session.confirmationAt > 0L
+                                        && SystemClock.uptimeMillis() - session.confirmationAt
+                                                >= SAVE_GRACE_MS) {
+                                    finishWithoutCredential(a, session);
+                                }
+                            });
+                });
+    }
+
+    private static void finishWithoutCredential(MainActivity a, ActiveSession session) {
+        boolean confirmed = isSuccessStatusText(session.lastCapturedStatus);
+        a.toast(confirmed ? "片源已确认登录。如需共享已保存的凭据，可手动同步到全部源" : "扫码窗口已关闭，尚未确认网盘登录");
+        if (confirmed && session.onLoginSuccess != null) session.onLoginSuccess.run();
+        dismissActive(true);
+    }
+
     private static void startPolling(final ActiveSession session) {
         if (session.pollTask != null) {
             mainHandler().removeCallbacks(session.pollTask);
@@ -552,46 +818,38 @@ final class NetdiskQrBubble {
                         View anchor = session.anchorRef.get();
                         if (a == null
                                 || a.isFinishing()
+                                || !hasCurrentCenter(a, session)
                                 || anchor == null
                                 || !anchor.isAttachedToWindow()) {
                             dismissActive(false);
                             return;
                         }
 
-                        // 1. Check credential fingerprint delta (works for EVERY spider!)
-                        String nowFp =
-                                AccountPanel.captureCredentialFingerprint(a, session.driveKey);
-                        if (!nowFp.equals(session.baselineFingerprint)
-                                && !nowFp.isEmpty()
-                                && (session.capturedAtMs > 0L
-                                        || SystemClock.uptimeMillis() - session.armedAtMs > 800L)) {
-                            completeWithSuccess(session);
-                            return;
-                        }
-
-                        // 2. Sync captured spider QR window OR detect spider auto-dismiss on
-                        // success
                         ViewGroup decor =
-                                session.capturedDecorRef != null
-                                        ? session.capturedDecorRef.get()
-                                        : null;
-                        if (decor != null) {
-                            if (!decor.isAttachedToWindow()) {
-                                long elapsed = SystemClock.uptimeMillis() - session.capturedAtMs;
-                                if (!session.userCancelled
-                                        && !isFailureStatusText(session.lastCapturedStatus)
-                                        && elapsed >= MIN_AUTO_CLOSE_SUCCESS_MS) {
-                                    completeWithSuccess(session);
-                                } else {
-                                    dismissActive(true);
-                                }
+                                session.capturedDecorRef == null
+                                        ? null
+                                        : session.capturedDecorRef.get();
+                        if (decor != null && decor.isAttachedToWindow()) {
+                            syncCapturedWindow(a, decor);
+                        } else if (session.capturedDecorRef != null) {
+                            if (session.userCancelled
+                                    || isFailureStatusText(session.lastCapturedStatus)) {
+                                dismissActive(true);
                                 return;
                             }
-                            syncCapturedWindow(a, decor);
+                            // Some plugins persist after closing their QR window.
+                            session.pluginWindowClosed = true;
+                            if (session.confirmationAt == 0L)
+                                session.confirmationAt = SystemClock.uptimeMillis();
                         } else if (session.capturedAtMs == 0L
                                 && SystemClock.uptimeMillis() - session.armedAtMs > ARM_TTL_MS) {
                             dismissActive(false);
                             return;
+                        }
+                        if (session.capturedAtMs > 0L && session.lanInputServer == null) {
+                            bindSource(a, session.source);
+                            if (active != session) return;
+                            checkPersistedLogin(a, session);
                         }
 
                         mainHandler().postDelayed(this, 240);
@@ -639,10 +897,29 @@ final class NetdiskQrBubble {
             final View anchor,
             final ActiveSession session,
             String initialStatus) {
-        final int arrowSize = a.dp(9);
-        final int bubbleW = a.dp(232);
-        final int qrSize = a.dp(156);
-        final int bubbleH = a.dp(282);
+        final int bubbleSide = a.dp(204);
+        final int pad = a.dp(8);
+        String hint =
+                initialStatus != null && !initialStatus.trim().isEmpty()
+                        ? initialStatus.trim()
+                        : session.driveLabel + " · 扫码登录";
+        TextView statusTv = a.text(hint, 10.5f, MainActivity.WHITE);
+        statusTv.setGravity(Gravity.CENTER);
+        statusTv.setSingleLine(true);
+        statusTv.setIncludeFontPadding(false);
+        statusTv.setEllipsize(TextUtils.TruncateAt.END);
+        android.graphics.Paint.FontMetrics font = statusTv.getPaint().getFontMetrics();
+        int captionHeight = (int) Math.ceil(font.descent - font.ascent) + a.dp(4);
+        int captionGap = a.dp(4);
+        int margin = a.dp(14);
+        final int bubbleW =
+                Math.min(
+                        bubbleSide,
+                        Math.min(
+                                a.windowWidth() - 2 * margin,
+                                a.windowHeight() - 2 * margin - captionHeight - captionGap));
+        final int qrSize = bubbleW - pad * 2;
+        final int bubbleH = bubbleW + captionHeight + captionGap;
 
         int[] loc = new int[2];
         anchor.getLocationInWindow(loc);
@@ -665,55 +942,39 @@ final class NetdiskQrBubble {
 
         LinearLayout card = a.vertical();
         card.setTag("netdisk-qr-bubble");
-        card.setGravity(Gravity.CENTER_HORIZONTAL);
+        card.setGravity(Gravity.CENTER);
         card.setClipChildren(true);
         card.setClipToPadding(true);
-        int padL = a.dp(14) + (place.pointerEdge == EDGE_LEFT ? arrowSize : 0);
-        int padT = a.dp(12) + (place.pointerEdge == EDGE_TOP ? arrowSize : 0);
-        int padR = a.dp(14) + (place.pointerEdge == EDGE_RIGHT ? arrowSize : 0);
-        int padB = a.dp(12) + (place.pointerEdge == EDGE_BOTTOM ? arrowSize : 0);
-        card.setPadding(padL, padT, padR, padB);
+        card.setPadding(pad, pad, pad, pad);
+        GradientDrawable cardBg = new GradientDrawable();
+        cardBg.setColor(0xf5191d28);
+        cardBg.setCornerRadius(a.dp(16));
+        cardBg.setStroke(Math.max(1, a.dp(1)), 0x46ffffff);
         card.setBackground(
-                new BubbleDrawable(
-                        0xf5191d28,
-                        0x46ffffff,
-                        Math.max(1f, a.dp(1)),
-                        a.dp(18),
-                        arrowSize,
-                        place.pointerEdge,
-                        place.pointerOffsetPx));
-        UiCompat.setElevation(card, a.dp(18));
+                a.isTvDevice()
+                        ? TvGlassTier.createLiquidPanel(a, a.dp(16), TvGlassTier.currentTier(a))
+                        : cardBg);
+        card.setFocusable(true);
+        card.setFocusableInTouchMode(true);
+        UiCompat.setDefaultFocusHighlightEnabled(card, false);
+        FocusMotion.applyZeroShadowOutline(card);
 
-        TextView titleTv = a.text(session.driveLabel + " · 扫码", 13.5f, MainActivity.WHITE);
-        titleTv.setTypeface(null, Typeface.BOLD);
-        titleTv.setSingleLine(true);
-        titleTv.setEllipsize(TextUtils.TruncateAt.END);
-        titleTv.setGravity(Gravity.CENTER);
-        card.addView(titleTv, new LinearLayout.LayoutParams(-1, -2));
-
-        a.gap(card, 8);
+        TextView titleTv = a.text(session.driveLabel + " · 扫码", 12f, MainActivity.WHITE);
+        titleTv.setVisibility(View.GONE);
+        card.addView(titleTv, new LinearLayout.LayoutParams(0, 0));
 
         ImageView qrIv = new ImageView(a);
         qrIv.setScaleType(ImageView.ScaleType.FIT_CENTER);
         GradientDrawable qrFrame = new GradientDrawable();
         qrFrame.setColor(0xffffffff);
-        qrFrame.setCornerRadius(a.dp(12));
+        qrFrame.setCornerRadius(a.dp(11));
         qrIv.setBackground(qrFrame);
-        qrIv.setPadding(a.dp(7), a.dp(7), a.dp(7), a.dp(7));
+        int qrInnerPad = a.dp(5);
+        qrIv.setPadding(qrInnerPad, qrInnerPad, qrInnerPad, qrInnerPad);
         card.addView(qrIv, new LinearLayout.LayoutParams(qrSize, qrSize));
-
-        a.gap(card, 7);
-
-        TextView statusTv = a.text(initialStatus, 11.5f, 0xffb8c4d9);
-        statusTv.setGravity(Gravity.CENTER);
-        statusTv.setMaxLines(2);
-        statusTv.setEllipsize(TextUtils.TruncateAt.END);
-        card.addView(statusTv, new LinearLayout.LayoutParams(-1, -2));
-
-        a.gap(card, 8);
-
-        LinearLayout btnRow = a.row();
-        btnRow.setGravity(Gravity.CENTER);
+        LinearLayout.LayoutParams captionLp = new LinearLayout.LayoutParams(qrSize, captionHeight);
+        captionLp.topMargin = captionGap;
+        card.addView(statusTv, captionLp);
 
         final Button refreshBtn =
                 a.button(
@@ -729,11 +990,9 @@ final class NetdiskQrBubble {
                                 statusTv.setText("正在刷新二维码…");
                             }
                         });
-        styleBubbleActionBtn(a, refreshBtn, false);
         refreshBtn.setVisibility(View.GONE);
-        LinearLayout.LayoutParams rfLp = new LinearLayout.LayoutParams(0, a.dp(34), 1f);
-        rfLp.rightMargin = a.dp(8);
-        btnRow.addView(refreshBtn, rfLp);
+        refreshBtn.setFocusable(false);
+        card.addView(refreshBtn, new LinearLayout.LayoutParams(0, 0));
 
         final Button closeBtn =
                 a.button(
@@ -743,32 +1002,44 @@ final class NetdiskQrBubble {
                             session.userCancelled = true;
                             dismissActive(true);
                         });
-        styleBubbleActionBtn(a, closeBtn, true);
-        btnRow.addView(closeBtn, new LinearLayout.LayoutParams(0, a.dp(34), 1f));
-        card.addView(btnRow, new LinearLayout.LayoutParams(-1, -2));
+        closeBtn.setVisibility(View.GONE);
+        closeBtn.setFocusable(false);
+        card.addView(closeBtn, new LinearLayout.LayoutParams(0, 0));
 
-        View.OnKeyListener backCancelListener =
+        View.OnKeyListener keyListener =
                 (v, keyCode, event) -> {
-                    if (keyCode == KeyEvent.KEYCODE_BACK
-                            && event.getAction() == KeyEvent.ACTION_UP) {
+                    if (event.getAction() != KeyEvent.ACTION_UP) return false;
+                    if (keyCode == KeyEvent.KEYCODE_BACK || keyCode == KeyEvent.KEYCODE_ESCAPE) {
                         session.userCancelled = true;
                         dismissActive(true);
                         return true;
                     }
+                    if (keyCode == KeyEvent.KEYCODE_DPAD_CENTER
+                            || keyCode == KeyEvent.KEYCODE_ENTER
+                            || keyCode == KeyEvent.KEYCODE_MENU) {
+                        Button src =
+                                session.sourceRefreshRef != null
+                                        ? session.sourceRefreshRef.get()
+                                        : null;
+                        if (src != null && src.isAttachedToWindow()) {
+                            src.performClick();
+                            statusTv.setText("正在刷新二维码…");
+                        } else {
+                            session.userCancelled = true;
+                            dismissActive(true);
+                        }
+                        return true;
+                    }
                     return false;
                 };
-        card.setOnKeyListener(backCancelListener);
-        closeBtn.setOnKeyListener(backCancelListener);
-        refreshBtn.setOnKeyListener(backCancelListener);
+        card.setOnKeyListener(keyListener);
 
         FrameLayout wrapper = new FrameLayout(a);
         wrapper.setTag("netdisk-qr-bubble");
-        wrapper.setOnKeyListener(backCancelListener);
-        wrapper.addView(
-                card, new FrameLayout.LayoutParams(bubbleW, ViewGroup.LayoutParams.WRAP_CONTENT));
+        wrapper.setOnKeyListener(keyListener);
+        wrapper.addView(card, new FrameLayout.LayoutParams(bubbleW, bubbleH));
 
-        final PopupWindow pop =
-                new PopupWindow(wrapper, bubbleW, ViewGroup.LayoutParams.WRAP_CONTENT, true);
+        final PopupWindow pop = new PopupWindow(wrapper, bubbleW, bubbleH, true);
         pop.setBackgroundDrawable(new ColorDrawable(Color.TRANSPARENT));
         pop.setOutsideTouchable(!a.isTvDevice());
         pop.setTouchable(true);
@@ -803,37 +1074,10 @@ final class NetdiskQrBubble {
                     .setDuration(200)
                     .setInterpolator(new DecelerateInterpolator())
                     .start();
-            closeBtn.post(closeBtn::requestFocus);
+            card.post(card::requestFocus);
         } catch (Throwable ignored) {
             active = null;
         }
-    }
-
-    private static void styleBubbleActionBtn(MainActivity a, Button btn, boolean primary) {
-        UiCompat.setDefaultFocusHighlightEnabled(btn, false);
-        btn.setTextSize(12f);
-        btn.setSingleLine(true);
-        btn.setMinWidth(0);
-        btn.setMinimumWidth(0);
-        btn.setMinHeight(a.dp(34));
-        btn.setMinimumHeight(a.dp(34));
-        btn.setPadding(a.dp(8), 0, a.dp(8), 0);
-        final int normalBg = primary ? 0x2cffffff : 0x1effffff;
-        btn.setBackground(a.bg(normalBg, 999));
-        btn.setTextColor(MainActivity.WHITE);
-        btn.setOnFocusChangeListener(
-                (v, focused) ->
-                        FocusMotion.style(
-                                a,
-                                btn,
-                                focused,
-                                normalBg,
-                                MainActivity.WHITE,
-                                999,
-                                MainActivity.WHITE,
-                                MainActivity.DARK,
-                                false,
-                                1.03f));
     }
 
     private static Bitmap extractBitmapSafe(Drawable d) {
@@ -906,114 +1150,5 @@ final class NetdiskQrBubble {
             }
         }
         return null;
-    }
-
-    private static final class BubbleDrawable extends Drawable {
-        private final Paint fillPaint = new Paint(Paint.ANTI_ALIAS_FLAG);
-        private final Paint strokePaint = new Paint(Paint.ANTI_ALIAS_FLAG);
-        private final float radius;
-        private final int arrowSize;
-        private final int pointerEdge;
-        private final int pointerOffset;
-        private final Path path = new Path();
-        private final RectF box = new RectF();
-
-        BubbleDrawable(
-                int fill,
-                int stroke,
-                float strokeW,
-                float radius,
-                int arrowSize,
-                int pointerEdge,
-                int pointerOffset) {
-            this.radius = radius;
-            this.arrowSize = arrowSize;
-            this.pointerEdge = pointerEdge;
-            this.pointerOffset = pointerOffset;
-            fillPaint.setStyle(Paint.Style.FILL);
-            fillPaint.setColor(fill);
-            strokePaint.setStyle(Paint.Style.STROKE);
-            strokePaint.setColor(stroke);
-            strokePaint.setStrokeWidth(strokeW);
-        }
-
-        @Override
-        public void draw(Canvas canvas) {
-            Rect b = getBounds();
-            if (b.width() <= 0 || b.height() <= 0) return;
-            float inset = strokePaint.getStrokeWidth() * 0.5f;
-            float l = b.left + inset + (pointerEdge == EDGE_LEFT ? arrowSize : 0);
-            float t = b.top + inset + (pointerEdge == EDGE_TOP ? arrowSize : 0);
-            float r = b.right - inset - (pointerEdge == EDGE_RIGHT ? arrowSize : 0);
-            float bt = b.bottom - inset - (pointerEdge == EDGE_BOTTOM ? arrowSize : 0);
-            box.set(l, t, r, bt);
-
-            path.reset();
-            path.addRoundRect(box, radius, radius, Path.Direction.CW);
-
-            float halfA = arrowSize * 0.9f;
-            Path tri = new Path();
-            if (pointerEdge == EDGE_LEFT) {
-                float cy =
-                        Math.max(
-                                t + radius + halfA,
-                                Math.min(bt - radius - halfA, b.top + pointerOffset));
-                tri.moveTo(l + 1f, cy - halfA);
-                tri.lineTo(b.left + inset, cy);
-                tri.lineTo(l + 1f, cy + halfA);
-                tri.close();
-            } else if (pointerEdge == EDGE_RIGHT) {
-                float cy =
-                        Math.max(
-                                t + radius + halfA,
-                                Math.min(bt - radius - halfA, b.top + pointerOffset));
-                tri.moveTo(r - 1f, cy - halfA);
-                tri.lineTo(b.right - inset, cy);
-                tri.lineTo(r - 1f, cy + halfA);
-                tri.close();
-            } else if (pointerEdge == EDGE_TOP) {
-                float cx =
-                        Math.max(
-                                l + radius + halfA,
-                                Math.min(r - radius - halfA, b.left + pointerOffset));
-                tri.moveTo(cx - halfA, t + 1f);
-                tri.lineTo(cx, b.top + inset);
-                tri.lineTo(cx + halfA, t + 1f);
-                tri.close();
-            } else {
-                float cx =
-                        Math.max(
-                                l + radius + halfA,
-                                Math.min(r - radius - halfA, b.left + pointerOffset));
-                tri.moveTo(cx - halfA, bt - 1f);
-                tri.lineTo(cx, b.bottom - inset);
-                tri.lineTo(cx + halfA, bt - 1f);
-                tri.close();
-            }
-            if (Build.VERSION.SDK_INT >= 19) {
-                path.op(tri, Path.Op.UNION);
-            } else {
-                path.addPath(tri);
-            }
-            canvas.drawPath(path, fillPaint);
-            canvas.drawPath(path, strokePaint);
-        }
-
-        @Override
-        public void setAlpha(int alpha) {
-            fillPaint.setAlpha(alpha);
-            strokePaint.setAlpha(alpha);
-        }
-
-        @Override
-        public void setColorFilter(ColorFilter colorFilter) {
-            fillPaint.setColorFilter(colorFilter);
-            strokePaint.setColorFilter(colorFilter);
-        }
-
-        @Override
-        public int getOpacity() {
-            return PixelFormat.TRANSLUCENT;
-        }
     }
 }

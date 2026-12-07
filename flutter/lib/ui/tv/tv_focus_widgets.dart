@@ -4,6 +4,7 @@ import 'dart:io';
 
 import 'package:flutter/cupertino.dart';
 import 'package:flutter/material.dart';
+import 'package:flutter/rendering.dart';
 import 'package:flutter/services.dart';
 
 import '../../core/lan_sync_server.dart';
@@ -73,7 +74,7 @@ class _TvFocusPillState extends State<TvFocusPill> {
       Scrollable.ensureVisible(
         context,
         alignmentPolicy: ScrollPositionAlignmentPolicy.keepVisibleAtEnd,
-        duration: const Duration(milliseconds: 180),
+        duration: MediaQuery.disableAnimationsOf(context) ? Duration.zero : const Duration(milliseconds: 180),
         curve: Curves.easeOutCubic,
       );
     });
@@ -82,6 +83,7 @@ class _TvFocusPillState extends State<TvFocusPill> {
   @override
   Widget build(BuildContext context) {
     final active = _focused || _hovered;
+    final reduced = MediaQuery.disableAnimationsOf(context);
     final disabled = widget.onSelect == null;
     final Color bg;
     final Color borderColor;
@@ -227,8 +229,8 @@ class _TvFocusPillState extends State<TvFocusPill> {
             behavior: HitTestBehavior.opaque,
             onTap: widget.onSelect,
             child: AnimatedScale(
-              scale: _focused ? 1.045 : 1.0,
-              duration: const Duration(milliseconds: 140),
+              scale: _focused && !reduced ? 1.045 : 1.0,
+              duration: reduced ? Duration.zero : const Duration(milliseconds: 140),
               curve: Curves.easeOutCubic,
               child: Container(
                 padding: widget.padding,
@@ -237,7 +239,7 @@ class _TvFocusPillState extends State<TvFocusPill> {
                   borderRadius: BorderRadius.circular(widget.borderRadius),
                   border: Border.all(
                     color: borderColor,
-                    width: _focused ? 2.4 : 1.1,
+                    width: _focused ? 3.5 : 1.1,
                   ),
                   boxShadow: shadows,
                 ),
@@ -263,10 +265,42 @@ class _TvFocusPillState extends State<TvFocusPill> {
   }
 }
 
+Future<void> _openTvCard(FocusNode origin, Future<void> Function() open) async {
+  origin.requestFocus();
+  await open();
+  WidgetsBinding.instance.addPostFrameCallback((_) {
+    final context = origin.context;
+    if (context != null && context.mounted && origin.canRequestFocus &&
+        ModalRoute.of(context)?.isCurrent == true) {
+      origin.requestFocus();
+    }
+  });
+}
+
+void _showFocusedCard(BuildContext context) {
+  WidgetsBinding.instance.addPostFrameCallback((_) {
+    if (!context.mounted) return;
+    final render = context.findRenderObject();
+    final scroll = Scrollable.maybeOf(context);
+    if (render == null || scroll == null) return;
+    final viewport = RenderAbstractViewport.maybeOf(render);
+    if (viewport != null) {
+      final start = viewport.getOffsetToReveal(render, 0).offset;
+      final end = viewport.getOffsetToReveal(render, 1).offset;
+      final offset = scroll.position.pixels;
+      if (offset >= end && offset <= start) return;
+    }
+    Scrollable.ensureVisible(context, alignment: .35,
+        duration: MediaQuery.disableAnimationsOf(context)
+            ? Duration.zero : const Duration(milliseconds: 150),
+        curve: Curves.easeOutCubic);
+  });
+}
+
 /// 16:9 widescreen Continue Watching cinema card matching Apple TV's `ContinueWatchingCard`.
 class TvWideContinueCard extends StatefulWidget {
   final WatchHistoryEntry entry;
-  final VoidCallback onSelect;
+  final Future<void> Function() onSelect;
   final VoidCallback? onFocusGained;
   final bool autofocus;
 
@@ -286,38 +320,35 @@ class _TvWideContinueCardState extends State<TvWideContinueCard> {
   bool _focused = false;
   bool _hovered = false;
 
-  void _ensureVisible() {
-    WidgetsBinding.instance.addPostFrameCallback((_) {
-      if (!mounted) return;
-      Scrollable.ensureVisible(
-        context,
-        alignmentPolicy: ScrollPositionAlignmentPolicy.keepVisibleAtEnd,
-        duration: const Duration(milliseconds: 180),
-        curve: Curves.easeOutCubic,
-      );
-    });
+  final FocusNode _cardFocus = FocusNode();
+  @override
+  void dispose() {
+    _cardFocus.dispose();
+    super.dispose();
   }
 
   @override
   Widget build(BuildContext context) {
     final active = _focused || _hovered;
+    final reduced = MediaQuery.disableAnimationsOf(context);
     final pct = (widget.entry.progressFraction * 100).round().clamp(0, 100);
     final sub = widget.entry.episode.isEmpty
         ? '继续播放 · 已看 $pct%'
         : '${widget.entry.episode} · 已看 $pct%';
 
     return Focus(
+      focusNode: _cardFocus,
       autofocus: widget.autofocus,
       onFocusChange: (focused) {
         setState(() => _focused = focused);
         if (focused) {
-          _ensureVisible();
+          _showFocusedCard(context);
           widget.onFocusGained?.call();
         }
       },
       onKeyEvent: (_, event) {
         if (event is KeyDownEvent && isTvActivationKey(event.logicalKey)) {
-          widget.onSelect();
+          unawaited(_openTvCard(_cardFocus, widget.onSelect));
           return KeyEventResult.handled;
         }
         return KeyEventResult.ignored;
@@ -328,18 +359,17 @@ class _TvWideContinueCardState extends State<TvWideContinueCard> {
         onExit: (_) => setState(() => _hovered = false),
         child: GestureDetector(
           behavior: HitTestBehavior.opaque,
-          onTap: widget.onSelect,
+          onTap: () => _openTvCard(_cardFocus, widget.onSelect),
           child: AnimatedScale(
-            scale: active ? 1.04 : 1.0,
-            duration: const Duration(milliseconds: 160),
+            scale: active && !reduced ? 1.04 : 1.0,
+            duration: reduced ? Duration.zero : const Duration(milliseconds: 160),
             curve: Curves.easeOutCubic,
             child: SizedBox(
               width: 268,
               child: Column(
                 crossAxisAlignment: CrossAxisAlignment.start,
                 children: [
-                  AnimatedContainer(
-                    duration: const Duration(milliseconds: 160),
+                  Container(
                     width: 268,
                     height: 150,
                     decoration: BoxDecoration(
@@ -348,7 +378,7 @@ class _TvWideContinueCardState extends State<TvWideContinueCard> {
                         color: active
                             ? Colors.white
                             : TvAmbientColors.glassStroke,
-                        width: active ? 2.5 : 1.1,
+                        width: _focused ? 4 : active ? 2.5 : 1.1,
                       ),
                       boxShadow: [
                         BoxShadow(
@@ -439,7 +469,7 @@ class TvFocusablePosterCard extends StatefulWidget {
   final String subtitleBadge;
   final String? sourceSubtitle;
   final double progressFraction;
-  final VoidCallback onSelect;
+  final Future<void> Function() onSelect;
   final VoidCallback? onFocusGained;
   final bool autofocus;
 
@@ -462,18 +492,11 @@ class _TvFocusablePosterCardState extends State<TvFocusablePosterCard> {
   bool _focused = false;
   bool _hovered = false;
 
-  void _ensureVisible() {
-    WidgetsBinding.instance.addPostFrameCallback((_) {
-      if (!mounted) {
-        return;
-      }
-      Scrollable.ensureVisible(
-        context,
-        alignment: 0.35,
-        duration: const Duration(milliseconds: 200),
-        curve: Curves.easeOutCubic,
-      );
-    });
+  final FocusNode _cardFocus = FocusNode();
+  @override
+  void dispose() {
+    _cardFocus.dispose();
+    super.dispose();
   }
 
   String _resolveMetaLine() {
@@ -493,23 +516,25 @@ class _TvFocusablePosterCardState extends State<TvFocusablePosterCard> {
   @override
   Widget build(BuildContext context) {
     final active = _focused || _hovered;
+    final reduced = MediaQuery.disableAnimationsOf(context);
     final badge = widget.subtitleBadge.isNotEmpty
         ? widget.subtitleBadge
         : widget.video.remarks;
     final metaLine = _resolveMetaLine();
 
     return Focus(
+      focusNode: _cardFocus,
       autofocus: widget.autofocus,
       onFocusChange: (focused) {
         setState(() => _focused = focused);
         if (focused) {
-          _ensureVisible();
+          _showFocusedCard(context);
           widget.onFocusGained?.call();
         }
       },
       onKeyEvent: (node, event) {
         if (event is KeyDownEvent && isTvActivationKey(event.logicalKey)) {
-          widget.onSelect();
+          unawaited(_openTvCard(_cardFocus, widget.onSelect));
           return KeyEventResult.handled;
         }
         return KeyEventResult.ignored;
@@ -520,24 +545,23 @@ class _TvFocusablePosterCardState extends State<TvFocusablePosterCard> {
         onExit: (_) => setState(() => _hovered = false),
         child: GestureDetector(
           behavior: HitTestBehavior.opaque,
-          onTap: widget.onSelect,
+          onTap: () => _openTvCard(_cardFocus, widget.onSelect),
           child: AnimatedScale(
-            scale: active ? 1.045 : 1.0,
-            duration: const Duration(milliseconds: 160),
+            scale: active && !reduced ? 1.045 : 1.0,
+            duration: reduced ? Duration.zero : const Duration(milliseconds: 160),
             curve: Curves.easeOutCubic,
             child: Column(
               crossAxisAlignment: CrossAxisAlignment.stretch,
               children: [
                 Expanded(
-                  child: AnimatedContainer(
-                    duration: const Duration(milliseconds: 160),
+                  child: Container(
                     decoration: BoxDecoration(
                       borderRadius: BorderRadius.circular(16),
                       border: Border.all(
                         color: active
                             ? Colors.white
                             : TvAmbientColors.glassStroke,
-                        width: active ? 2.5 : 1.1,
+                        width: _focused ? 4 : active ? 2.5 : 1.1,
                       ),
                       boxShadow: active
                           ? [
@@ -638,7 +662,7 @@ class _TvFocusablePosterCardState extends State<TvFocusablePosterCard> {
                     color: active
                         ? Colors.white
                         : Colors.white.withValues(alpha: 0.94),
-                    fontSize: 16,
+                    fontSize: 20,
                     fontWeight: FontWeight.w600,
                   ),
                 ),
@@ -650,7 +674,7 @@ class _TvFocusablePosterCardState extends State<TvFocusablePosterCard> {
                     overflow: TextOverflow.ellipsis,
                     style: const TextStyle(
                       color: TvAmbientColors.mutedText,
-                      fontSize: 13,
+                      fontSize: 16,
                       fontWeight: FontWeight.w500,
                     ),
                   ),
@@ -953,6 +977,7 @@ class TvQrSyncDialog extends StatefulWidget {
 class _TvQrSyncDialogState extends State<TvQrSyncDialog> {
   LanSyncServer? _server;
   String _lanUrl = '';
+  String _lanQrPayload = '';
   String _status = '正在启动局域网配置接收服务…';
 
   @override
@@ -1016,6 +1041,27 @@ class _TvQrSyncDialogState extends State<TvQrSyncDialog> {
             widget.onConfigChanged();
           }
         },
+        onWebdavBound: (url) {
+          if (!mounted) {
+            return;
+          }
+          setState(() {
+            _status = '已扫码自动绑定 WebDAV（$url）';
+          });
+          widget.onConfigChanged();
+          if (widget.storage.webdavAuto) {
+            unawaited(
+              widget.storage.syncWithWebdav().then(
+                (_) {
+                  if (mounted) {
+                    widget.onConfigChanged();
+                  }
+                },
+                onError: (_) {},
+              ),
+            );
+          }
+        },
       );
       if (!mounted) {
         await server.close(force: true);
@@ -1024,7 +1070,8 @@ class _TvQrSyncDialogState extends State<TvQrSyncDialog> {
       setState(() {
         _server = server;
         _lanUrl = server.addressForHost(host);
-        _status = '请使用同一 Wi-Fi / 局域网下的手机浏览器扫码推送配置或备份';
+        _lanQrPayload = server.bindQrUrlForHost(host);
+        _status = '请使用同一 Wi-Fi / 局域网下的手机端 App 或浏览器扫码推送配置或绑定 WebDAV';
       });
     } catch (e) {
       if (!mounted) {
@@ -1085,7 +1132,9 @@ class _TvQrSyncDialogState extends State<TvQrSyncDialog> {
                       ),
                     ],
                   ),
-                  child: LocalQrCode(data: _lanUrl),
+                  child: LocalQrCode(
+                    data: _lanQrPayload.isNotEmpty ? _lanQrPayload : _lanUrl,
+                  ),
                 )
               else
                 const SizedBox(

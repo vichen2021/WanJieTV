@@ -24,6 +24,12 @@ public final class TvV17ReviewFixChecks {
     }
 
     public static void main(String[] args) throws Exception {
+        File spaced = new File("测试 + file.py").getAbsoluteFile();
+        check(
+                NativePythonEngine.localScriptFile(
+                                spaced.toURI().toASCIIString().replaceFirst("^file:/+", "file:///"))
+                        .equals(spaced),
+                "encoded Unicode, spaces and literal plus in local Python URI");
         PinyinKeyboardModel k = keyboard();
         TvSearchImeState d = new TvSearchImeState();
         d.open(k);
@@ -178,6 +184,18 @@ public final class TvV17ReviewFixChecks {
         check(
                 t.a.player.pauses == 1 && t.transitioning && !t.a.playing,
                 "last episode pauses once when auto step is unavailable");
+        t = new TailHostSlice();
+        t.a.countdownEnabled = true;
+        t.skipCountdownPill = new TailHostSlice.Countdown();
+        t.tail = 500;
+        t.a.player.position = 500;
+        t.tick();
+        t.tick();
+        check(
+                t.skipCountdownPill.requests == 1
+                        && t.skipCountdownPill.target == 500
+                        && t.a.player.seeks == 0,
+                "enabled countdown is offered once without immediately seeking");
         TvMarkerTailGate gate = new TvMarkerTailGate();
         gate.node(1);
         check(gate.take(1), "one-ms node triggers");

@@ -16,8 +16,34 @@ final class TvV17Surface {
         return rounded(
                 theme.reducedTransparency ? TvV17Theme.OPAQUE_SURFACE : TvV17Theme.SURFACE,
                 radiusPx,
-                0x2affffff,
+                0x1affffff,
                 1);
+    }
+
+    /** L1 frameless translucent section container (no outer border). */
+    static GradientDrawable sectionContainer(TvV17Theme theme, float radiusPx) {
+        boolean opaque = theme != null && theme.reducedTransparency;
+        return rounded(
+                opaque ? TvV17Theme.OPAQUE_SURFACE : TvV17Theme.SURFACE_GROUP, radiusPx, 0, 0);
+    }
+
+    /** L2 elevated card surface with optional subtle hairline edge. */
+    static GradientDrawable cardSurface(TvV17Theme theme, float radiusPx) {
+        boolean opaque = theme != null && theme.reducedTransparency;
+        return rounded(
+                opaque ? TvV17Theme.OPAQUE_SURFACE : TvV17Theme.SURFACE_CARD,
+                radiusPx,
+                0x14ffffff,
+                1);
+    }
+
+    /** L3 high-contrast white-jade active focus pill. */
+    static GradientDrawable focusPill(float radiusPx) {
+        return rounded(TvV17Theme.FOCUS, radiusPx, 0, 0);
+    }
+
+    static android.graphics.drawable.Drawable liquidPanel(MainActivity a, float radiusPx) {
+        return TvGlassTier.createLiquidPanel(a, radiusPx, TvGlassTier.currentTier(a));
     }
 
     /** Readable TV overlay. No backdrop capture; reduced transparency is fully opaque. */
@@ -30,12 +56,12 @@ final class TvV17Surface {
         if (theme.reducedTransparency) {
             return new GradientDrawable(
                     GradientDrawable.Orientation.LEFT_RIGHT,
-                    new int[] {0xff1b222b, 0xff1b222b, 0xff1b222b, 0x001b222b});
+                    new int[] {0xff161c26, 0xff161c26, 0xff161c26, 0x00161c26});
         }
         return new GradientDrawable(
                 GradientDrawable.Orientation.LEFT_RIGHT,
                 expanded
-                        ? new int[] {0xfa141b24, 0xf51b242f, 0xe019222e, 0x0019222e}
-                        : new int[] {0xee10151d, 0xa6121720, 0x00121720});
+                        ? new int[] {0xf40d0f14, 0xde0d0f14, 0x990d0f14, 0x000d0f14}
+                        : new int[] {0x880d0f14, 0x380d0f14, 0x000d0f14});
     }
 }

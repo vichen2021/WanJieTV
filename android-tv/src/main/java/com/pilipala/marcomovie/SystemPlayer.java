@@ -37,6 +37,11 @@ public final class SystemPlayer extends MoviePlayer {
     private CueListener cueListener;
     private boolean prepared, focusHeld;
     private volatile boolean released;
+    private volatile long prepareStarted;
+    private volatile long firstFrameMs = -1L;
+    private volatile Surface currentSurface;
+    private volatile boolean firstFrameRenderedOnCurrentSurface;
+    private volatile Boolean hasVideoTrack;
     private int width, height, captionVersion;
     private float speed = 1;
     private volatile String lastError = "";
@@ -62,6 +67,15 @@ public final class SystemPlayer extends MoviePlayer {
                             });
             };
 
+    private volatile long systemPendingSeekGen;
+
+    @Override
+    public long networkSpeedBytesPerSec() {
+        // Android MediaPlayer does not expose a byte-transfer counter; report -1 so
+        // NetworkSpeedMonitor falls back to UID TrafficStats instead of falsely reading 0 B/s.
+        return -1L;
+    }
+
     public SystemPlayer(Context host) {
         super(host, false);
         context = host.getApplicationContext();
@@ -71,13 +85,20 @@ public final class SystemPlayer extends MoviePlayer {
                     nativePlayer = new MediaPlayer();
                     nativePlayer.setOnSeekCompleteListener(
                             player -> {
-                                if (!released && prepared)
-                                    observeSeekPosition(player.getCurrentPosition());
+                                if (!released && prepared) {
+                                    int actual = Math.max(0, player.getCurrentPosition());
+                                    confirmSeekCompleted(systemPendingSeekGen);
+                                    observeSeekPosition(actual);
+                                }
                             });
                     nativePlayer.setOnPreparedListener(
                             player -> {
                                 if (released) return;
                                 prepared = true;
+                                boolean detectedVideo = detectVideoTrackPresent(player);
+                                hasVideoTrack = Boolean.valueOf(detectedVideo);
+                                notifyFileOpened();
+                                notifyVideoTrackPresence(detectedVideo);
                                 if (preparedListener != null)
                                     preparedListener.onPrepared(SystemPlayer.this);
                                 JSONArray tracks = options.optJSONArray("subtitles");
@@ -114,6 +135,25 @@ public final class SystemPlayer extends MoviePlayer {
                     nativePlayer.setOnInfoListener(
                             (player, what, extra) -> {
                                 if (released) return false;
+                                if (what == MediaPlayer.MEDIA_INFO_VIDEO_RENDERING_START) {
+                                    Surface surface = currentSurface;
+                                    if (surface != null && surface.isValid()) {
+                                        long elapsed =
+                                                prepareStarted > 0L
+                                                        ? Math.max(
+                                                                0L,
+                                                                android.os.SystemClock
+                                                                                .elapsedRealtime()
+                                                                        - prepareStarted)
+                                                        : 0L;
+                                        if (firstFrameMs < 0L) {
+                                            firstFrameMs = elapsed;
+                                        }
+                                        firstFrameRenderedOnCurrentSurface = true;
+                                        notifyFirstFrameRendered(surface, firstFrameMs);
+                                    }
+                                    return false;
+                                }
                                 if (what == MediaPlayer.MEDIA_INFO_BUFFERING_START) {
                                     if (prepared) notifyBufferingChanged(true, -1);
                                 } else if (what == MediaPlayer.MEDIA_INFO_BUFFERING_END) {
@@ -185,11 +225,44 @@ public final class SystemPlayer extends MoviePlayer {
                 });
     }
 
+    private boolean detectVideoTrackPresent(MediaPlayer player) {
+        if (width > 0 && height > 0) return true;
+        try {
+            if (player.getVideoWidth() > 0 && player.getVideoHeight() > 0) return true;
+        } catch (Throwable ignored) {
+        }
+        try {
+            MediaPlayer.TrackInfo[] info = player.getTrackInfo();
+            if (info != null) {
+                for (MediaPlayer.TrackInfo track : info) {
+                    if (track != null
+                            && track.getTrackType()
+                                    == MediaPlayer.TrackInfo.MEDIA_TRACK_TYPE_VIDEO) {
+                        return true;
+                    }
+                }
+            }
+        } catch (Throwable ignored) {
+        }
+        return false;
+    }
+
     @Override
     public void setSurface(Surface surface) {
         onMain(
                 () -> {
-                    check();
+                    if (released || nativePlayer == null) {
+                        if (surface == null) {
+                            currentSurface = null;
+                            firstFrameRenderedOnCurrentSurface = false;
+                            return null;
+                        }
+                        check();
+                    }
+                    if (surface != currentSurface) {
+                        currentSurface = surface;
+                        firstFrameRenderedOnCurrentSurface = false;
+                    }
                     nativePlayer.setSurface(surface);
                     return null;
                 });
@@ -270,6 +343,13 @@ public final class SystemPlayer extends MoviePlayer {
         onMain(
                 () -> {
                     check();
+                    prepared = false;
+                    resetSeekClockState();
+                    systemPendingSeekGen = 0L;
+                    firstFrameMs = -1L;
+                    firstFrameRenderedOnCurrentSurface = false;
+                    hasVideoTrack = null;
+                    prepareStarted = android.os.SystemClock.elapsedRealtime();
                     nativePlayer.prepareAsync();
                     return null;
                 });
@@ -288,6 +368,7 @@ public final class SystemPlayer extends MoviePlayer {
                                                 AudioManager.AUDIOFOCUS_GAIN)
                                         == AudioManager.AUDIOFOCUS_REQUEST_GRANTED;
                     nativePlayer.start();
+                    notifyPlayIntent(true);
                     return null;
                 });
     }
@@ -297,6 +378,7 @@ public final class SystemPlayer extends MoviePlayer {
         onMain(
                 () -> {
                     if (!released && prepared && nativePlayer.isPlaying()) nativePlayer.pause();
+                    notifyPlayIntent(false);
                     return null;
                 });
     }
@@ -306,7 +388,12 @@ public final class SystemPlayer extends MoviePlayer {
         onMain(
                 () -> {
                     check();
-                    if (prepared) nativePlayer.seekTo(Math.max(0, position));
+                    if (prepared) {
+                        int clamped = Math.max(0, position);
+                        int prePos = Math.max(0, nativePlayer.getCurrentPosition());
+                        systemPendingSeekGen = beginSeek(clamped, prePos);
+                        nativePlayer.seekTo(clamped);
+                    }
                     caption("");
                     return null;
                 });
@@ -540,7 +627,15 @@ public final class SystemPlayer extends MoviePlayer {
 
     @Override
     public int getAudioSessionId() {
-        return onMain(() -> released ? 0 : nativePlayer.getAudioSessionId());
+        return onMain(
+                () -> {
+                    if (released) return 0;
+                    try {
+                        return nativePlayer.getAudioSessionId();
+                    } catch (RuntimeException ignored) {
+                        return 0;
+                    }
+                });
     }
 
     @Override
@@ -563,8 +658,46 @@ public final class SystemPlayer extends MoviePlayer {
     }
 
     @Override
+    public long getFirstFrameMs() {
+        return firstFrameMs;
+    }
+
+    @Override
+    public Boolean hasConfirmedVideoTrack() {
+        return hasVideoTrack;
+    }
+
+    @Override
+    public boolean hasRenderedFirstFrameOnCurrentSurface() {
+        return firstFrameRenderedOnCurrentSurface;
+    }
+
+    @Override
+    public String videoOutputStateName() {
+        if (Boolean.FALSE.equals(hasVideoTrack)) return "AUDIO_ONLY";
+        if (firstFrameRenderedOnCurrentSurface) return "FIRST_FRAME_RENDERED";
+        if (prepared) return "DECODER_PREPARED";
+        return "NONE";
+    }
+
+    @Override
     public JSONObject decoderDiagnostics() {
-        return new JSONObject();
+        JSONObject info = new JSONObject();
+        try {
+            info.put("engine", "system");
+            info.put("width", width);
+            info.put("height", height);
+            info.put("first_frame_ms", firstFrameMs);
+            info.put("output_state", videoOutputStateName());
+            if (hasVideoTrack != null) {
+                info.put("has_video_track", hasVideoTrack.booleanValue());
+            }
+            if (lastError != null && !lastError.isEmpty()) {
+                info.put("last_error", lastError);
+            }
+        } catch (Exception ignored) {
+        }
+        return info;
     }
 
     @Override
@@ -573,10 +706,14 @@ public final class SystemPlayer extends MoviePlayer {
                 () -> {
                     check();
                     if (value < .25f || value > 3) throw new IllegalArgumentException("不支持的播放速度");
-                    if (prepared) {
-                        boolean wasPlaying = nativePlayer.isPlaying();
-                        nativePlayer.setPlaybackParams(new PlaybackParams().setSpeed(value));
-                        if (!wasPlaying && nativePlayer.isPlaying()) nativePlayer.pause();
+                    if (prepared && Build.VERSION.SDK_INT >= 23) {
+                        try {
+                            boolean wasPlaying = nativePlayer.isPlaying();
+                            nativePlayer.setPlaybackParams(new PlaybackParams().setSpeed(value));
+                            if (!wasPlaying && nativePlayer.isPlaying()) nativePlayer.pause();
+                        } catch (RuntimeException ignored) {
+                            lastError = "系统播放器不支持当前倍速调节，建议切换 Media3 或 MPV 内核";
+                        }
                     }
                     speed = value;
                     return null;
@@ -593,23 +730,52 @@ public final class SystemPlayer extends MoviePlayer {
         onMain(
                 () -> {
                     check();
-                    nativePlayer.setLooping(repeat);
+                    try {
+                        nativePlayer.setLooping(repeat);
+                    } catch (RuntimeException ignored) {
+                    }
                     return null;
                 });
+    }
+
+    private MediaPlayer.TrackInfo[] safeTrackInfo() {
+        if (!prepared) return new MediaPlayer.TrackInfo[0];
+        try {
+            MediaPlayer.TrackInfo[] info = nativePlayer.getTrackInfo();
+            return info == null ? new MediaPlayer.TrackInfo[0] : info;
+        } catch (RuntimeException ignored) {
+            return new MediaPlayer.TrackInfo[0];
+        }
+    }
+
+    private int safeSelectedTrack(int nativeType) {
+        if (!prepared) return -1;
+        try {
+            return nativePlayer.getSelectedTrack(nativeType);
+        } catch (RuntimeException ignored) {
+            return -1;
+        }
     }
 
     private List<Integer> tracks(int type) {
         List<Integer> matching = new ArrayList<>();
         if (!prepared) return matching;
-        MediaPlayer.TrackInfo[] info = nativePlayer.getTrackInfo();
+        MediaPlayer.TrackInfo[] info = safeTrackInfo();
         for (int i = 0; i < info.length; i++) {
-            int nativeType = info[i].getTrackType();
+            MediaPlayer.TrackInfo track = info[i];
+            if (track == null) continue;
+            int nativeType;
+            try {
+                nativeType = track.getTrackType();
+            } catch (RuntimeException ignored) {
+                continue;
+            }
             if (type == 1 && nativeType == MediaPlayer.TrackInfo.MEDIA_TRACK_TYPE_AUDIO)
                 matching.add(i);
             else if (type == 3
                     && (nativeType == MediaPlayer.TrackInfo.MEDIA_TRACK_TYPE_TIMEDTEXT
                             || nativeType == MediaPlayer.TrackInfo.MEDIA_TRACK_TYPE_SUBTITLE)
-                    && textMime(mime(info[i]))) matching.add(i);
+                    && textMime(mime(track))) matching.add(i);
         }
         return matching;
     }
@@ -637,16 +803,22 @@ public final class SystemPlayer extends MoviePlayer {
                 () -> {
                     check();
                     List<String> labels = new ArrayList<>();
-                    MediaPlayer.TrackInfo[] info =
-                            prepared ? nativePlayer.getTrackInfo() : new MediaPlayer.TrackInfo[0];
+                    MediaPlayer.TrackInfo[] info = safeTrackInfo();
                     for (int index : tracks(type)) {
+                        if (index < 0 || index >= info.length || info[index] == null) continue;
                         MediaPlayer.TrackInfo track = info[index];
-                        String language = track.getLanguage();
+                        String language = null;
+                        int trackType = MediaPlayer.TrackInfo.MEDIA_TRACK_TYPE_UNKNOWN;
+                        try {
+                            language = track.getLanguage();
+                            trackType = track.getTrackType();
+                        } catch (RuntimeException ignored) {
+                        }
                         if (language == null || language.equals("und"))
                             language = type == 1 ? "音轨" : "字幕";
                         String label = language + " " + (labels.size() + 1);
                         if (externalTracks.contains(index)) label = "外挂SRT · " + language;
-                        int selected = nativePlayer.getSelectedTrack(track.getTrackType());
+                        int selected = safeSelectedTrack(trackType);
                         labels.add((selected == index ? "✓ " : "") + label);
                     }
                     return labels;
@@ -665,15 +837,23 @@ public final class SystemPlayer extends MoviePlayer {
                                     MediaPlayer.TrackInfo.MEDIA_TRACK_TYPE_TIMEDTEXT,
                                     MediaPlayer.TrackInfo.MEDIA_TRACK_TYPE_SUBTITLE
                                 }) {
-                            int selected = nativePlayer.getSelectedTrack(nativeType);
-                            if (selected >= 0) nativePlayer.deselectTrack(selected);
+                            int selected = safeSelectedTrack(nativeType);
+                            if (selected >= 0) {
+                                try {
+                                    nativePlayer.deselectTrack(selected);
+                                } catch (RuntimeException ignored) {
+                                }
+                            }
                         }
                         caption("");
                         return null;
                     }
                     int chosen = index == -1 ? 0 : index;
                     if (chosen < 0 || chosen >= matching.size()) return null;
-                    nativePlayer.selectTrack(matching.get(chosen));
+                    try {
+                        nativePlayer.selectTrack(matching.get(chosen));
+                    } catch (RuntimeException ignored) {
+                    }
                     return null;
                 });
     }
@@ -887,7 +1067,10 @@ public final class SystemPlayer extends MoviePlayer {
                 () -> {
                     if (released) return null;
                     released = true;
+                    markBaseReleased();
                     prepared = false;
+                    currentSurface = null;
+                    firstFrameRenderedOnCurrentSurface = false;
                     nativePlayer.release();
                     if (audio != null && focusHeld) audio.abandonAudioFocus(focusChange);
                     focusHeld = false;

@@ -10,15 +10,25 @@ import android.os.Handler;
 import android.os.Looper;
 import android.text.Editable;
 import android.text.InputType;
+import android.text.TextUtils;
 import android.text.TextWatcher;
 import android.view.Gravity;
+import android.view.View;
 import android.widget.Button;
-import android.widget.CheckBox;
 import android.widget.EditText;
 import android.widget.LinearLayout;
 import android.widget.ScrollView;
 import android.widget.TextView;
+import com.pilipala.source.WebdavBindCrypto;
+import java.io.ByteArrayOutputStream;
 import java.io.File;
+import java.io.IOException;
+import java.io.InputStream;
+import java.io.OutputStream;
+import java.net.HttpURLConnection;
+import java.net.URI;
+import java.net.URL;
+import java.nio.charset.StandardCharsets;
 import java.text.SimpleDateFormat;
 import java.util.ArrayList;
 import java.util.Collections;
@@ -405,7 +415,9 @@ final class CloudSyncDialog {
             if (a.config != null
                     && a.config.raw != null
                     && !a.config.raw.isEmpty()
-                    && !ConfigLibrary.isLocalFileOrigin(a.configOrigin)) {
+                    && !ConfigLibrary.isLocalFileOrigin(a.configOrigin)
+                    && !TvMultiSourceStore.isEffectiveRuntimeConfig(a.config, a.configOrigin)
+                    && !SubscriptionManager.isMergedOrigin(a.configOrigin)) {
                 try {
                     library.rememberIfAbsent(
                             a.config.raw,
@@ -726,6 +738,7 @@ final class CloudSyncDialog {
                     String favoritesJson,
                     String tombstonesJson,
                     CloudSync.MergeResult result) {
+                synchronized (WatchHistory.PERSISTENCE_LOCK) {
                 boolean isHistCorrupt =
                         WatchHistory.isCorrupted()
                                 || prefs.getBoolean(WatchHistory.CORRUPTED_PREF, false);
@@ -735,11 +748,13 @@ final class CloudSyncDialog {
                             historyJson,
                             (json, corrupted) ->
                                     ed.putString(Prefs.WATCH_HISTORY, json)
-                                            .putBoolean(WatchHistory.CORRUPTED_PREF, corrupted));
+                                                .putBoolean(
+                                                        WatchHistory.CORRUPTED_PREF, corrupted));
                 }
                 ed.putString(Prefs.FAVORITES, favoritesJson)
                         .putString(Prefs.SYNC_TOMBSTONES, tombstonesJson)
                         .apply();
+            }
             }
         };
     }
@@ -786,10 +801,14 @@ final class CloudSyncDialog {
                 });
         final boolean syncSubs = syncFlags[0];
         final boolean syncHist = syncFlags[1];
+        final SharedPreferences prefs = a.prefs;
+        CloudSync.MergeResult res = null;
+        final int maxSubEpochRetries = syncSubs ? 3 : 0;
+        for (int attempt = 0; attempt <= maxSubEpochRetries; attempt++) {
+            long epochBeforeCollect = WatchHistory.restoreEpoch();
         final List<CloudSync.SubscriptionItem> localSubs =
                 syncSubs ? collectPublicSubscriptions(a) : null;
-        final SharedPreferences prefs = a.prefs;
-        CloudSync.MergeResult res =
+            CloudSync.MergeResult candidate =
                 CloudSync.mergeSerial(
                         WatchHistory.STORAGE_EXECUTOR,
                         buildPrefsStore(prefs),
@@ -798,6 +817,17 @@ final class CloudSyncDialog {
                         syncHist,
                         remoteJson,
                         now);
+            if (!syncSubs || WatchHistory.restoreEpoch() == epochBeforeCollect) {
+                res = candidate;
+                break;
+            }
+            if (attempt == maxSubEpochRetries) {
+                throw new java.io.IOException("本地配置刚被备份还原更新，已取消过期云同步合并");
+            }
+        }
+        if (res == null) {
+            throw new java.io.IOException("云同步合并结果为空");
+        }
 
         if (syncSubs && res.subscriptions != null && !a.isDestroyed() && !a.isFinishing()) {
             applyMergedSubscriptions(a, res.subscriptions, res.tombstonesJson);
@@ -858,6 +888,296 @@ final class CloudSyncDialog {
                     });
             return merged.payloadJson;
         };
+    }
+
+    static ConfigTransferServer.BindHandler lanBindHandler(
+            final MainActivity a, final Runnable onBound) {
+        return (method, bindKey, requestBody) -> {
+            if (a == null || a.privateMode || a.prefs == null) {
+                throw new IOException("当前状态不支持 WebDAV 绑定");
+            }
+            final Context appCtx =
+                    a.getApplicationContext() != null ? a.getApplicationContext() : a;
+            if ("GET".equalsIgnoreCase(method)) {
+                String url = a.prefs.getString(Prefs.WEBDAV_URL, "").trim();
+                org.json.JSONObject out = new org.json.JSONObject();
+                out.put("v", 1);
+                out.put("type", "webdav_bind");
+                if (isValidHttpUrl(url)) {
+                    String user = a.prefs.getString(Prefs.WEBDAV_USER, "").trim();
+                    final AtomicReference<String> passHolder = new AtomicReference<>("");
+                    final CountDownLatch passLatch = new CountDownLatch(1);
+                    SYNC_EXEC.execute(
+                            () -> {
+                                try {
+                                    String loaded = SecureStorage.getWebdavPass(appCtx);
+                                    passHolder.set(loaded == null ? "" : loaded);
+                                } finally {
+                                    passLatch.countDown();
+                                }
+                            });
+                    try {
+                        passLatch.await(3, TimeUnit.SECONDS);
+                    } catch (InterruptedException ignored) {
+                        Thread.currentThread().interrupt();
+                    }
+                    String pass = passHolder.get();
+                    out.put("mode", "config");
+                    out.put("url", url);
+                    out.put("username", user);
+                    out.put("password", pass);
+                    out.put("auto", isAutoEnabled(a));
+                    out.put("syncSubs", isSyncSubscriptionsEnabled(a));
+                    out.put("syncHistory", isSyncHistoryEnabled(a));
+                } else {
+                    out.put("mode", "unconfigured");
+                }
+                return WebdavBindCrypto.sealJson(bindKey, out);
+            }
+            if ("POST".equalsIgnoreCase(method)) {
+                org.json.JSONObject req = WebdavBindCrypto.openJson(bindKey, requestBody);
+                if (!"webdav_bind".equals(req.optString("type", ""))) {
+                    throw new IOException("不支持的绑定载荷类型");
+                }
+                String url = req.optString("url", "").trim();
+                if (!isValidHttpUrl(url)) {
+                    throw new IOException("WebDAV 地址仅支持 HTTP/HTTPS");
+                }
+                String user = req.optString("username", "").trim();
+                String pass = req.optString("password", "");
+                boolean auto = req.optBoolean("auto", true);
+                boolean syncSubs = req.optBoolean("syncSubs", true);
+                boolean syncHist = req.optBoolean("syncHistory", true);
+                applyBoundWebdavPrefs(a, appCtx, url, user, pass, auto, syncSubs, syncHist);
+                a.ui.post(
+                        () -> {
+                            if (a.isDestroyed() || a.isFinishing()) return;
+                            a.toast("已通过局域网扫码自动绑定 WebDAV");
+                            if (onBound != null) onBound.run();
+                            if (auto) {
+                                runWebdavSync(a, true, onBound);
+                            }
+                        });
+                org.json.JSONObject ack = new org.json.JSONObject();
+                ack.put("v", 1);
+                ack.put("type", "webdav_bind_ack");
+                ack.put("ok", true);
+                ack.put("url", url);
+                return WebdavBindCrypto.sealJson(bindKey, ack);
+            }
+            throw new IOException("Unsupported bind HTTP method");
+        };
+    }
+
+    private static boolean isValidHttpUrl(String rawUrl) {
+        if (rawUrl == null) return false;
+        String trimmed = rawUrl.trim();
+        if (trimmed.isEmpty()) return false;
+        try {
+            URI uri = URI.create(trimmed);
+            String scheme = uri.getScheme();
+            return ("http".equalsIgnoreCase(scheme) || "https".equalsIgnoreCase(scheme))
+                    && uri.getHost() != null
+                    && !uri.getHost().trim().isEmpty();
+        } catch (Exception ignored) {
+            return false;
+        }
+    }
+
+    private static void applyBoundWebdavPrefs(
+            MainActivity a,
+            Context appCtx,
+            String url,
+            String user,
+            String pass,
+            boolean auto,
+            boolean syncSubs,
+            boolean syncHist) {
+        RUNTIME.tracker.resetBackoff();
+        a.prefs
+                .edit()
+                .putString(Prefs.WEBDAV_URL, url)
+                .putString(Prefs.WEBDAV_USER, user)
+                .putBoolean(Prefs.WEBDAV_AUTO, auto)
+                .putBoolean(Prefs.WEBDAV_SYNC_SUBS, syncSubs)
+                .putBoolean(PREF_WEBDAV_SYNC_HISTORY, syncHist)
+                .apply();
+        final String safePass = pass == null ? "" : pass;
+        SYNC_EXEC.execute(
+                () -> {
+                    SecureStorage.setWebdavPass(appCtx, safePass);
+                    SecureStorage.consumeReenterPasswordRequired(appCtx);
+                });
+    }
+
+    private static String exchangeLanBindHttp(String url, String method, String jsonBody)
+            throws IOException {
+        HttpURLConnection conn = (HttpURLConnection) new URL(url).openConnection();
+        conn.setInstanceFollowRedirects(false);
+        conn.setConnectTimeout(8000);
+        conn.setReadTimeout(8000);
+        conn.setUseCaches(false);
+        conn.setRequestMethod(method);
+        conn.setRequestProperty("User-Agent", "MarcoMovie-Sync/2.0");
+        conn.setRequestProperty("Accept", "application/json");
+        try {
+            if ("POST".equals(method)) {
+                byte[] bytes = (jsonBody == null ? "" : jsonBody).getBytes(StandardCharsets.UTF_8);
+                conn.setDoOutput(true);
+                conn.setFixedLengthStreamingMode(bytes.length);
+                conn.setRequestProperty("Content-Type", "application/json; charset=utf-8");
+                try (OutputStream out = conn.getOutputStream()) {
+                    out.write(bytes);
+                }
+            }
+            int code = conn.getResponseCode();
+            if (code == 410) {
+                throw new IOException("对方设备的二维码会话已过期，请刷新后重试");
+            }
+            if (code < 200 || code >= 300) {
+                throw new IOException("WebDAV 绑定请求失败 (HTTP " + code + ")");
+            }
+            try (InputStream in = conn.getInputStream();
+                    ByteArrayOutputStream bos = new ByteArrayOutputStream()) {
+                byte[] buf = new byte[4096];
+                int n;
+                while ((n = in.read(buf)) != -1) {
+                    if (bos.size() + n > 65536) {
+                        throw new IOException("绑定响应超出大小限制");
+                    }
+                    bos.write(buf, 0, n);
+                }
+                return new String(bos.toByteArray(), StandardCharsets.UTF_8);
+            }
+        } finally {
+            conn.disconnect();
+        }
+    }
+
+    static void runLanWebdavBindAndSync(
+            final MainActivity a, final String rawInput, final Runnable onComplete) {
+        final WebdavBindCrypto.ParsedBindTarget target =
+                WebdavBindCrypto.parseBindQrInput(rawInput);
+        if (target == null) {
+            runLanPeerSync(a, rawInput, onComplete);
+            return;
+        }
+        if (a == null || a.privateMode) {
+            if (a != null && a.privateMode) a.toast("隐私空间数据不参与 WebDAV 绑定或局域网同步");
+            return;
+        }
+        if (!IN_FLIGHT.compareAndSet(false, true)) {
+            a.toast("正在同步中，请稍候…");
+            return;
+        }
+        final Context appCtx = a.getApplicationContext() != null ? a.getApplicationContext() : a;
+        final boolean syncSubs = isSyncSubscriptionsEnabled(a);
+        a.toast("正在通过加密通道绑定 WebDAV 并同步…");
+        SYNC_EXEC.execute(
+                () -> {
+                    boolean triggerFollowUpWebdavSync = false;
+                    try {
+                        String localUrl = a.prefs.getString(Prefs.WEBDAV_URL, "").trim();
+                        String statusMsg;
+                        if (isValidHttpUrl(localUrl)) {
+                            String localUser = a.prefs.getString(Prefs.WEBDAV_USER, "").trim();
+                            String localPass = SecureStorage.getWebdavPass(appCtx);
+                            if (localPass == null) localPass = "";
+                            org.json.JSONObject push = new org.json.JSONObject();
+                            push.put("v", 1);
+                            push.put("type", "webdav_bind");
+                            push.put("mode", "push");
+                            push.put("url", localUrl);
+                            push.put("username", localUser);
+                            push.put("password", localPass);
+                            push.put("auto", isAutoEnabled(a));
+                            push.put("syncSubs", isSyncSubscriptionsEnabled(a));
+                            push.put("syncHistory", isSyncHistoryEnabled(a));
+                            String reqEnv = WebdavBindCrypto.sealJson(target.key, push);
+                            String ackEnv = exchangeLanBindHttp(target.bindUrl, "POST", reqEnv);
+                            org.json.JSONObject ack = WebdavBindCrypto.openJson(target.key, ackEnv);
+                            if (!ack.optBoolean("ok", false)) {
+                                throw new IOException("对方拒绝了 WebDAV 绑定");
+                            }
+                            statusMsg = "已推送 WebDAV 配置到对方设备";
+                        } else {
+                            String getEnv = exchangeLanBindHttp(target.bindUrl, "GET", null);
+                            org.json.JSONObject remote =
+                                    WebdavBindCrypto.openJson(target.key, getEnv);
+                            String mode = remote.optString("mode", "");
+                            String remoteUrl = remote.optString("url", "").trim();
+                            if ("config".equals(mode) && isValidHttpUrl(remoteUrl)) {
+                                String remoteUser = remote.optString("username", "").trim();
+                                String remotePass = remote.optString("password", "");
+                                boolean auto = remote.optBoolean("auto", true);
+                                boolean rSubs = remote.optBoolean("syncSubs", true);
+                                boolean rHist = remote.optBoolean("syncHistory", true);
+                                applyBoundWebdavPrefs(
+                                        a,
+                                        appCtx,
+                                        remoteUrl,
+                                        remoteUser,
+                                        remotePass,
+                                        auto,
+                                        rSubs,
+                                        rHist);
+                                statusMsg = "已从对方设备导入并绑定 WebDAV";
+                                triggerFollowUpWebdavSync = auto;
+                            } else {
+                                statusMsg = "对方未配置 WebDAV，已完成局域网同步";
+                            }
+                        }
+                        final long now = System.currentTimeMillis();
+                        final CloudSync.MergeResult r =
+                                CloudSync.syncLanPeer(
+                                        target.syncUrl,
+                                        new CloudSync.LanPeerCallback() {
+                                            @Override
+                                            public String exportLocalPayload() throws Exception {
+                                                return exportCurrentPayload(a, now);
+                                            }
+
+                                            @Override
+                                            public CloudSync.MergeResult applyMergedPayload(
+                                                    String remoteMergedPayloadJson)
+                                                    throws Exception {
+                                                return mergeAndPersistLocal(
+                                                        a, remoteMergedPayloadJson, now);
+                                            }
+                                        });
+                        final String okSummary = formatCounts(statusMsg, r, syncSubs);
+                        final boolean doWebdavFollowUp = triggerFollowUpWebdavSync;
+                        a.ui.post(
+                                () -> {
+                                    a.prefs
+                                            .edit()
+                                            .putLong(Prefs.SYNC_LAST_TIME, now)
+                                            .putString(Prefs.SYNC_LAST_STATUS, okSummary)
+                                            .apply();
+                                    if (!a.isFinishing()) {
+                                        a.toast(okSummary);
+                                        if (onComplete != null) onComplete.run();
+                                        if (doWebdavFollowUp) {
+                                            MAIN.post(() -> runWebdavSync(a, true, onComplete));
+                                        }
+                                    }
+                                });
+                    } catch (Exception e) {
+                        AppLog.w("CloudSync", "LAN WebDAV bind failed", e);
+                        final String errMsg =
+                                e.getMessage() == null
+                                        ? e.getClass().getSimpleName()
+                                        : e.getMessage();
+                        a.ui.post(
+                                () -> {
+                                    if (!a.isFinishing()) {
+                                        a.notice("局域网 WebDAV 绑定未完成：" + errMsg);
+                                    }
+                                });
+                    } finally {
+                        IN_FLIGHT.set(false);
+                    }
+                });
     }
 
     private static String formatCounts(
@@ -1182,23 +1502,28 @@ final class CloudSyncDialog {
                             });
                 });
 
-        final CheckBox autoCheck = new CheckBox(a);
-        autoCheck.setText("开启后台自动云同步（启动自动拉取，播放进度、收藏与订阅变更自动推送）");
-        autoCheck.setTextColor(MainActivity.WHITE);
-        autoCheck.setTextSize(13);
-        autoCheck.setChecked(a.prefs.getBoolean(Prefs.WEBDAV_AUTO, true));
-        panel.addView(autoCheck, new LinearLayout.LayoutParams(-1, -2));
+        panel.setClipChildren(false);
+        panel.setClipToPadding(false);
 
-        final CheckBox subsCheck = new CheckBox(a);
-        subsCheck.setTag("cloud-sync-subs-toggle");
-        subsCheck.setText("同时同步我的订阅源配置（新设备一次同步即可拿到公开订阅源 + 进度 + 收藏，不含隐私空间）");
-        subsCheck.setTextColor(MainActivity.WHITE);
-        subsCheck.setTextSize(13);
-        subsCheck.setChecked(a.prefs.getBoolean(Prefs.WEBDAV_SYNC_SUBS, true));
-        subsCheck.setOnCheckedChangeListener(
-                (btn, checked) ->
+        final TvToggleRow autoToggle =
+                new TvToggleRow(
+                        a,
+                        "开启后台自动云同步（启动自动拉取，播放进度、收藏与订阅变更自动推送）",
+                        "cloud-sync-auto-toggle",
+                        a.prefs.getBoolean(Prefs.WEBDAV_AUTO, true),
+                        null);
+        panel.addView(autoToggle.row, new LinearLayout.LayoutParams(-1, -2));
+        a.gap(panel, 6);
+
+        final TvToggleRow subsToggle =
+                new TvToggleRow(
+                        a,
+                        "同时同步我的订阅源配置（新设备一次同步即可拿到公开订阅源 + 进度 + 收藏，不含隐私空间）",
+                        "cloud-sync-subs-toggle",
+                        a.prefs.getBoolean(Prefs.WEBDAV_SYNC_SUBS, true),
+                        checked ->
                         a.prefs.edit().putBoolean(Prefs.WEBDAV_SYNC_SUBS, checked).apply());
-        panel.addView(subsCheck, new LinearLayout.LayoutParams(-1, -2));
+        panel.addView(subsToggle.row, new LinearLayout.LayoutParams(-1, -2));
         a.gap(panel, 10);
 
         final AppDialog[] holder = new AppDialog[1];
@@ -1228,8 +1553,8 @@ final class CloudSyncDialog {
                                                 passInput,
                                                 passLoaded.get() || passEditedByUser.get(),
                                                 false,
-                                                autoCheck,
-                                                subsCheck);
+                                                autoToggle.checked,
+                                                subsToggle.checked);
                                         if (holder[0] != null) holder[0].dismiss();
                                         runWebdavSync(
                                                 a,
@@ -1245,12 +1570,37 @@ final class CloudSyncDialog {
                                 proceed.run();
                             }
                         });
-        syncNowBtn.setBackground(a.bg(0xff0a84ff, 12));
-        syncNowBtn.setTextColor(Color.WHITE);
+        syncNowBtn.setTag(AppDialog.TAG_BUTTON_OPT_OUT, Boolean.TRUE);
+        FocusMotion.style(
+                a,
+                syncNowBtn,
+                syncNowBtn.hasFocus(),
+                0xff0a84ff,
+                MainActivity.WHITE,
+                12,
+                Color.WHITE,
+                MainActivity.DARK,
+                true,
+                1.015f);
+        syncNowBtn.setOnFocusChangeListener(
+                (v, f) ->
+                        FocusMotion.style(
+                                a,
+                                syncNowBtn,
+                                f,
+                                0xff0a84ff,
+                                MainActivity.WHITE,
+                                12,
+                                Color.WHITE,
+                                MainActivity.DARK,
+                                true,
+                                1.015f));
         panel.addView(syncNowBtn, new LinearLayout.LayoutParams(-1, a.dp(44)));
         a.gap(panel, 8);
 
         LinearLayout subActions = a.row();
+        subActions.setClipChildren(false);
+        subActions.setClipToPadding(false);
         Button saveOnlyBtn =
                 a.navButton(
                         "仅保存配置",
@@ -1265,8 +1615,8 @@ final class CloudSyncDialog {
                                                 passInput,
                                                 passLoaded.get() || passEditedByUser.get(),
                                                 true,
-                                                autoCheck,
-                                                subsCheck);
+                                                autoToggle.checked,
+                                                subsToggle.checked);
                                         a.toast("已保存多端同步配置");
                                         if (holder[0] != null) holder[0].dismiss();
                                         if (onUpdated != null) onUpdated.run();
@@ -1319,12 +1669,14 @@ final class CloudSyncDialog {
         a.gap(panel, 8);
 
         LinearLayout lanRow = a.vertical();
+        lanRow.setClipChildren(false);
+        lanRow.setClipToPadding(false);
         Button openQrBtn =
                 a.navButton(
                         "打开本机局域网接收码（二维码 5 分钟有效）",
                         "cloud-sync-lan-receive",
                         () -> {
-                            saveToggleOnly(a, autoCheck, subsCheck);
+                            saveToggleOnly(a, autoToggle.checked, subsToggle.checked);
                             if (holder[0] != null) holder[0].dismiss();
                             if (a.phoneConfig != null) a.phoneConfig.close();
                             a.phoneConfig = new PhoneConfigDialog(a);
@@ -1339,7 +1691,7 @@ final class CloudSyncDialog {
                         "连接局域网其他设备并双向同步",
                         "cloud-sync-lan-connect",
                         () -> {
-                            saveToggleOnly(a, autoCheck, subsCheck);
+                            saveToggleOnly(a, autoToggle.checked, subsToggle.checked);
                             if (holder[0] != null) holder[0].dismiss();
                             showLanConnectDialog(a, onUpdated);
                         });
@@ -1349,6 +1701,7 @@ final class CloudSyncDialog {
         AppDialog dialog =
                 new AppDialog.Builder(a)
                         .setTitle("多端网络同步")
+                        .setWide(true)
                         .setView(panel)
                         .setNegativeButton("关闭", null)
                         .create();
@@ -1421,7 +1774,7 @@ final class CloudSyncDialog {
                                         a.toast("请输入对方设备的局域网同步地址");
                                         return;
                                     }
-                                    runLanPeerSync(
+                                    runLanWebdavBindAndSync(
                                             a,
                                             raw,
                                             () -> {
@@ -1435,11 +1788,11 @@ final class CloudSyncDialog {
         lanDialog.show();
     }
 
-    private static void saveToggleOnly(MainActivity a, CheckBox autoCheck, CheckBox subsCheck) {
+    private static void saveToggleOnly(MainActivity a, boolean autoSync, boolean syncSubs) {
         a.prefs
                 .edit()
-                .putBoolean(Prefs.WEBDAV_AUTO, autoCheck.isChecked())
-                .putBoolean(Prefs.WEBDAV_SYNC_SUBS, subsCheck.isChecked())
+                .putBoolean(Prefs.WEBDAV_AUTO, autoSync)
+                .putBoolean(Prefs.WEBDAV_SYNC_SUBS, syncSubs)
                 .apply();
     }
 
@@ -1467,16 +1820,16 @@ final class CloudSyncDialog {
             EditText passInput,
             boolean shouldPersistPass,
             boolean notifyReauth,
-            CheckBox autoCheck,
-            CheckBox subsCheck) {
+            boolean autoSync,
+            boolean syncSubs) {
         final String pass = passInput.getText().toString();
         RUNTIME.tracker.resetBackoff();
         a.prefs
                 .edit()
                 .putString(Prefs.WEBDAV_URL, urlInput.getText().toString().trim())
                 .putString(Prefs.WEBDAV_USER, userInput.getText().toString().trim())
-                .putBoolean(Prefs.WEBDAV_AUTO, autoCheck.isChecked())
-                .putBoolean(Prefs.WEBDAV_SYNC_SUBS, subsCheck.isChecked())
+                .putBoolean(Prefs.WEBDAV_AUTO, autoSync)
+                .putBoolean(Prefs.WEBDAV_SYNC_SUBS, syncSubs)
                 .apply();
         if (shouldPersistPass) {
             final Context appCtx =
@@ -1526,6 +1879,87 @@ final class CloudSyncDialog {
         static void add(MainActivity a, LinearLayout row, int dpWidth) {
             android.view.View v = new android.view.View(a);
             row.addView(v, new LinearLayout.LayoutParams(a.dp(dpWidth), 1));
+        }
+    }
+
+    private interface ToggleListener {
+        void onChanged(boolean checked);
+    }
+
+    private static final class TvToggleRow {
+        final LinearLayout row;
+        final TextView titleTv;
+        final TextView statePill;
+        boolean checked;
+
+        TvToggleRow(
+                final MainActivity a,
+                String title,
+                String tag,
+                boolean initialChecked,
+                final ToggleListener listener) {
+            this.checked = initialChecked;
+            this.row = a.row();
+            this.row.setTag(tag);
+            this.row.setGravity(Gravity.CENTER_VERTICAL);
+            this.row.setPadding(a.dp(12), a.dp(9), a.dp(12), a.dp(9));
+            this.row.setFocusable(true);
+            this.row.setFocusableInTouchMode(false);
+            this.row.setClickable(true);
+            UiCompat.setDefaultFocusHighlightEnabled(this.row, false);
+
+            this.titleTv = a.text(title, 12.8f, MainActivity.WHITE);
+            this.titleTv.setMaxLines(2);
+            this.titleTv.setEllipsize(TextUtils.TruncateAt.END);
+            this.titleTv.setLineSpacing(a.dp(2), 1f);
+            this.row.addView(this.titleTv, new LinearLayout.LayoutParams(0, -2, 1f));
+
+            this.statePill = a.text("", 12f, MainActivity.WHITE);
+            this.statePill.setTypeface(null, Typeface.BOLD);
+            this.statePill.setSingleLine(true);
+            this.statePill.setPadding(a.dp(10), a.dp(4), a.dp(10), a.dp(4));
+            LinearLayout.LayoutParams plp = new LinearLayout.LayoutParams(-2, -2);
+            plp.leftMargin = a.dp(10);
+            this.row.addView(this.statePill, plp);
+
+            applyVisual(a, this.row.hasFocus());
+            this.row.setOnFocusChangeListener((v, f) -> applyVisual(a, f));
+            this.row.setOnClickListener(
+                    v -> {
+                        this.checked = !this.checked;
+                        applyVisual(a, this.row.hasFocus());
+                        if (listener != null) listener.onChanged(this.checked);
+                    });
+        }
+
+        private void applyVisual(MainActivity a, boolean focused) {
+            this.row.setBackground(
+                    TvV17Surface.rounded(
+                            focused ? MainActivity.WHITE : 0x18ffffff,
+                            a.dp(12),
+                            focused ? 0xffffffff : 0x26ffffff,
+                            Math.max(1, a.dp(focused ? 1.5f : 1f))));
+            this.row.setScaleX(focused && !a.reduced ? 1.012f : 1f);
+            this.row.setScaleY(focused && !a.reduced ? 1.012f : 1f);
+            this.titleTv.setTextColor(focused ? MainActivity.DARK : MainActivity.WHITE);
+            this.statePill.setText(this.checked ? "已开启" : "已关闭");
+            if (focused) {
+                this.statePill.setBackground(
+                        TvV17Surface.rounded(
+                                this.checked ? 0x2216a34a : 0x1f000000,
+                                a.dp(999),
+                                this.checked ? 0x5516a34a : 0x33000000,
+                                1));
+                this.statePill.setTextColor(this.checked ? 0xff15803d : MainActivity.DARK);
+            } else if (this.checked) {
+                this.statePill.setBackground(
+                        TvV17Surface.rounded(0x3330d158, a.dp(999), 0x7330d158, 1));
+                this.statePill.setTextColor(0xff4ade80);
+            } else {
+                this.statePill.setBackground(
+                        TvV17Surface.rounded(0xa63a3a42, a.dp(999), 0x28ffffff, 1));
+                this.statePill.setTextColor(0xd9f5f5f7);
+            }
         }
     }
 }

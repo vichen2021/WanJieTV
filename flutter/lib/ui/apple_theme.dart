@@ -662,6 +662,25 @@ class MarcoBrandLogo extends StatelessWidget {
   });
   @override
   Widget build(BuildContext context) {
+    if (OhosRuntime.isOhos) {
+      // Each horizontal master already contains the M and its wordmark.
+      final darkSurface = forceLightInk || ApplePalette.isDarkOf(context);
+      final width = showWordmark ? iconSize * 1872 / 422 : iconSize;
+      final pixelRatio = MediaQuery.maybeOf(context)?.devicePixelRatio ?? 1.0;
+      return Image.asset(
+        showWordmark
+            ? 'assets/brand-horizontal-${darkSurface ? 'dark' : 'light'}.png'
+            : 'assets/logo_mark.png',
+        width: width,
+        height: iconSize,
+        cacheWidth: (width * pixelRatio)
+            .round()
+            .clamp(1, showWordmark ? 1872 : 1254)
+            .toInt(),
+        fit: BoxFit.contain,
+        semanticLabel: 'Marco Movie',
+      );
+    }
     final iconWidget = SizedBox(
       width: iconSize,
       height: iconSize,
@@ -2553,7 +2572,7 @@ class _AppleLiquidGlassDockState extends State<AppleLiquidGlassDock> {
       key: ValueKey('dock-tab-menu-anchor-$index'),
       menuKey: ValueKey('dock-tab-menu-$index'),
       openOnTap: false,
-      menuWidth: 188,
+      menuWidth: 214,
       minTouchWidth: 44,
       minTouchHeight: 44,
       preferredAnchor: Alignment.topCenter,

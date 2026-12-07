@@ -182,10 +182,10 @@ final class CrashReportStore {
         return new File(filesDir, DIR_NAME);
     }
 
-    /** Strips URLs, tokens, cookies, credentials, LAN IPs, and storage paths before writing. */
+    /** Strips AI secrets, URLs, tokens, cookies, credentials, LAN IPs, and storage paths. */
     static String sanitize(String raw) {
         if (raw == null || raw.isEmpty()) return "";
-        String s = raw;
+        String s = AppLog.sanitize(raw);
         s = URL_PATTERN.matcher(s).replaceAll("[URL_REDACTED]");
         s = GH_TOKEN_PATTERN.matcher(s).replaceAll("[TOKEN_REDACTED]");
         s = BEARER_PATTERN.matcher(s).replaceAll("Bearer [REDACTED]");
@@ -213,6 +213,34 @@ final class CrashReportStore {
                         topFrame = t;
                         break;
                     }
+                }
+            }
+            if (topFrame.isEmpty() && KIND_NATIVE.equals(kind)) {
+                String abortSig = "";
+                String firstPc = "";
+                String appNativeFrame = "";
+                for (String line : lines) {
+                    String t = line.trim();
+                    if (abortSig.isEmpty() && t.startsWith("AbortMessage:")) {
+                        abortSig = normalizeNativeFrameForFingerprint(t);
+                    } else if (t.startsWith("#") && t.contains(" pc ")) {
+                        String norm = normalizeNativeFrameForFingerprint(t);
+                        if (firstPc.isEmpty()) firstPc = norm;
+                        if (appNativeFrame.isEmpty() && isAppNativeFrame(t)) {
+                            appNativeFrame = norm;
+                        }
+                    } else if (appNativeFrame.isEmpty() && isAppNativeFrame(t)) {
+                        appNativeFrame = normalizeNativeFrameForFingerprint(t);
+                    }
+                }
+                if (!abortSig.isEmpty() && !appNativeFrame.isEmpty()) {
+                    topFrame = abortSig + "|" + appNativeFrame;
+                } else if (!appNativeFrame.isEmpty()) {
+                    topFrame = appNativeFrame;
+                } else if (!abortSig.isEmpty()) {
+                    topFrame = abortSig;
+                } else if (!firstPc.isEmpty()) {
+                    topFrame = firstPc;
                 }
             }
         }
@@ -552,7 +580,9 @@ final class CrashReportStore {
                 r.stackTrace = traceBuf.toString();
                 r.fingerprint =
                         computeFingerprint(
-                                kind, "reason_" + reason + "_sig_" + info.getStatus(), desc);
+                                kind,
+                                "reason_" + reason + "_sig_" + info.getStatus(),
+                                r.stackTrace);
                 saveReport(filesDir, r);
                 existing.add(r);
             }
@@ -587,6 +617,14 @@ final class CrashReportStore {
      */
     static String extractSanitizedNativeTrace(byte[] rawTrace) {
         if (rawTrace == null || rawTrace.length == 0) return "";
+        // Android 12+ ApplicationExitInfo returns binary Tombstone protobuf streams. Try decoding
+        // Signal, AbortMessage, Cause, crashing thread (#00..), and active app native threads
+        // first—even if long ASCII abort_message/paths push the initial 512-byte sample over 80%
+        // printable ASCII.
+        String decodedTombstone = parseTombstoneProto(rawTrace);
+        if (!decodedTombstone.isEmpty()) {
+            return decodedTombstone;
+        }
         int printable = 0;
         int sampleLen = Math.min(rawTrace.length, 512);
         for (int i = 0; i < sampleLen; i++) {
@@ -606,7 +644,7 @@ final class CrashReportStore {
             }
             return out.toString().trim();
         }
-        // Binary protobuf tombstone: extract printable ASCII tokens that identify signal, abort
+        // Fallback binary trace: extract printable ASCII tokens that identify signal, abort
         // cause, library paths (.so), symbol names, or build IDs while redacting private paths.
         java.util.LinkedHashSet<String> tokens = new java.util.LinkedHashSet<>();
         StringBuilder run = new StringBuilder();
@@ -630,6 +668,334 @@ final class CrashReportStore {
             out.append(token).append('\n');
         }
         return out.toString().trim();
+    }
+
+    private static String normalizeNativeFrameForFingerprint(String line) {
+        if (line == null) return "";
+        String norm = line.replaceAll("0x[0-9a-fA-F]+", "0xADDR");
+        norm = norm.replaceAll("\\b(tid|pid)=\\d+", "$1=?");
+        norm = norm.replaceAll("/data/app/~~[^/]+/[^/]+/", "/data/app/.../");
+        return norm.length() > 180 ? norm.substring(0, 180) : norm;
+    }
+
+    private static boolean isAppNativeFrame(String line) {
+        if (line == null || line.isEmpty()) return false;
+        String lower = line.toLowerCase(Locale.ROOT);
+        return lower.contains("marcomovie")
+                || lower.contains("libpython")
+                || lower.contains("libmarco")
+                || lower.contains("libmpv")
+                || lower.contains("libplayer")
+                || lower.contains("libquickjs")
+                || lower.contains("libnode")
+                || lower.contains("libjlibtorrent")
+                || lower.contains("csp-lib")
+                || lower.contains("python311");
+    }
+
+    private static final class TombstoneFrame {
+        long relPc;
+        String functionName = "";
+        long functionOffset;
+        String fileName = "";
+        String buildId = "";
+    }
+
+    private static final class TombstoneThread {
+        int id;
+        String name = "";
+        final List<TombstoneFrame> frames = new ArrayList<>();
+    }
+
+    private static final class ProtoCursor {
+        final byte[] data;
+        int pos;
+        final int end;
+
+        ProtoCursor(byte[] data, int pos, int end) {
+            this.data = data;
+            this.pos = pos;
+            this.end = end;
+        }
+
+        boolean hasMore() {
+            return pos < end;
+        }
+
+        long readVarint() {
+            long result = 0L;
+            int shift = 0;
+            while (pos < end) {
+                int b = data[pos++] & 0xff;
+                if (shift >= 64) {
+                    throw new IllegalArgumentException("varint overflow");
+                }
+                result |= ((long) (b & 0x7f)) << shift;
+                if ((b & 0x80) == 0) {
+                    return result;
+                }
+                shift += 7;
+            }
+            throw new IllegalArgumentException("truncated varint");
+        }
+
+        int[] readLengthSlice() {
+            long rawLen = readVarint();
+            if (rawLen < 0 || rawLen > (end - pos)) {
+                throw new IllegalArgumentException("invalid length-delimited field");
+            }
+            int len = (int) rawLen;
+            int start = pos;
+            pos += len;
+            return new int[] {start, start + len};
+        }
+
+        String readUtf8String() {
+            int[] slice = readLengthSlice();
+            return new String(data, slice[0], slice[1] - slice[0], StandardCharsets.UTF_8);
+        }
+
+        void skip(int wireType) {
+            switch (wireType) {
+                case 0:
+                    readVarint();
+                    break;
+                case 1:
+                    if (end - pos < 8) throw new IllegalArgumentException("truncated i64");
+                    pos += 8;
+                    break;
+                case 2:
+                    readLengthSlice();
+                    break;
+                case 5:
+                    if (end - pos < 4) throw new IllegalArgumentException("truncated i32");
+                    pos += 4;
+                    break;
+                default:
+                    throw new IllegalArgumentException("unsupported wire type: " + wireType);
+            }
+        }
+    }
+
+    /**
+     * Zero-dependency decoder for Android 12–16 {@code debuggerd} protobuf tombstones
+     * (system/core/debuggerd/proto/tombstone.proto). Returns empty string cleanly on non-protobuf
+     * or truncated synthetic traces so callers fall back to token scanning.
+     */
+    static String parseTombstoneProto(byte[] rawTrace) {
+        if (rawTrace == null || rawTrace.length < 4) return "";
+        try {
+            ProtoCursor root = new ProtoCursor(rawTrace, 0, rawTrace.length);
+            int crashingTid = 0;
+            String sigName = "";
+            String sigCode = "";
+            boolean hasFaultAddr = false;
+            long faultAddr = 0L;
+            String abortMessage = "";
+            List<String> causes = new ArrayList<>();
+            java.util.Map<Integer, TombstoneThread> threads = new java.util.LinkedHashMap<>();
+
+            while (root.hasMore()) {
+                long tag = root.readVarint();
+                int field = (int) (tag >>> 3);
+                int wire = (int) (tag & 0x7L);
+                if (field <= 0) return "";
+                if (field == 6 && wire == 0) {
+                    crashingTid = (int) root.readVarint();
+                } else if (field == 10 && wire == 2) {
+                    int[] s = root.readLengthSlice();
+                    ProtoCursor sc = new ProtoCursor(rawTrace, s[0], s[1]);
+                    while (sc.hasMore()) {
+                        long st = sc.readVarint();
+                        int sf = (int) (st >>> 3);
+                        int sw = (int) (st & 0x7L);
+                        if (sf == 2 && sw == 2) sigName = sc.readUtf8String();
+                        else if (sf == 4 && sw == 2) sigCode = sc.readUtf8String();
+                        else if (sf == 7 && sw == 0) hasFaultAddr = sc.readVarint() != 0L;
+                        else if (sf == 8 && sw == 0) faultAddr = sc.readVarint();
+                        else sc.skip(sw);
+                    }
+                } else if (field == 14 && wire == 2) {
+                    abortMessage = root.readUtf8String();
+                } else if (field == 15 && wire == 2) {
+                    int[] c = root.readLengthSlice();
+                    ProtoCursor cc = new ProtoCursor(rawTrace, c[0], c[1]);
+                    while (cc.hasMore()) {
+                        long ct = cc.readVarint();
+                        int cf = (int) (ct >>> 3);
+                        int cw = (int) (ct & 0x7L);
+                        if (cf == 1 && cw == 2) {
+                            String hr = cc.readUtf8String();
+                            if (!hr.isEmpty()) causes.add(hr);
+                        } else {
+                            cc.skip(cw);
+                        }
+                    }
+                } else if (field == 16 && wire == 2) {
+                    int[] me = root.readLengthSlice();
+                    ProtoCursor mc = new ProtoCursor(rawTrace, me[0], me[1]);
+                    int mapTid = 0;
+                    TombstoneThread thr = null;
+                    while (mc.hasMore()) {
+                        long mt = mc.readVarint();
+                        int mf = (int) (mt >>> 3);
+                        int mw = (int) (mt & 0x7L);
+                        if (mf == 1 && mw == 0) {
+                            mapTid = (int) mc.readVarint();
+                        } else if (mf == 2 && mw == 2) {
+                            int[] ts = mc.readLengthSlice();
+                            thr = parseTombstoneThread(rawTrace, ts[0], ts[1]);
+                        } else {
+                            mc.skip(mw);
+                        }
+                    }
+                    if (thr != null) {
+                        if (thr.id == 0 && mapTid != 0) thr.id = mapTid;
+                        int key = mapTid != 0 ? mapTid : thr.id;
+                        if (threads.size() < 256 || key == crashingTid) {
+                            threads.put(key, thr);
+                        }
+                    }
+                } else {
+                    root.skip(wire);
+                }
+            }
+
+            boolean hasValidFrame = false;
+            for (TombstoneThread t : threads.values()) {
+                for (TombstoneFrame f : t.frames) {
+                    if (!f.fileName.isEmpty() || !f.functionName.isEmpty()) {
+                        hasValidFrame = true;
+                        break;
+                    }
+                }
+                if (hasValidFrame) break;
+            }
+            if (!hasValidFrame
+                    && !(!sigName.isEmpty() && (!causes.isEmpty() || !abortMessage.isEmpty()))) {
+                return "";
+            }
+            TombstoneThread crashingThread = crashingTid != 0 ? threads.get(crashingTid) : null;
+            StringBuilder out = new StringBuilder();
+            if (!sigName.isEmpty()) {
+                out.append("Signal: ").append(sanitize(sigName));
+                if (!sigCode.isEmpty()) {
+                    out.append(" (").append(sanitize(sigCode)).append(')');
+                }
+                if (hasFaultAddr) {
+                    out.append(" fault=0x").append(Long.toHexString(faultAddr));
+                }
+                out.append('\n');
+            }
+            if (!abortMessage.isEmpty()) {
+                String cleanAbort = sanitize(abortMessage).replace('\n', ' ').trim();
+                if (cleanAbort.length() > 600) {
+                    cleanAbort = cleanAbort.substring(0, 600) + "...";
+                }
+                out.append("AbortMessage: ").append(cleanAbort).append('\n');
+            }
+            for (String cause : causes) {
+                String cleanCause = sanitize(cause).replace('\n', ' ').trim();
+                if (cleanCause.length() > 240) cleanCause = cleanCause.substring(0, 240) + "...";
+                if (!cleanCause.isEmpty()) {
+                    out.append("Cause: ").append(cleanCause).append('\n');
+                }
+            }
+            if (crashingThread != null) {
+                appendFormattedThread(out, "CrashingThread", crashingThread, 24);
+            }
+            int extraShown = 0;
+            for (TombstoneThread t : threads.values()) {
+                if (t == crashingThread || t.frames.isEmpty()) continue;
+                boolean relevant = isAppNativeFrame(t.name);
+                if (!relevant) {
+                    for (TombstoneFrame f : t.frames) {
+                        if (isAppNativeFrame(f.fileName) || isAppNativeFrame(f.functionName)) {
+                            relevant = true;
+                            break;
+                        }
+                    }
+                }
+                if (relevant) {
+                    appendFormattedThread(out, "Thread", t, 6);
+                    if (++extraShown >= 3 || out.length() >= 3200) break;
+                }
+            }
+            String result = out.toString().trim();
+            return result.length() > 3500 ? result.substring(0, 3500) : result;
+        } catch (IllegalArgumentException | IndexOutOfBoundsException invalidProto) {
+            return "";
+        }
+    }
+
+    private static TombstoneThread parseTombstoneThread(byte[] data, int start, int end) {
+        TombstoneThread thr = new TombstoneThread();
+        ProtoCursor c = new ProtoCursor(data, start, end);
+        while (c.hasMore()) {
+            long tag = c.readVarint();
+            int field = (int) (tag >>> 3);
+            int wire = (int) (tag & 0x7L);
+            if (field == 1 && wire == 0) {
+                thr.id = (int) c.readVarint();
+            } else if (field == 2 && wire == 2) {
+                thr.name = c.readUtf8String();
+            } else if (field == 4 && wire == 2) {
+                int[] fs = c.readLengthSlice();
+                if (thr.frames.size() < 32) {
+                    thr.frames.add(parseTombstoneFrame(data, fs[0], fs[1]));
+                }
+            } else {
+                c.skip(wire);
+            }
+        }
+        return thr;
+    }
+
+    private static TombstoneFrame parseTombstoneFrame(byte[] data, int start, int end) {
+        TombstoneFrame f = new TombstoneFrame();
+        ProtoCursor c = new ProtoCursor(data, start, end);
+        while (c.hasMore()) {
+            long tag = c.readVarint();
+            int field = (int) (tag >>> 3);
+            int wire = (int) (tag & 0x7L);
+            if (field == 1 && wire == 0) f.relPc = c.readVarint();
+            else if (field == 4 && wire == 2) f.functionName = c.readUtf8String();
+            else if (field == 5 && wire == 0) f.functionOffset = c.readVarint();
+            else if (field == 6 && wire == 2) f.fileName = c.readUtf8String();
+            else if (field == 8 && wire == 2) f.buildId = c.readUtf8String();
+            else c.skip(wire);
+        }
+        return f;
+    }
+
+    private static void appendFormattedThread(
+            StringBuilder out, String label, TombstoneThread t, int maxFrames) {
+        if (out.length() >= 3400) return;
+        out.append(label)
+                .append(": tid=")
+                .append(t.id)
+                .append(" (")
+                .append(sanitize(t.name))
+                .append(")\n");
+        int limit = Math.min(maxFrames, t.frames.size());
+        for (int i = 0; i < limit; i++) {
+            TombstoneFrame f = t.frames.get(i);
+            StringBuilder line = new StringBuilder();
+            line.append(String.format(Locale.US, "  #%02d pc 0x%x ", i, f.relPc));
+            line.append(f.fileName.isEmpty() ? "<anonymous>" : sanitize(f.fileName));
+            if (!f.functionName.isEmpty()) {
+                line.append(" (").append(sanitize(f.functionName));
+                if (f.functionOffset > 0L) {
+                    line.append('+').append(f.functionOffset);
+                }
+                line.append(')');
+            }
+            if (!f.buildId.isEmpty()) {
+                line.append(" [BuildId: ").append(sanitize(f.buildId)).append(']');
+            }
+            if (out.length() + line.length() + 1 > 3500) break;
+            out.append(line).append('\n');
+        }
     }
 
     private static boolean isUsefulNativeTraceToken(String token) {

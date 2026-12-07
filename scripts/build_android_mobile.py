@@ -76,9 +76,14 @@ def build_mobile_python_runtime(module_dir: Path, abis=ABIS):
     not accept link_python_by_name and points urllib3 to the 404 v2.2.3 tag) by normalizing the
     urllib3 URL in-process with its pinned SHA-256 and compiling the mobile JNI bridge cleanly
     in-module with -L<lib_dir> -l:libpython3.11.so so DT_NEEDED never embeds host filesystem paths.
+    Also strips Chaquopy compatibility stubs (lib*_chaquopy.so) so mobile never hijacks third-party
+    spider.jar plugins that embed Chaquopy.
     """
     normalize_mobile_python_pure_deps()
     native_libs, assets_root = build_python_module(module_dir, abis=abis)
+    for key in list(native_libs.keys()):
+        if key.endswith('_chaquopy.so'):
+            native_libs.pop(key, None)
     ndk = toolchain()
     clang = ndk / 'bin' / ('clang.exe' if os.name == 'nt' else 'clang')
     if not clang.exists():
@@ -151,7 +156,23 @@ def verify_mobile_python_apk(apk: Path):
                 raise ValueError(f'Expected one {required_asset} in Mobile APK')
 
         for abi, (bits, machine, check_16kb) in expected_specs.items():
-            for library in ('libpython3.11.so', 'libmarco_python.so'):
+            for forbidden in (
+                'libcrypto_chaquopy.so',
+                'libssl_chaquopy.so',
+                'libsqlite3_chaquopy.so',
+            ):
+                bad_member = f'lib/{abi}/{forbidden}'
+                if bad_member in members:
+                    raise ValueError(
+                        f'Mobile APK must not include colliding Chaquopy stub: {bad_member}'
+                    )
+            for library in (
+                'libpython3.11.so',
+                'libmarco_python.so',
+                'libcrypto_python.so',
+                'libssl_python.so',
+                'libsqlite3_python.so',
+            ):
                 member = f'lib/{abi}/{library}'
                 if members.count(member) != 1:
                     raise ValueError(f'Expected one {member} in Mobile APK')

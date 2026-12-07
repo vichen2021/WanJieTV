@@ -298,6 +298,43 @@ class CatPawCrypto {
     }
   }
 
+  /// Pure-Dart AES-128 / AES-192 / AES-256 CBC (PKCS7) encryption helper.
+  static Uint8List? aesCbcEncryptBytes(
+    Uint8List key,
+    Uint8List iv,
+    Uint8List plaintext,
+  ) {
+    if ((key.length != 16 && key.length != 24 && key.length != 32) ||
+        iv.length != 16) {
+      return null;
+    }
+    try {
+      return _aesCbcEncrypt(key, iv, plaintext);
+    } catch (_) {
+      return null;
+    }
+  }
+
+  /// Pure-Dart AES-128 / AES-192 / AES-256 CBC (PKCS7) decryption helper.
+  /// Returns `null` when key/iv/padding/length is invalid.
+  static Uint8List? tryAesCbcDecryptBytes(
+    Uint8List key,
+    Uint8List iv,
+    Uint8List ciphertext,
+  ) {
+    if ((key.length != 16 && key.length != 24 && key.length != 32) ||
+        iv.length != 16 ||
+        ciphertext.isEmpty ||
+        ciphertext.length % 16 != 0) {
+      return null;
+    }
+    try {
+      return _aesCbcDecrypt(key, iv, ciphertext);
+    } catch (_) {
+      return null;
+    }
+  }
+
   // ---------------------------------------------------------------------------
   // Base64 & constant-time helpers
   // ---------------------------------------------------------------------------

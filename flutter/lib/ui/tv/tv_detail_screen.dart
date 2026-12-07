@@ -12,9 +12,12 @@ import '../../core/models.dart';
 import '../../core/resilient_http_client.dart';
 import '../../core/storage_service.dart';
 import '../app_library.dart';
+import '../../core/wogg_source.dart';
 import '../apple_theme.dart';
 import '../netdisk_sheet.dart';
 import '../player_screen.dart';
+import '../../core/ohos_runtime.dart';
+import '../ohos_hero_artwork.dart';
 import '../poster_image.dart';
 import 'tv_ambient_theme.dart';
 import 'tv_focus_widgets.dart';
@@ -26,6 +29,7 @@ import 'tv_focus_widgets.dart';
 /// - Minimal floating top bar, dramatic left-anchored Hero metadata/CTA stage, and lower
 ///   frosted-glass play-line & adaptive multi-column episode selection dock
 class TvDetailScreen extends StatefulWidget {
+  final bool playOnOpen;
   final CmsSite site;
   final CmsVideo initialVideo;
   final StorageService storage;
@@ -33,6 +37,7 @@ class TvDetailScreen extends StatefulWidget {
 
   const TvDetailScreen({
     super.key,
+    this.playOnOpen = false,
     required this.site,
     required this.initialVideo,
     required this.storage,
@@ -140,7 +145,13 @@ class _TvDetailScreenState extends State<TvDetailScreen> {
     widget.storage.watchHistoryRevision.addListener(_accountLibraryChanged);
     unawaited(widget.storage.accountLibrary?.prepareDetail(widget.site, _video.id));
     _seedImmediateAmbient();
-    unawaited(_loadDetail());
+    unawaited(_loadDetail().then((_) {
+      if (mounted && widget.playOnOpen && _error == null &&
+          ModalRoute.of(context)?.isCurrent == true &&
+          _video.lines.any((l) => l.episodes.isNotEmpty)) {
+        return _playPrimaryCta();
+      }
+    }));
   }
 
   @override
@@ -188,6 +199,14 @@ class _TvDetailScreenState extends State<TvDetailScreen> {
     return Color.lerp(_defaultCinemaBase, deepened, 0.72) ?? _defaultCinemaBase;
   }
 
+  (int, int)? _historyTarget(CmsVideo video) {
+    final bookmark = _historyEntry;
+    if (bookmark == null) return null;
+    return WoggSource.supports(widget.site)
+        ? WoggSource.resolveCachedBookmarkTarget(widget.site, video, bookmark)
+        : resolveIosWatchHistoryTarget(video, bookmark);
+  }
+
   void _refreshLocalState() {
     _isFav = widget.storage.isFavorite(
       widget.site.key,
@@ -204,7 +223,7 @@ class _TvDetailScreenState extends State<TvDetailScreen> {
     );
     WatchHistoryEntry? matched;
     for (final h in history) {
-      if (h.site == widget.site.key && h.id == _video.id) {
+      if (widget.storage.matchesHistorySite(h, widget.site) && h.id == _video.id) {
         matched = h;
         break;
       }
@@ -231,18 +250,10 @@ class _TvDetailScreenState extends State<TvDetailScreen> {
       }
       var initialLine = widget.storage.pickRecommendedLineIndex(fetched.lines);
       var initialGroup = 0;
-      final hist = _historyEntry;
-      if (hist != null && fetched.lines.isNotEmpty) {
-        final matchedLine =
-            fetched.lines.indexWhere((l) => l.name == hist.line);
-        if (matchedLine >= 0) {
-          initialLine = matchedLine;
-        }
-        final epCount = fetched.lines[initialLine].episodes.length;
-        if (epCount > 0) {
-          final clampedEp = hist.index.clamp(0, epCount - 1);
-          initialGroup = clampedEp ~/ _episodesPerGroup;
-        }
+      final target = _historyTarget(fetched);
+      if (target != null) {
+        initialLine = target.$1;
+        initialGroup = target.$2 ~/ _episodesPerGroup;
       }
       setState(() {
         _video = fetched;
@@ -326,7 +337,14 @@ class _TvDetailScreenState extends State<TvDetailScreen> {
     if (!mounted) {
       return;
     }
-    setState(_refreshLocalState);
+    setState(() {
+      _refreshLocalState();
+      final target = _historyTarget(_video);
+      if (target != null) {
+        _selectedLineIndex = target.$1;
+        _selectedGroupIndex = target.$2 ~/ _episodesPerGroup;
+      }
+    });
   }
 
   Future<void> _playPrimaryCta() async {
@@ -335,11 +353,16 @@ class _TvDetailScreenState extends State<TvDetailScreen> {
     }
     final hist = _historyEntry;
     if (hist != null) {
-      final lineIdx = _video.lines.indexWhere((l) => l.name == hist.line);
-      final effectiveLine = lineIdx >= 0 ? lineIdx : _selectedLineIndex;
+      final target = _historyTarget(_video);
+      if (target == null) {
+        ScaffoldMessenger.of(context).showSnackBar(
+          const SnackBar(content: Text('原观看文件或线路已变更，请重新选集')),
+        );
+        return;
+      }
       await _openPlayer(
-        lineIndex: effectiveLine,
-        episodeIndex: hist.index,
+        lineIndex: target.$1,
+        episodeIndex: target.$2,
         initialPositionMs: hist.resumePosition,
       );
       return;
@@ -371,6 +394,7 @@ class _TvDetailScreenState extends State<TvDetailScreen> {
             storage: widget.storage,
             baseColor: bgColor,
             historyEntry: _historyEntry,
+            historyTarget: _historyTarget(_video),
             initialLineIndex: _selectedLineIndex,
             initialDescending: _descending,
             onLineChanged: (idx) {
@@ -493,6 +517,7 @@ class _TvDetailScreenState extends State<TvDetailScreen> {
               children: [
                 // Layer 0: Full-bleed atmospheric artwork backdrop + multi-layer scrims
                 _ImmersiveTvBackdrop(
+                  heroArtwork: OhosRuntime.isOhos ? OhosHeroArtwork.backdrop(site: widget.site, video: _video) : null,
                   posterUrl: _video.poster,
                   title: widget.site.isEffectivelyPrivate ? '' : _video.title,
                   year: _video.year,
@@ -543,7 +568,7 @@ class _TvDetailScreenState extends State<TvDetailScreen> {
                                 ),
                               ),
                               const Spacer(),
-                              const MarcoBrandLogo(iconSize: 34, fontSize: 20),
+                              const MarcoBrandLogo(forceLightInk: true, iconSize: 34, fontSize: 20),
                             ],
                           ),
 
@@ -580,7 +605,9 @@ class _TvDetailScreenState extends State<TvDetailScreen> {
                                   ],
                                 ),
                                 const SizedBox(height: 14),
-                                Text(
+                                if (OhosRuntime.isOhos)
+                                  OhosHeroArtwork.title(site: widget.site, video: _video, titleSize: 44)
+                                else Text(
                                   _video.title,
                                   maxLines: 2,
                                   overflow: TextOverflow.ellipsis,
@@ -822,6 +849,7 @@ class _TvDetailScreenState extends State<TvDetailScreen> {
     required List<int> episodeIndices,
     required WatchHistoryEntry? hist,
   }) {
+    final historyTarget = _historyTarget(_video);
     return Container(
       width: double.infinity,
       padding: const EdgeInsets.fromLTRB(26, 22, 26, 26),
@@ -1159,8 +1187,7 @@ class _TvDetailScreenState extends State<TvDetailScreen> {
                       final epIndex = episodeIndices[idx];
                       final ep = activeLine.episodes[epIndex];
                       final isWatchedEp = hist != null &&
-                          hist.line == activeLine.name &&
-                          hist.index == epIndex;
+                          historyTarget == (_selectedLineIndex, epIndex);
                       final progress = (isWatchedEp && hist.duration > 0)
                           ? (hist.position / hist.duration).clamp(0.0, 1.0)
                           : 0.0;
@@ -1254,6 +1281,7 @@ class _TvDetailScreenState extends State<TvDetailScreen> {
 /// Full-bleed atmospheric artwork backdrop with editorial left-to-right & vertical
 /// gradient scrims and scroll-responsive deepening veil.
 class _ImmersiveTvBackdrop extends StatelessWidget {
+  final Widget? heroArtwork;
   final String posterUrl;
   final String title;
   final String year;
@@ -1265,6 +1293,7 @@ class _ImmersiveTvBackdrop extends StatelessWidget {
   final bool softened;
 
   const _ImmersiveTvBackdrop({
+    this.heroArtwork,
     required this.posterUrl,
     required this.title,
     required this.year,
@@ -1287,7 +1316,7 @@ class _ImmersiveTvBackdrop extends StatelessWidget {
   @override
   Widget build(BuildContext context) {
     final trimmed = posterUrl.trim();
-    final artwork = trimmed.isNotEmpty
+    final artwork = heroArtwork ?? (trimmed.isNotEmpty
         ? PosterImage(
             url: trimmed,
             title: title,
@@ -1298,7 +1327,7 @@ class _ImmersiveTvBackdrop extends StatelessWidget {
             onBytesLoaded: onBytesLoaded,
             placeholder: _fallbackAmbientOrbs(),
           )
-        : _fallbackAmbientOrbs();
+        : _fallbackAmbientOrbs());
 
     final renderedArtwork = softened
         ? ImageFiltered(
@@ -1592,6 +1621,7 @@ class _TvImmersiveEpisodeSheet extends StatefulWidget {
   final StorageService storage;
   final Color baseColor;
   final WatchHistoryEntry? historyEntry;
+  final (int, int)? historyTarget;
   final int initialLineIndex;
   final bool initialDescending;
   final ValueChanged<int> onLineChanged;
@@ -1605,6 +1635,7 @@ class _TvImmersiveEpisodeSheet extends StatefulWidget {
     required this.storage,
     required this.baseColor,
     required this.historyEntry,
+    required this.historyTarget,
     required this.initialLineIndex,
     required this.initialDescending,
     required this.onLineChanged,
@@ -1634,17 +1665,13 @@ class _TvImmersiveEpisodeSheetState extends State<_TvImmersiveEpisodeSheet> {
       math.max(0, widget.video.lines.length - 1),
     );
     _descending = widget.initialDescending;
-    final hist = widget.historyEntry;
-    if (hist != null && widget.video.lines.isNotEmpty) {
-      final activeLine = widget.video.lines[_lineIndex];
-      if (hist.line == activeLine.name && activeLine.episodes.isNotEmpty) {
-        final clamped = hist.index.clamp(0, activeLine.episodes.length - 1);
-        final visualPos =
-            _descending ? (activeLine.episodes.length - 1 - clamped) : clamped;
+    final target = widget.historyTarget;
+    if (target != null && target.$1 == _lineIndex) {
+      final count = widget.video.lines[_lineIndex].episodes.length;
+      final visualPos = _descending ? count - 1 - target.$2 : target.$2;
         _pageIndex = visualPos ~/ _sheetPageSize;
       }
     }
-  }
 
   @override
   void dispose() {
@@ -1689,6 +1716,7 @@ class _TvImmersiveEpisodeSheetState extends State<_TvImmersiveEpisodeSheet> {
           fit: StackFit.expand,
           children: [
             _ImmersiveTvBackdrop(
+              heroArtwork: OhosRuntime.isOhos ? OhosHeroArtwork.backdrop(site: widget.site, video: widget.video) : null,
               posterUrl: widget.video.poster,
               title: widget.site.isEffectivelyPrivate ? '' : widget.video.title,
               year: widget.video.year,
@@ -2026,8 +2054,7 @@ class _TvImmersiveEpisodeSheetState extends State<_TvImmersiveEpisodeSheet> {
                                         final epIdx = pageIndices[idx];
                                         final ep = activeLine.episodes[epIdx];
                                         final isWatched = hist != null &&
-                                            hist.line == activeLine.name &&
-                                            hist.index == epIdx;
+                                            widget.historyTarget == (_lineIndex, epIdx);
                                         final progress =
                                             (isWatched && hist.duration > 0)
                                                 ? (hist.position /

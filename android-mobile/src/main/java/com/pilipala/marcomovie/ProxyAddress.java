@@ -2,12 +2,14 @@ package com.pilipala.marcomovie;
 
 import java.io.IOException;
 import java.net.HttpURLConnection;
+import java.net.IDN;
 import java.net.Proxy;
 import java.net.ProxySelector;
 import java.net.SocketAddress;
 import java.net.URI;
 import java.net.URL;
 import java.net.URLDecoder;
+import java.nio.charset.StandardCharsets;
 import java.util.Collections;
 import java.util.LinkedHashMap;
 import java.util.List;
@@ -153,6 +155,138 @@ final class ProxyAddress {
         return prefix + tail;
     }
 
+    static String normalizeMediaHttpUrl(String rawUrl) {
+        if (rawUrl == null) return "";
+        String trimmed = rawUrl.trim();
+        if (trimmed.isEmpty()) return "";
+        if (trimmed.startsWith("//")) {
+            trimmed = "https:" + trimmed;
+        }
+        int schemeEnd = trimmed.indexOf("://");
+        if (schemeEnd <= 0) return trimmed;
+        String scheme = trimmed.substring(0, schemeEnd).toLowerCase(Locale.ROOT);
+        if (!"http".equals(scheme) && !"https".equals(scheme)) return trimmed;
+
+        int afterScheme = schemeEnd + 3;
+        int authorityEnd = trimmed.length();
+        for (int i = afterScheme; i < trimmed.length(); i++) {
+            char c = trimmed.charAt(i);
+            if (c == '/' || c == '?' || c == '#') {
+                authorityEnd = i;
+                break;
+            }
+        }
+        String authority = trimmed.substring(afterScheme, authorityEnd);
+        String tail = trimmed.substring(authorityEnd);
+
+        int at = authority.lastIndexOf('@');
+        String userInfoPart = at >= 0 ? authority.substring(0, at + 1) : "";
+        String hostPort = at >= 0 ? authority.substring(at + 1) : authority;
+        String host;
+        String portPart = "";
+        if (hostPort.startsWith("[")) {
+            int close = hostPort.indexOf(']');
+            if (close >= 0) {
+                host = hostPort.substring(0, close + 1);
+                portPart = hostPort.substring(close + 1);
+            } else {
+                host = hostPort;
+            }
+        } else {
+            int colon = hostPort.indexOf(':');
+            if (colon >= 0) {
+                host = hostPort.substring(0, colon);
+                portPart = hostPort.substring(colon);
+            } else {
+                host = hostPort;
+            }
+        }
+        if (!host.isEmpty() && !host.startsWith("[")) {
+            try {
+                host = IDN.toASCII(host);
+            } catch (IllegalArgumentException ignored) {
+            }
+        }
+
+        StringBuilder out = new StringBuilder(trimmed.length() + 16);
+        out.append(scheme).append("://").append(userInfoPart).append(host).append(portPart);
+        for (int i = 0; i < tail.length(); ) {
+            char c = tail.charAt(i);
+            if (c == '%'
+                    && i + 2 < tail.length()
+                    && Character.digit(tail.charAt(i + 1), 16) >= 0
+                    && Character.digit(tail.charAt(i + 2), 16) >= 0) {
+                out.append(tail, i, i + 3);
+                i += 3;
+                continue;
+            }
+            int cp = tail.codePointAt(i);
+            int count = Character.charCount(cp);
+            if (cp > 0x7F || isUnsafeMediaUrlChar(cp)) {
+                byte[] utf8 = tail.substring(i, i + count).getBytes(StandardCharsets.UTF_8);
+                for (byte b : utf8) {
+                    int v = b & 0xFF;
+                    out.append('%');
+                    out.append(Character.toUpperCase(Character.forDigit((v >>> 4) & 0xF, 16)));
+                    out.append(Character.toUpperCase(Character.forDigit(v & 0xF, 16)));
+                }
+            } else {
+                out.append(c);
+            }
+            i += count;
+        }
+        return out.toString();
+    }
+
+    private static boolean isUnsafeMediaUrlChar(int cp) {
+        return cp <= 0x20
+                || cp == 0x7F
+                || cp == '['
+                || cp == ']'
+                || cp == '{'
+                || cp == '}'
+                || cp == '|'
+                || cp == '"'
+                || cp == '<'
+                || cp == '>'
+                || cp == '\\'
+                || cp == '^'
+                || cp == '`';
+    }
+
+    static Map<String, String> sanitizeLoopbackHeaders(
+            String host, Map<String, String> sourceHeaders) {
+        Map<String, String> out =
+                sourceHeaders == null
+                        ? new LinkedHashMap<String, String>()
+                        : new LinkedHashMap<String, String>(sourceHeaders);
+        if (isLoopbackHost(host)) {
+            for (java.util.Iterator<Map.Entry<String, String>> it = out.entrySet().iterator();
+                    it.hasNext(); ) {
+                Map.Entry<String, String> e = it.next();
+                String k = e.getKey();
+                if ("Origin".equalsIgnoreCase(k)) {
+                    String v = e.getValue();
+                    it.remove();
+                    if (v != null && !v.isEmpty()) out.put("X-Movie-Origin", v);
+                    break;
+                }
+            }
+            for (java.util.Iterator<Map.Entry<String, String>> it = out.entrySet().iterator();
+                    it.hasNext(); ) {
+                Map.Entry<String, String> e = it.next();
+                String k = e.getKey();
+                if ("Host".equalsIgnoreCase(k)) {
+                    String v = e.getValue();
+                    it.remove();
+                    if (v != null && !v.isEmpty()) out.put("X-Movie-Host", v);
+                    break;
+                }
+            }
+        }
+        return out;
+    }
+
     static boolean isLoopbackHost(String host) {
         if (host == null || host.isEmpty()) return false;
         String bare = host.trim();
@@ -233,6 +367,54 @@ final class ProxyAddress {
         }
     }
 
+    static boolean isPrivateLanAddress(java.net.InetAddress addr) {
+        if (addr == null) return false;
+        if (addr.isLoopbackAddress() || addr.isSiteLocalAddress() || addr.isLinkLocalAddress()) {
+            return true;
+        }
+        byte[] raw = addr.getAddress();
+        if (raw != null && raw.length == 4) {
+            int b0 = raw[0] & 0xff;
+            int b1 = raw[1] & 0xff;
+            if (b0 == 10) return true;
+            if (b0 == 172 && b1 >= 16 && b1 <= 31) return true;
+            if (b0 == 192 && b1 == 168) return true;
+            if (b0 == 169 && b1 == 254) return true;
+            if (b0 == 100 && b1 >= 64 && b1 <= 127) return true; // RFC6598 CGNAT / Tailscale LAN
+        }
+        if (raw != null && raw.length == 16) {
+            int b0 = raw[0] & 0xff;
+            if ((b0 & 0xfe) == 0xfc) return true; // IPv6 ULA fc00::/7
+        }
+        return false;
+    }
+
+    /** Matches ONLY literal private/LAN IPv4 addresses (never arbitrary DNS hostnames). */
+    static boolean isPrivateLanHost(String host) {
+        if (host == null || host.isEmpty()) return false;
+        String bare = host.trim();
+        int colon = bare.indexOf(':');
+        if (colon >= 0) bare = bare.substring(0, colon);
+        String[] parts = bare.split("\\.", -1);
+        if (parts.length != 4) return false;
+        int[] oct = new int[4];
+        for (int i = 0; i < 4; i++) {
+            if (parts[i].isEmpty() || parts[i].length() > 3) return false;
+            try {
+                int v = Integer.parseInt(parts[i]);
+                if (v < 0 || v > 255) return false;
+                oct[i] = v;
+            } catch (NumberFormatException e) {
+                return false;
+            }
+        }
+        if (oct[0] == 10) return true;
+        if (oct[0] == 172 && oct[1] >= 16 && oct[1] <= 31) return true;
+        if (oct[0] == 192 && oct[1] == 168) return true;
+        if (oct[0] == 169 && oct[1] == 254) return true;
+        return oct[0] == 100 && oct[1] >= 64 && oct[1] <= 127;
+    }
+
     /**
      * Rejects DNS-rebinding Host headers, cross-origin browser requests, and mismatched session
      * tokens.
@@ -244,9 +426,42 @@ final class ProxyAddress {
             String requestToken,
             String expectedToken,
             boolean requireToken) {
-        if (hostHeader != null && !hostHeader.isEmpty() && !isLoopbackHost(hostHeader))
-            return false;
-        if (originHeader != null && !originHeader.isEmpty()) return false;
+        return isAllowedRequest(
+                hostHeader,
+                originHeader,
+                secFetchSite,
+                requestToken,
+                expectedToken,
+                requireToken,
+                false);
+    }
+
+    static boolean isAllowedRequest(
+            String hostHeader,
+            String originHeader,
+            String secFetchSite,
+            String requestToken,
+            String expectedToken,
+            boolean requireToken,
+            boolean allowLanConfigRoute) {
+        if (hostHeader != null && !hostHeader.isEmpty()) {
+            boolean hostOk =
+                    isLoopbackHost(hostHeader)
+                            || (allowLanConfigRoute
+                                    && !requireToken
+                                    && isPrivateLanHost(hostHeader));
+            if (!hostOk) return false;
+        }
+        if (originHeader != null && !originHeader.isEmpty()) {
+            // Allow exact same-origin form/fetch posts on non-token CSP config pages while still
+            // strictly rejecting cross-origin browser requests and script-route Origins.
+            boolean sameAllowedOrigin =
+                    !requireToken
+                            && hostHeader != null
+                            && !hostHeader.isEmpty()
+                            && originHeader.trim().equalsIgnoreCase("http://" + hostHeader.trim());
+            if (!sameAllowedOrigin) return false;
+        }
         if (secFetchSite != null
                 && !secFetchSite.isEmpty()
                 && !"none".equalsIgnoreCase(secFetchSite.trim())

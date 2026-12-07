@@ -29,9 +29,13 @@ public final class CspEngine implements SourceEngine {
             Collections.synchronizedSet(new LinkedHashSet<>());
     static volatile String activeJarDeclaration = "";
     static volatile DexClassLoader activeProxyLoader;
-    static volatile String pendingPluginDanmaku = "";
-    static volatile long pendingPluginDanmakuAtMs = 0L;
+    static volatile ClassLoader lastPlayerLoader;
     static volatile PluginApplication pluginAppWrapper;
+    private static volatile String pendingPluginSubtitlePath = "";
+    private static volatile long pendingPluginSubtitleAtMs = 0L;
+    private static final java.util.WeakHashMap<
+                    ClassLoader, java.lang.ref.WeakReference<android.app.Activity>>
+            SYNCED_ACTIVITY_BY_LOADER = new java.util.WeakHashMap<>();
 
     static boolean hasGrantedAllFilesAccess() {
         if (android.os.Build.VERSION.SDK_INT >= 30) {
@@ -124,17 +128,34 @@ public final class CspEngine implements SourceEngine {
     }
 
     public static void onPluginDanmaku(String path) {
+        onPluginDanmaku(path, null);
+    }
+
+    static void onPluginDanmaku(String path, DanmuOwnership.RequestContext explicitOwner) {
         if (path == null || path.trim().isEmpty()) return;
-        final String trimmed = path.trim();
-        pendingPluginDanmaku = trimmed;
-        pendingPluginDanmakuAtMs = System.currentTimeMillis();
+        final DanmuOwnership.PushResolution resolution =
+                DanmuOwnership.GLOBAL.onPluginPush(path, explicitOwner);
+        if (!resolution.accepted || resolution.owner == null) {
+            AppLog.w(
+                    "CspEngine",
+                    "Rejected plugin danmaku push ("
+                            + resolution.rejectReason
+                            + ") "
+                            + DanmuProvider.FailureInfo.sanitizedDiagnostic(
+                                    "plugin_push_reject", 0, "plugin", 0),
+                    null);
+            return;
+        }
+        final String trimmed = resolution.url;
+        final DanmuOwnership.RequestContext boundOwner = resolution.owner;
         final MainActivity activity = MainActivity.activeActivity;
         if (activity != null && !activity.isFinishing()) {
             activity.ui.post(
                     () -> {
                         if (activity.isFinishing()) return;
+                        if (!DanmuOwnership.GLOBAL.isCurrentOwner(boundOwner)) return;
                         if (activity.playbackControls != null) {
-                            activity.playbackControls.applyExternalDanmaku(trimmed);
+                            activity.playbackControls.applyExternalDanmaku(trimmed, boundOwner);
                         }
                     });
         }
@@ -142,6 +163,19 @@ public final class CspEngine implements SourceEngine {
 
     public static void onPluginSubtitle(String path) {
         if (path == null || path.trim().isEmpty()) return;
+        pendingPluginSubtitlePath = path.trim();
+        pendingPluginSubtitleAtMs = android.os.SystemClock.elapsedRealtime();
+    }
+
+    static String consumeRecentPluginSubtitle(long maxAgeMs) {
+        String p = pendingPluginSubtitlePath;
+        long at = pendingPluginSubtitleAtMs;
+        if (p == null || p.isEmpty()) return "";
+        long age = android.os.SystemClock.elapsedRealtime() - at;
+        if (age < 0 || age > maxAgeMs) return "";
+        pendingPluginSubtitlePath = "";
+        pendingPluginSubtitleAtMs = 0L;
+        return p;
     }
 
     public static void onPluginConfigRefreshed() {
@@ -149,17 +183,13 @@ public final class CspEngine implements SourceEngine {
     }
 
     static String consumeRecentPluginDanmaku(long maxAgeMs) {
-        String url = pendingPluginDanmaku;
-        long at = pendingPluginDanmakuAtMs;
-        if (url != null
-                && !url.isEmpty()
-                && at > 0L
-                && (System.currentTimeMillis() - at) <= maxAgeMs) {
-            pendingPluginDanmaku = "";
-            pendingPluginDanmakuAtMs = 0L;
-            return url;
-        }
-        return "";
+        return DanmuOwnership.GLOBAL.consumePending(
+                DanmuOwnership.GLOBAL.activeContext(), maxAgeMs);
+    }
+
+    static String consumeRecentPluginDanmaku(
+            DanmuOwnership.RequestContext expectedOwner, long maxAgeMs) {
+        return DanmuOwnership.GLOBAL.consumePending(expectedOwner, maxAgeMs);
     }
 
     final Application app;
@@ -167,6 +197,7 @@ public final class CspEngine implements SourceEngine {
     final Spider spider;
     final Object pluginLock;
     public final String pluginSha256;
+    final boolean verifiedPanAccountStore;
     private volatile boolean homeWarmed = false;
 
     public CspEngine(Application application, Cms.Config config, Cms.Site selected)
@@ -175,57 +206,83 @@ public final class CspEngine implements SourceEngine {
         site = selected;
         if (!eligible(selected)) throw new IOException("此来源不是实验 CSP JAR 接口支持的 csp_ 站点");
         try {
-            String primaryJar =
-                    selected.jar != null && !selected.jar.trim().isEmpty()
-                            ? selected.jar
-                            : config.spider;
+            String primaryJar = selected.primaryJar(config);
+            String ownerDefault = selected.defaultJar(config);
+            String requestedJar = primaryJar;
             File artifact;
             try {
                 artifact = obtain(application, primaryJar);
-                activeJarDeclaration = primaryJar;
             } catch (Exception firstError) {
-                if (selected.jar != null
-                        && !selected.jar.trim().isEmpty()
-                        && config.spider != null
-                        && !config.spider.trim().isEmpty()
-                        && !selected.jar.equals(config.spider)) {
-                    artifact = obtain(application, config.spider);
-                    activeJarDeclaration = config.spider;
-                } else {
+                if (ownerDefault.isEmpty() || ownerDefault.equals(primaryJar)) {
                     throw firstError;
                 }
+                artifact = obtain(application, ownerDefault);
+                primaryJar = ownerDefault;
             }
-            String resolvedSha = digest(artifact, "SHA-256");
-            DexClassLoader loader;
-            try {
-                loader = loader(app, artifact, resolvedSha);
-                try (InputStream resource = loader.getResourceAsStream("classes.dex")) {
-                    if (resource == null) throw new IOException("插件类加载器无法读取原始资源");
-                }
-            } catch (Throwable loadErr) {
-                evictCachedArtifact(application, activeJarDeclaration, artifact, resolvedSha);
-                artifact = obtain(application, activeJarDeclaration);
-                resolvedSha = digest(artifact, "SHA-256");
-                loader = loader(app, artifact, resolvedSha);
-                try (InputStream resource = loader.getResourceAsStream("classes.dex")) {
-                    if (resource == null) throw new IOException("插件类加载器无法读取原始资源");
-                }
+            String resolvedSha = verifiedShaForFile(artifact);
+            if (resolvedSha == null) resolvedSha = digest(artifact, "SHA-256");
+            DexClassLoader loader = loader(app, artifact, resolvedSha);
+            try (InputStream resource = loader.getResourceAsStream("classes.dex")) {
+                if (resource == null && Cms.isHttp(primaryJar.split(";", 2)[0])) {
+                    // Only a missing loader resource warrants refreshing a downloaded artifact.
+                    evictCachedArtifact(application, primaryJar, artifact, resolvedSha);
+                    artifact = obtain(application, primaryJar);
+                    resolvedSha = digest(artifact, "SHA-256");
+                    loader = loader(app, artifact, resolvedSha);
+                    try (InputStream refreshed = loader.getResourceAsStream("classes.dex")) {
+                        if (refreshed == null) throw new IOException("插件类加载器无法读取原始资源");
+                    }
+                } else if (resource == null) throw new IOException("插件类加载器无法读取原始资源");
             }
             pluginSha256 = resolvedSha;
-            activeProxyLoader = loader;
             pluginLock = new Object();
             String className = "com.github.catvod.spider." + site.api.substring(4);
-            Object candidate = loader.loadClass(className).getDeclaredConstructor().newInstance();
-            if (!(candidate instanceof Spider)) throw new IOException("插件父接口与当前宿主不兼容");
-            spider = (Spider) candidate;
-            spider.siteKey = site.key == null ? "" : site.key;
-            synchronized (pluginLock) {
-                try {
-                    spider.initApi(new com.github.catvod.crawler.SpiderApi());
-                } catch (Throwable ignored) {
+            Thread caller = Thread.currentThread();
+            ClassLoader previous = caller.getContextClassLoader();
+            caller.setContextClassLoader(loader);
+            try {
+                Object candidate =
+                        loader.loadClass(className).getDeclaredConstructor().newInstance();
+                if (!(candidate instanceof Spider)) throw new IOException("插件父接口与当前宿主不兼容");
+                spider = (Spider) candidate;
+                spider.siteKey = site.key == null ? "" : site.key;
+                synchronized (pluginLock) {
+                    try {
+                        spider.initApi(new com.github.catvod.crawler.SpiderApi());
+                    } catch (Throwable ignored) {
+                    }
+                    boolean usingRequestedJar = primaryJar.equals(requestedJar);
+                    Object ext =
+                            usingRequestedJar
+                                    ? NetdiskCookieSync.approvedExt(app, config, site)
+                                    : site.ext;
+                    verifiedPanAccountStore =
+                            usingRequestedJar
+                                    && "767edff08eb9cd63c69e3a82059cd5b4cbed082d5aa377370c9f857fe00de6dd"
+                                            .equals(pluginSha256);
+                    // This Pan implementation fetches each provider field as a URL during init.
+                    if (verifiedPanAccountStore) {
+                        for (Class<?> parent = candidate.getClass();
+                                parent != null;
+                                parent = parent.getSuperclass()) {
+                            if ("com.github.catvod.spider.Pan".equals(parent.getName())) {
+                                ext =
+                                        NetdiskCookieSync.panFileExt(
+                                                app,
+                                                site.ext,
+                                                NetdiskCookieSync.approvedCredentials(
+                                                        app, config, site));
+                                break;
+                            }
+                        }
+                    }
+                    spider.init(app, ext == null ? "" : ext.toString());
                 }
-                spider.init(app, site.ext == null ? "" : site.ext.toString());
+            } finally {
+                caller.setContextClassLoader(previous);
             }
+            activeJarDeclaration = primaryJar;
+            activeProxyLoader = loader;
             collectPluginLoaders(loader, spider);
             syncPluginProxyPort(loader, ProxyAddress.port);
             syncPluginActivity(loader, MainActivity.activeActivity);
@@ -265,7 +322,7 @@ public final class CspEngine implements SourceEngine {
             }
             if (app != null && declaration != null && !declaration.isEmpty()) {
                 File folder = new File(unwrapApplication(app).getFilesDir(), "csp");
-                String key = hex(declaration.trim().split(";md5;", 2)[0].trim().getBytes("UTF-8"));
+                String key = hex(declaration.getBytes("UTF-8"));
                 File identity = new File(folder, "selection-" + key + ".txt");
                 if (identity.exists()) identity.delete();
             }
@@ -299,9 +356,25 @@ public final class CspEngine implements SourceEngine {
             ALL_PLUGIN_LOADERS.add(loader);
             prepareHostStorage(app);
             List<Object> before = lifecycleCallbacks(app);
-            loader.loadClass("com.github.catvod.spider.Init")
-                    .getMethod("init", Context.class)
-                    .invoke(null, app);
+            // Single-site JARs can implement only Spider.init(Context, String).
+            java.lang.reflect.Method bootstrap = null;
+            try {
+                bootstrap =
+                        loader.loadClass("com.github.catvod.spider.Init")
+                                .getMethod("init", Context.class);
+            } catch (ClassNotFoundException | NoSuchMethodException optionalBootstrapMissing) {
+                // The selected spider still has to load and initialize successfully.
+            }
+            if (bootstrap != null) {
+                Thread caller = Thread.currentThread();
+                ClassLoader previous = caller.getContextClassLoader();
+                caller.setContextClassLoader(loader);
+                try {
+                    bootstrap.invoke(null, app);
+                } finally {
+                    caller.setContextClassLoader(previous);
+                }
+            }
             collectPluginLoaders(loader, null);
             syncPluginProxyPort(loader, ProxyAddress.port);
             replayForegroundActivity(app, before);
@@ -594,9 +667,24 @@ public final class CspEngine implements SourceEngine {
         synchronized (ALL_PLUGIN_LOADERS) {
             snapshot.addAll(ALL_PLUGIN_LOADERS);
         }
+        int curPort = ProxyAddress.port;
         for (ClassLoader loader : snapshot) {
-            syncPluginProxyPort(loader, ProxyAddress.port);
-            syncPluginActivity(loader, activity);
+            boolean alreadySynced = false;
+            synchronized (SYNCED_ACTIVITY_BY_LOADER) {
+                java.lang.ref.WeakReference<android.app.Activity> ref =
+                        SYNCED_ACTIVITY_BY_LOADER.get(loader);
+                if (ref != null && ref.get() == activity) {
+                    alreadySynced = true;
+                }
+            }
+            syncPluginProxyPort(loader, curPort);
+            if (!alreadySynced) {
+                syncPluginActivity(loader, activity);
+                synchronized (SYNCED_ACTIVITY_BY_LOADER) {
+                    SYNCED_ACTIVITY_BY_LOADER.put(
+                            loader, new java.lang.ref.WeakReference<>(activity));
+                }
+            }
         }
     }
 
@@ -733,6 +821,14 @@ public final class CspEngine implements SourceEngine {
     }
 
     static void syncPluginProxyPort(ClassLoader loader, int port) {
+        if (port > 0) {
+            try {
+                Class.forName("com.github.catvod.Proxy")
+                        .getMethod("set", int.class)
+                        .invoke(null, port);
+            } catch (Throwable ignored) {
+            }
+        }
         if (loader == null || port <= 0) return;
         for (ClassLoader cl : collectPluginLoaders(loader, null)) {
             for (String proxyClassName :
@@ -746,12 +842,32 @@ public final class CspEngine implements SourceEngine {
                         continue;
                     } catch (Throwable ignored) {
                     }
+                    boolean matchedNamedPort = false;
+                    Field singleStaticIntField = null;
+                    int staticIntCount = 0;
                     for (Field f : proxyClass.getDeclaredFields()) {
-                        if (Modifier.isStatic(f.getModifiers())
-                                && (f.getType() == int.class || f.getType() == Integer.class)
-                                && f.getName().toLowerCase(Locale.ROOT).contains("port")) {
-                            f.setAccessible(true);
-                            f.setInt(null, port);
+                        int mods = f.getModifiers();
+                        if (Modifier.isStatic(mods)
+                                && (f.getType() == int.class || f.getType() == Integer.class)) {
+                            if (!Modifier.isFinal(mods)) {
+                                singleStaticIntField = f;
+                                staticIntCount++;
+                            }
+                            if (f.getName().toLowerCase(Locale.ROOT).contains("port")) {
+                                f.setAccessible(true);
+                                if (f.getType() == int.class) f.setInt(null, port);
+                                else f.set(null, port);
+                                matchedNamedPort = true;
+                            }
+                        }
+                    }
+                    // ProGuarded CatVod JARs rename Proxy.port to a single `private static int a`.
+                    if (!matchedNamedPort && staticIntCount == 1 && singleStaticIntField != null) {
+                        singleStaticIntField.setAccessible(true);
+                        if (singleStaticIntField.getType() == int.class) {
+                            singleStaticIntField.setInt(null, port);
+                        } else {
+                            singleStaticIntField.set(null, port);
                         }
                     }
                 } catch (Throwable ignored) {
@@ -1026,13 +1142,18 @@ public final class CspEngine implements SourceEngine {
 
     public static Object[] proxy(Application app, Cms.Config config, Map<String, String> params)
             throws Exception {
-        LinkedHashSet<DexClassLoader> candidates = new LinkedHashSet<>();
+        LinkedHashSet<ClassLoader> candidates = new LinkedHashSet<>();
+        if (lastPlayerLoader != null) {
+            candidates.add(lastPlayerLoader);
+        }
         if (activeProxyLoader != null) {
             candidates.add(activeProxyLoader);
         } else if (activeJarDeclaration != null && !activeJarDeclaration.trim().isEmpty()) {
             try {
                 File artifact = obtain(app, activeJarDeclaration);
-                DexClassLoader loaded = loader(app, artifact, digest(artifact, "SHA-256"));
+                String sha = verifiedShaForFile(artifact);
+                if (sha == null) sha = digest(artifact, "SHA-256");
+                DexClassLoader loaded = loader(app, artifact, sha);
                 activeProxyLoader = loaded;
                 candidates.add(loaded);
             } catch (Exception ignored) {
@@ -1041,19 +1162,23 @@ public final class CspEngine implements SourceEngine {
         if (config != null && config.spider != null && !config.spider.trim().isEmpty()) {
             try {
                 File mainArtifact = obtain(app, config.spider);
-                DexClassLoader mainLoader =
-                        loader(app, mainArtifact, digest(mainArtifact, "SHA-256"));
+                String sha = verifiedShaForFile(mainArtifact);
+                if (sha == null) sha = digest(mainArtifact, "SHA-256");
+                DexClassLoader mainLoader = loader(app, mainArtifact, sha);
                 candidates.add(mainLoader);
                 if (activeProxyLoader == null) activeProxyLoader = mainLoader;
             } catch (Exception e) {
                 if (candidates.isEmpty()) throw e;
             }
         }
+        synchronized (ALL_PLUGIN_LOADERS) {
+            candidates.addAll(ALL_PLUGIN_LOADERS);
+        }
         // playerContent may call its own HTTP proxy synchronously. Holding its
         // catalogue lock here would deadlock that reentrant network request.
         Throwable lastError = null;
         Object[] fallbackResult = null;
-        for (DexClassLoader candidate : candidates) {
+        for (ClassLoader candidate : candidates) {
             syncPluginProxyPort(candidate, ProxyAddress.port);
             initPluginProxy(candidate);
             syncPluginActivity(candidate, MainActivity.activeActivity);
@@ -1167,12 +1292,24 @@ public final class CspEngine implements SourceEngine {
         return call("category", () -> spider.categoryContent(id, "" + page, true, values));
     }
 
+    private String requestSpiderDetail(String id) throws Exception {
+        // Some JARs consume or rewrite this list while resolving folders and detail actions.
+        ArrayList<String> ids = new ArrayList<>(1);
+        ids.add(id);
+        return spider.detailContent(ids);
+    }
+
     public String detail(String id) throws Exception {
         return call(
                 "detail",
                 () -> {
+                    ClassLoader spiderLoader = spider.getClass().getClassLoader();
+                    if (spiderLoader instanceof DexClassLoader) {
+                        activeProxyLoader = (DexClassLoader) spiderLoader;
+                    }
+                    initPluginProxy(spiderLoader);
                     try {
-                        return spider.detailContent(Collections.singletonList(id));
+                        return requestSpiderDetail(id);
                     } catch (Throwable t) {
                         Throwable cause = unwrap(t);
                         if (SourceController.isConfigOrNetdiskSite(site)
@@ -1190,27 +1327,60 @@ public final class CspEngine implements SourceEngine {
     }
 
     public String search(String keyword, int page) throws Exception {
+        return search(keyword, page, false);
+    }
+
+    String checkSearch(String keyword) throws Exception {
+        return search(keyword, 1, true);
+    }
+
+    private String search(String keyword, int page, boolean requireResponse) throws Exception {
         return call(
                 "search",
                 () -> {
                     Throwable lastError = null;
                     String raw = null;
                     if (page <= 1) {
+                        boolean signatureUnsupported = false;
                         try {
-                            raw = spider.searchContent(keyword, false);
+                            if (requireResponse
+                                    && spider.getClass()
+                                                    .getMethod(
+                                                            "searchContent",
+                                                            String.class,
+                                                            boolean.class)
+                                                    .getDeclaringClass()
+                                            == Spider.class) {
+                                if (spider.getClass()
+                                                .getMethod(
+                                                        "searchContent",
+                                                        String.class,
+                                                        boolean.class,
+                                                        String.class)
+                                                .getDeclaringClass()
+                                        == Spider.class) throw new IOException("插件未提供搜索接口");
+                                signatureUnsupported = true;
+                            } else raw = spider.searchContent(keyword, false);
+                        } catch (NoSuchMethodError
+                                | UnsupportedOperationException
+                                | AbstractMethodError unsupported) {
+                            signatureUnsupported = true;
+                            lastError = unwrap(unsupported);
                         } catch (Throwable t) {
                             lastError = unwrap(t);
-                        }
-                        if (raw == null || raw.trim().isEmpty()) {
-                            try {
-                                raw = spider.searchContent(keyword, false, "1");
-                            } catch (Throwable t) {
-                                if (lastError == null) lastError = unwrap(t);
+                            if (lastError instanceof NoSuchMethodException
+                                    || lastError instanceof UnsupportedOperationException) {
+                                signatureUnsupported = true;
                             }
                         }
-                        if (raw == null || raw.trim().isEmpty()) {
+                        if ((signatureUnsupported || raw == null) && lastError == null
+                                || signatureUnsupported) {
                             try {
-                                raw = spider.searchContent(keyword, true);
+                                String alt = spider.searchContent(keyword, false, "1");
+                                if (alt != null && !alt.trim().isEmpty()) {
+                                    raw = alt;
+                                    lastError = null;
+                                }
                             } catch (Throwable t) {
                                 if (lastError == null) lastError = unwrap(t);
                             }
@@ -1229,6 +1399,7 @@ public final class CspEngine implements SourceEngine {
                         if (lastError instanceof Exception) throw (Exception) lastError;
                         throw new IOException(lastError);
                     }
+                    if (requireResponse) throw new IOException("插件未返回搜索响应");
                     return "{\"list\":[]}";
                 });
     }
@@ -1237,54 +1408,93 @@ public final class CspEngine implements SourceEngine {
         return call(
                 "player",
                 () -> {
-                    initPluginProxy(spider.getClass().getClassLoader());
-                    Throwable lastError = null;
-                    String raw = null;
-                    for (int attempt = 0; attempt < 2; attempt++) {
-                        try {
-                            raw = spider.playerContent(flag, id, Collections.emptyList());
-                            if (raw != null && !raw.trim().isEmpty()) {
-                                break;
-                            }
-                        } catch (Throwable t) {
-                            lastError = unwrap(t);
-                            if (attempt == 0) {
-                                try {
-                                    Thread.sleep(150);
-                                } catch (InterruptedException ie) {
-                                    Thread.currentThread().interrupt();
-                                    break;
-                                }
-                            }
-                        }
+                    ClassLoader spiderLoader = spider.getClass().getClassLoader();
+                    lastPlayerLoader = spiderLoader;
+                    if (spiderLoader instanceof DexClassLoader) {
+                        activeProxyLoader = (DexClassLoader) spiderLoader;
                     }
-                    if (raw != null) {
-                        String trimmed = raw.trim();
-                        if (!trimmed.isEmpty()) {
-                            if (trimmed.startsWith("{")) {
-                                return trimmed;
-                            }
-                            if (Cms.isHttp(trimmed)
-                                    || Cms.isMedia(trimmed)
-                                    || trimmed.startsWith("magnet:?")) {
-                                return new JSONObject()
-                                        .put("url", trimmed)
-                                        .put("parse", 0)
-                                        .toString();
-                            }
-                        }
-                    }
-                    String fallbackId = id == null ? "" : id.trim();
-                    if (!fallbackId.isEmpty()
-                            && (Cms.isMedia(fallbackId) || fallbackId.startsWith("magnet:?"))) {
-                        return new JSONObject().put("url", fallbackId).put("parse", 0).toString();
-                    }
-                    if (lastError != null) {
-                        if (lastError instanceof Exception) throw (Exception) lastError;
-                        throw new IOException(lastError);
-                    }
-                    return new JSONObject().put("url", "").put("parse", 0).toString();
+                    initPluginProxy(spiderLoader);
+                    return resolveSpiderPlayer(spider, flag, id);
                 });
+    }
+
+    static String resolveSpiderPlayer(Spider spider, String flag, String id) throws Exception {
+        Throwable lastError = null;
+        String raw = null;
+        for (int attempt = 0; attempt < 2; attempt++) {
+            try {
+                raw = spider.playerContent(flag, id, Collections.emptyList());
+                if (raw != null && !raw.trim().isEmpty()) break;
+            } catch (Throwable t) {
+                lastError = unwrap(t);
+                if (PlaybackFailure.requiresNetdiskLogin(lastError.getMessage())) {
+                    return loginRequiredPlayerResult();
+                }
+                if (attempt == 0) {
+                    try {
+                        Thread.sleep(150);
+                    } catch (InterruptedException ie) {
+                        Thread.currentThread().interrupt();
+                        throw ie;
+                    }
+                }
+            }
+        }
+        String value = raw == null ? "" : raw.trim();
+        if (value.startsWith("{")) {
+            String sub = consumeRecentPluginSubtitle(25000L);
+            if (sub.isEmpty()) return value;
+            JSONObject result = new JSONObject(value);
+            if (!result.has("subs") && !result.has("subtitles")) {
+                result.put(
+                        "subs",
+                        new JSONArray()
+                                .put(new JSONObject().put("name", "插件外挂字幕").put("url", sub)));
+            }
+            return result.toString();
+        }
+        return unstructuredPlayerResult(value, id, lastError);
+    }
+
+    private static String loginRequiredPlayerResult() throws JSONException {
+        return new JSONObject()
+                .put("url", "")
+                .put("parse", 0)
+                .put("msg", "来源提示需要登录，请检查对应账号的登录状态")
+                .toString();
+    }
+
+    private static String unstructuredPlayerResult(String value, String id, Throwable lastError)
+            throws Exception {
+        if (value.isEmpty()) {
+            if (lastError instanceof Exception) throw (Exception) lastError;
+            if (lastError != null) throw new IOException(lastError);
+            // Some direct-link spiders implement playerContent as a no-op.
+            value = id == null ? "" : id.trim();
+        } else if (!Cms.isMedia(value) && !value.startsWith("magnet:?")) {
+            String message = "来源未返回有效的播放地址";
+            if (value.length() <= 200
+                    && !value.startsWith("<")
+                    && !value.startsWith("[")
+                    && !value.startsWith("{")
+                    && !value.contains("\n")
+                    && !value.contains("\r")
+                    && !"null".equals(value)
+                    && !"false".equals(value)) {
+                if (PlaybackFailure.requiresNetdiskLogin(value)) return loginRequiredPlayerResult();
+                message = CrashReportStore.sanitize(value);
+            }
+            return new JSONObject().put("url", "").put("parse", 0).put("msg", message).toString();
+        }
+        if (Cms.isNetdiskSharePage(value)) {
+            return new JSONObject()
+                    .put("url", "")
+                    .put("parse", 0)
+                    .put("msg", "来源返回了网盘分享页，请重试或切换线路")
+                    .toString();
+        }
+        boolean direct = Cms.isMedia(value) || value.startsWith("magnet:?");
+        return new JSONObject().put("url", direct ? value : "").put("parse", 0).toString();
     }
 
     public String action(String value) throws Exception {
@@ -1352,7 +1562,7 @@ public final class CspEngine implements SourceEngine {
             try {
                 syncAllPluginActivities(MainActivity.activeActivity);
                 ensureConfigHomeWarmed();
-                String res = spider.detailContent(Collections.singletonList(id));
+                String res = requestSpiderDetail(id);
                 diagnostic("detail_action_ok", site.api, null);
                 return res == null ? "" : res;
             } catch (Throwable error) {
@@ -1432,6 +1642,24 @@ public final class CspEngine implements SourceEngine {
         }
     }
 
+    private static String verifiedShaForFile(File file) {
+        if (file == null || !file.exists()) return null;
+        String abs = file.getAbsolutePath();
+        long len = file.length();
+        long mtime = file.lastModified();
+        for (VerifiedArtifact v : VERIFIED_CACHE.values()) {
+            if (v != null
+                    && abs.equals(v.path)
+                    && len == v.length
+                    && mtime == v.lastModified
+                    && v.sha256 != null
+                    && !v.sha256.isEmpty()) {
+                return v.sha256;
+            }
+        }
+        return null;
+    }
+
     static boolean verifyCachedArtifact(File cached, String sha, String expectedMd5)
             throws Exception {
         if (!cached.exists()) return false;
@@ -1443,6 +1671,32 @@ public final class CspEngine implements SourceEngine {
         if (!expectedMd5.isEmpty() && !expectedMd5.equals(actualMd5)) return false;
         VERIFIED_CACHE.put(sha, new VerifiedArtifact(cached, actualSha, actualMd5));
         return true;
+    }
+
+    /** Routing hint only. The selector is written after verification in obtain(); loading still verifies the JAR. */
+    static String selectedContentId(File filesDir, String declaration) {
+        try {
+            String address = declaration.split("(?i);md5;", 2)[0];
+            if (address.startsWith("file:")) {
+                File local = new File(URI.create(address)).getCanonicalFile();
+                return local.getPath().startsWith(filesDir.getCanonicalPath() + File.separator)
+                        ? verifiedShaForFile(local)
+                        : null;
+            }
+            if (!Cms.isHttp(address)) return null;
+            File folder = new File(filesDir, "csp");
+            File choice =
+                    new File(folder, "selection-" + hex(declaration.getBytes("UTF-8")) + ".txt");
+            if (!choice.isFile() || choice.length() != 64) return null;
+            try (InputStream input = new FileInputStream(choice)) {
+                String id = Cms.read(input, 64);
+                return id.matches("[0-9a-f]{64}") && new File(folder, id + ".jar").isFile()
+                        ? id
+                        : null;
+            }
+        } catch (Exception ignored) {
+            return null;
+        }
     }
 
     static File obtain(Context app, String declaration) throws Exception {

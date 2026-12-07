@@ -1,3 +1,4 @@
+import 'dart:async';
 import 'dart:convert';
 import 'package:flutter/material.dart';
 import 'package:flutter_test/flutter_test.dart';
@@ -5,10 +6,37 @@ import 'package:http/http.dart' as http;
 import 'package:http/testing.dart';
 import 'package:marco_movie/core/cms_client.dart';
 import 'package:marco_movie/core/models.dart';
+import 'package:marco_movie/core/secure_credential_store.dart';
+import 'package:marco_movie/core/storage_service.dart';
 import 'package:marco_movie/core/spider_gateway.dart';
 import 'package:marco_movie/core/spider_plugin_registry.dart';
 import 'package:marco_movie/ui/spider_extensions_panel.dart';
+import 'package:shared_preferences/shared_preferences.dart';
+
 import 'test_storage_helper.dart';
+
+class _DelayedPairingStore extends InMemorySecureCredentialStore {
+  Completer<void>? gate;
+  bool failNextPairing = false;
+  final started = Completer<void>();
+  final attemptedTokens = <String>[];
+
+  @override
+  Future<void> write(String key, String value) async {
+    if (key == StorageService.keySpiderGatewayPairing) {
+      attemptedTokens.add(jsonDecode(value)['token'] as String);
+      if (gate != null) {
+        if (!started.isCompleted) started.complete();
+        await gate!.future;
+      }
+      if (failNextPairing) {
+        failNextPairing = false;
+        throw StateError('Device locked');
+      }
+    }
+    await super.write(key, value);
+  }
+}
 
 void main() {
   tearDown(() {
@@ -160,10 +188,56 @@ void main() {
       expect(storage.spiderGatewayConfig.isActive, isTrue);
       expect(storage.spiderGatewayConfig.normalizedBaseUrl, 'http://127.0.0.1:9981');
       expect(storage.spiderGatewayConfig.token, 'my-super-secret-token');
-      expect(
-        await storage.secureStoreForTesting.read('spider_gateway_token'),
-        'my-super-secret-token',
+      final pairing = await storage.secureStoreForTesting.read(StorageService.keySpiderGatewayPairing);
+      expect(jsonDecode(pairing!)['token'], 'my-super-secret-token');
+      expect((await SharedPreferences.getInstance()).containsKey(StorageService.keySpiderGatewayPairing), isFalse);
+    });
+
+    test('migrates a legacy pairing and keeps it intact after a failed replacement and restart', () async {
+      final vault = _DelayedPairingStore();
+      await vault.write(StorageService.keySpiderGatewayToken, 'old');
+      final storage = await initTestStorage(
+        secureStore: vault,
+        initialPrefs: {
+          StorageService.keySpiderGatewayEnabled: true,
+          StorageService.keySpiderGatewayUrl: 'http://old.example',
+          StorageService.keySpiderGatewayDeviceName: 'Old box',
+        },
       );
+      expect(storage.spiderGatewayConfig.deviceName, 'Old box');
+      expect(await vault.read(StorageService.keySpiderGatewayToken), isNull);
+      expect((await SharedPreferences.getInstance()).containsKey(StorageService.keySpiderGatewayUrl), isFalse);
+      vault.failNextPairing = true;
+      await expectLater(storage.saveSpiderGatewayConfig(const SpiderGatewayConfig(
+        enabled: true, baseUrl: 'http://new.example', token: 'new',
+      )), throwsStateError);
+      expect(SpiderPluginRegistry.instance.gatewayConfig.baseUrl, 'http://old.example');
+      final restarted = await initTestStorage(secureStore: vault);
+      expect(restarted.spiderGatewayConfig.token, 'old');
+      expect(restarted.spiderGatewayConfig.baseUrl, 'http://old.example');
+      expect(restarted.spiderGatewayConfig.isActive, isTrue);
+    });
+
+    test('concurrent saves publish complete pairings in submission order', () async {
+      final vault = _DelayedPairingStore();
+      final storage = await initTestStorage(secureStore: vault);
+      vault.gate = Completer<void>();
+      final first = storage.saveSpiderGatewayConfig(const SpiderGatewayConfig(
+        enabled: true, baseUrl: 'http://first.example', token: 'first',
+      ));
+      await vault.started.future;
+      final last = storage.saveSpiderGatewayConfig(const SpiderGatewayConfig(
+        enabled: true, baseUrl: 'http://last.example', token: 'last',
+      ));
+      await Future<void>.delayed(Duration.zero);
+      expect(storage.spiderGatewayConfig.isActive, isFalse);
+      expect(vault.attemptedTokens, ['first']);
+      vault.gate!.complete();
+      await Future.wait([first, last]);
+      expect(vault.attemptedTokens, ['first', 'last']);
+      final restarted = await initTestStorage(secureStore: vault);
+      expect(restarted.spiderGatewayConfig.baseUrl, 'http://last.example');
+      expect(restarted.spiderGatewayConfig.token, 'last');
     });
   });
 

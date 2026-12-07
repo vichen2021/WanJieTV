@@ -32,6 +32,8 @@ import 'secure_credential_store.dart';
 import 'series_scraper.dart';
 import 'spider_plugin_registry.dart';
 import 'storage_file_store.dart';
+import 'webdav_bind_crypto.dart';
+import 'windows_window_bounds.dart';
 
 export 'storage_file_store.dart';
 
@@ -180,6 +182,39 @@ class StorageService {
   static const String keyPlaySpeed = 'play_speed';
   static const String keyAutoNext = 'auto_next';
   static const String keySkipIntroSec = 'skip_intro_sec';
+  static const String keyIosPlayerToolbarItems = 'ios_player_toolbar_items_v1';
+
+  /// Default iOS player primary toolbar button order:
+  /// 选集、线路、倍速、弹幕/字幕、画面、播放器、音轨、片头片尾、更多.
+  static const List<String> defaultIosPlayerToolbarItems = <String>[
+    'episodes',
+    'lines',
+    'speed',
+    'danmu_subtitle',
+    'aspect',
+    'engine',
+    'audio',
+    'skip_intro_outro',
+    'more',
+  ];
+
+  /// Complete catalog of supported iOS player toolbar action IDs.
+  static const List<String> allIosPlayerToolbarItems = <String>[
+    'episodes',
+    'lines',
+    'speed',
+    'danmu_subtitle',
+    'aspect',
+    'engine',
+    'audio',
+    'skip_intro_outro',
+    'fullscreen',
+    'loudness',
+    'anime4k',
+    'sleep_timer',
+    'pip',
+    'more',
+  ];
   static const String keySkipOutroSec = 'skip_outro_sec';
   static const String keyRepeatMode = 'repeat_mode';
   static const String keyQuarkCookie = 'netdisk_quark_cookie';
@@ -187,6 +222,16 @@ class StorageService {
   static const String keyBaiduCookie = 'netdisk_baidu_cookie';
   static const String keyAliToken = 'netdisk_ali_token';
   static const String keyDriveOrder = 'netdisk_drive_order';
+  static const String keyDriveOrderCustomized =
+      'netdisk_drive_order_customized';
+  static const String keyPrioritizeLoggedInDrives =
+      'netdisk_prioritize_logged_in';
+  static const List<String> defaultDriveOrder = <String>[
+    'quark',
+    'uc',
+    'baidu',
+    'ali',
+  ];
   static const String keyDepots = 'saved_depots';
   static const String keyActiveDepotName = 'active_depot_name';
   static const String keySubscriptions = 'saved_subscriptions';
@@ -259,10 +304,12 @@ class StorageService {
   static const String keySpiderAdapterPacks = 'spider_adapter_packs_v1';
   static const String keyWindowsCloseAction = 'windows_close_action';
   static const String keyWindowsSearchLayout = 'windows_search_layout';
+  static const String keyWindowsWindowBounds = WindowsWindowBounds.prefKey;
   static const String keySpiderGatewayEnabled = 'spider_gateway_enabled';
   static const String keySpiderGatewayUrl = 'spider_gateway_url';
   static const String keySpiderGatewayDeviceName = 'spider_gateway_device_name';
   static const String keySpiderGatewayToken = 'spider_gateway_token';
+  static const String keySpiderGatewayPairing = 'spider_gateway_pairing_v1';
   static const String keyHlsAdRemovalEnabled = 'hls_ad_removal_enabled';
   static const String keyMediaDiskCacheLimitMb = 'media_disk_cache_limit_mb';
   static const String keyCmsSniffRules = 'cms_sniff_rules_v1';
@@ -486,8 +533,10 @@ class StorageService {
   Future<void> waitForCredentialsReady() => _credentialHydrationFuture;
 
   CmsConfig? _cachedConfig;
+  List<CmsSite>? _cachedAllKnownOfflineSites;
   Set<String>? _cachedPrivateKeys;
   int _configRevision = 0;
+  final ValueNotifier<int> configRevisionNotifier = ValueNotifier<int>(0);
   List<WatchHistoryEntry>? _historyCache;
   List<WatchHistoryEntry>? _allHistoryCache;
   List<SubscriptionEntry>? _subscriptionsCache;
@@ -506,10 +555,12 @@ class StorageService {
 
   void _invalidateConfigCache() {
     _cachedConfig = null;
+    _cachedAllKnownOfflineSites = null;
     _cachedPrivateKeys = null;
     _historyCache = null;
     _subscriptionsCache = null;
     _configRevision++;
+    configRevisionNotifier.value = _configRevision;
   }
 
   static String _resolveOrAssignTestNamespaceSync(SharedPreferences prefs) {
@@ -718,6 +769,7 @@ class StorageService {
       _credentialHydrationFuture = Future<void>.value();
     }
     await _migrateFromPrefsIfNeeded();
+    await migrateLegacyDriveOrderIfNeeded();
     _hydrateSpiderExtensions();
     getSubscriptions();
   }
@@ -758,7 +810,6 @@ class StorageService {
       keyUcCookie,
       keyBaiduCookie,
       keyAliToken,
-      keySpiderGatewayToken,
     ]) {
       if (_prefs.containsKey(key)) {
         final plain = _prefs.getString(key) ?? '';
@@ -781,6 +832,12 @@ class StorageService {
           debugPrint('StorageService: read $key from secure store failed: $e');
         }
       }
+    }
+    try {
+      await _queueGatewayUpdate(_loadGatewayPairing);
+    } on Object {
+      // Keep the secure store and its legacy data intact for the next unlock.
+      debugPrint('StorageService: could not load spider gateway pairing');
     }
     if (store is DefaultSecureCredentialStore && store.didLegacyMigrationFail) {
       _credentialMigrationBackupPath = store.legacyBackupPath;
@@ -1141,6 +1198,8 @@ class StorageService {
         .toLowerCase();
     return saved == 'list' ? 'list' : 'grid';
   }
+  WindowsWindowBounds? get windowsWindowBounds =>
+      WindowsWindowBounds.tryParseJson(_prefs.getString(keyWindowsWindowBounds));
   bool get hlsAdStripEnabled =>
       _prefs.getBool(keyHlsAdStripEnabled) ??
       _prefs.getBool(keyHlsAdRemovalEnabled) ??
@@ -1230,18 +1289,145 @@ class StorageService {
   String get aliToken =>
       _credentialCache[keyAliToken] ?? _prefs.getString(keyAliToken) ?? '';
   List<String> get driveOrder {
-    const defaults = ['quark', 'uc', 'baidu', 'ali'];
+    const defaults = defaultDriveOrder;
     final raw = _prefs.getStringList(keyDriveOrder);
     if (raw == null || raw.isEmpty) return defaults;
-    final out = <String>[
-      for (final d in raw)
-        if (defaults.contains(d)) d,
-    ];
+    final out = <String>[];
+    for (final d in raw) {
+      if (defaults.contains(d) && !out.contains(d)) {
+        out.add(d);
+      }
+    }
     for (final d in defaults) {
       if (!out.contains(d)) out.add(d);
     }
     return out;
   }
+
+  bool get hasCustomDriveOrder {
+    if (_prefs.containsKey(keyDriveOrderCustomized)) {
+      return _prefs.getBool(keyDriveOrderCustomized) ?? false;
+    }
+    // Legacy upgrade migration: earlier versions persisted a non-default
+    // `netdisk_drive_order` without writing `netdisk_drive_order_customized`.
+    // Preserve that user customization so ConfigCenterBridge never overwrites it.
+    final raw = _prefs.getStringList(keyDriveOrder);
+    if (raw == null || raw.isEmpty) return false;
+    final current = driveOrder;
+    return current.join(',') != defaultDriveOrder.join(',');
+  }
+
+  /// One-time migration for legacy upgrades that saved a non-default
+  /// `netdisk_drive_order` before `keyDriveOrderCustomized` existed.
+  Future<void> migrateLegacyDriveOrderIfNeeded() async {
+    if (_prefs.containsKey(keyDriveOrderCustomized)) return;
+    final raw = _prefs.getStringList(keyDriveOrder);
+    if (raw == null || raw.isEmpty) return;
+    final current = driveOrder;
+    if (current.join(',') != defaultDriveOrder.join(',')) {
+      await _prefs.setBool(keyDriveOrderCustomized, true);
+    }
+  }
+
+  bool get prioritizeLoggedInDrives =>
+      _prefs.getBool(keyPrioritizeLoggedInDrives) ?? true;
+
+  bool get hasAnyNetdiskLoggedIn =>
+      defaultDriveOrder.any((d) => isNetdiskLoggedIn(d));
+
+  /// Returns [driveOrder] with logged-in drives placed ahead of unauthenticated
+  /// drives when [prioritizeLoggedInDrives] is enabled, while preserving the
+  /// user's manual relative ordering within each group.
+  List<String> get effectiveDriveOrder {
+    final base = driveOrder;
+    if (!prioritizeLoggedInDrives || !hasAnyNetdiskLoggedIn) {
+      return base;
+    }
+    return <String>[
+      for (final d in base)
+        if (isNetdiskLoggedIn(d)) d,
+      for (final d in base)
+        if (!isNetdiskLoggedIn(d)) d,
+    ];
+  }
+
+  /// Detects which canonical netdisk provider (`quark` / `uc` / `baidu` / `ali`)
+  /// a [CmsLine] belongs to based on its display name and episode URLs.
+  static String? detectNetdiskDriveKey(
+    String lineName, {
+    Iterable<CmsEpisode> episodes = const <CmsEpisode>[],
+  }) {
+    final lower = lineName.trim().toLowerCase();
+    if (lower.contains('夸父') ||
+        lower.contains('夸克') ||
+        lower.contains('quark')) {
+      return 'quark';
+    }
+    if (lower.contains('优汐') ||
+        lower.contains('uc网盘') ||
+        lower.contains('uc原画') ||
+        lower.contains('uc4k') ||
+        RegExp(r'(^|[^a-z0-9])uc([^a-z0-9]|$)').hasMatch(lower)) {
+      return 'uc';
+    }
+    if (lower.contains('嘟嘟') ||
+        lower.contains('百度') ||
+        lower.contains('baidu') ||
+        RegExp(r'(^|[^a-z0-9])bd([^a-z0-9]|$)').hasMatch(lower)) {
+      return 'baidu';
+    }
+    if (lower.contains('阿狸') ||
+        lower.contains('阿里') ||
+        lower.contains('alipan') ||
+        lower.contains('aliyun') ||
+        RegExp(r'(^|[^a-z0-9])ali([^a-z0-9]|$)').hasMatch(lower)) {
+      return 'ali';
+    }
+    for (final ep in episodes.take(4)) {
+      final cp = ep.cloudProvider;
+      if (cp != null && defaultDriveOrder.contains(cp)) {
+        return cp;
+      }
+      final uri = Uri.tryParse(ep.url.trim());
+      if (uri != null) {
+        final host = uri.host.toLowerCase();
+        if (host == 'pan.quark.cn' ||
+            host == 'drive.quark.cn' ||
+            host.endsWith('.quark.cn')) {
+          return 'quark';
+        }
+        if (host == 'drive.uc.cn' || host.endsWith('.uc.cn')) {
+          return 'uc';
+        }
+        if (host == 'pan.baidu.com' || host == 'yun.baidu.com') {
+          return 'baidu';
+        }
+        if (host == 'www.alipan.com' ||
+            host == 'alipan.com' ||
+            host == 'www.aliyundrive.com' ||
+            host == 'aliyundrive.com') {
+          return 'ali';
+        }
+      }
+    }
+    return null;
+  }
+
+  static String driveShortLabelZh(String driveKey) => switch (driveKey) {
+    'quark' => '夸克',
+    'uc' => 'UC',
+    'baidu' => '百度',
+    'ali' => '阿里',
+    _ => driveKey,
+  };
+
+  static String driveAliasLabelZh(String driveKey) => switch (driveKey) {
+    'quark' => '夸父',
+    'uc' => '优汐',
+    'baidu' => '嘟嘟',
+    'ali' => '阿狸',
+    _ => driveKey,
+  };
   List<CmsDepot> getSavedDepots() {
     final raw = _prefs.getString(keyDepots) ?? '[]';
     try {
@@ -1614,6 +1800,7 @@ class StorageService {
       }
     }
 
+    if (OhosRuntime.isOhos) await _reserveWatchHistorySites();
     _invalidateConfigCache();
     final jsonStr = jsonEncode(subs.map((s) => s.toJson()).toList());
     try {
@@ -1745,7 +1932,8 @@ class StorageService {
     if (tombsChanged) {
       await _writeSyncTombstones(tombs);
     }
-    if (webdavSyncSubs && incoming.any((s) => !s.isEffectivelyPrivate)) {
+    if (webdavSyncSubs &&
+        incoming.any((s) => !s.isEffectivelyPrivate && !_isEmbyCloudSyncDisabled(s))) {
       scheduleAutoWebdavSync(immediate: true, nowMs: nowSync);
     }
 
@@ -1813,7 +2001,7 @@ class StorageService {
     final tombs = _readSyncTombstones();
     var hadPublicRemoval = false;
     for (final old in removed) {
-      if (!old.isEffectivelyPrivate) {
+      if (!old.isEffectivelyPrivate && !_isLocalOnlySubscription(old)) {
         final pubRaw = _publicRawConfig(old.rawContent, old.url);
         final syncKey = canonicalSubscriptionSyncKey(
           old.url,
@@ -1822,6 +2010,11 @@ class StorageService {
         );
         tombs['sub:$syncKey'] = nowSync;
         hadPublicRemoval = true;
+      }
+      final embyKey = _embyKeyForSubscription(old);
+      if (embyKey != null &&
+          !next.any((s) => _embyKeyForSubscription(s) == embyKey)) {
+        await _prefs.remove('emby.account.$embyKey');
       }
     }
     if (hadPublicRemoval) {
@@ -1906,6 +2099,7 @@ class StorageService {
       }
     }
     await saveSubscriptions(next);
+    _invalidateConfigCache();
     if (tombsChanged) {
       await _writeSyncTombstones(tombs);
     }
@@ -1931,6 +2125,7 @@ class StorageService {
           s,
     ];
     await saveSubscriptions(next);
+    _invalidateConfigCache();
     if (touchedPublic && webdavSyncSubs) {
       scheduleAutoWebdavSync(immediate: true, nowMs: now);
     }
@@ -1999,6 +2194,79 @@ class StorageService {
   static const _removedSites = 'picker_removed_sites';
   static const _siteOverrides = 'picker_site_overrides';
   static const _siteAliases = 'site_key_aliases';
+  // A merged site's display key can be reassigned when its subscription is
+  // disabled, removed or reordered. Reserve keys referenced by local history
+  // before mutating the catalog, including old records without sourceId.
+  static const _historySiteOwners = 'ohos_history_site_owners';
+
+  Map<String, String> _historyOwners() {
+    final raw = _prefs.getString(_historySiteOwners);
+    return raw == null ? {} : Map<String, String>.from(jsonDecode(raw) as Map);
+  }
+
+  Future<void> _reserveWatchHistorySites() async {
+    final history = _readRawWatchHistory();
+    final owners = _historyOwners();
+    if (history.isEmpty && owners.isEmpty) return;
+    final keys = history.map((h) => h.site).toSet();
+    final retained = Map<String, String>.of(owners)
+      ..removeWhere((key, _) => !keys.contains(key));
+    final known = loadAllKnownSitesForOfflinePrivacy();
+    for (final site in _loadImportedConfig()?.sites ?? const <CmsSite>[]) {
+      if (keys.contains(site.key)) {
+        final id = site.historySourceId;
+        // The original owner of an old unqualified key is unknowable when
+        // several subscriptions use it. Leave that key unassigned.
+        final ambiguous = !owners.containsKey(site.key) &&
+            known.any((s) => s.sourceKey == site.key && s.historySourceId != id) &&
+            !history.any((h) => h.site == site.key && h.sourceId == id);
+        if (ambiguous) {
+          final containsPrivate = known.any((s) => s.sourceKey == site.key && s.isEffectivelyPrivate);
+          retained[site.key] = containsPrivate ? 'private:invalid' : 'invalid';
+          continue;
+        }
+        retained[site.key] = site.isEffectivelyPrivate ? 'private:$id' : id;
+      }
+    }
+    if (!mapEquals(owners, retained) &&
+        !await _prefs.setString(_historySiteOwners, jsonEncode(retained))) {
+      throw StateError('未能保存历史片源归属');
+    }
+  }
+
+  bool matchesHistorySite(WatchHistoryEntry history, CmsSite site) {
+    if (!OhosRuntime.isOhos) return history.site == site.key;
+    if (!history.matchesSite(site)) return false;
+    if (history.sourceId.isNotEmpty) return true;
+    final owner = _historyOwners()[history.site];
+    if (owner != null) {
+      return owner == site.historySourceId || owner == 'private:${site.historySourceId}';
+    }
+    return !loadAllKnownSitesForOfflinePrivacy().any((other) =>
+        other.sourceKey == history.site && other.historySourceId != site.historySourceId);
+  }
+
+  String _mergedSiteKey(CmsSite site, Map<String, String> aliases,
+      Map<String, String> owners, Set<String> seen) {
+    final base = aliases[_siteIdentity(site)] ?? site.key;
+    bool available(String key) {
+      final owner = owners[key];
+      return !seen.contains(key) && (owner == null ||
+          owner == site.historySourceId || owner == 'private:${site.historySourceId}');
+    }
+    var key = base;
+    if (!available(key)) {
+      final qualified = '${site.key}_${site.subscriptionId}';
+      key = qualified;
+      var suffix = 2;
+      while (!available(key)) {
+        key = '${qualified}_${suffix++}';
+      }
+    }
+    seen.add(key);
+    return key;
+  }
+
   Map<String, String> _savedAliases() {
     try {
       return Map<String, String>.from(
@@ -2437,10 +2705,86 @@ class StorageService {
     return result;
   }
 
+  /// Returns all known sites across ALL persisted subscriptions (including
+  /// disabled subscriptions and hidden/removed sites) with active
+  /// [SiteOverride]s applied, preserving each site's original `sourceKey` and
+  /// `sourceApi` so offline download privacy checks never miss disabled or
+  /// API-overridden subscriptions.
+  List<CmsSite> loadAllKnownSitesForOfflinePrivacy() {
+    if (_cachedAllKnownOfflineSites != null) {
+      return _cachedAllKnownOfflineSites!;
+    }
+    final allSubs = getSubscriptions();
+    final aliases = _savedAliases();
+    final owners = OhosRuntime.isOhos ? _historyOwners() : const <String, String>{};
+    final rawSites = <CmsSite>[];
+    if (_hasAuthoritativeSubscriptions) {
+      if (allSubs.isEmpty) {
+        _cachedAllKnownOfflineSites = const <CmsSite>[];
+        return _cachedAllKnownOfflineSites!;
+      }
+      final seenSiteKeys = <String>{};
+      for (final sub in allSubs) {
+        if (sub.rawContent.trim().isEmpty) continue;
+        try {
+          final parsed = CmsParser.parseConfig(
+            sub.rawContent,
+            origin: sub.url,
+            defaultGroup: sub.group,
+            isPrivate: sub.isEffectivelyPrivate,
+            subscriptionId: sub.id,
+            defaultName: sub.name,
+          );
+          for (final site in parsed.sites) {
+            final uniqueKey = _mergedSiteKey(site, aliases, owners, seenSiteKeys);
+            rawSites.add(
+              site.copyWith(
+                key: uniqueKey,
+                group: site.group.isEmpty ? sub.group : site.group,
+                isPrivate: site.isEffectivelyPrivate || sub.isEffectivelyPrivate,
+                subscriptionId: sub.id,
+              ),
+            );
+          }
+        } on Object catch (e) {
+          debugPrint(
+            'StorageService: skip malformed subscription ${sub.id} for offline privacy: $e',
+          );
+        }
+      }
+    } else {
+      final legacy = _loadImportedConfig();
+      if (legacy != null) {
+        rawSites.addAll(legacy.sites);
+      }
+    }
+    if (rawSites.isEmpty) {
+      _cachedAllKnownOfflineSites = const <CmsSite>[];
+      return _cachedAllKnownOfflineSites!;
+    }
+    final identities = _pickerIdentities(rawSites);
+    final rawOverrides = _readSiteOverrides();
+    final canonicalOverrides = <String, SiteOverride>{
+      for (final entry in rawOverrides.entries)
+        (identities[entry.key] ?? entry.key): entry.value,
+    };
+    final effective = <CmsSite>[
+      for (final s in rawSites)
+        (() {
+          final id = _siteIdentity(s);
+          final ov = canonicalOverrides[id];
+          return ov != null ? ov.applyTo(s) : s;
+        })(),
+    ];
+    _cachedAllKnownOfflineSites = List<CmsSite>.unmodifiable(effective);
+    return _cachedAllKnownOfflineSites!;
+  }
+
   CmsConfig? _loadImportedConfig() {
     final subs = getSubscriptions().where((s) => s.enabled).toList();
     final savedDepots = getSavedDepots();
     final aliases = _savedAliases();
+    final owners = OhosRuntime.isOhos ? _historyOwners() : const <String, String>{};
     if (_hasAuthoritativeSubscriptions) {
       if (getSubscriptions().isEmpty) return null;
       final mergedSites = <CmsSite>[];
@@ -2502,11 +2846,7 @@ class StorageService {
             }
           }
           for (final site in parsed.sites) {
-            var uniqueKey = aliases[jsonEncode([sub.id, site.key, site.api])] ?? site.key;
-            if (!seenSiteKeys.add(uniqueKey)) {
-              uniqueKey = '${site.key}_${sub.id}';
-              seenSiteKeys.add(uniqueKey);
-            }
+            final uniqueKey = _mergedSiteKey(site, aliases, owners, seenSiteKeys);
             mergedSites.add(
               site.copyWith(
                 key: uniqueKey,
@@ -2645,7 +2985,9 @@ class StorageService {
   String get preferredLineName => _prefs.getString(keyPreferredLine) ?? '';
   Future<void> setPreferredSiteKey(String key) async {
     if (key.isNotEmpty && !(loadSavedConfig()?.publicAvailableSites ?? const <CmsSite>[])
-        .any((s) => s.key == key)) throw const FormatException('请选择已启用的公开片源');
+        .any((s) => s.key == key)) {
+      throw const FormatException('请选择已启用的公开片源');
+    }
     await _prefs.setString(keyPreferredSite, key);
   }
   Future<void> setPreferredLineName(String name) => _prefs.setString(keyPreferredLine, name);
@@ -3026,6 +3368,14 @@ class StorageService {
     await _prefs.setString(keyWindowsSearchLayout, normalized);
   }
 
+  Future<void> setWindowsWindowBounds(WindowsWindowBounds? bounds) async {
+    if (bounds == null || !bounds.isValid) {
+      await _prefs.remove(keyWindowsWindowBounds);
+      return;
+    }
+    await _prefs.setString(keyWindowsWindowBounds, bounds.toJsonString());
+  }
+
   Future<void> setTvAmbientTheme(String themeId) async {
     const allowed = {'aurora', 'twilight', 'ocean', 'amber', 'nebula', 'frost'};
     final normalized = themeId.trim().toLowerCase();
@@ -3048,63 +3398,183 @@ class StorageService {
     await _prefs.setBool(keyTvAmbientPosterSync, enabled);
   }
   /// Selects the recommended line index from [lines] based on [preferredQuality]
-  /// and the user's configured Netdisk drive order.
+  /// and the user's manually configured Netdisk drive priority ([effectiveDriveOrder]).
   int pickRecommendedLineIndex(List<CmsLine> lines) {
-    final preferred = lines.indexWhere((line) => line.name == preferredLineName && line.episodes.isNotEmpty);
+    final preferred = lines.indexWhere(
+      (line) => line.name == preferredLineName && line.episodes.isNotEmpty,
+    );
     if (preferred >= 0) return preferred;
     if (lines.isEmpty) return 0;
-    final pref = preferredQuality;
-    if (pref == 'auto') return 0;
-    bool isNetdiskLine(String name) {
-      final n = name.toLowerCase();
-      return n.contains('4k') ||
-          n.contains('原画') ||
-          n.contains('夸父') ||
-          n.contains('夸克') ||
-          n.contains('优汐') ||
-          n.contains('uc') ||
-          n.contains('嘟嘟') ||
-          n.contains('百度') ||
-          n.contains('阿狸') ||
-          n.contains('阿里');
+
+    int firstNonEmptyOrZero() {
+      final idx = lines.indexWhere((l) => l.episodes.isNotEmpty);
+      return idx >= 0 ? idx : 0;
     }
-    if (pref == '4k_netdisk') {
-      // First check according to driveOrder
-      for (final drive in driveOrder) {
-        final alias = switch (drive) {
-          'quark' => '夸',
-          'uc' => '优',
-          'baidu' => '嘟',
-          'ali' => '阿',
-          _ => '',
-        };
-        if (alias.isNotEmpty) {
-          final idx = lines.indexWhere((l) => l.name.contains(alias));
-          if (idx >= 0) return idx;
+
+    final pref = preferredQuality;
+    if (pref == 'default') {
+      return firstNonEmptyOrZero();
+    }
+    if (pref == 'auto' && !hasCustomDriveOrder && !hasAnyNetdiskLoggedIn) {
+      return firstNonEmptyOrZero();
+    }
+
+    bool isNetdiskLine(CmsLine line) {
+      if (detectNetdiskDriveKey(line.name, episodes: line.episodes) != null) {
+        return true;
+      }
+      for (final ep in line.episodes.take(4)) {
+        final uri = Uri.tryParse(ep.url.trim());
+        if (uri == null) continue;
+        final scheme = uri.scheme.toLowerCase();
+        if (scheme == 'mmcloud' ||
+            scheme == 'mmwogg' ||
+            scheme == 'mmquark' ||
+            scheme == 'push') {
+          return true;
+        }
+        final host = uri.host.toLowerCase();
+        if (host == 'cloud.189.cn' ||
+            host == '115.com' ||
+            host.endsWith('.115.com') ||
+            host.endsWith('.115cdn.com') ||
+            host == 'www.123pan.com' ||
+            host == '123pan.com' ||
+            host == 'www.123684.com' ||
+            host == 'pan.xunlei.com' ||
+            host == 'mypikpak.com') {
+          return true;
         }
       }
-      final idx = lines.indexWhere((l) => isNetdiskLine(l.name));
-      if (idx >= 0) return idx;
-    } else if (pref == '1080p_direct') {
+      final n = line.name.toLowerCase();
+      return n.contains('网盘') ||
+          n.contains('云盘') ||
+          n.contains('天翼') ||
+          n.contains('115') ||
+          n.contains('123盘') ||
+          n.contains('迅雷') ||
+          n.contains('pikpak');
+    }
+
+    int qualityTierScore(CmsLine line) {
+      final n = line.name.toLowerCase();
+      final sampleUrl =
+          line.episodes.isNotEmpty ? line.episodes.first.url.toLowerCase() : '';
+      final sampleName =
+          line.episodes.isNotEmpty ? line.episodes.first.name.toLowerCase() : '';
+      final blob = '$n $sampleName';
+      if (blob.contains('原画') ||
+          blob.contains('4k') ||
+          blob.contains('2160') ||
+          blob.contains('uhd') ||
+          blob.contains('杜比') ||
+          blob.contains('hdr') ||
+          sampleUrl.contains('2160') ||
+          sampleUrl.contains('4k')) {
+        return 4;
+      }
+      if (blob.contains('蓝光') ||
+          blob.contains('1080') ||
+          blob.contains('fhd') ||
+          blob.contains('超清') ||
+          n.contains('暴风') ||
+          n.contains('天堂') ||
+          n.contains('非凡') ||
+          n.contains('量子')) {
+        return 3;
+      }
+      if (blob.contains('720') || blob.contains('高清') || blob.contains('hd')) {
+        return 2;
+      }
+      if (blob.contains('枪版') ||
+          blob.contains('抢先') ||
+          RegExp(r'(^|[^a-z])(ts|tc)([^a-z]|$)').hasMatch(blob)) {
+        return 0;
+      }
+      return 1;
+    }
+
+    int? pickHighestQuality(Iterable<int> candidates) {
+      int? bestIdx;
+      var bestScore = -1;
+      for (final idx in candidates) {
+        final score = qualityTierScore(lines[idx]);
+        if (score > bestScore) {
+          bestScore = score;
+          bestIdx = idx;
+        }
+      }
+      return bestIdx;
+    }
+
+    bool isHlsDirectLine(CmsLine line) {
+      if (isNetdiskLine(line)) return false;
+      final n = line.name.toLowerCase();
+      if (n.contains('m3u8') || n.contains('hls')) return true;
+      for (final ep in line.episodes.take(4)) {
+        final u = ep.url.toLowerCase();
+        if (u.contains('.m3u8') || u.contains('m3u8')) return true;
+      }
+      return false;
+    }
+
+    int? matchByDriveOrder() {
+      for (final drive in effectiveDriveOrder) {
+        final matching = <int>[
+          for (var i = 0; i < lines.length; i++)
+            if (lines[i].episodes.isNotEmpty &&
+                detectNetdiskDriveKey(lines[i].name, episodes: lines[i].episodes) ==
+                    drive)
+              i,
+        ];
+        final best = pickHighestQuality(matching);
+        if (best != null) return best;
+      }
+      for (final drive in effectiveDriveOrder) {
       final idx = lines.indexWhere(
-        (l) =>
-            !isNetdiskLine(l.name) &&
-            (l.name.contains('蓝光') ||
-                l.name.contains('超清') ||
-                l.name.contains('1080') ||
-                l.name.contains('暴风') ||
-                l.name.contains('天堂') ||
-                l.name.contains('非凡') ||
-                l.name.contains('量子')),
+          (l) => detectNetdiskDriveKey(l.name, episodes: l.episodes) == drive,
       );
       if (idx >= 0) return idx;
-      final nonNetdisk = lines.indexWhere((l) => !isNetdiskLine(l.name));
-      if (nonNetdisk >= 0) return nonNetdisk;
-    } else if (pref == 'fast_hls') {
-      final idx = lines.indexWhere((l) => !isNetdiskLine(l.name));
-      if (idx >= 0) return idx;
     }
-    return 0;
+      return null;
+    }
+
+    if (pref == '4k_netdisk' || pref == 'auto') {
+      final byDrive = matchByDriveOrder();
+      if (byDrive != null) return byDrive;
+      final otherNetdisk = pickHighestQuality([
+        for (var i = 0; i < lines.length; i++)
+          if (lines[i].episodes.isNotEmpty && isNetdiskLine(lines[i])) i,
+      ]);
+      if (otherNetdisk != null) return otherNetdisk;
+      final anyNetdisk = lines.indexWhere(isNetdiskLine);
+      if (anyNetdisk >= 0) return anyNetdisk;
+      final bestDirect = pickHighestQuality([
+        for (var i = 0; i < lines.length; i++)
+          if (lines[i].episodes.isNotEmpty) i,
+      ]);
+      return bestDirect ?? firstNonEmptyOrZero();
+    } else if (pref == '1080p_direct') {
+      final bestDirect = pickHighestQuality([
+        for (var i = 0; i < lines.length; i++)
+          if (lines[i].episodes.isNotEmpty && !isNetdiskLine(lines[i])) i,
+      ]);
+      if (bestDirect != null) return bestDirect;
+      return matchByDriveOrder() ?? firstNonEmptyOrZero();
+    } else if (pref == 'fast_hls') {
+      final bestHls = pickHighestQuality([
+        for (var i = 0; i < lines.length; i++)
+          if (lines[i].episodes.isNotEmpty && isHlsDirectLine(lines[i])) i,
+      ]);
+      if (bestHls != null) return bestHls;
+      final bestDirect = pickHighestQuality([
+        for (var i = 0; i < lines.length; i++)
+          if (lines[i].episodes.isNotEmpty && !isNetdiskLine(lines[i])) i,
+      ]);
+      if (bestDirect != null) return bestDirect;
+      return matchByDriveOrder() ?? firstNonEmptyOrZero();
+    }
+    return firstNonEmptyOrZero();
   }
   String getNetdiskCred(String driveKey) {
     switch (driveKey) {
@@ -3152,18 +3622,168 @@ class StorageService {
     }
     unawaited(CatPawHost.instance.syncNetdiskConfig());
   }
-  Future<void> setDriveOrder(List<String> order) async {
-    await _prefs.setStringList(keyDriveOrder, order);
+  /// Scores a multi-quality playback variant by resolution/codec quality tier.
+  static int rankQualityVariantScore(CmsEpisode v) {
+    final lower = '${v.name} ${v.url}'.toLowerCase();
+    if (lower.contains('原画') || lower.contains('raw') || lower.contains('original')) {
+      return 100;
+    }
+    if (lower.contains('4k') || lower.contains('2160') || lower.contains('uhd')) {
+      return 90;
+    }
+    if (lower.contains('2k') || lower.contains('1440')) {
+      return 80;
+    }
+    if (lower.contains('蓝光') || lower.contains('高码') || lower.contains('hdr')) {
+      return 75;
+    }
+    if (lower.contains('超清') || lower.contains('super') || lower.contains('1080')) {
+      return 60;
+    }
+    if (lower.contains('高清') || lower.contains('high') || lower.contains('720')) {
+      return 40;
+    }
+    if (lower.contains('标清') || lower.contains('low') || lower.contains('480')) {
+      return 20;
+    }
+    return 10;
+  }
+
+  static String? detectVariantNetdiskDriveKey(CmsEpisode v) {
+    final byName = detectNetdiskDriveKey(v.name, episodes: <CmsEpisode>[v]);
+    if (byName != null) return byName;
+    final lowerUrl = v.url.trim().toLowerCase();
+    if (lowerUrl.contains('quark.cn') || lowerUrl.contains('quarks')) {
+      return 'quark';
+    }
+    if (lowerUrl.contains('uc.cn') || lowerUrl.contains('drive.uc')) {
+      return 'uc';
+    }
+    if (lowerUrl.contains('baidu.com') || lowerUrl.contains('baidupcs')) {
+      return 'baidu';
+    }
+    if (lowerUrl.contains('aliyundrive') || lowerUrl.contains('alipan.com')) {
+      return 'ali';
+    }
+    return null;
+  }
+
+  /// Orders multi-quality playback [variants] according to [preferredQuality]
+  /// (`default`, `auto`, `4k_netdisk`, `1080p_direct`, `fast_hls`) and
+  /// [effectiveDriveOrder] (logged-in & manual netdisk provider priority),
+  /// while preserving original site order on ties or when `default` is selected.
+  List<CmsEpisode> orderQualityVariants(List<CmsEpisode> variants) {
+    if (variants.length <= 1) return List<CmsEpisode>.of(variants);
+    final pref = preferredQuality;
+    if (pref == 'default') {
+      return List<CmsEpisode>.of(variants);
+    }
+    if (pref == 'auto' && !hasCustomDriveOrder && !hasAnyNetdiskLoggedIn) {
+      return List<CmsEpisode>.of(variants);
+    }
+
+    final driveOrderList = effectiveDriveOrder;
+    final indexed = <({
+      CmsEpisode ep,
+      int origIdx,
+      int qualityScore,
+      String? driveKey,
+      bool isNetdisk,
+      int driveRank,
+    })>[];
+
+    for (var i = 0; i < variants.length; i++) {
+      final v = variants[i];
+      final dk = detectVariantNetdiskDriveKey(v);
+      final lower = v.name.toLowerCase();
+      final isNetdisk = dk != null || lower.contains('网盘');
+      final rank = dk != null ? driveOrderList.indexOf(dk) : -1;
+      indexed.add((
+        ep: v,
+        origIdx: i,
+        qualityScore: rankQualityVariantScore(v),
+        driveKey: dk,
+        isNetdisk: isNetdisk,
+        driveRank: rank >= 0 ? rank : 99,
+      ));
+    }
+
+    indexed.sort((a, b) {
+      if (pref == '1080p_direct' || pref == 'fast_hls') {
+        if (a.isNetdisk != b.isNetdisk) {
+          return a.isNetdisk ? 1 : -1;
+        }
+        if (!a.isNetdisk) {
+          final qCmp = b.qualityScore.compareTo(a.qualityScore);
+          if (qCmp != 0) return qCmp;
+          return a.origIdx.compareTo(b.origIdx);
+        }
+        final dCmp = a.driveRank.compareTo(b.driveRank);
+        if (dCmp != 0) return dCmp;
+        final qCmp = b.qualityScore.compareTo(a.qualityScore);
+        if (qCmp != 0) return qCmp;
+        return a.origIdx.compareTo(b.origIdx);
+      }
+
+      // `4k_netdisk` & `auto` (with custom/logged-in drive preference):
+      // Prefer highest quality tier first; within the same quality tier,
+      // prefer configured netdisk drive order (`effectiveDriveOrder`) over
+      // lower-priority providers, then preserve upstream order.
+      final qCmp = b.qualityScore.compareTo(a.qualityScore);
+      if (qCmp != 0) return qCmp;
+      if (a.driveRank != b.driveRank) {
+        return a.driveRank.compareTo(b.driveRank);
+      }
+      if (a.isNetdisk != b.isNetdisk) {
+        return a.isNetdisk ? -1 : 1;
+      }
+      return a.origIdx.compareTo(b.origIdx);
+    });
+
+    return indexed.map((e) => e.ep).toList(growable: false);
+  }
+
+  Future<void> setDriveOrder(
+    List<String> order, {
+    bool markCustomized = true,
+  }) async {
+    final normalized = <String>[];
+    for (final d in order) {
+      if (defaultDriveOrder.contains(d) && !normalized.contains(d)) {
+        normalized.add(d);
+      }
+    }
+    for (final d in defaultDriveOrder) {
+      if (!normalized.contains(d)) normalized.add(d);
+    }
+    await _prefs.setStringList(keyDriveOrder, normalized);
+    if (markCustomized) {
+      await _prefs.setBool(keyDriveOrderCustomized, true);
+    } else if (!_prefs.containsKey(keyDriveOrderCustomized)) {
+      await _prefs.setBool(keyDriveOrderCustomized, false);
+    }
+  }
+
+  Future<void> resetDriveOrder() async {
+    await _prefs.setStringList(keyDriveOrder, defaultDriveOrder);
+    await _prefs.setBool(keyDriveOrderCustomized, false);
+  }
+
+  Future<void> setPrioritizeLoggedInDrives(bool enabled) async {
+    await _prefs.setBool(keyPrioritizeLoggedInDrives, enabled);
   }
   Set<String> _privateSiteKeySet() {
     if (_cachedPrivateKeys != null) return _cachedPrivateKeys!;
     final cfg = onlineLibraryOnly ? _loadImportedConfig() : loadSavedConfig();
-    if (cfg == null) {
-      _cachedPrivateKeys = const <String>{};
-      return _cachedPrivateKeys!;
-    }
+    final publicKeys = {
+      for (final site in cfg?.sites ?? const <CmsSite>[])
+        if (!site.isEffectivelyPrivate) site.key,
+    };
     final keys = <String>{
-      for (final s in cfg.sites)
+      if (OhosRuntime.isOhos)
+        for (final entry in _historyOwners().entries)
+          if (entry.value.startsWith('private:') && !publicKeys.contains(entry.key)) entry.key,
+      for (final s in cfg?.sites ?? const <CmsSite>[])
         if (s.isEffectivelyPrivate) s.key,
     };
     _cachedPrivateKeys = keys;
@@ -3681,6 +4301,7 @@ class StorageService {
       }
       final restored = WatchHistoryEntry(
         site: entry.site,
+        sourceId: entry.sourceId,
         id: entry.id,
         title: entry.title,
         poster: entry.poster,
@@ -3985,6 +4606,8 @@ class StorageService {
               id: (v['id'] ?? '').toString(),
               title: (v['title'] ?? '').toString(),
               poster: (v['poster'] ?? '').toString(),
+              backdrop: (v['backdrop'] ?? '').toString(),
+              clearLogo: (v['clearLogo'] ?? '').toString(),
               remarks: (v['remarks'] ?? '').toString(),
               year: (v['year'] ?? '').toString(),
               area: (v['area'] ?? '').toString(),
@@ -4051,6 +4674,8 @@ class StorageService {
               'id': v.id,
               'title': v.title,
               if (v.poster.isNotEmpty) 'poster': v.poster,
+              if (v.backdrop.isNotEmpty) 'backdrop': v.backdrop,
+              if (v.clearLogo.isNotEmpty) 'clearLogo': v.clearLogo,
               if (v.remarks.isNotEmpty) 'remarks': v.remarks,
               if (v.year.isNotEmpty) 'year': v.year,
               if (v.area.isNotEmpty) 'area': v.area,
@@ -4107,7 +4732,10 @@ class StorageService {
     if (raw.isEmpty) return raw;
     final parsed = CmsParser.parseConfig(raw, origin: origin);
     if (parsed.sites.every((s) => s.isEffectivelyPrivate) &&
-        parsed.lives.every((s) => s.isEffectivelyPrivate) && parsed.depots.isEmpty) return '';
+        parsed.lives.every((s) => s.isEffectivelyPrivate) &&
+        parsed.depots.isEmpty) {
+      return '';
+    }
     if (!parsed.sites.any((s) => s.isEffectivelyPrivate) && !parsed.lives.any((s) => s.isEffectivelyPrivate)) return raw;
     bool privateItem(dynamic item) {
       if (item is! Map) return false;
@@ -4127,8 +4755,11 @@ class StorageService {
       if (value is Map) {
         if (value['api'] != null && privateItem(value)) return '{"sites":[]}';
         for (final key in ['sites', 'lives']) {
-          if (value[key] is List) value[key] = (value[key] as List).where((entry) => !privateItem(entry)).toList();
-          else if (value[key] is Map && privateItem(value[key])) value[key] = [];
+          if (value[key] is List) {
+            value[key] = (value[key] as List).where((entry) => !privateItem(entry)).toList();
+          } else if (value[key] is Map && privateItem(value[key])) {
+            value[key] = [];
+          }
         }
         return jsonEncode(value);
       }
@@ -4186,6 +4817,23 @@ class StorageService {
     keyShowCuratedDiscovery,
   ];
 
+  List<Map<String, dynamic>> _exportWatchHistory() {
+    final history = getWatchHistory();
+    if (!OhosRuntime.isOhos) return history.map((h) => h.toJson()).toList();
+    final owners = _historyOwners();
+    final sites = {for (final site in loadSavedConfig()?.publicAvailableSites ?? const <CmsSite>[]) site.key: site};
+    return history.map((entry) {
+      final json = entry.toJson();
+      if (entry.sourceId.isEmpty) {
+        final site = sites[entry.site];
+        final sourceId = owners[entry.site] ??
+            (site != null && matchesHistorySite(entry, site) ? site.historySourceId : 'invalid');
+        json['sourceId'] = sourceId.startsWith('private:') ? 'invalid' : sourceId;
+      }
+      return json;
+    }).toList();
+  }
+
   String exportBackupJson() {
     if (onlineLibraryOnly) throw StateError('当前无法导出备份');
     final all = getSubscriptions();
@@ -4198,9 +4846,8 @@ class StorageService {
     for (final sub in public) {
       final parsed = CmsParser.parseConfig(sub.rawContent, origin: sub.url, subscriptionId: sub.id);
       for (final site in parsed.sites) {
-        final existingKey = _savedAliases()[jsonEncode([sub.id, site.key, site.api])] ?? site.key;
-        final matches = publicSites.where((s) => s.subscriptionId == sub.id && s.sourceApi == site.api &&
-            (s.key == existingKey || s.key == '${site.key}_${sub.id}'));
+        final matches = publicSites.where((s) => s.subscriptionId == sub.id &&
+            s.sourceApi == site.api && s.sourceKey == site.key);
         if (matches.isNotEmpty) aliases[jsonEncode([sub.id, site.key, site.api])] = matches.first.key;
       }
     }
@@ -4235,7 +4882,7 @@ class StorageService {
         keyRepeatMode: repeatMode,
         keySelectedSite: publicSupportedKey(),
         if (!onlineLibraryOnly)
-          keyWatchHistory: jsonEncode(getWatchHistory().map((e) => e.toJson()).toList()),
+        keyWatchHistory: jsonEncode(_exportWatchHistory()),
         if (!onlineLibraryOnly)
           keyFavorites: _prefs.getString(keyFavorites) ?? '[]',
         keySearchHistory: _prefs.getString(keySearchHistory) ?? '[]',
@@ -4990,6 +5637,20 @@ class StorageService {
   String get webdavUser => (_prefs.getString(keyWebdavUser) ?? '').trim();
   String get webdavPass =>
       _credentialCache[keyWebdavPass] ?? _prefs.getString(keyWebdavPass) ?? '';
+
+  Future<String> readWebdavPassword() async {
+    await waitForCredentialsReady();
+    final cached = webdavPass;
+    if (cached.isNotEmpty) return cached;
+    try {
+      final stored = await _secureStore.read(keyWebdavPass);
+      if (stored != null && stored.isNotEmpty) {
+        _credentialCache[keyWebdavPass] = stored;
+        return stored;
+      }
+    } catch (_) {}
+    return '';
+  }
   bool get webdavAuto => _prefs.getBool(keyWebdavAuto) ?? true;
   bool get webdavSyncSubs => _prefs.getBool(keyWebdavSyncSubs) ?? true;
   bool get webdavSyncHistory => !onlineLibraryOnly && (_prefs.getBool(keyWebdavSyncHistory) ?? true);
@@ -5095,13 +5756,58 @@ class StorageService {
     return trimmedUrl.isEmpty && rawContent.contains('file:///');
   }
 
+  static String? _embyKeyForSubscription(SubscriptionEntry s) {
+    if (s.id.startsWith('emby_') && s.id.length > 5) {
+      return s.id.substring(5);
+    }
+    final match =
+        RegExp(r'emby://account/([A-Za-z0-9_-]+)').firstMatch(s.rawContent);
+    return match?.group(1);
+  }
+
+  bool _isEmbyCloudSyncDisabled(SubscriptionEntry s) {
+    final key = _embyKeyForSubscription(s);
+    if (key == null || key.isEmpty) return false;
+    final raw = _prefs.getString('emby.account.$key');
+    if (raw == null || raw.trim().isEmpty) return false;
+    try {
+      final decoded = jsonDecode(raw);
+      return decoded is Map && decoded['allowCloudSync'] == false;
+    } catch (_) {
+      return false;
+    }
+  }
+
+  bool _isLocalOnlySubscription(SubscriptionEntry s) =>
+      _isLocalFileSubscription(s.url, s.rawContent) ||
+      _isEmbyCloudSyncDisabled(s);
+
+  Map<String, dynamic> _collectPublicEmbyAccounts(
+    List<SubscriptionEntry> pubSubs,
+  ) {
+    final out = <String, dynamic>{};
+    for (final s in pubSubs) {
+      final key = _embyKeyForSubscription(s);
+      if (key == null || key.isEmpty) continue;
+      final raw = _prefs.getString('emby.account.$key');
+      if (raw == null || raw.trim().isEmpty) continue;
+      try {
+        final decoded = jsonDecode(raw);
+        if (decoded is Map && decoded['allowCloudSync'] != false) {
+          out[key] = Map<String, dynamic>.from(decoded);
+        }
+      } catch (_) {}
+    }
+    return out;
+  }
+
   List<SubscriptionEntry> _collectPublicSyncSubscriptions() {
     final result = <SubscriptionEntry>[];
     final seenSyncKeys = <String>{};
     if (_hasAuthoritativeSubscriptions) {
       for (final s in getSubscriptions()) {
         if (s.isEffectivelyPrivate) continue;
-        if (_isLocalFileSubscription(s.url, s.rawContent)) continue;
+        if (_isLocalOnlySubscription(s)) continue;
         final pubRaw = _publicRawConfig(s.rawContent, s.url);
         if (pubRaw.trim().isEmpty) continue;
         final syncKey = canonicalSubscriptionSyncKey(
@@ -5276,6 +5982,7 @@ class StorageService {
   String exportSyncPayload({
     int? nowMs,
     List<dynamic>? preservedRemoteSubscriptions,
+    Map<String, dynamic>? preservedRemoteEmbyAccounts,
     List<dynamic>? preservedRemoteHistory,
     List<dynamic>? preservedRemoteFavorites,
     Map<String, int>? preservedRemoteTombstones,
@@ -5286,7 +5993,7 @@ class StorageService {
     final List<dynamic> favs;
     final Map<String, int> tombs;
     if (syncHistory) {
-      hist = getWatchHistory().map((e) => e.toJson()).toList();
+      hist = _exportWatchHistory();
       final localFavEntries = getFavorites(forPrivate: false);
       favs = localFavEntries.map((f) => f.toJson()).toList();
       tombs = _readSyncTombstones();
@@ -5311,6 +6018,7 @@ class StorageService {
       }
     }
     List<dynamic>? subsPayload;
+    Map<String, dynamic>? embyAccountsPayload;
     if (webdavSyncSubs) {
       final pubSubs = _collectPublicSyncSubscriptions();
       subsPayload = [
@@ -5325,8 +6033,18 @@ class StorageService {
             'isPrivate': false,
           },
       ];
-    } else if (preservedRemoteSubscriptions != null) {
+      final collectedEmby = _collectPublicEmbyAccounts(pubSubs);
+      if (collectedEmby.isNotEmpty) {
+        embyAccountsPayload = collectedEmby;
+      }
+    } else {
+      if (preservedRemoteSubscriptions != null) {
       subsPayload = preservedRemoteSubscriptions;
+    }
+      if (preservedRemoteEmbyAccounts != null &&
+          preservedRemoteEmbyAccounts.isNotEmpty) {
+        embyAccountsPayload = preservedRemoteEmbyAccounts;
+      }
     }
     return jsonEncode({
       'schema': syncSchema,
@@ -5335,6 +6053,7 @@ class StorageService {
       'watch_history': hist,
       'favorites': favs,
       if (subsPayload != null) 'subscriptions': subsPayload,
+      if (embyAccountsPayload != null) 'emby_accounts': embyAccountsPayload,
       'tombstones': _boundSyncTombstones(tombs),
     });
   }
@@ -5436,7 +6155,9 @@ class StorageService {
     final remoteFavs = <FavoriteEntry>[];
     final remoteTombs = <String, int>{};
     final remoteSubsRaw = <Map<String, dynamic>>[];
+    final remoteEmbyAccounts = <String, Map<String, dynamic>>{};
     List<dynamic>? preservedRemoteSubs;
+    Map<String, dynamic>? preservedRemoteEmbyAccounts;
     List<dynamic>? preservedRemoteHist;
     List<dynamic>? preservedRemoteFavs;
 
@@ -5478,6 +6199,21 @@ class StorageService {
         preservedRemoteSubs = rs;
         for (final item in rs.whereType<Map>()) {
           remoteSubsRaw.add(Map<String, dynamic>.from(item));
+        }
+      }
+      final re = decoded['emby_accounts'];
+      if (re is Map) {
+        for (final entry in re.entries) {
+          final key = entry.key.toString().trim();
+          final val = entry.value;
+          if (key.isNotEmpty && val is Map) {
+            remoteEmbyAccounts[key] = Map<String, dynamic>.from(val);
+          }
+        }
+        if (remoteEmbyAccounts.isNotEmpty) {
+          preservedRemoteEmbyAccounts = Map<String, dynamic>.from(
+            remoteEmbyAccounts,
+          );
         }
       }
       final rt = decoded['tombstones'];
@@ -5571,8 +6307,16 @@ class StorageService {
                   _isLocalFileSubscription(s.url, s.rawContent),
             )
             .toList();
+        final localEmbyDisabledSubs = currentAll
+            .where(
+              (s) =>
+                  !s.isEffectivelyPrivate &&
+                  !_isLocalFileSubscription(s.url, s.rawContent) &&
+                  _isEmbyCloudSyncDisabled(s),
+            )
+            .toList();
         final privateSyncKeys = <String>{
-          for (final p in localPrivateSubs)
+          for (final p in [...localPrivateSubs, ...localEmbyDisabledSubs])
             if (p.rawContent.isNotEmpty)
               canonicalSubscriptionSyncKey(
                 p.url,
@@ -5583,6 +6327,7 @@ class StorageService {
         final reservedIds = <String>{
           for (final p in localPrivateSubs) p.id,
           for (final f in localFileSubs) f.id,
+          for (final e in localEmbyDisabledSubs) e.id,
         };
 
         final currentPublic = _collectPublicSyncSubscriptions();
@@ -5702,18 +6447,57 @@ class StorageService {
 
         final mergedPublic = subByKey.values.toList();
         finalSubCount = mergedPublic.length;
+        final activeEmbyKeys = <String>{
+          for (final s in mergedPublic)
+            if (_embyKeyForSubscription(s) case final k?) k,
+        };
+        var embyAccountsChanged = false;
+        for (final key in activeEmbyKeys) {
+          final remoteAcc = remoteEmbyAccounts[key];
+          if (remoteAcc == null || remoteAcc['allowCloudSync'] == false) {
+            continue;
+          }
+          final prefKey = 'emby.account.$key';
+          final existingRaw = _prefs.getString(prefKey);
+          if (existingRaw == null || existingRaw.trim().isEmpty) {
+            await _prefs.setString(prefKey, jsonEncode(remoteAcc));
+            embyAccountsChanged = true;
+            continue;
+          }
+          try {
+            final localDecoded = jsonDecode(existingRaw);
+            if (localDecoded is Map) {
+              if (localDecoded['allowCloudSync'] == false) continue;
+              final localTs = (localDecoded['updatedAt'] as num?)?.toInt() ?? 0;
+              final remoteTs = (remoteAcc['updatedAt'] as num?)?.toInt() ?? 0;
+              if (remoteTs > localTs) {
+                await _prefs.setString(prefKey, jsonEncode(remoteAcc));
+                embyAccountsChanged = true;
+              }
+            }
+          } catch (_) {
+            await _prefs.setString(prefKey, jsonEncode(remoteAcc));
+            embyAccountsChanged = true;
+          }
+        }
         final afterSubsDigest = _subscriptionSnapshotDigest(mergedPublic);
         if (afterSubsDigest != beforeSubsDigest ||
+            embyAccountsChanged ||
             (!hadRegistry && mergedPublic.isNotEmpty)) {
           subscriptionsChanged = true;
           await saveSubscriptions([
             ...mergedPublic,
             ...localFileSubs,
+            ...localEmbyDisabledSubs,
             ...localPrivateSubs,
           ]);
           final primary = mergedPublic.isNotEmpty
               ? mergedPublic.first
-              : (localFileSubs.isNotEmpty ? localFileSubs.first : null);
+              : (localFileSubs.isNotEmpty
+                  ? localFileSubs.first
+                  : (localEmbyDisabledSubs.isNotEmpty
+                      ? localEmbyDisabledSubs.first
+                      : null));
           await _prefs.setString(keyRawConfig, primary?.rawContent ?? '');
           await _prefs.setString(keyOrigin, primary?.url ?? '');
           await _prefs.setString(keyDepots, '[]');
@@ -5767,6 +6551,7 @@ class StorageService {
         final payloadJson = exportSyncPayload(
           nowMs: now,
           preservedRemoteSubscriptions: preservedRemoteSubs,
+          preservedRemoteEmbyAccounts: preservedRemoteEmbyAccounts,
           preservedRemoteHistory: preservedRemoteHist,
           preservedRemoteFavorites: preservedRemoteFavs,
           preservedRemoteTombstones: remoteTombs,
@@ -5904,6 +6689,7 @@ class StorageService {
       final payloadJson = exportSyncPayload(
         nowMs: now,
         preservedRemoteSubscriptions: preservedRemoteSubs,
+        preservedRemoteEmbyAccounts: preservedRemoteEmbyAccounts,
       );
       return (
         historyCount: mergedPublicHist.length,
@@ -6936,7 +7722,118 @@ class StorageService {
     }
   }
 
-  // ==================== Cross-Platform Spider Adapter Packs & BYO Gateway ====================
+  Future<
+    ({
+      int historyCount,
+      int favoriteCount,
+      int subscriptionCount,
+      bool changed,
+      bool subscriptionsChanged,
+      String bindStatus,
+      bool boundWebdav,
+    })
+  >
+  bindOrSyncWithLanQr(String rawInput, {http.Client? client}) async {
+    final target = WebdavBindCrypto.parseBindQrInput(rawInput);
+    if (target == null) {
+      final res = await syncWithLanPeer(rawInput, client: client);
+      return (
+        historyCount: res.historyCount,
+        favoriteCount: res.favoriteCount,
+        subscriptionCount: res.subscriptionCount,
+        changed: res.changed,
+        subscriptionsChanged: res.subscriptionsChanged,
+        bindStatus: '',
+        boundWebdav: false,
+      );
+    }
+    if (_syncInFlight) {
+      throw StateError('正在同步中，请稍候');
+    }
+    final httpClient = client ?? http.Client();
+    final ownsClient = client == null;
+    var bindStatus = 'unconfigured';
+    var boundWebdav = false;
+    try {
+      if (isWebdavConfigured && _isHttpOriginUrl(webdavUrl)) {
+        final pass = await readWebdavPassword();
+        final sealedReq = WebdavBindCrypto.sealJson(target.key, {
+          'v': 1,
+          'type': 'webdav_bind',
+          'mode': 'push',
+          'url': webdavUrl,
+          'username': webdavUser,
+          'password': pass,
+          'auto': webdavAuto,
+          'syncSubs': webdavSyncSubs,
+          'syncHistory': webdavSyncHistory,
+        });
+        final resp = await httpClient
+            .post(
+              Uri.parse(target.bindUrl),
+              headers: const {'Content-Type': 'application/json; charset=utf-8'},
+              body: utf8.encode(sealedReq),
+            )
+            .timeout(const Duration(seconds: 8));
+        if (resp.statusCode == 410) {
+          throw const FormatException('对方设备的二维码会话已过期，请刷新后重试');
+        }
+        if (resp.statusCode < 200 || resp.statusCode >= 300) {
+          throw FormatException('WebDAV 绑定请求失败 (HTTP ${resp.statusCode})');
+        }
+        final ack = WebdavBindCrypto.openJson(target.key, utf8.decode(resp.bodyBytes));
+        if (ack['ok'] != true) {
+          throw const FormatException('对方设备拒绝了 WebDAV 绑定');
+        }
+        bindStatus = 'pushed';
+      } else {
+        final resp = await httpClient
+            .get(Uri.parse(target.bindUrl))
+            .timeout(const Duration(seconds: 8));
+        if (resp.statusCode == 410) {
+          throw const FormatException('对方设备的二维码会话已过期，请刷新后重试');
+        }
+        if (resp.statusCode < 200 || resp.statusCode >= 300) {
+          throw FormatException('读取对方 WebDAV 绑定配置失败 (HTTP ${resp.statusCode})');
+        }
+        final remote = WebdavBindCrypto.openJson(target.key, utf8.decode(resp.bodyBytes));
+        final mode = remote['mode'] as String? ?? '';
+        final remoteUrl = (remote['url'] as String? ?? '').trim();
+        final parsedUri = Uri.tryParse(remoteUrl);
+        final scheme = parsedUri?.scheme.toLowerCase() ?? '';
+        if (mode == 'config' &&
+            (scheme == 'http' || scheme == 'https') &&
+            (parsedUri?.host.trim().isNotEmpty ?? false)) {
+          await saveWebdavConfig(
+            url: remoteUrl,
+            user: (remote['username'] as String? ?? '').trim(),
+            pass: remote['password'] as String? ?? '',
+            auto: remote['auto'] is bool ? remote['auto'] as bool : true,
+            syncSubs: remote['syncSubs'] is bool ? remote['syncSubs'] as bool : true,
+            syncHistory:
+                remote['syncHistory'] is bool ? remote['syncHistory'] as bool : true,
+          );
+          boundWebdav = true;
+          bindStatus = 'pulled';
+        }
+      }
+      final res = await syncWithLanPeer(target.syncUrl, client: httpClient);
+      if (boundWebdav && webdavAuto && client == null && _webdavTestClient == null) {
+        unawaited(syncWithWebdav().then<void>((_) {}, onError: (_) {}));
+      }
+      return (
+        historyCount: res.historyCount,
+        favoriteCount: res.favoriteCount,
+        subscriptionCount: res.subscriptionCount,
+        changed: res.changed,
+        subscriptionsChanged: res.subscriptionsChanged,
+        bindStatus: bindStatus,
+        boundWebdav: boundWebdav,
+      );
+    } finally {
+      if (ownsClient) httpClient.close();
+    }
+  }
 
   List<SpiderAdapterPack> get spiderAdapterPacks {
     final raw = _prefs.getString(keySpiderAdapterPacks);
@@ -6958,13 +7855,91 @@ class StorageService {
     }
   }
 
-  SpiderGatewayConfig get spiderGatewayConfig {
-    return SpiderGatewayConfig(
+  static final Expando<SpiderGatewayConfig> _gatewayPairings = Expando();
+  static final Expando<Future<void>> _gatewayUpdateQueues = Expando();
+
+  SpiderGatewayConfig get spiderGatewayConfig =>
+      _gatewayPairings[_prefs.raw] ?? const SpiderGatewayConfig();
+
+  Future<void> _queueGatewayUpdate(Future<void> Function() update) async {
+    final owner = _prefs.raw;
+    final previous = _gatewayUpdateQueues[owner];
+    final done = Completer<void>();
+    _gatewayUpdateQueues[owner] = done.future;
+    try {
+      if (previous != null) await previous;
+      await update();
+    } finally {
+      // Keep only outstanding writes. A later reader may use a different
+      // scheduling zone, especially after a Flutter widget teardown.
+      if (identical(_gatewayUpdateQueues[owner], done.future)) {
+        _gatewayUpdateQueues[owner] = null;
+      }
+      done.complete();
+    }
+  }
+
+  bool get _hasLegacyGateway => _prefs.containsKey(keySpiderGatewayEnabled) ||
+      _prefs.containsKey(keySpiderGatewayUrl) || _prefs.containsKey(keySpiderGatewayToken) ||
+      _prefs.containsKey(keySpiderGatewayDeviceName);
+
+  Future<void> _loadGatewayPairing() async {
+    const timeout = Duration(seconds: 2);
+    final raw = await _secureStore.read(keySpiderGatewayPairing).timeout(timeout);
+    if (raw != null) {
+      final doc = jsonDecode(raw) as Map<String, dynamic>;
+      _publishGatewayPairing(SpiderGatewayConfig(
+        enabled: doc['enabled'] as bool,
+        baseUrl: doc['baseUrl'] as String,
+        token: doc['token'] as String,
+        deviceName: doc['deviceName'] as String,
+      ));
+    } else if (_hasLegacyGateway) {
+      final token = _prefs.getString(keySpiderGatewayToken) ??
+          await _secureStore.read(keySpiderGatewayToken).timeout(timeout);
+      final config = SpiderGatewayConfig(
       enabled: _prefs.getBool(keySpiderGatewayEnabled) ?? false,
       baseUrl: _prefs.getString(keySpiderGatewayUrl) ?? '',
-      token: _credentialCache[keySpiderGatewayToken] ?? '',
+        token: token ?? '',
       deviceName: _prefs.getString(keySpiderGatewayDeviceName) ?? '',
     );
+      await _persistGatewayPairing(config);
+    } else {
+      _publishGatewayPairing(const SpiderGatewayConfig());
+    }
+    await _removeLegacyGateway();
+  }
+
+  Future<void> _removeLegacyGateway() async {
+    if (!_hasLegacyGateway) return;
+    try {
+      await _secureStore.delete(keySpiderGatewayToken);
+      for (final key in [
+        keySpiderGatewayToken, keySpiderGatewayUrl, keySpiderGatewayDeviceName, keySpiderGatewayEnabled,
+      ]) {
+        await _prefs.remove(key);
+      }
+    } on Object {
+      // The complete secure pairing is authoritative. Retry cleanup on launch.
+      debugPrint('StorageService: spider gateway migration cleanup deferred');
+    }
+  }
+
+  Future<void> _persistGatewayPairing(SpiderGatewayConfig config) async {
+    // One secure write binds the bearer token to its endpoint across crashes.
+    await _secureStore.write(keySpiderGatewayPairing, jsonEncode({
+      'enabled': config.enabled,
+      'baseUrl': config.baseUrl,
+      'token': config.token,
+      'deviceName': config.deviceName,
+    }));
+    _publishGatewayPairing(config);
+  }
+
+  void _publishGatewayPairing(SpiderGatewayConfig config) {
+    _gatewayPairings[_prefs.raw] = config;
+    SpiderPluginRegistry.instance.setGatewayConfig(config);
+    _invalidateConfigCache();
   }
 
   void _hydrateSpiderExtensions() {
@@ -7026,12 +8001,11 @@ class StorageService {
       token: config.token.trim(),
       deviceName: config.deviceName.trim(),
     );
-    await _prefs.setBool(keySpiderGatewayEnabled, clean.enabled);
-    await _prefs.setString(keySpiderGatewayUrl, clean.baseUrl);
-    await _prefs.setString(keySpiderGatewayDeviceName, clean.deviceName);
-    await _writeSecret(keySpiderGatewayToken, clean.token);
-    SpiderPluginRegistry.instance.setGatewayConfig(clean);
-    _invalidateConfigCache();
+    await waitForCredentialsReady();
+    await _queueGatewayUpdate(() async {
+      await _persistGatewayPairing(clean);
+      await _removeLegacyGateway();
+    });
   }
 
   Map<String, dynamic> _loadEpisodeScrapeOverrideMap() {
@@ -7191,5 +8165,44 @@ class StorageService {
 
   Future<void> clearMacosWindowBounds() async {
     await _prefs.remove(MacosWindowBounds.prefKey);
+  }
+
+  /// Normalizes a user-configured iOS player toolbar action list, migrating
+  /// legacy `'danmu'` -> `'danmu_subtitle'` and ensuring `'more'` is always
+  /// present so customization/settings remain reachable.
+  static List<String> normalizeIosPlayerToolbarItems(Iterable<String>? raw) {
+    if (raw == null) return defaultIosPlayerToolbarItems;
+    final allowed = allIosPlayerToolbarItems.toSet();
+    final seen = <String>{};
+    final out = <String>[];
+    for (final item in raw) {
+      var id = item.trim().toLowerCase();
+      if (id == 'danmu' || id == 'subtitle') id = 'danmu_subtitle';
+      if (id == 'tracks') id = 'audio';
+      if (id.isEmpty || !allowed.contains(id)) continue;
+      if (seen.add(id)) out.add(id);
+    }
+    if (out.isEmpty) return defaultIosPlayerToolbarItems;
+    if (!seen.contains('more')) {
+      out.add('more');
+    }
+    return List<String>.unmodifiable(out);
+  }
+
+  List<String> get iosPlayerToolbarItems {
+    final stored = _prefs.getStringList(keyIosPlayerToolbarItems);
+    if (stored == null || stored.isEmpty) {
+      return defaultIosPlayerToolbarItems;
+    }
+    return normalizeIosPlayerToolbarItems(stored);
+  }
+
+  Future<void> setIosPlayerToolbarItems(List<String> items) async {
+    final normalized = normalizeIosPlayerToolbarItems(items);
+    await _prefs.setStringList(keyIosPlayerToolbarItems, normalized);
+  }
+
+  Future<void> resetIosPlayerToolbarItems() async {
+    await _prefs.remove(keyIosPlayerToolbarItems);
   }
 }

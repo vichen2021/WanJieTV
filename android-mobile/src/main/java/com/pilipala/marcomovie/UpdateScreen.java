@@ -49,6 +49,10 @@ final class UpdateScreen {
     private TextView progressPercentView;
     private Button primaryBtn;
     private Button secondaryActionBtn;
+    private TextView mirrorBadgeView;
+    private TextView progTitleView;
+    private TextView sourceValueView;
+    private TextView footerView;
     private TextView modeValueView;
 
     UpdateScreen(MainActivity host) {
@@ -119,6 +123,7 @@ final class UpdateScreen {
             topNav.addView(heading, new LinearLayout.LayoutParams(0, -2, 1f));
 
             TextView mirrorBadge = a.text("镜像站优先", 11.5f, p.success);
+            mirrorBadgeView = mirrorBadge;
             mirrorBadge.setTypeface(null, Typeface.BOLD);
             mirrorBadge.setPadding(a.dp(10), a.dp(4), a.dp(10), a.dp(4));
             mirrorBadge.setBackground(
@@ -127,6 +132,8 @@ final class UpdateScreen {
                             MobileTheme.withAlpha(p.success, p.isDark ? 0x26 : 0x1A),
                             MobileTheme.withAlpha(p.success, p.isDark ? 0x55 : 0x40),
                             999));
+            MobileMotion.bindPress(mirrorBadge, 0.94f);
+            mirrorBadge.setOnClickListener(v -> pickDownloadSourcePriority());
             topNav.addView(mirrorBadge, new LinearLayout.LayoutParams(-2, -2));
             a.body.addView(topNav, new LinearLayout.LayoutParams(-1, -2));
         } else {
@@ -137,6 +144,7 @@ final class UpdateScreen {
             titleRow.addView(heading, new LinearLayout.LayoutParams(0, -2, 1f));
 
             TextView mirrorBadge = a.text("镜像站优先 · 自动校验签名", 12.5f, 0xff34d399);
+            mirrorBadgeView = mirrorBadge;
             mirrorBadge.setTypeface(null, Typeface.BOLD);
             mirrorBadge.setPadding(a.dp(12), a.dp(5), a.dp(12), a.dp(5));
             mirrorBadge.setBackground(cardSurface(0x2630d158, 0x1a30d158, 999, 0x5534d399));
@@ -214,6 +222,7 @@ final class UpdateScreen {
         progLabelRow.setGravity(Gravity.CENTER_VERTICAL);
         TextView progTitle =
                 a.text("正在优先从镜像站传输安装包…", 12, tv ? MainActivity.MUTED : p.textSecondary);
+        progTitleView = progTitle;
         progLabelRow.addView(progTitle, new LinearLayout.LayoutParams(0, -2, 1f));
         progressPercentView = a.text("0%", 12, tv ? 0xff5ac8fa : p.accent);
         progressPercentView.setTypeface(null, Typeface.BOLD);
@@ -481,15 +490,45 @@ final class UpdateScreen {
         divLp2.rightMargin = a.dp(16);
         groupCard.addView(rowDiv2, divLp2);
 
-        // Row 3: Mirror Source Priority Info
+        // Row 3: Interactive Download Source Priority (Issue #214: Mirror-first vs GitHub-first)
         LinearLayout sourceRow = a.row();
+        sourceRow.setTag("update-source-priority");
         sourceRow.setGravity(Gravity.CENTER_VERTICAL);
         sourceRow.setPadding(a.dp(16), a.dp(15), a.dp(16), a.dp(15));
+        sourceRow.setClickable(true);
+        sourceRow.setFocusable(tv);
+        sourceRow.setFocusableInTouchMode(tv);
+        if (tv) {
+            sourceRow.setOnFocusChangeListener(
+                    (v, f) ->
+                            FocusMotion.style(
+                                    a,
+                                    sourceRow,
+                                    f,
+                                    0x00000000,
+                                    0x28ffffff,
+                                    16,
+                                    MainActivity.WHITE,
+                                    MainActivity.WHITE,
+                                    true,
+                                    1.005f));
+        } else {
+            MobileSectionGroup.bindPressHighlight(sourceRow, p.bgPressed);
+        }
         TextView sourceTitle = a.text("下载线路优先级", 15f, tv ? MainActivity.WHITE : p.textPrimary);
         if (tv) sourceTitle.setTypeface(null, Typeface.BOLD);
         sourceRow.addView(sourceTitle, new LinearLayout.LayoutParams(0, -2, 1f));
         TextView sourceVal = a.text("镜像站优先 · GitHub 备用", 13f, tv ? 0xff34d399 : p.success);
+        sourceValueView = sourceVal;
         sourceRow.addView(sourceVal, new LinearLayout.LayoutParams(-2, -2));
+        if (!tv) {
+            MobileIcons.IconView chev =
+                    MobileIcons.create(a, MobileIcons.IC_CHEVRON_RIGHT, 14f, p.textTertiary);
+            LinearLayout.LayoutParams clp = new LinearLayout.LayoutParams(a.dp(14), a.dp(14));
+            clp.leftMargin = a.dp(6);
+            sourceRow.addView(chev, clp);
+        }
+        sourceRow.setOnClickListener(v -> pickDownloadSourcePriority());
         groupCard.addView(sourceRow, new LinearLayout.LayoutParams(-1, -2));
 
         a.body.addView(groupCard, new LinearLayout.LayoutParams(-1, -2));
@@ -500,11 +539,57 @@ final class UpdateScreen {
                         "各平台版本独立推进。检查更新与下载安装包均优先连接镜像站（marcotv.wlj9919.top），不可用时自动无缝回退至 GitHub 官方源。安装前自动核验 SHA-256 摘要与开发者签名。",
                         12f,
                         tv ? MainActivity.MUTED : p.textSecondary);
+        footerView = footer;
         footer.setPadding(a.dp(6), 0, a.dp(6), a.dp(16));
         footer.setLineSpacing(a.dp(3), 1f);
         a.body.addView(footer, new LinearLayout.LayoutParams(-1, -2));
 
+        // Sync mobile preference into UpdateManager on open
+        if (!tv && a.mobilePrefs().contains(Prefs.UPDATE_PREFER_GITHUB)) {
+            boolean mobPref = a.mobilePrefs().getBoolean(Prefs.UPDATE_PREFER_GITHUB, false);
+            if (mobPref != updates.preferGithub()) {
+                updates.setPreferGithub(mobPref);
+            }
+        }
+
         refresh();
+    }
+
+    private void pickDownloadSourcePriority() {
+        boolean tv = a.isTvDevice();
+        int cur = updates.preferGithub() ? 1 : 0;
+        String[] labels = {"镜像站优先 · GitHub 备用（国内推荐）", "GitHub 优先 · 镜像站备用（海外 / 代理推荐）"};
+        if (!tv) {
+            MobileBottomSheet.showPicker(
+                    a,
+                    "下载线路优先级",
+                    "主线路不可用时仍会自动无缝回退至备用线路，并严格校验 SHA-256 与签名",
+                    labels,
+                    cur,
+                    idx -> {
+                        boolean preferGh = idx == 1;
+                        updates.setPreferGithub(preferGh);
+                        a.mobilePrefs()
+                                .edit()
+                                .putBoolean(Prefs.UPDATE_PREFER_GITHUB, preferGh)
+                                .apply();
+                        refresh();
+                        a.toast(preferGh ? "已切换为 GitHub 优先 · 镜像站备用" : "已切换为镜像站优先 · GitHub 备用");
+                    });
+        } else {
+            new AppDialog.Builder(a)
+                    .setTitle("下载线路优先级")
+                    .setSingleChoiceItems(
+                            labels,
+                            cur,
+                            (d, idx) -> {
+                                d.dismiss();
+                                updates.setPreferGithub(idx == 1);
+                                refresh();
+                            })
+                    .setNegativeButton("取消", null)
+                    .show();
+        }
     }
 
     void refresh() {
@@ -602,6 +687,39 @@ final class UpdateScreen {
         if (modeValueView != null) {
             modeValueView.setText(
                     tv ? (modeName(updates.mode()) + "  ›") : modeName(updates.mode()));
+        }
+
+        boolean preferGh = updates.preferGithub();
+        if (sourceValueView != null) {
+            String srcLabel = preferGh ? "GitHub 优先 · 镜像站备用" : "镜像站优先 · GitHub 备用";
+            sourceValueView.setText(tv ? (srcLabel + "  ›") : srcLabel);
+            sourceValueView.setTextColor(
+                    preferGh ? (tv ? 0xff5ac8fa : p.accent) : (tv ? 0xff34d399 : p.success));
+        }
+        if (mirrorBadgeView != null) {
+            mirrorBadgeView.setText(
+                    tv
+                            ? (preferGh ? "GitHub 优先 · 自动校验签名" : "镜像站优先 · 自动校验签名")
+                            : (preferGh ? "GitHub 优先" : "镜像站优先"));
+            int badgeCol = preferGh ? (tv ? 0xff5ac8fa : p.accent) : (tv ? 0xff34d399 : p.success);
+            mirrorBadgeView.setTextColor(badgeCol);
+            if (!tv && p != null) {
+                mirrorBadgeView.setBackground(
+                        MobileTheme.outlinedBg(
+                                a,
+                                MobileTheme.withAlpha(badgeCol, p.isDark ? 0x26 : 0x1A),
+                                MobileTheme.withAlpha(badgeCol, p.isDark ? 0x55 : 0x40),
+                                999));
+            }
+        }
+        if (progTitleView != null) {
+            progTitleView.setText(preferGh ? "正在优先从 GitHub 传输安装包…" : "正在优先从镜像站传输安装包…");
+        }
+        if (footerView != null) {
+            footerView.setText(
+                    preferGh
+                            ? "各平台版本独立推进。检查更新与下载安装包均优先连接 GitHub 官方源，不可用时自动无缝回退至镜像站（marcotv.wlj9919.top）。安装前自动核验 SHA-256 摘要与开发者签名。"
+                            : "各平台版本独立推进。检查更新与下载安装包均优先连接镜像站（marcotv.wlj9919.top），不可用时自动无缝回退至 GitHub 官方源。安装前自动核验 SHA-256 摘要与开发者签名。");
         }
     }
 
@@ -834,10 +952,36 @@ final class UpdateScreen {
             a.toast("请先下载并校验新版");
             return;
         }
-        String deviceName = a.isTvDevice() ? "电视" : "手机";
+        boolean tv = a.isTvDevice();
+        String deviceName = tv ? "电视" : "手机";
         if (!canRequestPackageInstallsCompat(a)) {
             boolean hasPerAppSettings =
                     hasUnknownSourcesSettingsActivity(a.getPackageManager(), a.getPackageName());
+            if (!tv) {
+                if (hasPerAppSettings) {
+                    MobileBottomSheet.showConfirm(
+                            a,
+                            "允许安装更新",
+                            "手机需要允许 Marco Movie 安装应用。打开系统授权后返回本页再次点击安装。",
+                            "打开授权页面",
+                            false,
+                            () -> {
+                                if (!openUnknownSourcesSettings()) {
+                                    a.notice(
+                                            "当前设备未提供授权页面，请前往系统设置开启允许安装未知来源应用，或保存到「下载 (Download)」目录点击安装。");
+                                }
+                            });
+                } else {
+                    MobileBottomSheet.showConfirm(
+                            a,
+                            "安装 " + updates.available.version,
+                            "系统未提供应用内授权页，可先尝试直接安装或将安装包保存到本机「下载 (Download)」目录安装。",
+                            "直接尝试安装",
+                            false,
+                            this::prepareInstall);
+                }
+                return;
+            }
             if (hasPerAppSettings) {
                 new AppDialog.Builder(a)
                         .setTitle("允许安装更新")
@@ -870,6 +1014,16 @@ final class UpdateScreen {
                         .setNegativeButton("保存到本机下载", (d, n) -> exportVerifiedApkToDownloads())
                         .show();
             }
+            return;
+        }
+        if (!tv) {
+            MobileBottomSheet.showConfirm(
+                    a,
+                    "安装 " + updates.available.version + "？",
+                    "将打开系统安装确认页面。覆盖升级保留配置、收藏与观看记录。",
+                    "继续安装",
+                    false,
+                    this::prepareInstall);
             return;
         }
         new AppDialog.Builder(a)
@@ -922,6 +1076,16 @@ final class UpdateScreen {
     }
 
     private void showInstallBlockedDialog() {
+        if (!a.isTvDevice()) {
+            MobileBottomSheet.showConfirm(
+                    a,
+                    "系统限制了应用内直接安装",
+                    "请确认已在系统设置开启「允许安装未知来源应用」，或将已校验的安装包保存到「下载 (Download)」目录后点击安装包升级（配置与观看记录全部保留）。",
+                    "保存到本机下载",
+                    false,
+                    this::exportVerifiedApkToDownloads);
+            return;
+        }
         new AppDialog.Builder(a)
                 .setTitle("电视系统限制了应用内直接安装")
                 .setMessage(
@@ -959,14 +1123,21 @@ final class UpdateScreen {
                                     updates.message = "安装包已保存到 " + savedPath;
                                     refresh();
                                     if (!a.isFinishing() && epoch == a.generation) {
-                                        new AppDialog.Builder(a)
-                                                .setTitle("已保存到本机下载目录")
-                                                .setMessage(
-                                                        "保存位置："
-                                                                + savedPath
-                                                                + "\n\n请打开电视自带的「媒体中心 / 高清播放器 / 文件管理 / 电视管家」，在「下载 (Download)」文件夹中点击该安装包即可覆盖升级（无需 U 盘或电脑，配置与观看记录全部保留）。")
-                                                .setPositiveButton("知道了", null)
-                                                .show();
+                                        if (!a.isTvDevice()) {
+                                            a.notice(
+                                                    "安装包已保存至："
+                                                            + savedPath
+                                                            + "\n\n请在手机系统「文件管理」的「下载 (Download)」目录中找到该安装包点击覆盖升级，配置与观看记录全部保留。");
+                                        } else {
+                                            new AppDialog.Builder(a)
+                                                    .setTitle("已保存到本机下载目录")
+                                                    .setMessage(
+                                                            "保存位置："
+                                                                    + savedPath
+                                                                    + "\n\n请打开电视自带的「媒体中心 / 高清播放器 / 文件管理 / 电视管家」，在「下载 (Download)」文件夹中点击该安装包即可覆盖升级（无需 U 盘或电脑，配置与观看记录全部保留）。")
+                                                    .setPositiveButton("知道了", null)
+                                                    .show();
+                                        }
                                     }
                                 });
                     } catch (final Exception error) {

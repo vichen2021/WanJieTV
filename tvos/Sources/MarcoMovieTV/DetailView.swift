@@ -16,11 +16,11 @@ public struct DetailView: View {
     public let site: CmsSite
     public let summaryVideo: CmsVideo
 
-    private enum HeroFocusTarget: Hashable {
-        case play
-    }
-
     @State private var detailVideo: CmsVideo
+    @State private var pendingAutoPlay: Bool
+    @State private var didInitializeDetail = false
+    @State private var didLoadDetail = false
+    @State private var detailLoadAttempt = 0
     @State private var isLoading = false
     @State private var errorMessage: String?
     @State private var selectedLineIndex = 0
@@ -32,18 +32,33 @@ public struct DetailView: View {
     @State private var onlineFavorite = false
     @State private var favoriteOwner: UUID?
     @State private var changingFavorite = false
-    @FocusState private var heroFocus: HeroFocusTarget?
+    @State private var lastFocusBeforeModal: FocusRestorationPlanner.DetailReturnFocus = .play
+    @State private var lastPlayedTarget: TargetEpisodeLocation?
+    @FocusState private var activeFocus: FocusRestorationPlanner.DetailReturnFocus?
 
     private static let quickRailLimit = 12
 
-    public init(site: CmsSite, summaryVideo: CmsVideo) {
+    public init(site: CmsSite, summaryVideo: CmsVideo, autoPlay: Bool = false) {
         self.site = site
         self.summaryVideo = summaryVideo
         self._detailVideo = State(initialValue: summaryVideo)
+        self._pendingAutoPlay = State(initialValue: autoPlay)
     }
 
     private var savedHistory: WatchHistoryItem? {
-        appModel.watchHistory.first { $0.site == site.key && $0.id == detailVideo.id }
+        MediaEntryResolver.matchingHistory(
+            for: site,
+            videoId: detailVideo.id,
+            in: appModel.watchHistory,
+            config: appModel.config
+        ) ?? (detailVideo.id != summaryVideo.id
+            ? MediaEntryResolver.matchingHistory(
+                for: site,
+                videoId: summaryVideo.id,
+                in: appModel.watchHistory,
+                config: appModel.config
+            )
+            : nil)
     }
 
     private var isFav: Bool {
@@ -58,6 +73,10 @@ public struct DetailView: View {
     private var currentLine: CmsLine? {
         guard detailVideo.lines.indices.contains(safeLineIndex) else { return nil }
         return detailVideo.lines[safeLineIndex]
+    }
+
+    private var hasPlayableEpisodes: Bool {
+        detailVideo.lines.contains { !$0.episodes.isEmpty }
     }
 
     private var hasAnyNetdiskLine: Bool {
@@ -83,10 +102,10 @@ public struct DetailView: View {
     private var quickRailEpisodes: [(offset: Int, element: CmsEpisode)] {
         let all = orderedEpisodes
         guard all.count > Self.quickRailLimit else { return all }
-        if let hist = savedHistory,
-           hist.line == currentLine?.name,
-           let pos = all.firstIndex(where: { $0.offset == hist.index })
-        {
+        let anchor = lastPlayedTarget?.lineIndex == safeLineIndex
+            ? lastPlayedTarget?.episodeIndex
+            : (savedHistory?.line == currentLine?.name ? savedHistory?.index : nil)
+        if let anchor, let pos = all.firstIndex(where: { $0.offset == anchor }) {
             let start = max(0, min(pos - 1, all.count - Self.quickRailLimit))
             return Array(all[start..<(start + Self.quickRailLimit)])
         }
@@ -127,15 +146,14 @@ public struct DetailView: View {
             .padding(.bottom, 38)
         }
         .frame(maxWidth: .infinity, maxHeight: .infinity, alignment: .topLeading)
-        .background(
-            TvImmersiveArtworkBackdrop(
-                posterUrl: detailVideo.poster,
-                headers: site.headers,
-                themeId: appModel.preferences.ambientTheme,
-                intensity: appModel.preferences.ambientIntensity
-            )
-        )
+        .background(MovieStillBackdrop().ignoresSafeArea())
+        .movieArtwork(site: site, summary: summaryVideo, detail: detailVideo)
         #if os(tvOS)
+        .fullScreenCover(item: appModel.playbackPresentation(live: false), onDismiss: restoreFocusAfterPlayerDismiss) { session in
+            TvPlayerView(session: session)
+                .environmentObject(appModel)
+                .ignoresSafeArea()
+        }
         .fullScreenCover(isPresented: $showEpisodeSelection, onDismiss: flushPendingEpisodePlayback) {
             EpisodeSelectionView(
                 site: site,
@@ -152,6 +170,11 @@ public struct DetailView: View {
                 .environmentObject(appModel)
         }
         #else
+        .sheet(item: appModel.playbackPresentation(live: false), onDismiss: restoreFocusAfterPlayerDismiss) { session in
+            TvPlayerView(session: session)
+                .environmentObject(appModel)
+                .ignoresSafeArea()
+        }
         .sheet(isPresented: $showEpisodeSelection, onDismiss: flushPendingEpisodePlayback) {
             EpisodeSelectionView(
                 site: site,
@@ -169,11 +192,21 @@ public struct DetailView: View {
                 .environmentObject(appModel)
         }
         #endif
-        .task {
+        .task(id: detailLoadAttempt) {
+            if !didInitializeDetail {
+                didInitializeDetail = true
             descending = appModel.preferences.episodesDescending
-            heroFocus = .play
+                activeFocus = .play
+            }
+            if !didLoadDetail {
             await loadFullDetail()
             await loadLibraryState()
+        }
+        }
+        .onChange(of: activeFocus) { newFocus in
+            if let focused = newFocus {
+                lastFocusBeforeModal = focused
+            }
         }
         .tvExitHandler {
             dismiss()
@@ -195,7 +228,7 @@ public struct DetailView: View {
 
             Spacer()
 
-            MarcoBrandLogo(iconSize: 38, fontSize: 22)
+            MarcoBrandLogo(height: 38)
         }
     }
 
@@ -234,12 +267,7 @@ public struct DetailView: View {
                 }
             }
 
-            // Dramatic Hero Title
-            Text(detailVideo.title)
-                .font(TvFont.cinemaTitle)
-                .foregroundColor(.white)
-                .lineLimit(2)
-                .shadow(color: .black.opacity(0.65), radius: 18, x: 0, y: 6)
+            MovieTitleArt(title: detailVideo.title)
 
             // Resume progress & Cast line
             if let hist = savedHistory {
@@ -287,6 +315,7 @@ public struct DetailView: View {
             // Hero Horizontal Action Pill Bar
             HStack(spacing: 16) {
                 Button {
+                    lastFocusBeforeModal = .play
                     playPrimaryAction()
                 } label: {
                     HStack(spacing: 9) {
@@ -296,11 +325,13 @@ public struct DetailView: View {
                     }
                 }
                 .buttonStyle(TvPillButtonStyle(prominent: true))
-                .focused($heroFocus, equals: .play)
-                .disabled(detailVideo.lines.isEmpty)
+                .accessibilityIdentifier("detail.play")
+                .focused($activeFocus, equals: .play)
+                .disabled(!hasPlayableEpisodes)
 
                 if !detailVideo.lines.isEmpty {
                     Button {
+                        lastFocusBeforeModal = .allEpisodes
                         showEpisodeSelection = true
                     } label: {
                         HStack(spacing: 8) {
@@ -310,6 +341,7 @@ public struct DetailView: View {
                         }
                     }
                     .buttonStyle(TvPillButtonStyle())
+                    .focused($activeFocus, equals: .allEpisodes)
                 }
 
                 Button {
@@ -356,7 +388,7 @@ public struct DetailView: View {
 
     private var lowerCinemaDock: some View {
         VStack(alignment: .leading, spacing: 18) {
-            if isLoading && detailVideo.lines.isEmpty {
+            if isLoading && !hasPlayableEpisodes {
                 HStack(spacing: 14) {
                     ProgressView()
                     Text("正在解析选集与播放线路…")
@@ -365,22 +397,24 @@ public struct DetailView: View {
                 }
                 .frame(maxWidth: .infinity, alignment: .center)
                 .padding(.vertical, 44)
-            } else if let err = errorMessage, detailVideo.lines.isEmpty {
+            } else if let err = errorMessage, !hasPlayableEpisodes {
                 HStack(spacing: 18) {
                     Text("详情加载失败：\(err)")
                         .font(TvFont.body)
                         .foregroundColor(.orange)
                     Spacer()
-                    Button("重试加载") {
-                        Task { await loadFullDetail() }
-                    }
+                    Button("重试加载", action: retryDetailLoad)
                     .buttonStyle(TvPillButtonStyle(compact: true))
                 }
                 .padding(.vertical, 16)
-            } else if detailVideo.lines.isEmpty {
+            } else if !hasPlayableEpisodes {
+                HStack(spacing: 18) {
                 Text("暂无可播放线路")
                     .font(TvFont.body)
                     .foregroundColor(TvTheme.mutedText)
+                    Button("重新获取详情", action: retryDetailLoad)
+                        .buttonStyle(TvPillButtonStyle(compact: true))
+                }
                     .padding(.vertical, 16)
             } else {
                 playLineBar
@@ -509,6 +543,7 @@ public struct DetailView: View {
                 .buttonStyle(TvPillButtonStyle(compact: true))
 
                 Button {
+                    lastFocusBeforeModal = .quickAllEpisodes
                     showEpisodeSelection = true
                 } label: {
                     HStack(spacing: 5) {
@@ -518,6 +553,7 @@ public struct DetailView: View {
                     }
                 }
                 .buttonStyle(TvPillButtonStyle(compact: true))
+                .focused($activeFocus, equals: .quickAllEpisodes)
             }
 
             ScrollView(.horizontal, showsIndicators: false) {
@@ -530,7 +566,10 @@ public struct DetailView: View {
                             ? (progress > 0.01 ? "上次观看 · \(Int(progress * 100))%" : "上次观看")
                             : nil
                         Button {
+                            pendingAutoPlay = false
                             let seek = isLastPlayed ? (savedHistory?.resumePosition ?? 0) : 0
+                            lastFocusBeforeModal = .episode(lineIndex: safeLineIndex, episodeIndex: item.offset)
+                            lastPlayedTarget = TargetEpisodeLocation(lineIndex: safeLineIndex, episodeIndex: item.offset)
                             appModel.startVodPlayback(
                                 site: site,
                                 video: detailVideo,
@@ -552,10 +591,13 @@ public struct DetailView: View {
                             .frame(width: 284)
                         }
                         .buttonStyle(TvEpisodeTileButtonStyle(active: isLastPlayed, cornerRadius: 18))
+                        .accessibilityIdentifier("detail.episode.\(safeLineIndex).\(item.offset)")
+                        .focused($activeFocus, equals: .episode(lineIndex: safeLineIndex, episodeIndex: item.offset))
                     }
 
                     if total > railItems.count {
                         Button {
+                            lastFocusBeforeModal = .quickAllEpisodes
                             showEpisodeSelection = true
                         } label: {
                             VStack(spacing: 8) {
@@ -592,8 +634,10 @@ public struct DetailView: View {
     }
 
     private func flushPendingEpisodePlayback() {
-        guard let req = pendingEpisodePlayback else { return }
+        if let req = pendingEpisodePlayback {
         pendingEpisodePlayback = nil
+            selectedLineIndex = req.lineIndex
+            lastPlayedTarget = TargetEpisodeLocation(lineIndex: req.lineIndex, episodeIndex: req.episodeIndex)
         appModel.startVodPlayback(
             site: site,
             video: detailVideo,
@@ -601,14 +645,44 @@ public struct DetailView: View {
             episodeIndex: req.episodeIndex,
             resumeMs: req.resumeMs
         )
+            return
+        }
+        let targetFocus = FocusRestorationPlanner.resolveAfterEpisodeSelectionDismiss(
+            lastFocusBeforeModal: lastFocusBeforeModal,
+            currentLineIndex: safeLineIndex,
+            visibleRailEpisodeOffsets: quickRailEpisodes.map(\.offset)
+        )
+        scheduleFocusRestore(targetFocus)
+    }
+
+    private func restoreFocusAfterPlayerDismiss() {
+        guard let location = appModel.lastVodLocation ?? lastPlayedTarget,
+              detailVideo.lines.indices.contains(location.lineIndex),
+              detailVideo.lines[location.lineIndex].episodes.indices.contains(location.episodeIndex)
+        else {
+            scheduleFocusRestore(lastFocusBeforeModal)
+            return
+        }
+        lastPlayedTarget = location
+        selectedLineIndex = location.lineIndex
+        scheduleFocusRestore(.episode(lineIndex: location.lineIndex, episodeIndex: location.episodeIndex))
+    }
+
+    private func scheduleFocusRestore(_ target: FocusRestorationPlanner.DetailReturnFocus) {
+        activeFocus = target
+        DispatchQueue.main.async {
+            self.activeFocus = target
+        }
     }
 
     private func playPrimaryAction() {
+        pendingAutoPlay = false
         guard !detailVideo.lines.isEmpty else { return }
         if let hist = savedHistory,
            let matchedLine = detailVideo.lines.firstIndex(where: { $0.name == hist.line }),
            detailVideo.lines[matchedLine].episodes.indices.contains(hist.index)
         {
+            lastPlayedTarget = TargetEpisodeLocation(lineIndex: matchedLine, episodeIndex: hist.index)
             appModel.startVodPlayback(
                 site: site,
                 video: detailVideo,
@@ -618,7 +692,17 @@ public struct DetailView: View {
             )
             return
         }
-        appModel.startVodPlayback(site: site, video: detailVideo, lineIndex: safeLineIndex, episodeIndex: 0)
+        guard let firstPlayable = detailVideo.lines.firstIndex(where: { !$0.episodes.isEmpty }) else { return }
+        let line = currentLine?.episodes.isEmpty == false ? safeLineIndex : firstPlayable
+        lastPlayedTarget = TargetEpisodeLocation(lineIndex: line, episodeIndex: 0)
+        appModel.startVodPlayback(site: site, video: detailVideo, lineIndex: line, episodeIndex: 0)
+    }
+
+    private func retryDetailLoad() {
+        guard !isLoading else { return }
+        isLoading = true
+        didLoadDetail = false
+        detailLoadAttempt &+= 1
     }
 
     private func loadLibraryState() async {
@@ -685,21 +769,33 @@ public struct DetailView: View {
 
     private func loadFullDetail() async {
         isLoading = true
+        defer { if !Task.isCancelled { isLoading = false } }
         errorMessage = nil
         do {
-            let loaded = try await appModel.cmsClient.fetchDetail(site: site, video: summaryVideo)
+            let loaded = try await appModel.cmsClient.fetchDetailWithSameSiteRecovery(site: site, video: summaryVideo)
+            guard !Task.isCancelled,
+                  !appModel.config.isPrivateSiteKey(site.key),
+                  appModel.config.publicAvailableSites.contains(where: { $0.key == site.key })
+            else {
+                return
+            }
+            appModel.migrateWatchHistoryIdIfNeeded(site: site, oldId: summaryVideo.id, newId: loaded.id)
             detailVideo = loaded
-            if !loaded.poster.isEmpty {
+            didLoadDetail = true
+            if appModel.preferences.ambientPosterSync && !site.isEffectivelyPrivate && !loaded.poster.isEmpty {
                 appModel.backdropPosterUrl = loaded.poster
             }
-            if let hist = savedHistory,
+            if lastPlayedTarget == nil, let hist = savedHistory,
                let lIdx = loaded.lines.firstIndex(where: { $0.name == hist.line })
             {
                 selectedLineIndex = lIdx
             }
         } catch {
+            guard !Task.isCancelled else { return }
             errorMessage = error.localizedDescription
         }
-        isLoading = false
+        if pendingAutoPlay && hasPlayableEpisodes {
+            playPrimaryAction()
+        }
     }
 }

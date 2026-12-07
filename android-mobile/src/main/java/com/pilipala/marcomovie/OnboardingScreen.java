@@ -1630,7 +1630,7 @@ public final class OnboardingScreen extends FrameLayout {
 
             String[] tabs =
                     zh
-                            ? new String[] {"发现", "直播", "片库", "设置"}
+                            ? new String[] {"发现", "直播", "我的", "设置"}
                             : new String[] {"Home", "Live", "Lib", "Set"};
             float cellW = dockW / 4f;
             float activeCx = dockL + (activeDockTab + 0.5f) * cellW;

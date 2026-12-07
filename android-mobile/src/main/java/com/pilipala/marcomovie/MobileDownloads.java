@@ -19,7 +19,7 @@ import java.util.Map;
 /**
  * Phone and tablet offline download UI (Day/Night {@link MobileTheme} + {@link MobileIcons} +
  * {@link MobileBottomSheet} + {@link MobileMotion}):
- * - Live offline download list under {@code 片库 → 离线}
+ * - Live offline download list under {@code 我的 → 下载管理}
  * - Batch episode download sheet opened from {@link MobileDetailScreen} with dynamic header reset
  *   (hidden when 0 episodes selected) and destructive deletion confirmation.
  */
@@ -416,17 +416,104 @@ final class MobileDownloads {
     // Episode picker (mobile detail page — rendered inside MobileBottomSheet)
     // =========================================================================
 
-    /** Lets the user pick episodes of one line; {@code current} is preselected. */
+    /**
+     * Pure-JVM initial-selection index policy for {@link #pick}: returns {@code -1} (0 episodes
+     * selected) when {@code preselectDefault} is {@code false}; otherwise resolves by exact episode
+     * object identity (or unique media URL), then reliable explicit index, then first name match,
+     * else {@code 0}.
+     */
+    static int resolveInitialPickIndex(
+            List<Cms.Episode> episodes, String current, boolean preselectDefault) {
+        return resolveInitialPickIndex(episodes, null, -1, current, preselectDefault);
+    }
+
+    static int resolveInitialPickIndex(
+            List<Cms.Episode> episodes,
+            Cms.Episode preferredEpisode,
+            int preferredIndex,
+            String current,
+            boolean preselectDefault) {
+        if (episodes == null || episodes.isEmpty() || !preselectDefault) return -1;
+        if (preferredEpisode != null) {
+            for (int i = 0; i < episodes.size(); i++) {
+                if (episodes.get(i) == preferredEpisode) {
+                    return i;
+                }
+            }
+            String prefUrl = preferredEpisode.url == null ? "" : preferredEpisode.url.trim();
+            if (!prefUrl.isEmpty()) {
+                int urlMatch = -1;
+                for (int i = 0; i < episodes.size(); i++) {
+                    Cms.Episode cand = episodes.get(i);
+                    String candUrl = cand == null || cand.url == null ? "" : cand.url.trim();
+                    if (prefUrl.equals(candUrl)) {
+                        if (urlMatch >= 0) {
+                            urlMatch = -2;
+                            break;
+                        }
+                        urlMatch = i;
+                    }
+                }
+                if (urlMatch >= 0) return urlMatch;
+            }
+        }
+        if (preferredIndex >= 0 && preferredIndex < episodes.size()) {
+            return preferredIndex;
+        }
+        if (current != null && !current.isEmpty()) {
+            for (int i = 0; i < episodes.size(); i++) {
+                Cms.Episode ep = episodes.get(i);
+                if (ep != null && current.equals(ep.name)) {
+                    return i;
+                }
+            }
+        }
+        return 0;
+    }
+
+    /** Lets the user pick episodes of one line; {@code current} (or episode 0) is preselected. */
     static void pick(MainActivity a, Cms.Site s, Cms.Video v, Cms.Line line, String current) {
+        pick(a, s, v, line, null, -1, current, true);
+    }
+
+    /**
+     * Lets the user pick episodes of one line. When {@code preselectDefault} is {@code false}
+     * (e.g. detail screen is awaiting explicit re-selection), starts with 0 episodes selected.
+     */
+    static void pick(
+            MainActivity a,
+            Cms.Site s,
+            Cms.Video v,
+            Cms.Line line,
+            String current,
+            boolean preselectDefault) {
+        pick(a, s, v, line, null, -1, current, preselectDefault);
+    }
+
+    /**
+     * Lets the user pick episodes of one line using an exact target episode object / reliable index
+     * so duplicate-named files (e.g. two {@code 正片} files on the same line) pre-select the exact
+     * intended item.
+     */
+    static void pick(
+            MainActivity a,
+            Cms.Site s,
+            Cms.Video v,
+            Cms.Line line,
+            Cms.Episode preferredEpisode,
+            int preferredIndex,
+            String current,
+            boolean preselectDefault) {
         final int total = line.episodes.size();
         if (total == 0) return;
         final MobileTheme.Palette p = MobileTheme.of(a);
         final boolean[] chosen = new boolean[total];
-        int initial = 0;
-        for (int i = 0; i < total; i++) {
-            if (line.episodes.get(i).name.equals(current)) initial = i;
+        int initial =
+                resolveInitialPickIndex(
+                        line.episodes, preferredEpisode, preferredIndex, current, preselectDefault);
+        if (initial >= 0 && initial < total) {
+            chosen[initial] = true;
         }
-        chosen[initial] = true;
         final TextView[] cells = new TextView[total];
         final MobileBottomSheet.SheetHandle[] handleRef = {null};
 
@@ -457,6 +544,7 @@ final class MobileDownloads {
 
         // Primary confirm CTA at sheet bottom
         final LinearLayout startBtn = a.row();
+        startBtn.setTag("download-pick-confirm");
         startBtn.setGravity(Gravity.CENTER);
         startBtn.setPadding(a.dp(18), a.dp(13), a.dp(18), a.dp(13));
         startBtn.setBackground(MobileTheme.accentPillBg(a, 999));
@@ -624,6 +712,6 @@ final class MobileDownloads {
             return;
         }
         String extra = skipped > 0 ? "（" + skipped + " 集已存在）" : "";
-        a.toast("已加入离线缓存 " + added + " 集" + extra + "，可在「片库 → 离线」查看");
+        a.toast("已加入离线缓存 " + added + " 集" + extra + "，可在「我的 → 下载管理」查看");
     }
 }

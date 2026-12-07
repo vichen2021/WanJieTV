@@ -54,6 +54,10 @@ public final class CloudSyncChecks {
         testMainActivityRestartWatchHistoryBackup();
         testUiLatchTimeoutAndErrorPropagation();
         testRound2WebdavRobustness();
+        testWebdavBindCryptoAndLanEndpoint();
+        testWebdavGet409AndChinesePath();
+        testJianguoyunRootDiscoveryAndMultiDeviceMerge();
+        testConditionalPut409RedirectsAndDiagnostics();
         System.out.println("ALL PASS (" + checks + " checks)");
     }
 
@@ -1651,6 +1655,12 @@ public final class CloudSyncChecks {
                             && tracker.computeDelayMs(80_500L, true) == 2_500L,
                     "M-W3 success resets failure backoff");
 
+            check(
+                    tracker.computeDelayMs(81_200L, false, 1) == 59_000L
+                            && tracker.computeDelayMs(81_200L, false, 30) == 1_799_000L
+                            && tracker.computeDelayMs(81_200L, true, 30) == 2_500L,
+                    "Custom interval changes regular progress scheduling only");
+
             // M-W4 & Scoped cancel: cancelOwned only cancels matching Activity, and submitExitPush
             // cannot be cancelled
             CloudSync.SyncRuntime runtime = new CloudSync.SyncRuntime();
@@ -1802,6 +1812,694 @@ public final class CloudSyncChecks {
         } finally {
             r2Server.stop(0);
             cond412Server.stop(0);
+        }
+    }
+
+    private static byte[] hexToBytes(String hex) {
+        byte[] out = new byte[hex.length() / 2];
+        for (int i = 0; i < out.length; i++) {
+            out[i] = (byte) Integer.parseInt(hex.substring(i * 2, i * 2 + 2), 16);
+        }
+        return out;
+    }
+
+    private static void testWebdavBindCryptoAndLanEndpoint() throws Exception {
+        byte[] key = hexToBytes("000102030405060708090a0b0c0d0e0f101112131415161718191a1b1c1d1e1f");
+        byte[] nonce = hexToBytes("a0a1a2a3a4a5a6a7a8a9aaabacadaeaf");
+        String plaintext =
+                "{\"v\":1,\"type\":\"webdav_bind\",\"mode\":\"push\",\"url\":\"https://dav.example/dav/\",\"username\":\"alice\",\"password\":\"secret\"}";
+
+        String envJson =
+                com.pilipala.source.WebdavBindCrypto.sealPlaintextWithNonce(key, nonce, plaintext);
+        JSONObject env = new JSONObject(envJson);
+        check(
+                env.optInt("v") == 1
+                        && com.pilipala.source.WebdavBindCrypto.ALG.equals(env.optString("alg"))
+                        && "oKGio6SlpqeoqaqrrK2urw".equals(env.optString("n"))
+                        && "xfDx9RrOpL1khU7sInR6r_FEkaUAWr2Gb1uRwQsipYvnlQXfmuWnU5fb1UB1NCg2Qgx2MIpAZ8fkGJgZrE4XXZddPAUF7j81s4Zo6uyIPLCLJTUuJuCXD8uI9zvN0-9vg3Kk1yHHvQGjKt_1Ol9xDa6I"
+                                .equals(env.optString("c"))
+                        && "RFROaISW8WSfiPGKWfQ6WwsFqQIsJsoJ3h7w0hgUPOM".equals(env.optString("t")),
+                "WebdavBindCrypto deterministic cross-platform vector matches");
+
+        final AtomicReference<String> serverUrl = new AtomicReference<>("");
+        ConfigTransferServer server =
+                new ConfigTransferServer(null, remoteJson -> "{}")
+                        .withBindHandler(
+                                (method, bindKey, body) -> {
+                                    if ("GET".equals(method)) {
+                                        JSONObject cfg = new JSONObject();
+                                        cfg.put("v", 1);
+                                        cfg.put("type", "webdav_bind");
+                                        cfg.put(
+                                                "mode",
+                                                serverUrl.get().isEmpty()
+                                                        ? "unconfigured"
+                                                        : "config");
+                                        cfg.put("url", serverUrl.get());
+                                        return com.pilipala.source.WebdavBindCrypto.sealJson(
+                                                bindKey, cfg);
+                                    }
+                                    JSONObject req =
+                                            com.pilipala.source.WebdavBindCrypto.openJson(
+                                                    bindKey, body);
+                                    serverUrl.set(req.optString("url", ""));
+                                    JSONObject ack = new JSONObject();
+                                    ack.put("v", 1);
+                                    ack.put("type", "webdav_bind_ack");
+                                    ack.put("ok", true);
+                                    return com.pilipala.source.WebdavBindCrypto.sealJson(
+                                            bindKey, ack);
+                                });
+        try {
+            com.pilipala.source.WebdavBindCrypto.ParsedBindTarget target =
+                    com.pilipala.source.WebdavBindCrypto.parseBindQrInput(
+                            server.bindQrAddress("127.0.0.1"));
+            check(target != null, "Mobile ConfigTransferServer emits parseable bind QR address");
+
+            JSONObject push = new JSONObject();
+            push.put("v", 1);
+            push.put("type", "webdav_bind");
+            push.put("url", "https://dav.example/dav/");
+            String reqEnv = com.pilipala.source.WebdavBindCrypto.sealJson(target.key, push);
+            java.net.HttpURLConnection postConn =
+                    (java.net.HttpURLConnection) new java.net.URL(target.bindUrl).openConnection();
+            postConn.setRequestMethod("POST");
+            postConn.setDoOutput(true);
+            postConn.setRequestProperty("Content-Type", "application/json; charset=utf-8");
+            try (OutputStream os = postConn.getOutputStream()) {
+                os.write(reqEnv.getBytes(StandardCharsets.UTF_8));
+            }
+            check(postConn.getResponseCode() == 200, "Mobile POST /bind returns HTTP 200");
+            JSONObject ack =
+                    com.pilipala.source.WebdavBindCrypto.openJson(
+                            target.key,
+                            new String(readAll(postConn.getInputStream()), StandardCharsets.UTF_8));
+            check(
+                    ack.optBoolean("ok") && "https://dav.example/dav/".equals(serverUrl.get()),
+                    "Mobile POST /bind delivers encrypted WebDAV config");
+
+            java.net.HttpURLConnection getConn =
+                    (java.net.HttpURLConnection) new java.net.URL(target.bindUrl).openConnection();
+            getConn.setRequestMethod("GET");
+            check(getConn.getResponseCode() == 200, "Mobile GET /bind returns HTTP 200");
+            JSONObject got =
+                    com.pilipala.source.WebdavBindCrypto.openJson(
+                            target.key,
+                            new String(readAll(getConn.getInputStream()), StandardCharsets.UTF_8));
+            check(
+                    "config".equals(got.optString("mode"))
+                            && "https://dav.example/dav/".equals(got.optString("url")),
+                    "Mobile GET /bind returns sealed WebDAV configuration");
+        } finally {
+            server.close();
+        }
+    }
+
+    private static void testWebdavGet409AndChinesePath() throws Exception {
+        final Set<String> createdDirs = Collections.synchronizedSet(new HashSet<String>());
+        final AtomicReference<byte[]> stored = new AtomicReference<>(null);
+        final AtomicReference<byte[]> cnStored = new AtomicReference<>(null);
+        final AtomicInteger getCountFor409 = new AtomicInteger(0);
+
+        HttpServer srv = HttpServer.create(new InetSocketAddress("127.0.0.1", 0), 0);
+        srv.createContext(
+                "/",
+                ex -> {
+                    try {
+                        String method = ex.getRequestMethod();
+                        String rawPath = ex.getRequestURI().getRawPath();
+                        if ("/forbidden/marco-movie-sync.json".equals(rawPath)) {
+                            if ("MKCOL".equalsIgnoreCase(method)) {
+                                ex.sendResponseHeaders(403, -1);
+                                return;
+                            }
+                            if ("GET".equalsIgnoreCase(method) || "PUT".equalsIgnoreCase(method)) {
+                                ex.sendResponseHeaders(409, -1);
+                                return;
+                            }
+                        }
+                        if ("/persistent409/sub/marco-movie-sync.json".equals(rawPath)) {
+                            if ("MKCOL".equalsIgnoreCase(method)) {
+                                ex.sendResponseHeaders(201, -1);
+                                return;
+                            }
+                            if ("GET".equalsIgnoreCase(method)) {
+                                ex.sendResponseHeaders(
+                                        stored.get() == null ? 409 : 200,
+                                        stored.get() == null ? -1 : stored.get().length);
+                                if (stored.get() != null) {
+                                    try (OutputStream os = ex.getResponseBody()) {
+                                        os.write(stored.get());
+                                    }
+                                }
+                                return;
+                            }
+                            if ("PUT".equalsIgnoreCase(method)) {
+                                stored.set(readAll(ex.getRequestBody()));
+                                ex.sendResponseHeaders(201, -1);
+                                return;
+                            }
+                        }
+                        if (rawPath.startsWith("/dav/MarcoMovie/")) {
+                            if ("MKCOL".equalsIgnoreCase(method)) {
+                                createdDirs.add("/dav/MarcoMovie/");
+                                ex.sendResponseHeaders(201, -1);
+                                return;
+                            }
+                            if ("GET".equalsIgnoreCase(method)) {
+                                getCountFor409.incrementAndGet();
+                                if (!createdDirs.contains("/dav/MarcoMovie/")) {
+                                    ex.sendResponseHeaders(409, -1);
+                                    return;
+                                }
+                                byte[] data = stored.get();
+                                if (data == null) {
+                                    ex.sendResponseHeaders(404, -1);
+                                } else {
+                                    ex.sendResponseHeaders(200, data.length);
+                                    try (OutputStream os = ex.getResponseBody()) {
+                                        os.write(data);
+                                    }
+                                }
+                                return;
+                            }
+                            if ("PUT".equalsIgnoreCase(method)) {
+                                stored.set(readAll(ex.getRequestBody()));
+                                ex.sendResponseHeaders(201, -1);
+                                return;
+                            }
+                        }
+                        if ("MKCOL".equalsIgnoreCase(method)) {
+                            createdDirs.add(rawPath);
+                            ex.sendResponseHeaders(201, -1);
+                            return;
+                        }
+                        if (rawPath.contains("%E6%88%91%E7%9A%84%E5%90%8C%E6%AD%A5")) {
+                            if ("GET".equalsIgnoreCase(method)) {
+                                byte[] data = cnStored.get();
+                                if (data == null) {
+                                    ex.sendResponseHeaders(404, -1);
+                                } else {
+                                    ex.sendResponseHeaders(200, data.length);
+                                    try (OutputStream os = ex.getResponseBody()) {
+                                        os.write(data);
+                                    }
+                                }
+                                return;
+                            }
+                            if ("PUT".equalsIgnoreCase(method)) {
+                                cnStored.set(readAll(ex.getRequestBody()));
+                                ex.sendResponseHeaders(201, -1);
+                                return;
+                            }
+                        }
+                        ex.sendResponseHeaders(404, -1);
+                    } finally {
+                        ex.close();
+                    }
+                });
+        srv.start();
+        try {
+            int port = srv.getAddress().getPort();
+            CloudSync.clearNoConditionalWriteHostsForTest();
+
+            // 1. GET returns 409 because parent folder doesn't exist -> MKCOL creates it -> retry
+            // GET 404 -> PUT succeeds
+            CloudSync.syncWebdav(
+                    "http://127.0.0.1:" + port + "/dav/MarcoMovie/",
+                    "u",
+                    "p",
+                    remote ->
+                            CloudSync.merge(
+                                    "[]", "[]", "", Collections.emptyList(), false, remote, 1000L));
+            check(
+                    getCountFor409.get() == 2
+                            && createdDirs.contains("/dav/MarcoMovie/")
+                            && stored.get() != null,
+                    "WebDAV GET 409 creates missing parent folder via MKCOL, retries GET, and completes PUT");
+
+            // 2. Persistent GET 409 when file is absent falls through to PUT and succeeds
+            stored.set(null);
+            CloudSync.syncWebdav(
+                    "http://127.0.0.1:" + port + "/persistent409/sub/",
+                    "u",
+                    "p",
+                    remote ->
+                            CloudSync.merge(
+                                    "[]", "[]", "", Collections.emptyList(), false, remote, 1100L));
+            check(
+                    stored.get() != null,
+                    "WebDAV persistent GET 409 when remote file absent proceeds to PUT and succeeds");
+
+            // 3. Unwritable directory returning 409 on both GET & PUT throws actionable write
+            // diagnostic (not bare HTTP 409 read failure)
+            try {
+                CloudSync.syncWebdav(
+                        "http://127.0.0.1:" + port + "/forbidden/",
+                        "u",
+                        "p",
+                        remote ->
+                                CloudSync.merge(
+                                        "[]",
+                                        "[]",
+                                        "",
+                                        Collections.emptyList(),
+                                        false,
+                                        remote,
+                                        1200L));
+                check(false, "Unwritable 409 path must throw");
+            } catch (java.io.IOException expected) {
+                String msg = expected.getMessage() == null ? "" : expected.getMessage();
+                check(
+                        msg.contains("WebDAV 写入失败 (HTTP 409)")
+                                && !msg.contains("WebDAV 读取失败 (HTTP 409)"),
+                        "Unwritable WebDAV 409 emits actionable write hint rather than HTTP 409 read failure");
+            }
+
+            // 4. Non-ASCII Chinese path is percent-encoded cleanly in openConnection
+            CloudSync.syncWebdav(
+                    "http://127.0.0.1:" + port + "/dav/我的同步/",
+                    "u",
+                    "p",
+                    remote ->
+                            CloudSync.merge(
+                                    "[]", "[]", "", Collections.emptyList(), false, remote, 1300L));
+            check(cnStored.get() != null, "WebDAV non-ASCII Chinese folder path syncs cleanly");
+        } finally {
+            srv.stop(0);
+        }
+    }
+
+    private static void testJianguoyunRootDiscoveryAndMultiDeviceMerge() throws Exception {
+        final Map<String, byte[]> files = new HashMap<>();
+        final Map<String, String> etags = new HashMap<>();
+        final Set<String> collections = new HashSet<>();
+        collections.add("/dav/");
+        collections.add("/dav/\u6211\u7684\u575a\u679c\u4e91/");
+        final AtomicInteger rev = new AtomicInteger(0);
+        final AtomicInteger propfindCalls = new AtomicInteger(0);
+
+        HttpServer srv = HttpServer.create(new InetSocketAddress("127.0.0.1", 0), 0);
+        srv.createContext(
+                "/",
+                exchange -> {
+                    try {
+                        String method = exchange.getRequestMethod();
+                        String path = exchange.getRequestURI().getPath();
+                        byte[] reqBody = readAll(exchange.getRequestBody());
+
+                        // Root /dav/MarcoMovie/ rejects MKCOL (403) and PUT (409) like real
+                        // Jianguoyun when no third-party app folder exists yet.
+                        if ("/dav/".equals(path)) {
+                            if ("PROPFIND".equals(method)) {
+                                propfindCalls.incrementAndGet();
+                                String xml =
+                                        "<?xml version=\"1.0\" encoding=\"utf-8\"?>"
+                                                + "<d:multistatus xmlns:d=\"DAV:\">"
+                                                + "<d:response><d:href>/dav/</d:href><d:propstat><d:prop><d:resourcetype><d:collection/></d:resourcetype></d:prop><d:status>HTTP/1.1 200 OK</d:status></d:propstat></d:response>"
+                                                + "<d:response><d:href>/dav/%E6%88%91%E7%9A%84%E5%9D%9A%E6%9E%9C%E4%BA%91/</d:href><d:propstat><d:prop><d:resourcetype><d:collection/></d:resourcetype></d:prop><d:status>HTTP/1.1 200 OK</d:status></d:propstat></d:response>"
+                                                + "</d:multistatus>";
+                                byte[] out = xml.getBytes(StandardCharsets.UTF_8);
+                                exchange.getResponseHeaders()
+                                        .add("Content-Type", "application/xml; charset=utf-8");
+                                exchange.sendResponseHeaders(207, out.length);
+                                exchange.getResponseBody().write(out);
+                                return;
+                            }
+                            if ("MKCOL".equals(method)) {
+                                exchange.sendResponseHeaders(405, -1);
+                                return;
+                            }
+                        }
+
+                        if ("/dav/MarcoMovie/".equals(path)
+                                || "/dav/MarcoMovie/marco-movie-sync.json".equals(path)) {
+                            if ("MKCOL".equals(method)) {
+                                exchange.sendResponseHeaders(403, -1);
+                                return;
+                            }
+                            if ("PROPFIND".equals(method)) {
+                                exchange.sendResponseHeaders(404, -1);
+                                return;
+                            }
+                            if ("GET".equals(method)) {
+                                exchange.sendResponseHeaders(404, -1);
+                                return;
+                            }
+                            if ("PUT".equals(method)) {
+                                exchange.sendResponseHeaders(409, -1);
+                                return;
+                            }
+                        }
+
+                        if (path.startsWith("/dav/\u6211\u7684\u575a\u679c\u4e91/")) {
+                            if ("MKCOL".equals(method)) {
+                                if (collections.contains(path)) {
+                                    exchange.sendResponseHeaders(405, -1);
+                                } else {
+                                    collections.add(path);
+                                    exchange.sendResponseHeaders(201, -1);
+                                }
+                                return;
+                            }
+                            if ("PROPFIND".equals(method)) {
+                                String coll = path.endsWith("/") ? path : (path + "/");
+                                if (collections.contains(coll)) {
+                                    byte[] out =
+                                            ("<?xml version=\"1.0\" encoding=\"utf-8\"?><d:multistatus xmlns:d=\"DAV:\"><d:response><d:href>"
+                                                            + coll
+                                                            + "</d:href></d:response></d:multistatus>")
+                                                    .getBytes(StandardCharsets.UTF_8);
+                                    exchange.sendResponseHeaders(207, out.length);
+                                    exchange.getResponseBody().write(out);
+                                } else {
+                                    exchange.sendResponseHeaders(404, -1);
+                                }
+                                return;
+                            }
+                            if ("GET".equals(method)) {
+                                byte[] data = files.get(path);
+                                if (data == null) {
+                                    exchange.sendResponseHeaders(404, -1);
+                                    return;
+                                }
+                                String tag = etags.get(path);
+                                if (tag != null) exchange.getResponseHeaders().add("ETag", tag);
+                                exchange.sendResponseHeaders(200, data.length);
+                                exchange.getResponseBody().write(data);
+                                return;
+                            }
+                            if ("PUT".equals(method)) {
+                                int slash = path.lastIndexOf('/');
+                                String parent = path.substring(0, slash + 1);
+                                if (!collections.contains(parent)) {
+                                    exchange.sendResponseHeaders(409, -1);
+                                    return;
+                                }
+                                String ifNone =
+                                        exchange.getRequestHeaders().getFirst("If-None-Match");
+                                String ifMatch = exchange.getRequestHeaders().getFirst("If-Match");
+                                String curTag = etags.get(path);
+                                if ("*".equals(ifNone) && curTag != null) {
+                                    exchange.sendResponseHeaders(412, -1);
+                                    return;
+                                }
+                                if (ifMatch != null && !ifMatch.equals(curTag)) {
+                                    exchange.sendResponseHeaders(412, -1);
+                                    return;
+                                }
+                                String nextTag = "\"jgy-v" + rev.incrementAndGet() + "\"";
+                                files.put(path, reqBody);
+                                etags.put(path, nextTag);
+                                exchange.getResponseHeaders().add("ETag", nextTag);
+                                exchange.sendResponseHeaders(curTag == null ? 201 : 204, -1);
+                                return;
+                            }
+                        }
+
+                        exchange.sendResponseHeaders(404, -1);
+                    } finally {
+                        exchange.close();
+                    }
+                });
+        srv.start();
+        int port = srv.getAddress().getPort();
+        CloudSync.TEST_JIANGUOYUN_HOST_OVERRIDE = "127.0.0.1";
+        try {
+            String testMsg =
+                    CloudSync.testWebdavConnection(
+                            "http://127.0.0.1:" + port + "/dav/", "user\u200B", "pass\r\n");
+            check(
+                    propfindCalls.get() >= 1
+                            && testMsg.contains("\u6211\u7684\u575a\u679c\u4e91/MarcoMovie"),
+                    "Jianguoyun PROPFIND discovery locates /dav/我的坚果云/ from root /dav/ and sanitizes CR/LF/ZWSP credentials");
+
+            // Device A pushes vod_a
+            WatchHistory.Entry ha = new WatchHistory.Entry();
+            ha.site = "site_a";
+            ha.id = "vod_a";
+            ha.title = "剧集A";
+            ha.updated = 2000L;
+            String histA = WatchHistory.upsert("[]", ha);
+            CloudSync.syncWebdav(
+                    "http://127.0.0.1:" + port + "/dav/",
+                    "user\u200B",
+                    "pass\r\n",
+                    remote ->
+                            CloudSync.merge(
+                                    histA,
+                                    "[]",
+                                    "",
+                                    Collections.emptyList(),
+                                    false,
+                                    remote,
+                                    2000L));
+
+            String targetPath =
+                    "/dav/\u6211\u7684\u575a\u679c\u4e91/MarcoMovie/marco-movie-sync.json";
+            check(
+                    files.containsKey(targetPath),
+                    "Jianguoyun root /dav/ sync relocates and writes payload under /dav/我的坚果云/MarcoMovie/");
+
+            // Device B pushes vod_b and merges with Device A's vod_a
+            WatchHistory.Entry hb = new WatchHistory.Entry();
+            hb.site = "site_b";
+            hb.id = "vod_b";
+            hb.title = "剧集B";
+            hb.updated = 3000L;
+            String histB = WatchHistory.upsert("[]", hb);
+            CloudSync.MergeResult mergedB =
+                    CloudSync.syncWebdav(
+                            "http://127.0.0.1:" + port + "/dav/",
+                            "user",
+                            "pass",
+                            remote ->
+                                    CloudSync.merge(
+                                            histB,
+                                            "[]",
+                                            "",
+                                            Collections.emptyList(),
+                                            false,
+                                            remote,
+                                            3000L));
+            String persistedJson = new String(files.get(targetPath), StandardCharsets.UTF_8);
+            check(
+                    mergedB.historyJson.contains("vod_a")
+                            && mergedB.historyJson.contains("vod_b")
+                            && persistedJson.contains("vod_a")
+                            && persistedJson.contains("vod_b"),
+                    "Two devices syncing via Jianguoyun root /dav/ converge and preserve both vod_a and vod_b");
+        } finally {
+            CloudSync.TEST_JIANGUOYUN_HOST_OVERRIDE = null;
+            srv.stop(0);
+        }
+    }
+
+    private static void testConditionalPut409RedirectsAndDiagnostics() throws Exception {
+        final Map<String, byte[]> store = new HashMap<>();
+        final AtomicInteger etag409GetCount = new AtomicInteger(0);
+        final AtomicReference<String> crossOriginAuth = new AtomicReference<>("UNSET");
+        final AtomicReference<String> sameOriginAuth = new AtomicReference<>("");
+
+        HttpServer crossSrv = HttpServer.create(new InetSocketAddress("127.0.0.1", 0), 0);
+        crossSrv.createContext(
+                "/",
+                exchange -> {
+                    try {
+                        crossOriginAuth.set(exchange.getRequestHeaders().getFirst("Authorization"));
+                        if ("GET".equals(exchange.getRequestMethod())) {
+                            exchange.sendResponseHeaders(404, -1);
+                        } else if ("PUT".equals(exchange.getRequestMethod())) {
+                            readAll(exchange.getRequestBody());
+                            exchange.sendResponseHeaders(201, -1);
+                        } else {
+                            exchange.sendResponseHeaders(200, -1);
+                        }
+                    } finally {
+                        exchange.close();
+                    }
+                });
+        crossSrv.start();
+        final int crossPort = crossSrv.getAddress().getPort();
+
+        HttpServer srv = HttpServer.create(new InetSocketAddress("127.0.0.1", 0), 0);
+        final int mainPort = srv.getAddress().getPort();
+        srv.createContext(
+                "/",
+                exchange -> {
+                    try {
+                        String method = exchange.getRequestMethod();
+                        String path = exchange.getRequestURI().getPath();
+                        byte[] body = readAll(exchange.getRequestBody());
+
+                        // 1. cond409: server rejects If-None-Match: * with HTTP 409, accepts
+                        // unconditional PUT
+                        if ("/cond409/marco-movie-sync.json".equals(path)) {
+                            if ("GET".equals(method)) {
+                                exchange.sendResponseHeaders(404, -1);
+                                return;
+                            }
+                            if ("PUT".equals(method)) {
+                                String ifNone =
+                                        exchange.getRequestHeaders().getFirst("If-None-Match");
+                                if ("*".equals(ifNone)) {
+                                    exchange.sendResponseHeaders(409, -1);
+                                    return;
+                                }
+                                store.put(path, body);
+                                exchange.sendResponseHeaders(201, -1);
+                                return;
+                            }
+                        }
+
+                        // 2. etag409: first GET -> v1; PUT If-Match: v1 -> 409; second GET -> v2
+                        // with vod_remote; PUT If-Match: v2 -> 204
+                        if ("/etag409/marco-movie-sync.json".equals(path)) {
+                            if ("GET".equals(method)) {
+                                int n = etag409GetCount.incrementAndGet();
+                                if (n == 1) {
+                                    byte[] v1 =
+                                            "{\"schema\":\"marco-movie-sync\",\"version\":2,\"updatedAt\":1000,\"watchHistory\":[],\"favorites\":[],\"tombstones\":[]}"
+                                                    .getBytes(StandardCharsets.UTF_8);
+                                    exchange.getResponseHeaders().add("ETag", "\"v1\"");
+                                    exchange.sendResponseHeaders(200, v1.length);
+                                    exchange.getResponseBody().write(v1);
+                                } else {
+                                    byte[] v2 =
+                                            "{\"schema\":\"marco-movie-sync\",\"version\":2,\"updatedAt\":5000,\"watchHistory\":[{\"siteKey\":\"s\",\"vodId\":\"vod_remote\",\"title\":\"远端剧集\",\"episodeName\":\"01\",\"positionMs\":1000,\"durationMs\":2000,\"updatedAt\":5000}],\"favorites\":[],\"tombstones\":[]}"
+                                                    .getBytes(StandardCharsets.UTF_8);
+                                    exchange.getResponseHeaders().add("ETag", "\"v2\"");
+                                    exchange.sendResponseHeaders(200, v2.length);
+                                    exchange.getResponseBody().write(v2);
+                                }
+                                return;
+                            }
+                            if ("PUT".equals(method)) {
+                                String ifMatch = exchange.getRequestHeaders().getFirst("If-Match");
+                                if ("\"v1\"".equals(ifMatch)) {
+                                    exchange.sendResponseHeaders(409, -1);
+                                    return;
+                                }
+                                store.put(path, body);
+                                exchange.getResponseHeaders().add("ETag", "\"v3\"");
+                                exchange.sendResponseHeaders(204, -1);
+                                return;
+                            }
+                        }
+
+                        // 3. Same-origin 307 redirect preserves Authorization + PUT payload
+                        if ("/redir307/marco-movie-sync.json".equals(path)) {
+                            exchange.getResponseHeaders()
+                                    .add(
+                                            "Location",
+                                            "http://127.0.0.1:"
+                                                    + mainPort
+                                                    + "/target/marco-movie-sync.json");
+                            exchange.sendResponseHeaders(307, -1);
+                            return;
+                        }
+                        if ("/target/marco-movie-sync.json".equals(path)) {
+                            if ("GET".equals(method)) {
+                                exchange.sendResponseHeaders(404, -1);
+                                return;
+                            }
+                            if ("PUT".equals(method)) {
+                                sameOriginAuth.set(
+                                        exchange.getRequestHeaders().getFirst("Authorization"));
+                                store.put(path, body);
+                                exchange.sendResponseHeaders(201, -1);
+                                return;
+                            }
+                        }
+
+                        // 4. Cross-origin (different port) 307 strips Authorization
+                        if ("/crossredir/marco-movie-sync.json".equals(path)) {
+                            exchange.getResponseHeaders()
+                                    .add(
+                                            "Location",
+                                            "http://127.0.0.1:"
+                                                    + crossPort
+                                                    + "/crossdest/marco-movie-sync.json");
+                            exchange.sendResponseHeaders(307, -1);
+                            return;
+                        }
+
+                        exchange.sendResponseHeaders(200, -1);
+                    } finally {
+                        exchange.close();
+                    }
+                });
+        srv.start();
+        try {
+            // 1. If-Match HTTP 409 re-fetches v2 and merges vod_local + vod_remote (must run
+            // before cond409 remembers this host:port in NO_CONDITIONAL_WRITE_HOSTS)
+            WatchHistory.Entry hLocal = new WatchHistory.Entry();
+            hLocal.site = "s";
+            hLocal.id = "vod_local";
+            hLocal.title = "本地剧集";
+            hLocal.updated = 4000L;
+            String localHist = WatchHistory.upsert("[]", hLocal);
+            CloudSync.syncWebdav(
+                    "http://127.0.0.1:" + mainPort + "/etag409/",
+                    "u",
+                    "p",
+                    remote ->
+                            CloudSync.merge(
+                                    localHist,
+                                    "[]",
+                                    "",
+                                    Collections.emptyList(),
+                                    false,
+                                    remote,
+                                    4000L));
+            String etagMerged =
+                    new String(store.get("/etag409/marco-movie-sync.json"), StandardCharsets.UTF_8);
+            check(
+                    etag409GetCount.get() == 2
+                            && etagMerged.contains("vod_local")
+                            && etagMerged.contains("vod_remote"),
+                    "WebDAV If-Match HTTP 409 triggers ETag conflict retry, re-merges vod_local + vod_remote, and succeeds");
+
+            // 2. Same-origin 307 retains Authorization & PUT body
+            CloudSync.syncWebdav(
+                    "http://127.0.0.1:" + mainPort + "/redir307/",
+                    "u",
+                    "p",
+                    remote ->
+                            CloudSync.merge(
+                                    "[]", "[]", "", Collections.emptyList(), false, remote, 1000L));
+            check(
+                    sameOriginAuth.get() != null
+                            && sameOriginAuth.get().startsWith("Basic ")
+                            && store.containsKey("/target/marco-movie-sync.json"),
+                    "Same-origin HTTP 307 redirect preserves Basic Authorization and PUT body");
+
+            // 3. Cross-origin redirect strips Authorization header
+            CloudSync.syncWebdav(
+                    "http://127.0.0.1:" + mainPort + "/crossredir/",
+                    "u",
+                    "p",
+                    remote ->
+                            CloudSync.merge(
+                                    "[]", "[]", "", Collections.emptyList(), false, remote, 1000L));
+            check(
+                    crossOriginAuth.get() == null,
+                    "Cross-origin HTTP 307 redirect strips Basic Authorization header");
+
+            // 4. If-None-Match: * HTTP 409 fallback
+            CloudSync.syncWebdav(
+                    "http://127.0.0.1:" + mainPort + "/cond409/",
+                    "u",
+                    "p",
+                    remote ->
+                            CloudSync.merge(
+                                    "[]", "[]", "", Collections.emptyList(), false, remote, 1000L));
+            check(
+                    store.containsKey("/cond409/marco-movie-sync.json"),
+                    "WebDAV If-None-Match:* HTTP 409 falls back to unconditional PUT and succeeds");
+        } finally {
+            srv.stop(0);
+            crossSrv.stop(0);
         }
     }
 }

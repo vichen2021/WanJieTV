@@ -2,7 +2,10 @@
 from __future__ import annotations
 
 import base64
+import builtins
+import importlib.machinery
 import hashlib
+from functools import lru_cache
 from html.parser import HTMLParser
 import importlib.util
 import inspect
@@ -119,6 +122,18 @@ def _install_crypto_shim():
     md5_mod = _make_hash_mod("MD5", hashlib.md5)
     sha256_mod = _make_hash_mod("SHA256", hashlib.sha256)
 
+    public_pkg = types.ModuleType("Crypto.PublicKey")
+    rsa_mod = types.ModuleType("Crypto.PublicKey.RSA")
+    pkcs_mod = types.ModuleType("Crypto.Cipher.PKCS1_v1_5")
+    rsa_mod.import_key = _rsa_public_key
+    rsa_mod.importKey = _rsa_public_key
+    pkcs_mod.new = _RsaPublicCipher
+    public_pkg.RSA = rsa_mod
+    crypto_pkg.PublicKey = public_pkg
+    cipher_pkg.PKCS1_v1_5 = pkcs_mod
+    sys.modules.update({"Crypto.PublicKey": public_pkg, "Crypto.PublicKey.RSA": rsa_mod,
+                        "Crypto.Cipher.PKCS1_v1_5": pkcs_mod})
+
     cipher_pkg.AES = aes_mod
     util_pkg.Padding = padding_mod
     hash_pkg.MD5 = md5_mod
@@ -135,6 +150,110 @@ def _install_crypto_shim():
     sys.modules["Crypto.Hash"] = hash_pkg
     sys.modules["Crypto.Hash.MD5"] = md5_mod
     sys.modules["Crypto.Hash.SHA256"] = sha256_mod
+
+
+class _RsaBackend:
+    """Public encryption via the same pinned OpenSSL 3 library as embedded CPython."""
+    def __init__(self):
+        import ctypes as c
+        self.c = c
+        lib = c.CDLL("libcrypto_python.so")
+        ptr, integer, size = c.c_void_p, c.c_int, c.c_size_t
+        def bind(name, result, *args):
+            fn = getattr(lib, name)
+            fn.restype, fn.argtypes = result, args
+            return fn
+        self.bio = bind("BIO_new_mem_buf", ptr, c.c_char_p, integer)
+        self.free_bio = bind("BIO_free", integer, ptr)
+        self.read = bind("PEM_read_bio_PUBKEY", ptr, ptr, ptr, ptr, ptr)
+        self.is_a = bind("EVP_PKEY_is_a", integer, ptr, c.c_char_p)
+        self.free_key = bind("EVP_PKEY_free", None, ptr)
+        self.context = bind("EVP_PKEY_CTX_new", ptr, ptr, ptr)
+        self.free_context = bind("EVP_PKEY_CTX_free", None, ptr)
+        self.init = bind("EVP_PKEY_encrypt_init", integer, ptr)
+        self.padding = bind("EVP_PKEY_CTX_set_rsa_padding", integer, ptr, integer)
+        self.encrypt = bind("EVP_PKEY_encrypt", integer, ptr, ptr, c.POINTER(size), c.c_char_p, size)
+        self.clear_errors = bind("ERR_clear_error", None)
+
+    def read_key(self, pem):
+        bio = self.bio(pem, len(pem))
+        if not bio:
+            raise MemoryError("Could not allocate key reader")
+        try:
+            key = self.read(bio, None, None, None)
+            if not key:
+                self.clear_errors()
+                raise ValueError("Invalid public key")
+            if self.is_a(key, b"RSA") != 1:
+                self.free_key(key)
+                raise ValueError("Expected an RSA public key")
+            return key
+        finally:
+            self.free_bio(bio)
+
+
+class _RsaPublicKey:
+    def __init__(self, backend, pem):
+        self.backend = backend
+        self.pem = pem
+
+
+def _rsa_public_key(extern_key):
+    raw = extern_key.encode("ascii") if isinstance(extern_key, str) else bytes(extern_key)
+    if not (0 < len(raw) <= 65536):
+        raise ValueError("Invalid public key size")
+    backend = _rsa_backend()
+    # DER subjectPublicKeyInfo is common in TVBox scripts; PEM may also contain PKCS#1.
+    if raw.lstrip().startswith(b"-----"):
+        candidates = [raw.strip()]
+    else:
+        b64 = base64.encodebytes(raw)
+        candidates = [b"-----BEGIN " + label + b"-----\n" + b64
+                      + b"-----END " + label + b"-----\n"
+                      for label in (b"PUBLIC KEY", b"RSA PUBLIC KEY")]
+    for pem in candidates:
+        try:
+            key = backend.read_key(pem)
+        except ValueError:
+            continue
+        backend.free_key(key)
+        return _RsaPublicKey(backend, pem)
+    raise ValueError("Unsupported RSA public key")
+
+
+class _RsaPublicCipher:
+    def __init__(self, key):
+        if not isinstance(key, _RsaPublicKey):
+            raise TypeError("Expected an imported RSA public key")
+        self.key = key
+
+    def encrypt(self, message):
+        data = bytes(message)
+        b = self.key.backend
+        key = b.read_key(self.key.pem)
+        try:
+            ctx = b.context(key, None)
+            if not ctx:
+                raise ValueError("Could not initialize RSA cipher")
+            try:
+                n = b.c.c_size_t()
+                if (b.init(ctx) <= 0 or b.padding(ctx, 1) <= 0 or
+                        b.encrypt(ctx, None, b.c.byref(n), data, len(data)) <= 0):
+                    raise ValueError("RSA public encryption unavailable")
+                out = b.c.create_string_buffer(n.value)
+                if b.encrypt(ctx, out, b.c.byref(n), data, len(data)) <= 0:
+                    raise ValueError("Message too long for RSA public key")
+                return out.raw[:n.value]
+            finally:
+                b.free_context(ctx)
+                b.clear_errors()
+        finally:
+            b.free_key(key)
+
+
+@lru_cache(maxsize=1)
+def _rsa_backend():
+    return _RsaBackend()
 
 
 # ---------------------------------------------------------------------------
@@ -545,14 +664,26 @@ def _install_requests_fallback():
         def json(self):
             return json.loads(self.text)
 
-    def _do_request(method: str, url: str, params=None, data=None, json_body=None, headers=None, timeout=15, **kw):
+    def _do_request(method: str, url: str, params=None, data=None, json=None, headers=None, cookies=None, timeout=15, verify=True, allow_redirects=True, **kw):
+        import gzip as _gzip
+        import json as _json
+        import ssl as _ssl
+        import zlib as _zlib
+        if json is None and "json_body" in kw:
+            json = kw.pop("json_body")
         if params:
             sep = "&" if "?" in url else "?"
             url = f"{url}{sep}{urllib.parse.urlencode(params)}"
         req_headers = dict(headers or {})
+        if isinstance(cookies, dict) and cookies:
+            ck = "; ".join(f"{k}={v}" for k, v in cookies.items())
+            if "Cookie" in req_headers and req_headers["Cookie"]:
+                req_headers["Cookie"] = f"{req_headers['Cookie']}; {ck}"
+            else:
+                req_headers["Cookie"] = ck
         body = None
-        if json_body is not None:
-            body = json.dumps(json_body).encode("utf-8")
+        if json is not None:
+            body = _json.dumps(json).encode("utf-8")
             req_headers.setdefault("Content-Type", "application/json")
         elif data is not None:
             if isinstance(data, dict):
@@ -563,11 +694,34 @@ def _install_requests_fallback():
             else:
                 body = str(data).encode("utf-8")
         request = urllib.request.Request(url, data=body, headers=req_headers, method=method.upper())
+        ctx = _ssl._create_unverified_context() if verify is False else None
+        def _decompress(raw_bytes, hdrs):
+            enc = ""
+            for k, v in (hdrs or {}).items():
+                if str(k).lower() == "content-encoding":
+                    enc = str(v).lower()
+                    break
+            if "gzip" in enc:
+                try:
+                    return _gzip.decompress(raw_bytes)
+                except Exception:
+                    pass
+            elif "deflate" in enc:
+                try:
+                    return _zlib.decompress(raw_bytes)
+                except Exception:
+                    try:
+                        return _zlib.decompress(raw_bytes, -_zlib.MAX_WBITS)
+                    except Exception:
+                        pass
+            return raw_bytes
         try:
-            with urllib.request.urlopen(request, timeout=timeout or 15) as resp:
-                return _Response(resp.status, dict(resp.headers.items()), resp.read(), resp.geturl())
+            with urllib.request.urlopen(request, timeout=timeout or 15, context=ctx) as resp:
+                hdrs = dict(resp.headers.items())
+                return _Response(resp.status, hdrs, _decompress(resp.read(), hdrs), resp.geturl())
         except urllib.error.HTTPError as err:
-            return _Response(err.code, dict(err.headers.items()) if err.headers else {}, err.read(), url)
+            hdrs = dict(err.headers.items()) if err.headers else {}
+            return _Response(err.code, hdrs, _decompress(err.read(), hdrs), url)
 
     class Session:
         def __init__(self):
@@ -647,13 +801,61 @@ _SPIDERS: dict[str, _SpiderEntry] = {}
 _SPIDERS_LOCK = threading.Lock()
 
 
+class _LocalModuleLoader(importlib.machinery.SourceFileLoader):
+    """Keep absolute sibling imports inside this immutable package, including lazy imports."""
+
+    def exec_module(self, module):
+        namespace = module.__name__.partition(".")[0]
+        root = sys.modules[namespace].__path__[0]
+
+        def import_sibling(name, globals=None, locals=None, fromlist=(), level=0):
+            top = name.partition(".")[0]
+            if level or not top.isidentifier() or top == "base" or not (
+                os.path.isfile(os.path.join(root, top + ".py"))
+                or os.path.isdir(os.path.join(root, top))
+            ):
+                return builtins.__import__(name, globals, locals, fromlist, level)
+            qualified = namespace + "." + name
+            result = builtins.__import__(qualified, globals, locals, fromlist, 0)
+            return result if fromlist else sys.modules[namespace + "." + top]
+
+        module.__dict__["__builtins__"] = dict(vars(builtins), __import__=import_sibling)
+        super().exec_module(module)
+
+
+class _LocalModuleFinder:
+    @staticmethod
+    def find_spec(fullname, path, target=None):
+        if path is None or not fullname.startswith("_mm_package_"):
+            return None
+        spec = importlib.machinery.PathFinder.find_spec(fullname, path)
+        if spec and isinstance(spec.loader, importlib.machinery.SourceFileLoader):
+            spec.loader = _LocalModuleLoader(fullname, spec.origin)
+        return spec
+
+
+sys.meta_path.insert(0, _LocalModuleFinder())
+
+
 def _load_spider_instance(site_key: str, script_path: str, ext_json: str, proxy_base: str):
     _ensure_shims()
     script_dir = os.path.dirname(os.path.abspath(script_path))
-    if script_dir and script_dir not in sys.path:
-        sys.path.insert(0, script_dir)
     mod_name = f"_mm_spider_{hashlib.sha256((site_key + ':' + script_path).encode('utf-8')).hexdigest()[:16]}"
-    spec = importlib.util.spec_from_file_location(mod_name, script_path)
+    if "source-packages" in script_dir.split(os.sep) or "local_spiders" in script_dir.split(os.sep):
+        namespace = "_mm_package_" + hashlib.sha256(script_dir.encode()).hexdigest()[:20]
+        with _SPIDERS_LOCK:
+            if namespace not in sys.modules:
+                package = types.ModuleType(namespace)
+                package.__path__ = [script_dir]
+                package.__package__ = namespace
+                sys.modules[namespace] = package
+        mod_name = namespace + "." + mod_name
+        spec = importlib.util.spec_from_file_location(mod_name, script_path,
+                                                       loader=_LocalModuleLoader(mod_name, script_path))
+    else:
+        if script_dir and script_dir not in sys.path:
+            sys.path.insert(0, script_dir)
+        spec = importlib.util.spec_from_file_location(mod_name, script_path)
     if spec is None or spec.loader is None:
         raise RuntimeError(f"Cannot load Python spider module: {script_path}")
     module = importlib.util.module_from_spec(spec)
@@ -751,6 +953,16 @@ def call_proxy(site_key: str, params_json: str) -> str:
             fn = getattr(entry.instance, "localProxy", None) or getattr(entry.instance, "proxy", None)
             if not callable(fn):
                 return json.dumps({"ok": False, "error": "Spider has no localProxy"}, ensure_ascii=False)
+            # Some TVBox scripts concatenate standard base64 after "&url=". A form
+            # decoder turns a literal plus into a space. Recover only encoded HTTP URLs.
+            url_arg = params.get("url")
+            if isinstance(url_arg, str) and " " in url_arg:
+                candidate = url_arg.replace(" ", "+")
+                try:
+                    if base64.b64decode(candidate, validate=True).startswith((b"http://", b"https://")):
+                        params["url"] = candidate
+                except ValueError:
+                    pass
             result = fn(params)
             if not isinstance(result, (list, tuple)) or len(result) < 3:
                 return json.dumps({"ok": False, "error": "Invalid localProxy return value"}, ensure_ascii=False)
@@ -766,6 +978,8 @@ def call_proxy(site_key: str, params_json: str) -> str:
                 body_bytes = b""
             else:
                 body_bytes = str(raw_body).encode("utf-8")
+            if mime.lower() == "application/vnd.apple.mpegur" and body_bytes.lstrip().startswith(b"#EXTM3U"):
+                mime = "application/vnd.apple.mpegurl"
             return json.dumps(
                 {
                     "ok": True,

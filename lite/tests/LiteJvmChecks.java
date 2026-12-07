@@ -121,6 +121,15 @@ public final class LiteJvmChecks {
         test0510OfficialNoticeAndContactRegressions();
         int v0510Checks =
                 checks - baselineChecks - round1Checks - round2Checks - round3Checks - round4Checks;
+        testCompatibilityAndBackportRegressions();
+        int compatBackportChecks =
+                checks
+                        - baselineChecks
+                        - round1Checks
+                        - round2Checks
+                        - round3Checks
+                        - round4Checks
+                        - v0510Checks;
         int addedChecks = checks - baselineChecks;
         System.out.println(
                 "PASS "
@@ -139,7 +148,9 @@ public final class LiteJvmChecks {
                         + round4Checks
                         + " R4-rework + "
                         + v0510Checks
-                        + " v0.5.10]; 0 failed, 0 skipped)");
+                        + " v0.5.10 + "
+                        + compatBackportChecks
+                        + " compat-backport]; 0 failed, 0 skipped)");
     }
 
     private static void testResolveWebdavFileUrlMatrix() throws Exception {
@@ -5164,5 +5175,542 @@ public final class LiteJvmChecks {
                         && !LiteActivity.shouldShowFirstLaunchOfficialNotice(true)
                         && LiteActivity.PREF_OFFICIAL_NOTICE_SEEN.length() > 0,
                 "0.5.10-2: First-launch official notice shows only before user acknowledgment");
+    }
+
+    private static void testCompatibilityAndBackportRegressions() throws Exception {
+        // 1. Local loopback mock server for T4, AppCMS, XBPQ, XYQ, AList, WebDAV, and hardened MediaProxy
+        HttpServer srv = HttpServer.create(new InetSocketAddress("127.0.0.1", 0), 0);
+        int port = srv.getAddress().getPort();
+        String base = "http://127.0.0.1:" + port;
+
+        // T4 mock endpoint
+        srv.createContext(
+                "/t4",
+                exchange -> {
+                    String q = exchange.getRequestURI().getQuery();
+                    String body;
+                    if (q != null && q.contains("play=")) {
+                        body = "{\"parse\":0,\"url\":\"" + base + "/media/clip.mp4\",\"danmaku\":\"https://dm.example/1.xml\"}";
+                    } else if (q != null && q.contains("ids=")) {
+                        body = "{\"list\":[{\"vod_id\":\"t4_1\",\"vod_name\":\"三体T4\",\"vod_play_from\":\"超清\",\"vod_play_url\":\"第1集$id_ep1\"}]}";
+                    } else if (q != null && q.contains("wd=")) {
+                        body = "{\"list\":[{\"vod_id\":\"t4_1\",\"vod_name\":\"三体T4\"}]}";
+                    } else {
+                        body = "{\"class\":[{\"type_id\":\"1\",\"type_name\":\"电影\"}],\"list\":[{\"vod_id\":\"t4_1\",\"vod_name\":\"三体T4\"}]}";
+                    }
+                    byte[] bytes = body.getBytes(StandardCharsets.UTF_8);
+                    exchange.getResponseHeaders().set("Content-Type", "application/json; charset=utf-8");
+                    exchange.sendResponseHeaders(200, bytes.length);
+                    try (OutputStream os = exchange.getResponseBody()) {
+                        os.write(bytes);
+                    }
+                });
+
+        // AppYsV2 mock endpoint
+        srv.createContext(
+                "/appv2",
+                exchange -> {
+                    String path = exchange.getRequestURI().getPath();
+                    String body;
+                    if (path.endsWith("/nav")) {
+                        body = "{\"list\":[{\"type_id\":\"2\",\"type_name\":\"剧集\"}]}";
+                    } else if (path.endsWith("/video_detail")) {
+                        body = "{\"data\":{\"vod_id\":\"app_9\",\"vod_name\":\"繁花App\",\"vod_url_with_player\":[{\"name\":\"蓝光\",\"url\":\"第1集$https://cdn.example/fanhua.m3u8\"}]}}";
+                    } else {
+                        body = "{\"list\":[{\"vod_id\":\"app_9\",\"vod_name\":\"繁花App\"}]}";
+                    }
+                    byte[] bytes = body.getBytes(StandardCharsets.UTF_8);
+                    exchange.getResponseHeaders().set("Content-Type", "application/json; charset=utf-8");
+                    exchange.sendResponseHeaders(200, bytes.length);
+                    try (OutputStream os = exchange.getResponseBody()) {
+                        os.write(bytes);
+                    }
+                });
+
+        // XBPQ & XYQ HTML mock page
+        srv.createContext(
+                "/htmlsite",
+                exchange -> {
+                    String html =
+                            "<html><body><div class='item'><a href='/v/77' title='流浪地球HTML'><img src='/p.jpg'></a></div></body></html>";
+                    byte[] bytes = html.getBytes(StandardCharsets.UTF_8);
+                    exchange.getResponseHeaders().set("Content-Type", "text/html; charset=utf-8");
+                    exchange.sendResponseHeaders(200, bytes.length);
+                    try (OutputStream os = exchange.getResponseBody()) {
+                        os.write(bytes);
+                    }
+                });
+
+        // AList v3 mock endpoint
+        srv.createContext(
+                "/api/fs/list",
+                exchange -> {
+                    String body =
+                            "{\"code\":200,\"data\":{\"content\":[{\"name\":\"Movies\",\"is_dir\":true},{\"name\":\"Dune.4K.mkv\",\"is_dir\":false,\"size\":1048576,\"raw_url\":\""
+                                    + base
+                                    + "/media/dune.mp4\"}]}}";
+                    byte[] bytes = body.getBytes(StandardCharsets.UTF_8);
+                    exchange.getResponseHeaders().set("Content-Type", "application/json");
+                    exchange.sendResponseHeaders(200, bytes.length);
+                    try (OutputStream os = exchange.getResponseBody()) {
+                        os.write(bytes);
+                    }
+                });
+
+        // WebDAV PROPFIND mock endpoint
+        srv.createContext(
+                "/dav",
+                exchange -> {
+                    String xml =
+                            "<?xml version=\"1.0\" encoding=\"utf-8\"?><d:multistatus xmlns:d=\"DAV:\">"
+                                    + "<d:response><d:href>/dav/</d:href><d:propstat><d:prop><d:resourcetype><d:collection/></d:resourcetype></d:prop></d:propstat></d:response>"
+                                    + "<d:response><d:href>/dav/sample.mp4</d:href><d:propstat><d:prop><d:displayname>sample.mp4</d:displayname><d:getcontentlength>4096</d:getcontentlength></d:prop></d:propstat></d:response>"
+                                    + "</d:multistatus>";
+                    byte[] bytes = xml.getBytes(StandardCharsets.UTF_8);
+                    exchange.getResponseHeaders().set("Content-Type", "application/xml");
+                    exchange.sendResponseHeaders(207, bytes.length);
+                    try (OutputStream os = exchange.getResponseBody()) {
+                        os.write(bytes);
+                    }
+                });
+
+        // Extensionless M3U8 with multiple URI tags + PNG-disguised MPEG-TS segment
+        srv.createContext(
+                "/hls-extless",
+                exchange -> {
+                    String pl =
+                            "\ufeff#EXTM3U\n"
+                                    + "#EXT-X-KEY:METHOD=AES-128,URI=\"/k.key\"\n"
+                                    + "#EXT-X-MAP:URI=\"/init.mp4\"\n"
+                                    + "#EXTINF:6.0,\n"
+                                    + "/fake-png-seg\n"
+                                    + "#EXT-X-ENDLIST\n";
+                    byte[] bytes = pl.getBytes(StandardCharsets.UTF_8);
+                    exchange.getResponseHeaders().set("Content-Type", "application/octet-stream");
+                    exchange.sendResponseHeaders(200, bytes.length);
+                    try (OutputStream os = exchange.getResponseBody()) {
+                        os.write(bytes);
+                    }
+                });
+        srv.createContext(
+                "/fake-png-seg",
+                exchange -> {
+                    // 16-byte fake PNG header + 3 real 188-byte MPEG-TS sync frames (0x47)
+                    byte[] seg = new byte[16 + 188 * 3];
+                    seg[0] = (byte) 0x89;
+                    seg[1] = 'P';
+                    seg[2] = 'N';
+                    seg[3] = 'G';
+                    seg[16] = 0x47;
+                    seg[16 + 188] = 0x47;
+                    seg[16 + 376] = 0x47;
+                    if ("HEAD".equalsIgnoreCase(exchange.getRequestMethod())) {
+                        exchange.getResponseHeaders().set("Content-Length", String.valueOf(seg.length));
+                        exchange.sendResponseHeaders(200, -1);
+                        exchange.close();
+                        return;
+                    }
+                    exchange.getResponseHeaders().set("Content-Type", "image/png");
+                    exchange.sendResponseHeaders(200, seg.length);
+                    try (OutputStream os = exchange.getResponseBody()) {
+                        os.write(seg);
+                    }
+                });
+        srv.start();
+
+        try {
+            // Check 1: T4 remote HTTP JSON engine eligibility & end-to-end calls
+            LiteCatalog.Site t4Site = new LiteCatalog.Site();
+            t4Site.type = 4;
+            t4Site.key = "t4_test";
+            t4Site.name = "T4测试";
+            t4Site.api = base + "/t4";
+            JSONObject t4Home = LiteT4Engine.home(t4Site);
+            JSONObject t4Det = LiteT4Engine.detail(t4Site, "t4_1");
+            JSONObject t4Play = LiteT4Engine.player(t4Site, "超清", "id_ep1");
+            check(
+                    LiteCatalog.Site.STATUS_OK.equals(t4Site.capabilityStatus())
+                            && t4Home.optJSONArray("class").length() == 1
+                            && "三体T4".equals(t4Det.optJSONArray("list").getJSONObject(0).optString("vod_name"))
+                            && t4Play.optString("url").endsWith("/media/clip.mp4"),
+                    "Compat-1: T4 remote HTTP JSON adapter is STATUS_OK and serves home/detail/player");
+
+            // Check 2: Native AppCMS (csp_AppYsV2) without JAR
+            LiteCatalog.Site appSite = new LiteCatalog.Site();
+            appSite.type = 3;
+            appSite.key = "app_test";
+            appSite.api = "csp_AppYsV2";
+            appSite.ext = base + "/appv2";
+            JSONObject appHome = LiteDeclarativeEngine.home(appSite);
+            JSONObject appDet = LiteDeclarativeEngine.detail(appSite, "app_9");
+            check(
+                    LiteCatalog.Site.STATUS_OK.equals(appSite.capabilityStatus())
+                            && appHome.optJSONArray("class").length() == 1
+                            && appDet.optJSONArray("list").getJSONObject(0).optString("vod_play_url").contains("fanhua.m3u8"),
+                    "Compat-2: Native csp_AppYsV2 declarative adapter resolves home & detail without JAR");
+
+            // Check 3: Native XBPQ & XYQ declarative adapters without JAR
+            LiteCatalog.Site xbpqSite = new LiteCatalog.Site();
+            xbpqSite.type = 3;
+            xbpqSite.api = "csp_XBPQ";
+            xbpqSite.ext =
+                    new JSONObject()
+                            .put("主页url", base + "/htmlsite")
+                            .put("分类url", base + "/htmlsite")
+                            .put("分类", "电影$1")
+                            .put("数组", "<div class='item'>&&</div>")
+                            .put("标题", "title='&&'")
+                            .put("链接", "href='&&'");
+            JSONObject xbpqRes = LiteDeclarativeEngine.category(xbpqSite, "1", 1);
+            check(
+                    LiteCatalog.Site.STATUS_OK.equals(xbpqSite.capabilityStatus())
+                            && xbpqRes.optJSONArray("list").length() == 1
+                            && "流浪地球HTML".equals(xbpqRes.optJSONArray("list").getJSONObject(0).optString("vod_name")),
+                    "Compat-3: Native csp_XBPQ rule scraper extracts items cleanly without JAR");
+
+            LiteCatalog.Site xyqSite = new LiteCatalog.Site();
+            xyqSite.type = 3;
+            xyqSite.api = "csp_XYQHiker";
+            xyqSite.ext =
+                    new JSONObject()
+                            .put("首页推荐链接", base + "/htmlsite")
+                            .put("分类链接", base + "/htmlsite")
+                            .put("分类名称", "电影")
+                            .put("分类名称替换词", "1")
+                            .put("分类列表数组规则", "div.item")
+                            .put("分类片单标题", "a&&title")
+                            .put("分类片单链接", "a&&href");
+            JSONObject xyqRes = LiteDeclarativeEngine.category(xyqSite, "1", 1);
+            check(
+                    LiteCatalog.Site.STATUS_OK.equals(xyqSite.capabilityStatus())
+                            && xyqRes.optJSONArray("list").length() == 1
+                            && "流浪地球HTML".equals(xyqRes.optJSONArray("list").getJSONObject(0).optString("vod_name")),
+                    "Compat-4: Native csp_XYQHiker Jsoup CSS scraper extracts items cleanly without JAR");
+
+            // Check 5: Native AList v3 & WebDAV PROPFIND adapters
+            LiteCatalog.Site alistSite = new LiteCatalog.Site();
+            alistSite.type = 3;
+            alistSite.api = "csp_Alist";
+            alistSite.ext = new JSONObject().put("name", "HomeAList").put("server", base);
+            JSONObject alistCat = LiteDeclarativeEngine.category(alistSite, "HomeAList$/", 1);
+            LiteCatalog.Site davSite = new LiteCatalog.Site();
+            davSite.type = 3;
+            davSite.api = "csp_WebDAV";
+            davSite.ext = new JSONObject().put("url", base + "/dav/");
+            JSONObject davCat = LiteDeclarativeEngine.category(davSite, base + "/dav/", 1);
+            check(
+                    LiteCatalog.Site.STATUS_OK.equals(alistSite.capabilityStatus())
+                            && alistCat.optJSONArray("list").length() == 2
+                            && LiteCatalog.Site.STATUS_OK.equals(davSite.capabilityStatus())
+                            && davCat.optJSONArray("list").length() == 1
+                            && "sample.mp4".equals(davCat.optJSONArray("list").getJSONObject(0).optString("vod_name")),
+                    "Compat-5: Native AList v3 & WebDAV PROPFIND media drive engines list folders & videos");
+
+            // Check 6: Top-level spider inheritance preserves raw s.jar while enabling type=3 csp_* sites
+            List<LiteCatalog.Site> spiderSites =
+                    LiteCatalog.parse(
+                            "{\"spider\":\"./fan.jar;md5;deadbeef\",\"sites\":["
+                                    + "{\"key\":\"wogg\",\"name\":\"玩偶\",\"type\":3,\"api\":\"csp_Wogg\"},"
+                                    + "{\"key\":\"no_type\",\"name\":\"无类型\",\"api\":\"csp_Demo\",\"jar\":\"./fan.jar\"}"
+                                    + "]}",
+                            "https://hub.example/sub/config.json");
+            check(
+                    spiderSites.size() == 2
+                            && "".equals(spiderSites.get(0).jar)
+                            && "https://hub.example/sub/fan.jar;md5;deadbeef"
+                                    .equals(spiderSites.get(0).effectiveJar())
+                            && LiteCatalog.Site.STATUS_OK.equals(spiderSites.get(0).capabilityStatus())
+                            && spiderSites.get(0).supported
+                            && LiteCatalog.Site.STATUS_NEEDS_JAR.equals(spiderSites.get(1).capabilityStatus()),
+                    "Compat-6: Top-level spider inheritance enables type=3 csp_* without mutating conformance s.jar");
+
+            // Check 7: Dead external Go-proxy detection & embedded URL unwrapping
+            String deadGo =
+                    "http://127.0.0.1:10078/proxy?url="
+                            + java.net.URLEncoder.encode("https://real.cdn.example/video.mp4", "UTF-8");
+            check(
+                    LiteCspEngine.isGoProxyLineName("GO原画4K")
+                            && LiteCspEngine.isDeadExternalLoopbackUrl("http://127.0.0.1:10078/stream")
+                            && "https://real.cdn.example/video.mp4"
+                                    .equals(LiteCspEngine.unwrapDeadLoopbackUrl(deadGo)),
+                    "Compat-7: Dead external Go-proxy (10078) detection & embedded URL unwrapping");
+
+            // Check 8: LiteCatalog format hardening (PNG stego, clan://, bare & XML, PHP prefix JSON, IPTV schemes)
+            byte[] pngHead = new byte[] {(byte) 0x89, 'P', 'N', 'G', 0x0d, 0x0a, 0x1a, 0x0a, '*', '*'};
+            byte[] b64Cfg =
+                    java.util.Base64.getEncoder()
+                            .encode("{\"sites\":[{\"key\":\"p\",\"name\":\"PNG\",\"type\":1,\"api\":\"http://127.0.0.1:9/a\"}]}"
+                                    .getBytes(StandardCharsets.UTF_8));
+            byte[] pngStego = new byte[pngHead.length + b64Cfg.length];
+            System.arraycopy(pngHead, 0, pngStego, 0, pngHead.length);
+            System.arraycopy(b64Cfg, 0, pngStego, pngHead.length, b64Cfg.length);
+            String decodedPng = LiteCatalog.decodeText(pngStego);
+            JSONObject xmlBareAmp =
+                    LiteCatalog.parseXmlCms(
+                            "<rss><list page=\"1\" pagecount=\"1\"><video><id>1</id><name>A & B</name></video></list></rss>");
+            JSONObject phpPrefixed =
+                    LiteCatalog.parseCmsResponse(
+                            "Warning: deprecated\n{\"data\":[{\"vod_id\":\"9\",\"vod_name\":\"PHPJson\"}]}");
+            List<LiteCatalog.LiveGroup> iptvGrps =
+                    LiteCatalog.parseLiveContent(
+                            "#EXTM3U x-tvg-url=\"https://epg.example/e.xml\"\n"
+                                    + "#EXTINF:-1 tvg-logo=\"https://img.example/c1.png\" group-title=\"央视\",CCTV-1\n"
+                                    + "rtsp://10.0.0.1:554/cctv1\n");
+            check(
+                    decodedPng.contains("\"key\":\"p\"")
+                            && "A & B".equals(xmlBareAmp.getJSONArray("list").getJSONObject(0).getString("vod_name"))
+                            && "PHPJson".equals(phpPrefixed.getJSONArray("list").getJSONObject(0).getString("vod_name"))
+                            && iptvGrps.size() == 1
+                            && "rtsp://10.0.0.1:554/cctv1".equals(iptvGrps.get(0).channels.get(0).urls.get(0))
+                            && "https://img.example/c1.png".equals(iptvGrps.get(0).channels.get(0).logo),
+                    "Compat-8: PNG ** stego, bare & XML tolerance, PHP-prefixed JSON, and RTSP/logo live parsing");
+
+            // Check 9: LiteMediaProxy hardening (extensionless BOM M3U8 multi-URI, PNG-TS strip, HEAD, short route id)
+            LiteMediaProxy proxy = LiteMediaProxy.get();
+            try {
+                String extlessProxied = proxy.buildProxyUrl(base + "/hls-extless", null);
+                String rewritten = readHttp(extlessProxied, null);
+                boolean multiUriOk =
+                        rewritten.startsWith("200:")
+                                && rewritten.contains("#EXT-X-KEY:METHOD=AES-128,URI=\"http://127.0.0.1:")
+                                && rewritten.contains("#EXT-X-MAP:URI=\"http://127.0.0.1:");
+                // Verify PNG-disguised TS stripping delivers raw 0x47 sync byte at byte 0
+                String pngSegProxied = proxy.buildProxyUrl(base + "/fake-png-seg", null);
+                java.net.HttpURLConnection segConn =
+                        (java.net.HttpURLConnection) new URL(pngSegProxied).openConnection();
+                int firstByte = segConn.getInputStream().read();
+                String segCt = segConn.getContentType();
+                segConn.disconnect();
+                // Verify HEAD request works cleanly
+                java.net.HttpURLConnection headConn =
+                        (java.net.HttpURLConnection) new URL(pngSegProxied).openConnection();
+                headConn.setRequestMethod("HEAD");
+                int headStatus = headConn.getResponseCode();
+                headConn.disconnect();
+                // Verify long URL (>2000 chars) uses short ?id= route token
+                StringBuilder longQuery = new StringBuilder(base + "/fake-png-seg?sig=");
+                for (int i = 0; i < 2000; i++) longQuery.append('a');
+                String longProxied = proxy.buildProxyUrl(longQuery.toString(), null);
+                check(
+                        multiUriOk
+                                && firstByte == 0x47
+                                && segCt != null
+                                && segCt.contains("mp2t")
+                                && headStatus == 200
+                                && longProxied.contains("?id="),
+                        "Compat-9: MediaProxy rewrites extensionless multi-URI M3U8, strips PNG-TS to 0x47, handles HEAD & short route id");
+            } finally {
+                proxy.close();
+            }
+
+            // Check 10: WebSniffer URL matcher
+            check(
+                    LiteWebSniffer.isLikelyPlayableMediaUrl("https://cdn.example/play/index.m3u8?token=1")
+                            && LiteWebSniffer.isLikelyPlayableMediaUrl("https://cdn.example/hls/live_stream")
+                            && !LiteWebSniffer.isLikelyPlayableMediaUrl("https://cdn.example/app.js")
+                            && !LiteWebSniffer.isLikelyPlayableMediaUrl("https://parse.example/jx?url=https://video.example/v.m3u8"),
+                    "Compat-10: LiteWebSniffer accurately classifies media streams vs scripts & parser wrappers");
+
+            // Check 11: Frameless Cinema Spec Badges detection
+            List<LiteSpecBadgeView.Badge> badges =
+                    LiteSpecBadgeView.detectBadges(
+                            3840,
+                            2160,
+                            "Dune.2024.2160p.DV.Atmos.7.1.REMUX.HEVC.CHS+CHT",
+                            "4K蓝光",
+                            "",
+                            "系统硬解",
+                            false);
+            boolean has4k = false, hasDv = false, hasAtmos = false, has71 = false, hasHevc = false, hasRemux = false;
+            for (int i = 0; i < badges.size(); i++) {
+                int k = badges.get(i).kind;
+                if (k == LiteSpecBadgeView.KIND_RES_4K) has4k = true;
+                if (k == LiteSpecBadgeView.KIND_DOLBY_VISION) hasDv = true;
+                if (k == LiteSpecBadgeView.KIND_DOLBY_ATMOS) hasAtmos = true;
+                if (k == LiteSpecBadgeView.KIND_CHANNELS) has71 = true;
+                if (k == LiteSpecBadgeView.KIND_CODEC) hasHevc = true;
+                if (k == LiteSpecBadgeView.KIND_SOURCE) hasRemux = true;
+            }
+            check(
+                    has4k && hasDv && hasAtmos && has71 && hasHevc && hasRemux,
+                    "Compat-11: LiteSpecBadgeView detects 4K, Dolby Vision, Atmos, 7.1, HEVC & REMUX badges");
+
+            // Check 12: Live EPG XMLTV & DIYP JSON + fuzzy channel matching
+            LiteLiveEpg epg = new LiteLiveEpg();
+            long now = System.currentTimeMillis();
+            java.text.SimpleDateFormat fmt = new java.text.SimpleDateFormat("yyyyMMddHHmmss", java.util.Locale.US);
+            String tStart = fmt.format(new java.util.Date(now - 600000L));
+            String tMid = fmt.format(new java.util.Date(now + 600000L));
+            String tEnd = fmt.format(new java.util.Date(now + 1800000L));
+            String xmltv =
+                    "<tv><channel id=\"c1\"><display-name>CCTV-1</display-name></channel>"
+                            + "<programme channel=\"c1\" start=\"" + tStart + "\" stop=\"" + tMid + "\"><title>新闻联播</title></programme>"
+                            + "<programme channel=\"c1\" start=\"" + tMid + "\" stop=\"" + tEnd + "\"><title>天气预报</title></programme></tv>";
+            int slotCount = epg.parseXmltv(xmltv, now);
+            String epgDesc = epg.formatCurrentAndNext("中央1台 高清", "", now);
+            List<LiteLiveEpg.ProgramSlot> diyp =
+                    LiteLiveEpg.parseDiypJson(
+                            "{\"epg_data\":[{\"start\":\"19:00\",\"end\":\"19:30\",\"title\":\"新闻联播\"}]}",
+                            "2026-12-02");
+            check(
+                    slotCount == 2
+                            && epgDesc.contains("新闻联播")
+                            && epgDesc.contains("天气预报")
+                            && diyp.size() == 1,
+                    "Compat-12: LiteLiveEpg parses XMLTV & DIYP JSON with fuzzy CCTV channel matching");
+
+            // Check 13: Intro/Outro Skip store
+            String skipJson = LiteSkipStore.putRuleJson("{}", "s1|v1", 90000, 60000);
+            LiteSkipStore.Rule rule = LiteSkipStore.getRuleFromJson(skipJson, "s1|v1");
+            check(
+                    rule.introMs == 90000
+                            && rule.outroMs == 60000
+                            && LiteSkipStore.shouldSkipIntro(rule, 5000, 1800000)
+                            && !LiteSkipStore.shouldSkipIntro(rule, 100000, 1800000)
+                            && LiteSkipStore.shouldSkipOutro(rule, 1750000, 1800000),
+                    "Compat-13: LiteSkipStore persists intro/outro rules and evaluates skip windows");
+
+            // Check 14: Pure-Java Subtitle Engine (SRT & ASS)
+            LiteSubtitleEngine srt =
+                    LiteSubtitleEngine.parse(
+                            "1\n00:00:01,000 --> 00:00:04,500\n<b>你好世界</b>\n\n2\n00:00:05,000 --> 00:00:08,000\n第二行");
+            LiteSubtitleEngine ass =
+                    LiteSubtitleEngine.parse(
+                            "[Events]\nFormat: Layer, Start, End, Style, Name, MarginL, MarginR, MarginV, Effect, Text\n"
+                                    + "Dialogue: 0,0:00:02.00,0:00:06.00,Default,,0,0,0,,{\\an8}ASS字幕\\N换行");
+            check(
+                    "你好世界".equals(srt.textAt(2500))
+                            && "".equals(srt.textAt(4800))
+                            && "ASS字幕\n换行".equals(ass.textAt(3000)),
+                    "Compat-14: LiteSubtitleEngine parses SRT/VTT & ASS/SSA and strips markup tags");
+
+            // Check 15: Lightweight Danmaku parsers (Bilibili XML & Dandanplay JSON)
+            List<LiteDanmakuView.DanmakuItem> biliDm =
+                    LiteDanmakuView.parse("<i ><d p=\"12.5,1,25,16777215,0\">前方高能</d></i>");
+            List<LiteDanmakuView.DanmakuItem> dandanDm =
+                    LiteDanmakuView.parse("{\"comments\":[{\"p\":\"8.0,1,16711680\",\"m\":\"名场面\"}]}");
+            check(
+                    biliDm.size() == 1
+                            && biliDm.get(0).timeMs == 12500L
+                            && "前方高能".equals(biliDm.get(0).text)
+                            && dandanDm.size() == 1
+                            && "名场面".equals(dandanDm.get(0).text),
+                    "Compat-15: LiteDanmakuView parses Bilibili XML & Dandanplay JSON formats");
+
+            // Check 16: Cache Manager inspection & oldest-first auto-cap pruning
+            java.io.File tmpCache = java.nio.file.Files.createTempDirectory("lite-cache-test").toFile();
+            try {
+                java.io.File fOld = new java.io.File(tmpCache, "old.bin");
+                java.io.File fNew = new java.io.File(tmpCache, "new.bin");
+                try (java.io.FileOutputStream fos = new java.io.FileOutputStream(fOld)) {
+                    fos.write(new byte[6000]);
+                }
+                try (java.io.FileOutputStream fos = new java.io.FileOutputStream(fNew)) {
+                    fos.write(new byte[6000]);
+                }
+                fOld.setLastModified(1000L);
+                fNew.setLastModified(9000L);
+                long freed = LiteCacheManager.pruneDirectoryToLimit(tmpCache, 8000L);
+                check(
+                        freed == 6000L && !fOld.exists() && fNew.exists(),
+                        "Compat-16: LiteCacheManager enforces max-cap by evicting oldest cache files first");
+            } finally {
+                LiteCacheManager.clearDirectory(tmpCache);
+                tmpCache.delete();
+            }
+
+            // Check 17: Multi-Subscription & Custom AList/WebDAV Drive persistence
+            String subJson = LiteStore.upsertSubscriptionJson("[]", "主力", "https://sub1.example/a.json");
+            subJson = LiteStore.upsertSubscriptionJson(subJson, "备用", "https://sub2.example/b.json");
+            subJson = LiteStore.upsertSubscriptionJson(subJson, "主力更新", "https://sub1.example/a.json");
+            List<LiteStore.SubscriptionEntry> subList = LiteStore.parseSubscriptionsJson(subJson);
+            LiteStore.DriveEntry davDrive = new LiteStore.DriveEntry();
+            davDrive.kind = "webdav";
+            davDrive.name = "NAS";
+            davDrive.url = "http://nas.example:5244/dav";
+            LiteCatalog.Site davConverted = davDrive.toLiteSite();
+            check(
+                    subList.size() == 2
+                            && "主力更新".equals(subList.get(0).name)
+                            && "csp_WebDAV".equals(davConverted.api)
+                            && LiteDeclarativeEngine.isNativeSupported(davConverted),
+                    "Compat-17: LiteStore multi-subscription MRU deduplication & AList/WebDAV DriveEntry conversion");
+
+            // Check 18: ConfigServer Phone Admin Console + CSRF guard
+            final String[] adminActionSeen = new String[1];
+            ConfigServer adminCs =
+                    new ConfigServer(
+                            new ConfigServer.Importer() {
+                                public void apply(String address) {}
+                            })
+                            .withAdminHandler(
+                                    new ConfigServer.AdminHandler() {
+                                        public String renderSummaryHtml() {
+                                            return "<p>SummaryOK</p>";
+                                        }
+
+                                        public String handleAdminAction(
+                                                String action, Map<String, String> params) {
+                                            adminActionSeen[0] = action;
+                                            return "Done:" + action;
+                                        }
+                                    });
+            try {
+                String adminPage = readHttp("http://127.0.0.1:" + adminCs.port() + "/" + adminCs.token, null);
+                byte[] adminPost = "action=clear_cache".getBytes(StandardCharsets.UTF_8);
+                String csrfBlocked =
+                        rawPostConfigServerPath(
+                                adminCs.port(),
+                                "/" + adminCs.token + "/admin",
+                                "http://evil.example",
+                                adminPost);
+                String adminOk =
+                        rawPostConfigServerPath(
+                                adminCs.port(),
+                                "/" + adminCs.token + "/admin",
+                                "http://127.0.0.1:" + adminCs.port(),
+                                adminPost);
+                check(
+                        adminPage.contains("SummaryOK")
+                                && csrfBlocked.startsWith("HTTP/1.1 403")
+                                && adminOk.startsWith("HTTP/1.1 200")
+                                && "clear_cache".equals(adminActionSeen[0]),
+                        "Compat-18: ConfigServer All-in-One Phone Admin Console renders & enforces same-origin CSRF");
+            } finally {
+                adminCs.close();
+            }
+        } finally {
+            srv.stop(0);
+        }
+    }
+
+    private static String rawPostConfigServerPath(
+            int port, String path, String origin, byte[] body) throws Exception {
+        java.net.Socket sock = new java.net.Socket("127.0.0.1", port);
+        sock.setSoTimeout(5000);
+        try {
+            OutputStream out = sock.getOutputStream();
+            String req =
+                    "POST "
+                            + path
+                            + " HTTP/1.1\r\nHost: 127.0.0.1:"
+                            + port
+                            + "\r\nOrigin: "
+                            + origin
+                            + "\r\nContent-Type: application/x-www-form-urlencoded\r\nContent-Length: "
+                            + body.length
+                            + "\r\nConnection: close\r\n\r\n";
+            out.write(req.getBytes(StandardCharsets.US_ASCII));
+            out.write(body);
+            out.flush();
+            InputStream in = sock.getInputStream();
+            ByteArrayOutputStream resp = new ByteArrayOutputStream();
+            byte[] buf = new byte[512];
+            int n;
+            while ((n = in.read(buf)) != -1) resp.write(buf, 0, n);
+            return new String(resp.toByteArray(), StandardCharsets.UTF_8);
+        } finally {
+            sock.close();
+        }
     }
 }

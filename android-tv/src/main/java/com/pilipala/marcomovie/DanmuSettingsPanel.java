@@ -3,7 +3,9 @@ package com.pilipala.marcomovie;
 
 import android.app.AlertDialog;
 import android.content.Context;
+import android.content.DialogInterface;
 import android.content.SharedPreferences;
+import android.graphics.Rect;
 import android.graphics.Typeface;
 import android.graphics.drawable.GradientDrawable;
 import android.text.InputType;
@@ -433,25 +435,93 @@ public final class DanmuSettingsPanel {
 
     public static AlertDialog showDialog(
             Context context, boolean isTv, OnConfigChangedListener listener) {
+        return showLegacyAlertDialog(context, isTv, listener);
+    }
+
+    static AppDialog showAppDialog(
+            final MainActivity ma,
+            boolean isTv,
+            OnConfigChangedListener listener,
+            DialogInterface.OnDismissListener afterDismiss) {
+        DisplayMetrics dm = ma.getResources().getDisplayMetrics();
+        Rect visibleRect = new Rect();
+        if (ma.getWindow() != null && ma.getWindow().getDecorView() != null) {
+            ma.getWindow().getDecorView().getWindowVisibleDisplayFrame(visibleRect);
+        }
+        int visibleW =
+                visibleRect.width() > 0
+                        ? Math.min(ma.windowWidth(), visibleRect.width())
+                        : (ma.windowWidth() > 0 ? ma.windowWidth() : dm.widthPixels);
+        int visibleH =
+                visibleRect.height() > 0
+                        ? Math.min(ma.windowHeight(), visibleRect.height())
+                        : (ma.windowHeight() > 0 ? ma.windowHeight() : dm.heightPixels);
+        int marginH = isTv ? ma.dp(Math.min(72, Math.max(24, visibleW / 14))) : ma.dp(24);
+        int outerMarginY = ma.dp(isTv ? 48 : 64);
+        AppDialog.DialogWindowBounds bounds =
+                AppDialog.computeDialogWindowBounds(
+                        visibleW,
+                        visibleH,
+                        ma.dp(isTv ? 840 : 440),
+                        marginH,
+                        outerMarginY,
+                        ma.dp(isTv ? 22 : 20));
+        final float d = dm.density;
+        final int maxBodyH =
+                Math.max(
+                        dp(d, 96),
+                        AppDialog.computeMaxContentHeight(
+                                visibleH, dp(d, isTv ? 116 : 158), bounds.outerMarginY, dp(d, 96)));
+        final AppDialog[] dialogRef = new AppDialog[1];
+        final View[] initialFocusRef = new View[1];
+        final View panel =
+                buildPanelView(
+                        ma,
+                        isTv,
+                        listener,
+                        () -> {
+                            if (dialogRef[0] != null) dialogRef[0].dismiss();
+                        },
+                        initialFocusRef,
+                        maxBodyH);
+        UiCompat.setBackground(panel, null);
+        panel.setPadding(0, 0, 0, 0);
+
+        AppDialog appDialog =
+                new AppDialog.Builder(ma)
+                        .setWide(isTv)
+                        .setDisableContentScroll(true)
+                        .setView(panel)
+                        .create();
+        dialogRef[0] = appDialog;
+        appDialog.setOnDismissListener(
+                dialog -> {
+                    TvQrInputHelper.dismissActive();
+                    if (afterDismiss != null) afterDismiss.onDismiss(dialog);
+                });
+        appDialog.show();
+        if (isTv && initialFocusRef[0] != null) {
+            final View target = initialFocusRef[0];
+            target.post(target::requestFocus);
+        }
+        return appDialog;
+    }
+
+    private static AlertDialog showLegacyAlertDialog(
+            Context context, boolean isTv, OnConfigChangedListener listener) {
         DisplayMetrics dm = context.getResources().getDisplayMetrics();
         int winW = dm.widthPixels;
         int winH = dm.heightPixels;
-        if (context instanceof MainActivity) {
-            MainActivity ma = (MainActivity) context;
-            if (ma.windowWidth() > 0) winW = ma.windowWidth();
-            if (ma.windowHeight() > 0) winH = ma.windowHeight();
-        }
         final float d = dm.density;
-        final int targetW =
-                Math.min(
-                        Math.round((isTv ? 700f : 432f) * d),
-                        Math.max(
-                                Math.round((isTv ? 460f : 300f) * d),
-                                winW - Math.round((isTv ? 84f : 28f) * d)));
+        int availW = Math.max(dp(d, 220), winW - Math.round((isTv ? 64f : 24f) * d));
+        final int targetW = Math.min(Math.round((isTv ? 700f : 432f) * d), availW);
+        int maxAllowedH = Math.max(dp(d, 160), winH - Math.round((isTv ? 28f : 40f) * d));
         final int maxDialogH =
-                Math.max(Math.round(240f * d), Math.round(winH * (isTv ? 0.90f : 0.86f)));
-        final int maxBodyH =
-                Math.max(Math.round(160f * d), maxDialogH - Math.round((isTv ? 80f : 138f) * d));
+                Math.min(
+                        maxAllowedH,
+                        Math.max(dp(d, 160), Math.round(winH * (isTv ? 0.90f : 0.86f))));
+        int chromeReserve = Math.round((isTv ? 86f : 138f) * d);
+        final int maxBodyH = Math.max(dp(d, 72), maxDialogH - chromeReserve);
         final AlertDialog[] dialogRef = new AlertDialog[1];
         final View[] initialFocusRef = new View[1];
         final View panel =
@@ -488,6 +558,9 @@ public final class DanmuSettingsPanel {
                 new AlertDialog.Builder(context, R.style.MarcoAlertDialogTheme)
                         .setView(bounded)
                         .create();
+        if (isTv && context instanceof MainActivity)
+            dialog.setOnKeyListener(
+                    (window, key, event) -> ((MainActivity) context).handleQuickExit(event));
         dialogRef[0] = dialog;
         dialog.show();
         if (dialog.getWindow() != null) {
@@ -499,6 +572,8 @@ public final class DanmuSettingsPanel {
             win.setDimAmount(isTv ? 0.48f : 0.54f);
             win.setLayout(targetW, WindowManager.LayoutParams.WRAP_CONTENT);
             win.setGravity(Gravity.CENTER);
+            if (isTv && context instanceof MainActivity)
+                TvGlassTier.frostWindow((MainActivity) context, win);
         }
         if (isTv && initialFocusRef[0] != null) {
             final View target = initialFocusRef[0];
@@ -544,6 +619,12 @@ public final class DanmuSettingsPanel {
                         24f * d,
                         0x30FFFFFF,
                         Math.max(1, dp(d, 1))));
+        if (isTv && context instanceof MainActivity) {
+            MainActivity host = (MainActivity) context;
+            shell.setBackground(
+                    TvGlassTier.createLiquidPanel(
+                            host, host.dp(24), TvGlassTier.currentTier(host)));
+        }
         int hPad = dp(d, isTv ? 18 : 16);
         int topPad = dp(d, isTv ? 12 : 14);
         int bottomPad = dp(d, isTv ? 12 : 14);
@@ -595,6 +676,7 @@ public final class DanmuSettingsPanel {
 
         LinearLayout headerTop = new LinearLayout(context);
         headerTop.setOrientation(LinearLayout.HORIZONTAL);
+        headerTop.setBaselineAligned(false);
         headerTop.setGravity(Gravity.CENTER_VERTICAL);
         headerTop.setClipChildren(false);
         headerTop.setClipToPadding(false);
@@ -651,27 +733,62 @@ public final class DanmuSettingsPanel {
         shell.addView(headerDivider, hdLp);
 
         // ----- Scrollable Body Container -----
-        final ScrollView scroll =
-                new ScrollView(context) {
-                    @Override
-                    protected void onMeasure(int widthMeasureSpec, int heightMeasureSpec) {
-                        int capped =
-                                maxScrollHeightPx > 0
-                                        ? View.MeasureSpec.makeMeasureSpec(
-                                                maxScrollHeightPx, View.MeasureSpec.AT_MOST)
-                                        : heightMeasureSpec;
-                        super.onMeasure(widthMeasureSpec, capped);
-                    }
-                };
-        scroll.setVerticalScrollBarEnabled(false);
-        scroll.setClipChildren(false);
-        scroll.setClipToPadding(false);
-        scroll.setPadding(dp(d, 2), dp(d, 2), dp(d, 2), dp(d, 2));
-        scroll.setOverScrollMode(View.OVER_SCROLL_NEVER);
-        shell.addView(
-                scroll,
-                new LinearLayout.LayoutParams(
-                        ViewGroup.LayoutParams.MATCH_PARENT, ViewGroup.LayoutParams.WRAP_CONTENT));
+        final ScrollView scroll;
+        if (context instanceof MainActivity) {
+            scroll = new TvScrollView((MainActivity) context);
+            scroll.setVerticalScrollBarEnabled(false);
+            scroll.setClipChildren(false);
+            scroll.setClipToPadding(false);
+            scroll.setPadding(dp(d, 4), dp(d, 4), dp(d, 4), dp(d, 4));
+            scroll.setOverScrollMode(View.OVER_SCROLL_NEVER);
+            FrameLayout scrollCap =
+                    new FrameLayout(context) {
+                        @Override
+                        protected void onMeasure(int widthMeasureSpec, int heightMeasureSpec) {
+                            int capped =
+                                    maxScrollHeightPx > 0
+                                            ? View.MeasureSpec.makeMeasureSpec(
+                                                    maxScrollHeightPx, View.MeasureSpec.AT_MOST)
+                                            : heightMeasureSpec;
+                            super.onMeasure(widthMeasureSpec, capped);
+                        }
+                    };
+            scrollCap.setClipChildren(false);
+            scrollCap.setClipToPadding(false);
+            scrollCap.addView(
+                    scroll,
+                    new FrameLayout.LayoutParams(
+                            ViewGroup.LayoutParams.MATCH_PARENT,
+                            ViewGroup.LayoutParams.WRAP_CONTENT));
+            shell.addView(
+                    scrollCap,
+                    new LinearLayout.LayoutParams(
+                            ViewGroup.LayoutParams.MATCH_PARENT,
+                            ViewGroup.LayoutParams.WRAP_CONTENT));
+        } else {
+            scroll =
+                    new ScrollView(context) {
+                        @Override
+                        protected void onMeasure(int widthMeasureSpec, int heightMeasureSpec) {
+                            int capped =
+                                    maxScrollHeightPx > 0
+                                            ? View.MeasureSpec.makeMeasureSpec(
+                                                    maxScrollHeightPx, View.MeasureSpec.AT_MOST)
+                                            : heightMeasureSpec;
+                            super.onMeasure(widthMeasureSpec, capped);
+                        }
+                    };
+            scroll.setVerticalScrollBarEnabled(false);
+            scroll.setClipChildren(false);
+            scroll.setClipToPadding(false);
+            scroll.setPadding(dp(d, 4), dp(d, 4), dp(d, 4), dp(d, 4));
+            scroll.setOverScrollMode(View.OVER_SCROLL_NEVER);
+            shell.addView(
+                    scroll,
+                    new LinearLayout.LayoutParams(
+                            ViewGroup.LayoutParams.MATCH_PARENT,
+                            ViewGroup.LayoutParams.WRAP_CONTENT));
+        }
 
         FrameLayout bodyStack = new FrameLayout(context);
         bodyStack.setClipChildren(false);
@@ -826,6 +943,7 @@ public final class DanmuSettingsPanel {
         // 6. 显示位置 (滚动 / 顶部 / 底部)
         LinearLayout posRow = new LinearLayout(context);
         posRow.setOrientation(LinearLayout.HORIZONTAL);
+        posRow.setBaselineAligned(false);
         posRow.setGravity(Gravity.CENTER_VERTICAL);
         posRow.setClipChildren(false);
         posRow.setClipToPadding(false);
@@ -905,6 +1023,7 @@ public final class DanmuSettingsPanel {
 
         LinearLayout credContainer = new LinearLayout(context);
         credContainer.setOrientation(isTv ? LinearLayout.HORIZONTAL : LinearLayout.VERTICAL);
+        credContainer.setBaselineAligned(false);
         credContainer.setClipChildren(false);
         credContainer.setClipToPadding(false);
         LinearLayout.LayoutParams credWrapLp =
@@ -936,6 +1055,7 @@ public final class DanmuSettingsPanel {
 
         LinearLayout serverFooter = new LinearLayout(context);
         serverFooter.setOrientation(LinearLayout.HORIZONTAL);
+        serverFooter.setBaselineAligned(false);
         serverFooter.setGravity(Gravity.CENTER_VERTICAL);
         serverFooter.setClipChildren(false);
         serverFooter.setClipToPadding(false);
@@ -997,6 +1117,7 @@ public final class DanmuSettingsPanel {
 
         LinearLayout ruleActions = new LinearLayout(context);
         ruleActions.setOrientation(LinearLayout.HORIZONTAL);
+        ruleActions.setBaselineAligned(false);
         ruleActions.setGravity(Gravity.CENTER_VERTICAL);
         ruleActions.setClipChildren(false);
         ruleActions.setClipToPadding(false);
@@ -1457,6 +1578,7 @@ public final class DanmuSettingsPanel {
     private static LinearLayout makeSegmentTrack(Context context, float d) {
         LinearLayout track = new LinearLayout(context);
         track.setOrientation(LinearLayout.HORIZONTAL);
+        track.setBaselineAligned(false);
         track.setGravity(Gravity.CENTER_VERTICAL);
         track.setClipChildren(false);
         track.setClipToPadding(false);
@@ -1524,11 +1646,13 @@ public final class DanmuSettingsPanel {
 
         if (isTv) {
             row.setOrientation(LinearLayout.HORIZONTAL);
+            row.setBaselineAligned(false);
             row.setGravity(Gravity.CENTER_VERTICAL);
             row.setPadding(dp(d, 14), dp(d, 5), dp(d, 14), dp(d, 5));
 
             LinearLayout leftMeta = new LinearLayout(context);
             leftMeta.setOrientation(LinearLayout.HORIZONTAL);
+            leftMeta.setBaselineAligned(false);
             leftMeta.setGravity(Gravity.CENTER_VERTICAL);
             leftMeta.addView(title);
             if (valueBadge != null) {
@@ -1552,6 +1676,7 @@ public final class DanmuSettingsPanel {
 
             LinearLayout header = new LinearLayout(context);
             header.setOrientation(LinearLayout.HORIZONTAL);
+            header.setBaselineAligned(false);
             header.setGravity(Gravity.CENTER_VERTICAL);
             header.addView(
                     title,

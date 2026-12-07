@@ -77,6 +77,7 @@ class TvPlayerControlSheet extends StatefulWidget {
 class _TvPlayerControlSheetState extends State<TvPlayerControlSheet> {
   late double _speed;
   late BoxFit _fit;
+  String? _trackError;
   final List<StreamSubscription<dynamic>> _subs =
       <StreamSubscription<dynamic>>[];
 
@@ -114,6 +115,15 @@ class _TvPlayerControlSheetState extends State<TvPlayerControlSheet> {
       unawaited(s.cancel());
     }
     super.dispose();
+  }
+
+  Future<void> _selectTrack(Future<void> selection) async {
+    try {
+      await selection;
+      if (mounted && _trackError != null) setState(() => _trackError = null);
+    } catch (_) {
+      if (mounted) setState(() => _trackError = '轨道切换失败');
+    }
   }
 
   static String _formatSpeedLabel(double speed) {
@@ -330,6 +340,8 @@ class _TvPlayerControlSheetState extends State<TvPlayerControlSheet> {
                   ),
                   const SizedBox(height: 14),
                 ],
+                if (_trackError != null)
+                  Text(_trackError!, style: const TextStyle(color: Colors.white)),
                 _buildSectionRow(
                   label: '音轨切换',
                   children: [
@@ -344,10 +356,7 @@ class _TvPlayerControlSheetState extends State<TvPlayerControlSheet> {
                               horizontal: 16,
                               vertical: 9,
                             ),
-                            onSelect: () {
-                              unawaited(widget.player.setAudioTrack(track));
-                              setState(() {});
-                            },
+                            onSelect: () => _selectTrack(widget.player.setAudioTrack(track)),
                             child: Text(
                               _audioTrackLabel(track),
                               style: const TextStyle(fontSize: 14),
@@ -372,10 +381,7 @@ class _TvPlayerControlSheetState extends State<TvPlayerControlSheet> {
                               horizontal: 16,
                               vertical: 9,
                             ),
-                            onSelect: () {
-                              unawaited(widget.player.setSubtitleTrack(sub));
-                              setState(() {});
-                            },
+                            onSelect: () => _selectTrack(widget.player.setSubtitleTrack(sub)),
                             child: Text(
                               _subtitleTrackLabel(sub),
                               style: const TextStyle(fontSize: 14),

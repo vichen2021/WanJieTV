@@ -19,6 +19,7 @@ import android.text.style.ForegroundColorSpan;
 import android.text.style.StyleSpan;
 import android.view.Gravity;
 import android.view.View;
+import android.view.ViewGroup;
 import android.widget.*;
 import java.io.File;
 import java.io.FileInputStream;
@@ -569,7 +570,14 @@ final class UpdateScreen {
         progressWrap.setVisibility(View.GONE);
         leftCard.addView(progressWrap, new LinearLayout.LayoutParams(-1, -2));
 
-        a.gap(leftCard, 18);
+        a.gap(leftCard, 14);
+        leftCard.addView(new View(a), new LinearLayout.LayoutParams(1, 0, 1f));
+
+        LinearLayout leftActionRow = a.row();
+        leftActionRow.setTag("update-left-action-row");
+        leftActionRow.setGravity(Gravity.CENTER_VERTICAL);
+        leftActionRow.setClipChildren(false);
+        leftActionRow.setClipToPadding(false);
 
         // Primary Action Button ("立即下载" when update available)
         primaryBtn =
@@ -609,7 +617,7 @@ final class UpdateScreen {
                                 MainActivity.DARK,
                                 false,
                                 1.025f));
-        leftCard.addView(primaryBtn, new LinearLayout.LayoutParams(-1, a.dp(46)));
+        leftActionRow.addView(primaryBtn, new LinearLayout.LayoutParams(0, a.dp(46), 1.35f));
 
         secondaryActionBtn =
                 a.button(
@@ -627,8 +635,8 @@ final class UpdateScreen {
         secondaryActionBtn.setFocusableInTouchMode(true);
         secondaryActionBtn.setTextSize(13.5f);
         secondaryActionBtn.setTextColor(0xffe5e7eb);
-        secondaryActionBtn.setMinHeight(a.dp(42));
-        secondaryActionBtn.setMinimumHeight(a.dp(42));
+        secondaryActionBtn.setMinHeight(a.dp(46));
+        secondaryActionBtn.setMinimumHeight(a.dp(46));
         secondaryActionBtn.setBackground(cardSurface(0xff26312d, 0xff1c2522, 14, 0x2effffff));
         secondaryActionBtn.setOnFocusChangeListener(
                 (v, f) ->
@@ -643,11 +651,13 @@ final class UpdateScreen {
                                 MainActivity.DARK,
                                 false,
                                 1.02f));
-        LinearLayout.LayoutParams secLp = new LinearLayout.LayoutParams(-1, a.dp(42));
-        secLp.topMargin = a.dp(10);
-        leftCard.addView(secondaryActionBtn, secLp);
+        LinearLayout.LayoutParams secLp = new LinearLayout.LayoutParams(0, a.dp(46), 1f);
+        secLp.leftMargin = a.dp(10);
+        leftActionRow.addView(secondaryActionBtn, secLp);
+        leftCard.addView(leftActionRow, new LinearLayout.LayoutParams(-1, a.dp(46)));
 
-        LinearLayout.LayoutParams leftLp = new LinearLayout.LayoutParams(0, -2, 0.45f);
+        LinearLayout.LayoutParams leftLp =
+                new LinearLayout.LayoutParams(0, ViewGroup.LayoutParams.MATCH_PARENT, 0.45f);
         leftLp.rightMargin = a.dp(18);
         splitRow.addView(leftCard, leftLp);
 
@@ -686,7 +696,8 @@ final class UpdateScreen {
         notesBody.setEllipsize(TextUtils.TruncateAt.END);
         rightCard.addView(notesBody, new LinearLayout.LayoutParams(-1, -2));
 
-        a.gap(rightCard, 16);
+        a.gap(rightCard, 14);
+        rightCard.addView(new View(a), new LinearLayout.LayoutParams(1, 0, 1f));
 
         viewAllNotesBtn =
                 a.button("查看全部更新内容  ›", "update-view-all-notes", this::showFullReleaseNotesDialog);
@@ -696,8 +707,8 @@ final class UpdateScreen {
         viewAllNotesBtn.setTextSize(13.5f);
         viewAllNotesBtn.setTypeface(null, Typeface.BOLD);
         viewAllNotesBtn.setTextColor(0xffe5e7eb);
-        viewAllNotesBtn.setMinHeight(a.dp(42));
-        viewAllNotesBtn.setMinimumHeight(a.dp(42));
+        viewAllNotesBtn.setMinHeight(a.dp(46));
+        viewAllNotesBtn.setMinimumHeight(a.dp(46));
         viewAllNotesBtn.setBackground(cardSurface(0x28ffffff, 0x18ffffff, 14, 0x36ffffff));
         viewAllNotesBtn.setOnFocusChangeListener(
                 (v, f) ->
@@ -712,9 +723,11 @@ final class UpdateScreen {
                                 MainActivity.DARK,
                                 false,
                                 1.02f));
-        rightCard.addView(viewAllNotesBtn, new LinearLayout.LayoutParams(-1, a.dp(42)));
+        rightCard.addView(viewAllNotesBtn, new LinearLayout.LayoutParams(-1, a.dp(46)));
 
-        splitRow.addView(rightCard, new LinearLayout.LayoutParams(0, -2, 0.55f));
+        splitRow.addView(
+                rightCard,
+                new LinearLayout.LayoutParams(0, ViewGroup.LayoutParams.MATCH_PARENT, 0.55f));
         a.body.addView(splitRow, new LinearLayout.LayoutParams(-1, -2));
 
         a.gap(a.body, 16);
@@ -793,16 +806,24 @@ final class UpdateScreen {
 
         a.body.addView(bottomStrip, new LinearLayout.LayoutParams(-1, -2));
 
+        a.gap(a.body, 14);
+        LinearLayout donateCard =
+                TvOfficialNotice.buildInlineDonateCard(a, "update-donate-card", "update-donate-qr");
+        a.body.addView(donateCard, new LinearLayout.LayoutParams(-1, -2));
+
         // Explicit D-pad focus choreography & guaranteed initial focus on primary CTA ("立即下载")
-        primaryBtn.setNextFocusRightId(viewAllNotesBtn.getId());
+        primaryBtn.setNextFocusDownId(modeRow.getId());
+        secondaryActionBtn.setNextFocusLeftId(primaryBtn.getId());
         secondaryActionBtn.setNextFocusRightId(viewAllNotesBtn.getId());
-        secondaryActionBtn.setNextFocusUpId(primaryBtn.getId());
         secondaryActionBtn.setNextFocusDownId(modeRow.getId());
-        viewAllNotesBtn.setNextFocusLeftId(primaryBtn.getId());
         viewAllNotesBtn.setNextFocusDownId(installRow.getId());
+        modeRow.setNextFocusUpId(primaryBtn.getId());
         modeRow.setNextFocusRightId(installRow.getId());
+        modeRow.setNextFocusDownId(donateCard.getId());
         installRow.setNextFocusLeftId(modeRow.getId());
         installRow.setNextFocusUpId(viewAllNotesBtn.getId());
+        installRow.setNextFocusDownId(donateCard.getId());
+        donateCard.setNextFocusUpId(modeRow.getId());
 
         a.tvInitialFocus = primaryBtn;
         refresh();
@@ -824,6 +845,7 @@ final class UpdateScreen {
                                 + "• 平台独立演进：手机端与电视端按各自平台节奏独立发布版本号\n"
                                 + "• 完整性与签名保护：安装前严格校验 SHA-256 与应用签名，覆盖升级保留全部片源配置与历史记录");
         TextView body = a.text("", 14f, 0xffe5e7eb);
+        body.setTag("update-full-notes");
         body.setText(fullNotes);
         body.setLineSpacing(a.dp(5), 1f);
         body.setFocusable(a.isTvDevice());
@@ -832,7 +854,7 @@ final class UpdateScreen {
         new AppDialog.Builder(a)
                 .setTitle(versionTitle)
                 .setWide(true)
-                .setView(body)
+                .setReadingView(body)
                 .setPositiveButton("关闭", null)
                 .show();
     }
@@ -940,13 +962,18 @@ final class UpdateScreen {
             String relVer = rel != null ? rel.version : null;
             primaryBtn.setText(
                     resolvePrimaryButtonLabel(updates.busy, updates.ready(), relVer, tv));
-            if (updates.busy) {
-                secondaryActionBtn.setVisibility(View.GONE);
-            } else if (rel != null) {
+            boolean showSecondary = !updates.busy && rel != null;
+            if (showSecondary) {
                 secondaryActionBtn.setText("重新检查");
                 secondaryActionBtn.setVisibility(View.VISIBLE);
             } else {
                 secondaryActionBtn.setVisibility(View.GONE);
+            }
+            if (viewAllNotesBtn != null) {
+                primaryBtn.setNextFocusRightId(
+                        showSecondary ? secondaryActionBtn.getId() : viewAllNotesBtn.getId());
+                viewAllNotesBtn.setNextFocusLeftId(
+                        showSecondary ? secondaryActionBtn.getId() : primaryBtn.getId());
             }
         }
 

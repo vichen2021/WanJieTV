@@ -42,14 +42,43 @@ public final class ConfigServer {
         void onKeyword(String keyword, boolean submitNow) throws Exception;
     }
 
+    public interface BindHandler {
+        String handleBind(String method, byte[] bindKey, String requestBody) throws Exception;
+    }
+
+    public interface AdminHandler {
+        String renderSummaryHtml();
+
+        String handleAdminAction(String action, java.util.Map<String, String> params)
+                throws Exception;
+    }
+
     private final ServerSocket server;
     private final Importer importer;
     private final SyncHandler syncHandler;
     private final SearchHandler searchHandler;
+    private volatile BindHandler bindHandler;
+    private volatile AdminHandler adminHandler;
     private final ExecutorService worker = Executors.newSingleThreadExecutor();
     private volatile boolean closed;
     private volatile Socket active;
     public final String token = UUID.randomUUID().toString();
+    public final byte[] bindKey = com.pilipala.source.WebdavBindCrypto.generateKey();
+
+    public ConfigServer withBindHandler(BindHandler handler) {
+        this.bindHandler = handler;
+        return this;
+    }
+
+    public ConfigServer withAdminHandler(AdminHandler handler) {
+        this.adminHandler = handler;
+        return this;
+    }
+
+    public String bindQrUrl(String host) {
+        return com.pilipala.source.WebdavBindCrypto.buildBindQrUrl(
+                "http://" + host + ":" + port() + "/" + token, bindKey);
+    }
 
     public ConfigServer(Importer sink) throws IOException {
         this(sink, null, null, System.currentTimeMillis());
@@ -226,9 +255,21 @@ public final class ConfigServer {
             return;
         }
 
+        String bindPath = "/" + token + "/bind";
+        if (pathOnly.equals(bindPath)) {
+            handleBind(s, in, request[0], length, transfer, content, origin);
+            return;
+        }
+
         String searchPath = "/" + token + "/search";
         if (pathOnly.equals(searchPath)) {
             handleSearch(s, in, request[0], length, transfer, content, origin, referer, host);
+            return;
+        }
+
+        String adminPath = "/" + token + "/admin";
+        if (pathOnly.equals(adminPath)) {
+            handleAdmin(s, in, request[0], length, transfer, content, origin, referer, host);
             return;
         }
 
@@ -237,11 +278,15 @@ public final class ConfigServer {
             return;
         }
         if (request[0].equals("GET")) {
+            if (adminHandler != null) {
+                replySearchHtml(s, 200, renderAllInOnePage(""));
+            } else {
             reply(
                     s,
                     200,
                     "text/html; charset=utf-8",
-                    "<!doctype html><meta charset=utf-8><meta name=viewport content='width=device-width,initial-scale=1'><title>玩界影视 Lite</title><h1>配置电视</h1><p>请输入你自行获取的配置地址。软件不提供影视资源。</p><form method=post><input name=url type=url required placeholder='https://…' size=35><button>提交到电视</button></form><p>也可在手机或电脑端 玩界影视「多端网络同步」中扫描此二维码双向同步观看进度、收藏与公开订阅源。</p>");
+                        "<!doctype html><meta charset=utf-8><meta name=viewport content='width=device-width,initial-scale=1'><title>玩界影视 Lite</title><h1>配置电视</h1><p>请输入你自行获取的配置地址。软件不提供影视资源。</p><form method=post><input name=url type=url required placeholder='https://…' size=35><button>提交到电视</button></form><p>也可在手机或电脑端 玩界影视「多端网络同步」中扫描此二维码双向同步观看进度、收藏与公开订阅源。</p>");
+            }
             return;
         }
         if (!request[0].equals("POST")) {
@@ -346,6 +391,57 @@ public final class ConfigServer {
             reply(s, 200, "application/json; charset=utf-8", mergedJson == null ? "{}" : mergedJson);
         } catch (Exception e) {
             reply(s, 422, "application/json; charset=utf-8", "{\"error\":\"merge_failed\"}");
+        }
+    }
+
+    private void handleBind(
+            Socket s,
+            InputStream in,
+            String method,
+            int length,
+            String transfer,
+            String content,
+            String origin)
+            throws Exception {
+        if (!isAllowedLanPeer(s.getInetAddress())) {
+            reply(s, 403, "application/json; charset=utf-8", "{\"error\":\"lan_only\"}");
+            return;
+        }
+        if (isExpired()) {
+            reply(s, 410, "application/json; charset=utf-8", "{\"error\":\"session_expired\"}");
+            close();
+            return;
+        }
+        BindHandler handler = bindHandler;
+        if (handler == null) {
+            reply(s, 404, "application/json; charset=utf-8", "{\"error\":\"bind_unavailable\"}");
+            return;
+        }
+        if (origin.length() > 0) {
+            reply(s, 403, "application/json; charset=utf-8", "{\"error\":\"browser_origin_blocked\"}");
+            return;
+        }
+        String reqBody = "";
+        if ("POST".equals(method)) {
+            if (transfer.length() > 0 || length < 2 || length > 65536) {
+                reply(s, 413, "application/json; charset=utf-8", "{\"error\":\"payload_limit\"}");
+                return;
+            }
+            if (!content.toLowerCase(Locale.US).startsWith("application/json")) {
+                reply(s, 415, "application/json; charset=utf-8", "{\"error\":\"json_required\"}");
+                return;
+            }
+            byte[] b = readExact(in, length);
+            reqBody = new String(b, "UTF-8");
+        } else if (!"GET".equals(method)) {
+            reply(s, 405, "application/json; charset=utf-8", "{\"error\":\"method_not_allowed\"}");
+            return;
+        }
+        try {
+            String resp = handler.handleBind(method, bindKey, reqBody);
+            reply(s, 200, "application/json; charset=utf-8", resp == null ? "{}" : resp);
+        } catch (Exception e) {
+            reply(s, 400, "application/json; charset=utf-8", "{\"error\":\"bind_failed\"}");
         }
     }
 
@@ -491,5 +587,112 @@ public final class ConfigServer {
                         ? "已清空电视输入框"
                         : (submitNow ? "已在电视发起搜索：「" + kw + "」" : "已同步文字：「" + kw + "」");
         replySearchHtml(s, 200, renderSearchPage(msg, kw));
+    }
+
+    private String renderAllInOnePage(String notice) {
+        String escNotice = escapeHtml(notice);
+        String summary = adminHandler != null ? adminHandler.renderSummaryHtml() : "";
+        return "<!doctype html><html lang='zh-CN'><meta charset='utf-8'>"
+                + "<meta name='viewport' content='width=device-width,initial-scale=1,maximum-scale=1'>"
+                + "<title>Marco Movie Lite · 手机控制台</title>"
+                + "<style>body{margin:0;background:#0d1017;color:#f1f5f9;font:15px/1.5 -apple-system,sans-serif;padding:16px}"
+                + "main{max-width:540px;margin:0 auto}section{background:#171c26;border:1px solid #283042;border-radius:14px;padding:16px;margin-bottom:14px}"
+                + "h1{margin:0 0 6px;font-size:20px}h2{margin:0 0 10px;font-size:16px;color:#7dd3fc}"
+                + "p{margin:0 0 10px;color:#94a3b8;font-size:13px}"
+                + "input,select{width:100%;box-sizing:border-box;padding:10px 12px;margin-bottom:8px;font-size:15px;background:#0f141e;color:#fff;border:1px solid #334155;border-radius:10px}"
+                + "button{width:100%;padding:11px;font-size:15px;font-weight:600;border:0;border-radius:10px;background:#38bdf8;color:#06121f;margin-top:4px}"
+                + "button.sec{background:#263245;color:#e2e8f0}"
+                + ".msg{padding:10px 12px;border-radius:10px;background:#16334a;color:#bae6fd;margin-bottom:12px;font-size:14px}"
+                + ".row{display:flex;gap:8px;align-items:center;margin-top:6px}</style>"
+                + "<main><h1>Marco Movie Lite 手机控制台</h1>"
+                + "<p>同一局域网内管理电视端多订阅源、个人 AList/WebDAV 网盘与基础设置。软件本身不提供影视资源。</p>"
+                + (escNotice.length() > 0 ? "<div class='msg'>" + escNotice + "</div>" : "")
+                + "<section><h2>1. 导入或新增配置订阅</h2>"
+                + "<form method='post' action='/" + token + "/admin'>"
+                + "<input type='hidden' name='action' value='import_sub'>"
+                + "<input name='name' type='text' maxlength='40' placeholder='备注名称（可选，例如：主力源）'>"
+                + "<input name='url' type='url' required placeholder='https://… 配置地址 / TVBox 订阅 / CMS 地址'>"
+                + "<button type='submit'>保存并导入到电视</button></form></section>"
+                + "<section><h2>2. 挂载个人 AList / WebDAV 网盘</h2>"
+                + "<form method='post' action='/" + token + "/admin'>"
+                + "<input type='hidden' name='action' value='add_drive'>"
+                + "<select name='kind'><option value='alist'>AList 网盘 (v2/v3)</option><option value='webdav'>WebDAV 媒体目录</option></select>"
+                + "<input name='name' type='text' maxlength='40' placeholder='网盘名称（例如：家庭 NAS）'>"
+                + "<input name='url' type='url' required placeholder='https://…/dav 或你的网盘地址'>"
+                + "<input name='user' type='text' maxlength='64' placeholder='用户名（公开盘可留空）'>"
+                + "<input name='pass' type='password' maxlength='128' placeholder='密码（公开盘可留空）'>"
+                + "<button type='submit'>添加网盘到电视片源列表</button></form></section>"
+                + "<section><h2>3. 快捷操作与状态</h2>"
+                + summary
+                + "<form method='post' action='/" + token + "/admin'>"
+                + "<input type='hidden' name='action' value='clear_cache'>"
+                + "<button class='sec' type='submit'>立即清理电视端图片与插件缓存</button></form></section>"
+                + "</main></html>";
+    }
+
+    private void handleAdmin(
+            Socket s,
+            InputStream in,
+            String method,
+            int length,
+            String transfer,
+            String content,
+            String origin,
+            String referer,
+            String host)
+            throws Exception {
+        AdminHandler handler = adminHandler;
+        if (handler == null) {
+            reply(s, 404, "text/plain; charset=utf-8", "Admin console unavailable");
+            return;
+        }
+        if ("GET".equals(method)) {
+            replySearchHtml(s, 200, renderAllInOnePage(""));
+            return;
+        }
+        if (!"POST".equals(method)) {
+            reply(s, 405, "text/plain; charset=utf-8", "Method Not Allowed");
+            return;
+        }
+        if (origin.length() > 0 && (host.length() == 0 || !origin.equalsIgnoreCase("http://" + host))) {
+            reply(s, 403, "text/html; charset=utf-8", "禁止跨站提交");
+            return;
+        }
+        if (origin.length() == 0
+                && referer.length() > 0
+                && host.length() > 0
+                && !referer.toLowerCase(Locale.US)
+                        .startsWith("http://" + host.toLowerCase(Locale.US) + "/")) {
+            reply(s, 403, "text/html; charset=utf-8", "禁止跨站提交");
+            return;
+        }
+        if (length < 1
+                || length > 16384
+                || transfer.length() > 0
+                || !content.toLowerCase(Locale.US)
+                        .startsWith("application/x-www-form-urlencoded")) {
+            replySearchHtml(s, 400, renderAllInOnePage("提交格式无效，请重试"));
+            return;
+        }
+        byte[] b = readExact(in, length);
+        java.util.Map<String, String> params = new java.util.LinkedHashMap<String, String>();
+        for (String field : new String(b, "UTF-8").split("&")) {
+            String[] kv = field.split("=", 2);
+            if (kv.length == 2) {
+                params.put(
+                        URLDecoder.decode(kv[0], "UTF-8"),
+                        URLDecoder.decode(kv[1], "UTF-8"));
+            }
+        }
+        String action = params.get("action");
+        if (action == null) action = "";
+        try {
+            String msg = handler.handleAdminAction(action, params);
+            replySearchHtml(s, 200, renderAllInOnePage(msg != null ? msg : "操作已完成"));
+        } catch (Exception err) {
+            String m = err.getMessage();
+            replySearchHtml(
+                    s, 422, renderAllInOnePage("操作失败：" + (m != null && m.length() > 0 ? m : "请检查输入")));
+        }
     }
 }

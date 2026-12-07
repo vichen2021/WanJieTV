@@ -67,11 +67,13 @@ public final class LocalProxyRangeChecks {
         testMediaOptionsKeepsProxyPrimaryForMkv();
         testKnownContainerDetection();
         testChunkedProxyEndToEndAndKeepAlive();
+        testQuarkOriginalReadAhead();
         testLegacyChainChunksMixedPayloadTypes();
         testDanmakuActionPushRoute();
         testDisguisedMp3VideoExtractorOrder();
         testClanUriAndApi23TlsSupport();
         testChunkedProxyTransientTruncationRecovery();
+        testTvLanConfigBridgeSecurityAndRouting();
         System.out.println("ALL " + passed + " LocalProxy + ChunkedProxyDataSource checks passed.");
     }
 
@@ -339,6 +341,92 @@ public final class LocalProxyRangeChecks {
                         "second request succeeded over reused HTTP/1.1 keep-alive socket");
             }
             check(spiderCalls.get() >= 6, "mock netdisk spider invoked as expected");
+        }
+    }
+
+    private static void testQuarkOriginalReadAhead() throws Exception {
+        final long total = 20L << 30;
+        final int stride = 256 << 10;
+        AtomicInteger active = new AtomicInteger(), peak = new AtomicInteger();
+        AtomicBoolean badSlice = new AtomicBoolean();
+        LocalProxy.SourceResolver source =
+                (app, cfg, params) -> {
+                    long start = parseRangeStart(params);
+                    int now = active.incrementAndGet();
+                    peak.accumulateAndGet(now, Math::max);
+                    try {
+                        Thread.sleep(75);
+                        int count = (int) Math.min(stride, total - start);
+                        long end = start + count - 1;
+                        // The plugin returns a wrong range once; no speculative bytes may escape.
+                        if ("flaky".equals(params.get("case"))
+                                && start == stride
+                                && badSlice.compareAndSet(false, true)) {
+                            start++;
+                            end++;
+                        }
+                        return new Object[] {
+                            206,
+                            "video/x-matroska",
+                            generateSlice(start, count),
+                            Collections.singletonMap(
+                                    "Content-Range", "bytes " + start + "-" + end + "/" + total)
+                        };
+                    } finally {
+                        active.decrementAndGet();
+                    }
+                };
+        try (LocalProxy proxy =
+                new LocalProxy(
+                        null,
+                        new Cms.Config(),
+                        params -> new Object[] {404, "text/plain", "unused"},
+                        source)) {
+            long baseline = 0;
+            for (String mode : new String[] {"baidu", "quark", "quark&case=flaky"}) {
+                peak.set(0);
+                Uri uri = Uri.parse(LocalProxy.rewrite("http://127.0.0.1:9978/proxy?do=" + mode));
+                DataSource ds =
+                        new MoviePlayer.ChunkedProxyDataSource.Factory(
+                                        new DefaultHttpDataSource.Factory().setReadTimeoutMs(5000))
+                                .createDataSource();
+                long t = System.nanoTime();
+                long start = mode.contains("flaky") ? 0 : total - 16L * stride;
+                int limit = (int) Math.min(total - start, 16L * stride);
+                try {
+                    check(
+                            ds.open(new DataSpec(uri, start, C.LENGTH_UNSET)) == total - start,
+                            "20 GiB source retains exact original length");
+                    byte[] buffer = new byte[64 << 10];
+                    int done = 0;
+                    while (done < limit) {
+                        int n = ds.read(buffer, 0, Math.min(limit - done, buffer.length));
+                        if (n <= 0) throw new AssertionError("unexpected EOF at " + done);
+                        for (int i = 0; i < n; i++) {
+                            if (buffer[i] != expectedByteAt(start + done + i))
+                                throw new AssertionError("range discontinuity at " + (done + i));
+                        }
+                        done += n;
+                    }
+                } finally {
+                    ds.close();
+                }
+                long ms = (System.nanoTime() - t) / 1_000_000;
+                if (mode.equals("baidu")) {
+                    baseline = ms;
+                    check(peak.get() == 1, "other providers retain serial range handling");
+                } else if (mode.equals("quark")) {
+                    check(peak.get() == 2, "Quark overlaps exactly two short ranges");
+                    System.out.println(
+                            "20 GiB fixture: 4 MiB byte-exact read, 75 ms/slice, "
+                                    + baseline
+                                    + " ms serial, "
+                                    + ms
+                                    + " ms Quark read-ahead");
+                } else {
+                    check(badSlice.get(), "mismatched speculative range falls back byte-exactly");
+                }
+            }
         }
     }
 
@@ -735,5 +823,84 @@ public final class LocalProxyRangeChecks {
             off += n;
         }
         return new HttpReply(status, headers, body);
+    }
+
+    private static void testTvLanConfigBridgeSecurityAndRouting() throws Exception {
+        check(
+                TvLanConfigBridge.isLocalProxyConfigUrl("http://127.0.0.1:9978/proxy?do=settings")
+                        && TvLanConfigBridge.isLocalProxyConfigUrl(
+                                "http://localhost:-1/proxy?do=quark")
+                        && !TvLanConfigBridge.isLocalProxyConfigUrl(
+                                "http://127.0.0.1:9978/proxy?do=js&site=abc")
+                        && !TvLanConfigBridge.isLocalProxyConfigUrl(
+                                "http://127.0.0.1:9978/kcache/file"),
+                "TvLanConfigBridge recognizes spider config /proxy URLs and blocks script/media URLs");
+        String lanUrl =
+                TvLanConfigBridge.rewriteToLanConfigUrl(
+                        "http://127.0.0.1:9978/proxy?do=settings&_mm_token=tok999&tab=quark",
+                        "10.0.2.2",
+                        19978);
+        check(
+                "http://10.0.2.2:19978/proxy?do=settings&tab=quark".equals(lanUrl),
+                "TvLanConfigBridge rewrites loopback config URL to LAN IP without leaking session token");
+
+        final java.util.Map<String, String> lastParams = new LinkedHashMap<>();
+        LocalProxy.SourceResolver resolver =
+                (app, config, params) -> {
+                    synchronized (lastParams) {
+                        lastParams.clear();
+                        lastParams.putAll(params);
+                    }
+                    return new Object[] {
+                        200,
+                        "text/html; charset=utf-8",
+                        "<html><body>Config OK: " + params.get("do") + "</body></html>"
+                    };
+                };
+        try {
+            String boundHost =
+                    TvLanConfigBridge.armOnHost(null, null, resolver, "127.0.0.1", 0, 60_000L);
+            int port = TvLanConfigBridge.boundPortForTest();
+            check(
+                    "127.0.0.1".equals(boundHost) && port > 0,
+                    "TvLanConfigBridge binds dedicated LAN listener when armed");
+
+            java.net.HttpURLConnection okConn =
+                    (java.net.HttpURLConnection)
+                            new java.net.URL("http://127.0.0.1:" + port + "/proxy?do=settings")
+                                    .openConnection();
+            check(
+                    okConn.getResponseCode() == 200,
+                    "TvLanConfigBridge serves GET /proxy?do=settings with 200 OK");
+            okConn.disconnect();
+
+            java.net.HttpURLConnection postConn =
+                    (java.net.HttpURLConnection)
+                            new java.net.URL("http://127.0.0.1:" + port + "/proxy?do=ck")
+                                    .openConnection();
+            postConn.setRequestMethod("POST");
+            postConn.setDoOutput(true);
+            try (OutputStream os = postConn.getOutputStream()) {
+                os.write("cookie=abc%3D123".getBytes(StandardCharsets.UTF_8));
+            }
+            check(
+                    postConn.getResponseCode() == 200 && "abc=123".equals(lastParams.get("cookie")),
+                    "TvLanConfigBridge forwards POST form config fields to spider resolver");
+            postConn.disconnect();
+
+            for (String blocked :
+                    new String[] {"/proxy?do=js&site=abc", "/kcache/item", "/action?do=danmaku"}) {
+                java.net.HttpURLConnection denyConn =
+                        (java.net.HttpURLConnection)
+                                new java.net.URL("http://127.0.0.1:" + port + blocked)
+                                        .openConnection();
+                check(
+                        denyConn.getResponseCode() == 403,
+                        "TvLanConfigBridge rejects blocked route " + blocked + " with HTTP 403");
+                denyConn.disconnect();
+            }
+        } finally {
+            TvLanConfigBridge.disarm();
+        }
     }
 }

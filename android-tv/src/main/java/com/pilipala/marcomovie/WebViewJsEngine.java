@@ -128,10 +128,13 @@ public final class WebViewJsEngine implements SourceEngine {
         return engine.proxy(params);
     }
 
+    private final Map<String, String> approvedNetdiskCredentials;
+
     public WebViewJsEngine(Application application, Cms.Config config, Cms.Site selected)
             throws Exception {
         this.app = application;
         this.site = selected;
+        this.approvedNetdiskCredentials = NetdiskCookieSync.approvedCredentials(app, config, site);
         this.storage = app.getSharedPreferences("wvjs-source-" + sha16(site.key), 0);
         String sourceCode = loadSourceScript(selected);
         if (sourceCode == null || sourceCode.trim().isEmpty()) {
@@ -145,7 +148,8 @@ public final class WebViewJsEngine implements SourceEngine {
             JSONObject cfg = new JSONObject();
             cfg.put("skey", site.key);
             cfg.put("stype", site.type);
-            cfg.put("ext", site.ext == null ? "" : site.ext);
+            Object ext = NetdiskCookieSync.approvedExt(app, config, site);
+            cfg.put("ext", ext == null ? "" : ext);
             cfg.put("proxyUrl", LocalProxy.address() + "/proxy?do=js&site=" + proxyKey);
             String callId = nextCallId();
             PendingSlot future = registerFuture(callId);
@@ -230,6 +234,39 @@ public final class WebViewJsEngine implements SourceEngine {
             this.ready = ready;
             this.cryptoJs = cryptoJs;
             this.hostJs = hostJs;
+        }
+
+        @Override
+        public android.webkit.WebResourceResponse shouldInterceptRequest(
+                WebView view, android.webkit.WebResourceRequest request) {
+            String reqUrl =
+                    Build.VERSION.SDK_INT >= 21 && request != null && request.getUrl() != null
+                            ? request.getUrl().toString()
+                            : "";
+            if (reqUrl.startsWith("https://localhost/__lib/")) {
+                String name = reqUrl.substring("https://localhost/__lib/".length());
+                String assetPath = null;
+                if ("cat-lib.mjs".equals(name) || "cat.js".equals(name)) {
+                    assetPath = "js-host/cat-lib.mjs";
+                } else if ("catvod.mjs".equals(name)) {
+                    assetPath = "js-host/catvod.mjs";
+                } else if ("cheerio-bridge.mjs".equals(name)) {
+                    assetPath = "js-host/cheerio-bridge.mjs";
+                } else if ("http-shim.mjs".equals(name)) {
+                    assetPath = "js-host/http-shim.mjs";
+                }
+                if (assetPath != null) {
+                    try {
+                        InputStream in = app.getAssets().open(assetPath);
+                        java.util.Map<String, String> hdrs = new java.util.HashMap<>();
+                        hdrs.put("Access-Control-Allow-Origin", "*");
+                        return new android.webkit.WebResourceResponse(
+                                "text/javascript", "utf-8", 200, "OK", hdrs, in);
+                    } catch (IOException ignored) {
+                    }
+                }
+            }
+            return super.shouldInterceptRequest(view, request);
         }
 
         @Override
@@ -353,7 +390,8 @@ public final class WebViewJsEngine implements SourceEngine {
 
         @JavascriptInterface
         public String localGet(String key) {
-            return storage.getString(key, "");
+            return NetdiskCookieSync.readScriptCredential(
+                    approvedNetdiskCredentials, key, ':', storage.getString(key, ""));
         }
 
         @JavascriptInterface

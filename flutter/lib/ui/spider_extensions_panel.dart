@@ -1,6 +1,6 @@
 import 'dart:async';
 import 'package:flutter/cupertino.dart';
-import 'package:flutter/material.dart' show Colors;
+import 'package:flutter/material.dart';
 import 'package:flutter/services.dart';
 import '../core/cms_client.dart';
 import '../core/csp_bridge.dart';
@@ -11,6 +11,7 @@ import '../core/storage_service.dart';
 import 'apple_theme.dart';
 import 'ios_liquid_glass.dart';
 import 'ios_settings.dart';
+import 'tv/tv_focus_widgets.dart';
 
 /// iOS 26 / cross-platform Settings panel for:
 /// 1. Hot-pluggable Script Adapter Packs (`marco-adapter-pack-v1`, local JS/DRPY/Python/T4)
@@ -20,6 +21,7 @@ class SpiderExtensionsPanel extends StatefulWidget {
   final CmsClient client;
   final List<CmsSite> sites;
   final VoidCallback onChanged;
+  final bool remoteGateway;
   final void Function(String title, String message)? onNotice;
 
   const SpiderExtensionsPanel({
@@ -28,6 +30,7 @@ class SpiderExtensionsPanel extends StatefulWidget {
     required this.client,
     required this.sites,
     required this.onChanged,
+    this.remoteGateway = false,
     this.onNotice,
   });
 
@@ -81,7 +84,23 @@ class _SpiderExtensionsPanelState extends State<SpiderExtensionsPanel> {
     );
   }
 
-  Future<void> _saveGateway({bool? enabledOverride, String? deviceName}) async {
+  void _gatewayUrlChanged(String value) {
+    final saved = widget.storage.spiderGatewayConfig;
+    if (_tokenCtrl.text == saved.token &&
+        SpiderGatewayConfig.normalizeBaseUrl(value) != saved.normalizedBaseUrl) {
+      _tokenCtrl.clear();
+    }
+    setState(() {
+      _gatewayStatusText = null;
+      _gatewayStatusOk = null;
+    });
+  }
+
+  Future<void> _saveGateway({
+    bool? enabledOverride,
+    String? deviceName,
+    String? status,
+  }) async {
     final nextEnabled = enabledOverride ?? _gatewayEnabled;
     final rawUrl = _urlCtrl.text.trim();
     if (nextEnabled && SpiderGatewayConfig.normalizeBaseUrl(rawUrl).isEmpty) {
@@ -92,13 +111,15 @@ class _SpiderExtensionsPanelState extends State<SpiderExtensionsPanel> {
       });
       return;
     }
+    final previous = widget.storage.spiderGatewayConfig;
+    final sameDevice = SpiderGatewayConfig.normalizeBaseUrl(rawUrl) == previous.normalizedBaseUrl;
     try {
       await widget.storage.saveSpiderGatewayConfig(
         SpiderGatewayConfig(
           enabled: nextEnabled,
           baseUrl: rawUrl,
           token: _tokenCtrl.text.trim(),
-          deviceName: deviceName ?? widget.storage.spiderGatewayConfig.deviceName,
+          deviceName: deviceName ?? (sameDevice ? previous.deviceName : ''),
         ),
       );
       if (!mounted) return;
@@ -107,9 +128,9 @@ class _SpiderExtensionsPanelState extends State<SpiderExtensionsPanel> {
         _gatewayEnabled = saved.enabled;
         _urlCtrl.text = saved.baseUrl;
         _gatewayStatusOk = true;
-        _gatewayStatusText = saved.isActive
-            ? '已保存并启用自建网关兜底，仅代理未适配 .so 线路元数据'
-            : '已保存配置（当前未启用网关）';
+        _gatewayStatusText = status ?? (saved.isActive
+            ? '已启用蜘蛛网关'
+            : '已保存配置（当前未启用网关）');
       });
       widget.onChanged();
     } catch (e) {
@@ -135,14 +156,23 @@ class _SpiderExtensionsPanelState extends State<SpiderExtensionsPanel> {
       _gatewayStatusText = '正在探测网关健康状态…';
       _gatewayStatusOk = null;
     });
+    final testedToken = _tokenCtrl.text.trim();
     final res = await SpiderGatewayClient.checkHealth(
       SpiderGatewayConfig(
         enabled: true,
         baseUrl: normalized,
-        token: _tokenCtrl.text.trim(),
+        token: testedToken,
       ),
     );
     if (!mounted) return;
+    if (SpiderGatewayConfig.normalizeBaseUrl(_urlCtrl.text) != normalized ||
+        _tokenCtrl.text.trim() != testedToken) {
+      setState(() {
+        _testingGateway = false;
+        _gatewayStatusText = null;
+      });
+      return;
+    }
     setState(() {
       _testingGateway = false;
       _gatewayStatusOk = res.ok;
@@ -152,6 +182,7 @@ class _SpiderExtensionsPanelState extends State<SpiderExtensionsPanel> {
       await _saveGateway(
         enabledOverride: _gatewayEnabled,
         deviceName: res.deviceName,
+        status: res.message,
       );
     }
   }
@@ -173,20 +204,37 @@ class _SpiderExtensionsPanelState extends State<SpiderExtensionsPanel> {
       });
       return;
     }
-    final picked = await showAppleNativeActionSheet<DiscoveredSpiderGateway>(
-      context,
-      title: '发现 ${found.length} 台局域网蜘蛛网关',
-      message: '选择后将自动填入地址；出于安全考虑，仍需输入该设备上显示的访问令牌（Token）。',
-      options: [
-        for (final g in found)
-          AppleNativeSheetOption<DiscoveredSpiderGateway>(
-            value: g,
-            title: '${g.deviceName} · ${g.baseUrl}',
-          ),
-      ],
-    );
+    final picked = widget.remoteGateway
+        ? await showDialog<DiscoveredSpiderGateway>(
+            context: context,
+            builder: (ctx) => SimpleDialog(
+              title: const Text('选择 Android 网关'),
+              children: [
+                for (final gateway in found)
+                  SimpleDialogOption(
+                    onPressed: () => Navigator.pop(ctx, gateway),
+                    child: Text('${gateway.deviceName} · ${gateway.baseUrl}'),
+                  ),
+              ],
+            ),
+          )
+        : await showAppleNativeActionSheet<DiscoveredSpiderGateway>(
+            context,
+            title: '发现 ${found.length} 台局域网蜘蛛网关',
+            message: '选择后将自动填入地址；出于安全考虑，仍需输入该设备上显示的访问令牌（Token）。',
+            options: [
+              for (final g in found)
+                AppleNativeSheetOption<DiscoveredSpiderGateway>(
+                  value: g,
+                  title: '${g.deviceName} · ${g.baseUrl}',
+                ),
+            ],
+          );
     if (picked == null || !mounted) return;
     setState(() {
+      if (SpiderGatewayConfig.normalizeBaseUrl(_urlCtrl.text) != picked.baseUrl) {
+        _tokenCtrl.clear();
+      }
       _urlCtrl.text = picked.baseUrl;
       _gatewayStatusOk = true;
       _gatewayStatusText = '已填入「${picked.deviceName}」，请输入设备令牌后保存或测试连接';
@@ -388,8 +436,69 @@ class _SpiderExtensionsPanelState extends State<SpiderExtensionsPanel> {
     }
   }
 
+  Widget _buildRemoteGateway() {
+    return Column(
+      crossAxisAlignment: CrossAxisAlignment.stretch,
+      mainAxisSize: MainAxisSize.min,
+      children: [
+        const Text('在同一局域网的 Android 手机或盒子上开启蜘蛛网关，填写设备显示的地址和令牌。'),
+        const SizedBox(height: 16),
+        TvFocusPill(
+          autofocus: true,
+          onSelect: _discoveringLan ? null : _discoverLanAndroidGateways,
+          child: Text(_discoveringLan ? '正在发现设备…' : '发现 Android 网关'),
+        ),
+        const SizedBox(height: 16),
+        TextField(
+          key: const ValueKey('tv-gateway-url'),
+          controller: _urlCtrl,
+          onChanged: _gatewayUrlChanged,
+          keyboardType: TextInputType.url,
+          textInputAction: TextInputAction.next,
+          autocorrect: false,
+          decoration: const InputDecoration(labelText: '网关地址'),
+        ),
+        TextField(
+          key: const ValueKey('tv-gateway-token'),
+          controller: _tokenCtrl,
+          obscureText: true,
+          enableSuggestions: false,
+          autocorrect: false,
+          decoration: const InputDecoration(labelText: '访问令牌'),
+        ),
+        const SizedBox(height: 16),
+        Wrap(
+          spacing: 12,
+          runSpacing: 12,
+          children: [
+            TvFocusPill(
+              onSelect: _testingGateway ? null : _testGatewayConnection,
+              child: Text(_testingGateway ? '正在测试…' : '测试连接'),
+            ),
+            TvFocusPill(
+              prominent: true,
+              onSelect: () => _saveGateway(enabledOverride: true),
+              child: const Text('保存并启用'),
+            ),
+            if (_gatewayEnabled)
+              TvFocusPill(
+                onSelect: () => _saveGateway(enabledOverride: false),
+                child: const Text('停用网关'),
+              ),
+          ],
+        ),
+        if (_gatewayStatusText != null) ...[
+          const SizedBox(height: 12),
+          Semantics(liveRegion: true, child: Text(_gatewayStatusText!)),
+        ],
+      ],
+    );
+  }
+
   @override
   Widget build(BuildContext context) {
+    if (widget.remoteGateway) return _buildRemoteGateway();
+
     final visible = widget.sites
         .where((s) => !CspBridge.isPickerHiddenUtilitySite(s))
         .toList();
@@ -540,7 +649,7 @@ class _SpiderExtensionsPanelState extends State<SpiderExtensionsPanel> {
         IosSettingsGroup(
           header: '方案二：自建蜘蛛网关（进阶可选 · 零官方服务器）',
           footer:
-              '默认关闭，普通用户无需开启。家有电脑 / NAS / Docker 时可在自己设备上运行网关来兜底安卓 .so 线路；只传几 KB 目录，视频画面仍由本机直连播放。',
+              '需要 Android 的插件由配对的手机或盒子执行。两台设备连入同一局域网，打开 Android 端蜘蛛网关，在这里填入地址和令牌。',
           children: [
             IosSettingsSwitchRow(
               key: const ValueKey('spider-gateway-switch'),
@@ -605,7 +714,7 @@ class _SpiderExtensionsPanelState extends State<SpiderExtensionsPanel> {
                             width: 0.8,
                           ),
                         ),
-                        onChanged: (_) => setState(() {}),
+                        onChanged: _gatewayUrlChanged,
                       ),
                       const SizedBox(height: 16),
                       Text(
@@ -926,7 +1035,7 @@ class SpiderExtensionsGuidePage extends StatelessWidget {
                         color: AppleColors.systemTeal,
                         title: '方案二：自建蜘蛛网关（进阶 · 连你自己的设备）',
                         detail:
-                            '如果你家里本来就有电脑、NAS 或 Docker，可以把网关装在自己设备上兜底剩余的 .so 线路。完全不经过作者服务器，视频画面也仍由 iPhone 直接拉取播放。',
+                            '在同一局域网配对 Android 手机或盒子，由它执行 Android 插件。你可以继续在本机搜索、选集和播放。电脑或 NAS 也可通过自建 T4 路由提供片源。',
                       ),
                     ],
                   ),
@@ -998,16 +1107,16 @@ class SpiderExtensionsGuidePage extends StatelessWidget {
                       _buildStepRow(
                         step: '1',
                         color: AppleColors.systemTeal,
-                        title: '在自己的电脑 / NAS 上启动网关',
+                        title: '在 Android 手机上或盒子上启动网关',
                         detail:
-                            '运行仓库 gateway 目录自带的 Python 脚本或 Docker 容器，启动后会显示端口（默认 9981）和访问令牌（Token）。',
+                            '打开 Android 端的「局域网蜘蛛网关」，记下显示的地址和访问令牌。使用 .so 插件时，Android 客户端与插件的 ABI 需要一致。',
                       ),
                       _buildStepRow(
                         step: '2',
                         color: AppleColors.systemTeal,
-                        title: '让手机自动发现或手动填地址',
+                        title: '发现配对设备或手动填写地址',
                         detail:
-                            '确保手机与电脑/NAS 在同一 Wi-Fi，回到上一页点「局域网发现」自动填入，或手动填写 http://127.0.0.1:9981（把 127.0.0.1 换成你设备的局域网 IP）。',
+                            '将两台设备连接到同一局域网，回到上一页选择「局域网发现 Android 端」，或直接填写网关显示的地址。',
                       ),
                       _buildStepRow(
                         step: '3',

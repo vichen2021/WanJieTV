@@ -33,6 +33,7 @@ import 'player_screen.dart';
 import 'poster_image.dart';
 import 'series_scrape_sheet.dart';
 import 'source_verification_dialog.dart';
+import 'three_plane_parallax_hero.dart';
 import 'windows_appearance.dart';
 import 'windows_title_bar.dart';
 part 'windows_detail.dart';
@@ -186,6 +187,10 @@ class _DetailScreenState extends State<DetailScreen> {
   late bool _descending;
   late bool _isFavorite;
   final ValueNotifier<double> _scrollOffset = ValueNotifier<double>(0.0);
+  final ValueNotifier<double> _heroScrollOffset = ValueNotifier<double>(0.0);
+  bool get _preferTvClearLogo =>
+      !_video.tag.contains('电影') &&
+      (_video.lines.isEmpty || _video.lines.first.episodes.length > 1);
   final ScrollController _seasonsScrollController = ScrollController();
   final ScrollController _quickEpisodesScrollController = ScrollController();
   final ScrollController _previewCardsScrollController = ScrollController();
@@ -510,6 +515,7 @@ class _DetailScreenState extends State<DetailScreen> {
     widget.storage.seriesScrapeRevision.removeListener(_onSeriesScrapeRevision);
     _windowsEpisodeQueryCtrl.dispose();
     _scrollOffset.dispose();
+    _heroScrollOffset.dispose();
     _seasonsScrollController.dispose();
     _quickEpisodesScrollController.dispose();
     _previewCardsScrollController.dispose();
@@ -803,6 +809,38 @@ class _DetailScreenState extends State<DetailScreen> {
         return;
       }
       _activeSite = owner;
+      if (owner.key == targetSite.key &&
+          detailed.id != targetVideo.id &&
+          !CmsClient.isGenericPlaceholderVodId(detailed.id) &&
+          !owner.isEffectivelyPrivate) {
+        final existingHist = widget.storage
+            .getWatchHistory()
+            .where((item) => item.site == owner.key && item.id == targetVideo.id)
+            .toList();
+        if (existingHist.isNotEmpty) {
+          final oldItem = existingHist.first;
+          unawaited(() async {
+            await widget.storage.upsertWatchHistory(
+              WatchHistoryEntry(
+                site: owner.key,
+                id: detailed.id,
+                title: oldItem.title,
+                poster: oldItem.poster,
+                line: oldItem.line,
+                episode: oldItem.episode,
+                index: oldItem.index,
+                position: oldItem.position,
+                duration: oldItem.duration,
+                updated: oldItem.updated,
+              ),
+            );
+            await widget.storage.removeWatchHistoryItem(
+              owner.key,
+              targetVideo.id,
+            );
+          }());
+        }
+      }
       _isFavorite = widget.storage.isFavorite(owner.key, detailed.id, forPrivate: owner.isEffectivelyPrivate);
       final bookmark = _findBookmark(detailed);
       int initialLine = 0;
@@ -1202,12 +1240,23 @@ class _DetailScreenState extends State<DetailScreen> {
   WatchHistoryEntry? _findBookmark([CmsVideo? currentVideo]) {
     if (_activeSite.isEffectivelyPrivate) return null;
     final video = currentVideo ?? _video;
-    for (final item in widget.storage.getWatchHistory()) {
+    final history = widget.storage.getWatchHistory();
+    for (final item in history) {
       if (item.site == _activeSite.key && item.id == video.id) {
         final bookmark = WoggSource.normalizeCachedBookmark(_activeSite, video, item);
         if (WoggSource.supports(_activeSite) &&
             WoggSource.resolveCachedBookmarkTarget(_activeSite, video, bookmark) == null) return null;
         return bookmark;
+      }
+    }
+    if (video.id != widget.initialVideo.id && _activeSite.key == widget.site.key) {
+      for (final item in history) {
+        if (item.site == _activeSite.key && item.id == widget.initialVideo.id) {
+          final bookmark = WoggSource.normalizeCachedBookmark(_activeSite, video, item);
+          if (WoggSource.supports(_activeSite) &&
+              WoggSource.resolveCachedBookmarkTarget(_activeSite, video, bookmark) == null) return null;
+          return bookmark;
+        }
       }
     }
     return null;
@@ -2425,8 +2474,10 @@ class _DetailScreenState extends State<DetailScreen> {
               // 1. Unified Solid Ambient Canvas Matching Poster Edge Color
               ColoredBox(color: bgColor),
 
-              // 2. Full-Screen Backdrop Layer (true full-bleed from top: 0)
-              Positioned.fill(
+              // 2. Full-Screen Backdrop Layer (true full-bleed from top: 0;
+              //    macOS mounts its backdrop inside Plane 0 of ThreePlaneParallaxHero)
+              if (!isMac)
+                Positioned.fill(
                 child: ValueListenableBuilder<double>(
                   valueListenable: _scrollOffset,
                   builder: (context, offset, child) {
@@ -2585,42 +2636,17 @@ class _DetailScreenState extends State<DetailScreen> {
                       ],
                     );
                   },
-                  child: isMac
-                      ? LandscapePosterImage(
-                          key: const ValueKey('mac-detail-narrow-backdrop'),
-                          url: _effectivePosterUrl,
-                          title: _effectiveLookupTitle,
-                          year: _effectiveLookupYear,
-                          preferredBackdropUrl: _effectiveBackdropUrl,
-                          preferredDoubanId: _effectiveDoubanId,
-                          preferredDoubanIsTv: !_video.tag.contains('电影') &&
-                              (_video.lines.isEmpty ||
-                                  _video.lines.first.episodes.length > 1),
-                          wantMotionComic: _effectiveWantMotionComic,
-                          allowExternalLookup:
-                              !_activeSite.isEffectivelyPrivate,
-                          blurPortraitFallback: true,
-                          showRightFramedPortraitFallback: false,
-                          alignment: const Alignment(0.0, -0.2),
-                          onBytesLoaded: _updateAmbientFromBytes,
-                          onLandscapeStatusChanged: (isLand) {
-                            if (mounted && _macHeroHasLandscape != isLand) {
-                              setState(() => _macHeroHasLandscape = isLand);
-                            }
-                          },
-                          placeholder: _posterPlaceholder(bgColor),
-                        )
-                      : PosterImage(
-                          url: _effectivePosterUrl,
-                          title: _effectiveLookupTitle,
-                          year: _effectiveLookupYear,
-                          fit: BoxFit.cover,
-                          alignment: const Alignment(0.0, -0.32),
-                          highRes: true,
-                          strictHighRes: true,
-                          onBytesLoaded: _updateAmbientFromBytes,
-                          placeholder: _posterPlaceholder(bgColor),
-                        ),
+                  child: PosterImage(
+                    url: _effectivePosterUrl,
+                    title: _effectiveLookupTitle,
+                    year: _effectiveLookupYear,
+                    fit: BoxFit.cover,
+                    alignment: const Alignment(0.0, -0.32),
+                    highRes: true,
+                    strictHighRes: true,
+                    onBytesLoaded: _updateAmbientFromBytes,
+                    placeholder: _posterPlaceholder(bgColor),
+                  ),
                 ),
               ),
 
@@ -2631,6 +2657,11 @@ class _DetailScreenState extends State<DetailScreen> {
                 child: NotificationListener<ScrollNotification>(
                   onNotification: (notification) {
                     if (notification.metrics.axis == Axis.vertical) {
+                      final rawPixels =
+                          notification.metrics.pixels.clamp(-320.0, 600.0).toDouble();
+                      if (_heroScrollOffset.value != rawPixels) {
+                        _heroScrollOffset.value = rawPixels;
+                      }
                       final next =
                           notification.metrics.pixels.clamp(0.0, 500.0);
                       if ((_scrollOffset.value - next).abs() > 0.5) {
@@ -2645,10 +2676,21 @@ class _DetailScreenState extends State<DetailScreen> {
                     child: Column(
                       crossAxisAlignment: CrossAxisAlignment.stretch,
                       children: [
-                        _buildPortraitHeroForeground(
-                          context,
-                          heroHeight: foregroundHeroHeight,
-                        ),
+                        if (isMac)
+                          _buildMacNarrowParallaxHero(
+                            context,
+                            bgColor: bgColor,
+                            topPad: topPad,
+                            heroHeight: math.max(
+                              foregroundHeroHeight,
+                              _macHeroHasLandscape ? 448.0 : 548.0,
+                            ),
+                          )
+                        else
+                          _buildPortraitHeroForeground(
+                            context,
+                            heroHeight: foregroundHeroHeight,
+                          ),
                         Center(
                           child: ConstrainedBox(
                             constraints: BoxConstraints(
@@ -3162,6 +3204,231 @@ class _DetailScreenState extends State<DetailScreen> {
         ),
       ],
       fallback: fallback,
+    );
+  }
+
+  /// macOS narrow-window 120Hz Three-Plane Parallax Hero (`width < 860`):
+  /// Plane 0 = Clean Textless Backdrop (`mac-detail-narrow-backdrop`),
+  /// Plane 1 = optional framed 2:3 portrait card + metadata pills / ratings / scrape bar,
+  /// Plane 2 = floating Transparent PNG ClearLogo (`StylizedClearLogoTitle`) with 0ms cache hit.
+  Widget _buildMacNarrowParallaxHero(
+    BuildContext context, {
+    required Color bgColor,
+    required double topPad,
+    required double heroHeight,
+  }) {
+    final safeLineIdx = _video.lines.isEmpty
+        ? 0
+        : _selectedLine.clamp(0, _video.lines.length - 1);
+    final activeLine = _video.lines.isEmpty ? null : _video.lines[safeLineIdx];
+    final epCount = activeLine?.episodes.length ?? 0;
+    final pills = <String>[
+      if (_effectiveLookupYear.trim().isNotEmpty) _effectiveLookupYear.trim(),
+      if (_video.area.trim().isNotEmpty) _video.area.trim(),
+      if (_video.tag.trim().isNotEmpty) _video.tag.trim(),
+      if (_video.remarks.trim().isNotEmpty)
+        _video.remarks.trim()
+      else if (epCount > 1)
+        '共$epCount集',
+    ];
+    final specBadges =
+        OhosRuntime.isOhos ? const <MediaBadge>[] : _specBadgesForHero(activeLine);
+    final showScrapeBar = !_activeSite.isEffectivelyPrivate;
+    final metaReserveHeight = (pills.isNotEmpty ? 36.0 : 0.0) +
+        34.0 +
+        (specBadges.isNotEmpty ? 32.0 : 0.0) +
+        (showScrapeBar ? 40.0 : 0.0);
+
+    return SizedBox(
+      width: double.infinity,
+      height: heroHeight,
+      child: ThreePlaneParallaxHero(
+        scrollOffsetListenable: _heroScrollOffset,
+        plane2ScaleAlignment: Alignment.bottomCenter,
+        plane0: Stack(
+          fit: StackFit.expand,
+          children: [
+            ColoredBox(color: bgColor),
+            LandscapePosterImage(
+              key: const ValueKey('mac-detail-narrow-backdrop'),
+              url: _effectivePosterUrl,
+              title: _effectiveLookupTitle,
+              year: _effectiveLookupYear,
+              preferredBackdropUrl: _effectiveBackdropUrl,
+              preferredDoubanId: _effectiveDoubanId,
+              preferredDoubanIsTv: _preferTvClearLogo,
+              wantMotionComic: _effectiveWantMotionComic,
+              allowExternalLookup: !_activeSite.isEffectivelyPrivate,
+              preferCleanTextlessBackdrop: true,
+              blurPortraitFallback: true,
+              showRightFramedPortraitFallback: false,
+              alignment: const Alignment(0.0, -0.2),
+              onBytesLoaded: _updateAmbientFromBytes,
+              onLandscapeStatusChanged: (isLand) {
+                if (mounted && _macHeroHasLandscape != isLand) {
+                  setState(() => _macHeroHasLandscape = isLand);
+                }
+              },
+              placeholder: _posterPlaceholder(bgColor),
+            ),
+            // Breathable top traffic-light / back-button scrim
+            Positioned(
+              top: 0,
+              left: 0,
+              right: 0,
+              height: topPad + 58,
+              child: DecoratedBox(
+                decoration: BoxDecoration(
+                  gradient: LinearGradient(
+                    begin: Alignment.topCenter,
+                    end: Alignment.bottomCenter,
+                    colors: [
+                      bgColor.withValues(alpha: 0.34),
+                      bgColor.withValues(alpha: 0.12),
+                      bgColor.withValues(alpha: 0.0),
+                    ],
+                    stops: const [0.0, 0.55, 1.0],
+                  ),
+                ),
+              ),
+            ),
+            // Soft multi-stop bottom feathered blend into ambient bgColor (zero hard seams)
+            DecoratedBox(
+              decoration: BoxDecoration(
+                gradient: LinearGradient(
+                  begin: Alignment.topCenter,
+                  end: Alignment.bottomCenter,
+                  colors: [
+                    bgColor.withValues(alpha: 0.0),
+                    bgColor.withValues(alpha: 0.08),
+                    bgColor.withValues(alpha: 0.42),
+                    bgColor.withValues(alpha: 0.84),
+                    bgColor,
+                  ],
+                  stops: const [0.0, 0.36, 0.62, 0.84, 1.0],
+                ),
+              ),
+            ),
+          ],
+        ),
+        plane1: Stack(
+          fit: StackFit.expand,
+          children: [
+            if (!_macHeroHasLandscape)
+              Positioned(
+                top: topPad + 48,
+                left: 0,
+                right: 0,
+                child: Center(
+                  child: SizedBox(
+                    key: const ValueKey('mac-detail-narrow-portrait-poster'),
+                    width: 132,
+                    child: _buildPosterCard(bgColor),
+                  ),
+                ),
+              ),
+            Positioned(
+              left: 20,
+              right: 20,
+              bottom: 14,
+              child: Column(
+                mainAxisSize: MainAxisSize.min,
+                crossAxisAlignment: CrossAxisAlignment.center,
+                children: [
+                  if (pills.isNotEmpty)
+                    Wrap(
+                      alignment: WrapAlignment.center,
+                      spacing: 8,
+                      runSpacing: 6,
+                      children: [
+                        for (final tag in pills.take(4))
+                          Container(
+                            padding: const EdgeInsets.symmetric(
+                              horizontal: 12,
+                              vertical: 4,
+                            ),
+                            decoration: BoxDecoration(
+                              color: const Color(0x38FFFFFF),
+                              borderRadius: BorderRadius.circular(999),
+                              border: Border.all(
+                                color: const Color(0x33FFFFFF),
+                                width: 0.5,
+                              ),
+                            ),
+                            child: Text(
+                              tag,
+                              style: const TextStyle(
+                                color: Color(0xF2FFFFFF),
+                                fontSize: 12,
+                                fontWeight: FontWeight.w600,
+                              ),
+                            ),
+                          ),
+                      ],
+                    ),
+                  const SizedBox(height: 10),
+                  _buildRatingsAndSiteWrap(alignment: WrapAlignment.center),
+                  if (specBadges.isNotEmpty)
+                    Padding(
+                      padding: const EdgeInsets.only(top: 8),
+                      child: MediaBadgeRow(
+                        badges: specBadges,
+                        maxBadges: 5,
+                        alignment: WrapAlignment.center,
+                      ),
+                    ),
+                  if (showScrapeBar) ...[
+                    const SizedBox(height: 10),
+                    _buildMacScrapeBar(alignment: WrapAlignment.center),
+                  ],
+                ],
+              ),
+            ),
+          ],
+        ),
+        plane2: Padding(
+          padding: EdgeInsets.fromLTRB(
+            20,
+            !_macHeroHasLandscape ? topPad + 252.0 : topPad + 64.0,
+            20,
+            14.0 + metaReserveHeight + 10.0,
+          ),
+          child: Align(
+            alignment: Alignment.bottomCenter,
+            child: StylizedClearLogoTitle(
+              title: _effectiveLookupTitle.isNotEmpty
+                  ? _effectiveLookupTitle
+                  : _video.title,
+              year: _effectiveLookupYear,
+              preferTv: _preferTvClearLogo,
+              isPrivate: _activeSite.isEffectivelyPrivate,
+              maxLogoHeight: 68.0,
+              maxLogoWidth: 360.0,
+              alignment: Alignment.bottomCenter,
+              fallbackTitleBuilder: (_) => Text(
+                _video.title,
+                textAlign: TextAlign.center,
+                maxLines: 2,
+                overflow: TextOverflow.ellipsis,
+                style: const TextStyle(
+                  color: Colors.white,
+                  fontSize: 30,
+                  fontWeight: FontWeight.w800,
+                  letterSpacing: -0.5,
+                  height: 1.18,
+                  shadows: [
+                    Shadow(
+                      color: Color(0xB3000000),
+                      blurRadius: 18,
+                      offset: Offset(0, 4),
+                    ),
+                  ],
+                ),
+              ),
+            ),
+          ),
+        ),
+      ),
     );
   }
 
@@ -4468,8 +4735,10 @@ class _DetailScreenState extends State<DetailScreen> {
               ColoredBox(color: bgColor),
 
               // 2. Full-Screen Widescreen Backdrop (`Positioned.fill` with `TileMode.clamp`
-              //    eliminates vertical/horizontal seams and right-edge blur streaks)
-              Positioned.fill(
+              //    eliminates vertical/horizontal seams and right-edge blur streaks;
+              //    macOS renders its backdrop in Plane 0 of ThreePlaneParallaxHero)
+              if (!isMac)
+                Positioned.fill(
                 child: isWindowsDesktopUi
                     ? Stack(
                         fit: StackFit.expand,
@@ -4550,8 +4819,7 @@ class _DetailScreenState extends State<DetailScreen> {
                           final progress = reduceMotion
                               ? 0.0
                               : (offset / 320.0).clamp(0.0, 1.0);
-                          final baseBlur =
-                              (isMac && _macHeroHasLandscape) ? 0.0 : 1.6;
+                          const baseBlur = 1.6;
                           final blurSigma =
                               reduceMotion ? baseBlur : (baseBlur + progress * 7.5);
                           final scrollVeilAlpha = progress * 0.36;
@@ -4576,21 +4844,13 @@ class _DetailScreenState extends State<DetailScreen> {
                                   gradient: LinearGradient(
                                     begin: Alignment.centerLeft,
                                     end: Alignment.centerRight,
-                                    colors: isMac && _macHeroHasLandscape
-                                        ? [
-                                            bgColor.withValues(alpha: 0.92),
-                                            bgColor.withValues(alpha: 0.68),
-                                            bgColor.withValues(alpha: 0.24),
-                                            bgColor.withValues(alpha: 0.06),
-                                            Colors.transparent,
-                                          ]
-                                        : [
-                                            bgColor,
-                                            bgColor.withValues(alpha: 0.94),
-                                            bgColor.withValues(alpha: 0.46),
-                                            bgColor.withValues(alpha: 0.14),
-                                            bgColor.withValues(alpha: 0.05),
-                                          ],
+                                    colors: [
+                                      bgColor,
+                                      bgColor.withValues(alpha: 0.94),
+                                      bgColor.withValues(alpha: 0.46),
+                                      bgColor.withValues(alpha: 0.14),
+                                      bgColor.withValues(alpha: 0.05),
+                                    ],
                                     stops: const [0.0, 0.24, 0.46, 0.72, 1.0],
                                   ),
                                 ),
@@ -4601,9 +4861,7 @@ class _DetailScreenState extends State<DetailScreen> {
                                     begin: Alignment.topCenter,
                                     end: Alignment.bottomCenter,
                                     colors: [
-                                      bgColor.withValues(
-                                        alpha: (isMac && isLightMode) ? 0.32 : 0.56,
-                                      ),
+                                      bgColor.withValues(alpha: 0.56),
                                       bgColor.withValues(alpha: 0.04),
                                       bgColor.withValues(alpha: 0.32),
                                       bgColor.withValues(alpha: 0.90),
@@ -4624,44 +4882,16 @@ class _DetailScreenState extends State<DetailScreen> {
                             ],
                           );
                         },
-                        child: isMac
-                            ? LandscapePosterImage(
-                                key: const ValueKey('mac-detail-backdrop'),
-                                url: _effectivePosterUrl,
-                                title: _effectiveLookupTitle,
-                                year: _effectiveLookupYear,
-                                preferredBackdropUrl: _effectiveBackdropUrl,
-                                preferredDoubanId: _effectiveDoubanId,
-                                preferredDoubanIsTv: !_video.tag.contains('电影') &&
-                                    (_video.lines.isEmpty ||
-                                        _video.lines.first.episodes.length > 1),
-                                wantMotionComic: _effectiveWantMotionComic,
-                                allowExternalLookup:
-                                    !_activeSite.isEffectivelyPrivate,
-                                blurPortraitFallback: true,
-                                showRightFramedPortraitFallback: false,
-                                alignment: const Alignment(0.25, -0.2),
-                                onBytesLoaded: _updateAmbientFromBytes,
-                                onLandscapeStatusChanged: (isLand) {
-                                  if (mounted &&
-                                      _macHeroHasLandscape != isLand) {
-                                    setState(
-                                      () => _macHeroHasLandscape = isLand,
-                                    );
-                                  }
-                                },
-                                placeholder: _posterPlaceholder(bgColor),
-                              )
-                            : PosterImage(
-                                url: _effectivePosterUrl,
-                                title: _effectiveLookupTitle,
-                                year: _effectiveLookupYear,
-                                fit: BoxFit.cover,
-                                alignment: const Alignment(0.35, -0.2),
-                                forBackdrop: true,
-                                onBytesLoaded: _updateAmbientFromBytes,
-                                placeholder: _posterPlaceholder(bgColor),
-                              ),
+                        child: PosterImage(
+                          url: _effectivePosterUrl,
+                          title: _effectiveLookupTitle,
+                          year: _effectiveLookupYear,
+                          fit: BoxFit.cover,
+                          alignment: const Alignment(0.35, -0.2),
+                          forBackdrop: true,
+                          onBytesLoaded: _updateAmbientFromBytes,
+                          placeholder: _posterPlaceholder(bgColor),
+                        ),
                       ),
               ),
 
@@ -4672,6 +4902,11 @@ class _DetailScreenState extends State<DetailScreen> {
                 child: NotificationListener<ScrollNotification>(
                   onNotification: (notification) {
                     if (notification.metrics.axis == Axis.vertical) {
+                      final rawPixels =
+                          notification.metrics.pixels.clamp(-320.0, 600.0).toDouble();
+                      if (_heroScrollOffset.value != rawPixels) {
+                        _heroScrollOffset.value = rawPixels;
+                      }
                       final next =
                           notification.metrics.pixels.clamp(0.0, 500.0);
                       if ((_scrollOffset.value - next).abs() > 0.5) {
@@ -4686,37 +4921,52 @@ class _DetailScreenState extends State<DetailScreen> {
                     child: Column(
                       crossAxisAlignment: CrossAxisAlignment.stretch,
                       children: [
-                        ConstrainedBox(
-                          constraints: BoxConstraints(
-                            minHeight: heroStageHeight + topPad,
-                          ),
-                          child: Padding(
-                            padding: EdgeInsets.fromLTRB(
-                              horizontalPad + safePad.left,
-                              topPad + 58,
-                              horizontalPad + safePad.right,
-                              18,
+                        if (isMac)
+                          _buildMacWideParallaxHero(
+                            context,
+                            bgColor: bgColor,
+                            bookmark: bookmark,
+                            safePad: safePad,
+                            topPad: topPad,
+                            horizontalPad: horizontalPad,
+                            heroStageHeight: heroStageHeight,
+                            posterCardW: posterCardW,
+                            compactWideH: compactWideH,
+                            showFramedPortraitCard: showFramedPortraitCard,
+                            isLightMode: isLightMode,
+                          )
+                        else
+                          ConstrainedBox(
+                            constraints: BoxConstraints(
+                              minHeight: heroStageHeight + topPad,
                             ),
-                            child: Row(
-                              crossAxisAlignment: CrossAxisAlignment.end,
-                              children: [
-                                if (showFramedPortraitCard) ...[
-                                  SizedBox(
-                                    key: const ValueKey(
-                                      'mac-detail-portrait-poster-card',
+                            child: Padding(
+                              padding: EdgeInsets.fromLTRB(
+                                horizontalPad + safePad.left,
+                                topPad + 58,
+                                horizontalPad + safePad.right,
+                                18,
+                              ),
+                              child: Row(
+                                crossAxisAlignment: CrossAxisAlignment.end,
+                                children: [
+                                  if (showFramedPortraitCard) ...[
+                                    SizedBox(
+                                      key: const ValueKey(
+                                        'mac-detail-portrait-poster-card',
+                                      ),
+                                      width: posterCardW,
+                                      child: _buildPosterCard(bgColor),
                                     ),
-                                    width: posterCardW,
-                                    child: _buildPosterCard(bgColor),
+                                    SizedBox(width: compactWideH ? 20 : 28),
+                                  ],
+                                  Expanded(
+                                    child: _buildWideHeroShowcaseColumn(bookmark),
                                   ),
-                                  SizedBox(width: compactWideH ? 20 : 28),
                                 ],
-                                Expanded(
-                                  child: _buildWideHeroShowcaseColumn(bookmark),
-                                ),
-                              ],
+                              ),
                             ),
                           ),
-                        ),
                         Padding(
                           padding:
                               EdgeInsets.symmetric(horizontal: horizontalPad),
@@ -4878,7 +5128,199 @@ class _DetailScreenState extends State<DetailScreen> {
     );
   }
 
-  Widget _buildWideHeroShowcaseColumn(WatchHistoryEntry? bookmark) {
+  /// macOS widescreen 120Hz Three-Plane Parallax Hero (`width >= 860`):
+  /// Plane 0 = Clean Textless 16:9 Backdrop (`mac-detail-backdrop`) with feathered scrims,
+  /// Plane 1 = optional 2:3 framed portrait poster (`mac-detail-portrait-poster-card`) +
+  ///           metadata pills, ratings, spec badges, scrape bar, synopsis, and action row,
+  /// Plane 2 = floating Transparent PNG ClearLogo (`StylizedClearLogoTitle`) with 0ms
+  ///           shared cache hit from Home Hero + hover-reactive optical drop shadow.
+  Widget _buildMacWideParallaxHero(
+    BuildContext context, {
+    required Color bgColor,
+    required WatchHistoryEntry? bookmark,
+    required EdgeInsets safePad,
+    required double topPad,
+    required double horizontalPad,
+    required double heroStageHeight,
+    required double posterCardW,
+    required bool compactWideH,
+    required bool showFramedPortraitCard,
+    required bool isLightMode,
+  }) {
+    final posterGap = compactWideH ? 20.0 : 28.0;
+    final logoTop = topPad + (compactWideH ? 54.0 : 64.0);
+    final logoBandHeight = compactWideH ? 66.0 : 86.0;
+    final metaTop = logoTop + logoBandHeight + 10.0;
+    final minHeroHeight = metaTop +
+        (_synopsisExpanded ? 390.0 : (compactWideH ? 280.0 : 320.0));
+    final totalHeroHeight = math.max(heroStageHeight + topPad, minHeroHeight);
+    final logoLeftPad = horizontalPad +
+        safePad.left +
+        (showFramedPortraitCard ? posterCardW + posterGap : 0.0);
+
+    return SizedBox(
+      width: double.infinity,
+      height: totalHeroHeight,
+      child: ThreePlaneParallaxHero(
+        scrollOffsetListenable: _heroScrollOffset,
+        plane2ScaleAlignment: Alignment.bottomLeft,
+        plane0: Stack(
+          fit: StackFit.expand,
+          children: [
+            ColoredBox(color: bgColor),
+            LandscapePosterImage(
+              key: const ValueKey('mac-detail-backdrop'),
+              url: _effectivePosterUrl,
+              title: _effectiveLookupTitle,
+              year: _effectiveLookupYear,
+              preferredBackdropUrl: _effectiveBackdropUrl,
+              preferredDoubanId: _effectiveDoubanId,
+              preferredDoubanIsTv: _preferTvClearLogo,
+              wantMotionComic: _effectiveWantMotionComic,
+              allowExternalLookup: !_activeSite.isEffectivelyPrivate,
+              preferCleanTextlessBackdrop: true,
+              blurPortraitFallback: true,
+              showRightFramedPortraitFallback: false,
+              alignment: const Alignment(0.25, -0.2),
+              onBytesLoaded: _updateAmbientFromBytes,
+              onLandscapeStatusChanged: (isLand) {
+                if (mounted && _macHeroHasLandscape != isLand) {
+                  setState(() => _macHeroHasLandscape = isLand);
+                }
+              },
+              placeholder: _posterPlaceholder(bgColor),
+            ),
+            // Soft multi-stop left feathered scrim (zero hard seams)
+            DecoratedBox(
+              decoration: BoxDecoration(
+                gradient: LinearGradient(
+                  begin: Alignment.centerLeft,
+                  end: Alignment.centerRight,
+                  colors: _macHeroHasLandscape
+                      ? [
+                          bgColor.withValues(alpha: 0.90),
+                          bgColor.withValues(alpha: 0.66),
+                          bgColor.withValues(alpha: 0.24),
+                          bgColor.withValues(alpha: 0.06),
+                          Colors.transparent,
+                        ]
+                      : [
+                          bgColor,
+                          bgColor.withValues(alpha: 0.92),
+                          bgColor.withValues(alpha: 0.46),
+                          bgColor.withValues(alpha: 0.14),
+                          bgColor.withValues(alpha: 0.05),
+                        ],
+                  stops: const [0.0, 0.24, 0.46, 0.72, 1.0],
+                ),
+              ),
+            ),
+            // Soft multi-stop vertical feathered scrim melting into bgColor
+            DecoratedBox(
+              decoration: BoxDecoration(
+                gradient: LinearGradient(
+                  begin: Alignment.topCenter,
+                  end: Alignment.bottomCenter,
+                  colors: [
+                    bgColor.withValues(alpha: isLightMode ? 0.30 : 0.50),
+                    bgColor.withValues(alpha: 0.04),
+                    bgColor.withValues(alpha: 0.26),
+                    bgColor.withValues(alpha: 0.86),
+                    bgColor,
+                  ],
+                  stops: const [0.0, 0.18, 0.58, 0.84, 1.0],
+                ),
+              ),
+            ),
+          ],
+        ),
+        plane1: Padding(
+          padding: EdgeInsets.fromLTRB(
+            horizontalPad + safePad.left,
+            topPad + 58,
+            horizontalPad + safePad.right,
+            18,
+          ),
+          child: Row(
+            crossAxisAlignment: CrossAxisAlignment.end,
+            children: [
+              if (showFramedPortraitCard) ...[
+                SizedBox(
+                  key: const ValueKey('mac-detail-portrait-poster-card'),
+                  width: posterCardW,
+                  child: _buildPosterCard(bgColor),
+                ),
+                SizedBox(width: posterGap),
+              ],
+              Expanded(
+                child: Padding(
+                  padding: EdgeInsets.only(
+                    top: math.max(0.0, metaTop - (topPad + 58)),
+                  ),
+                  child: Align(
+                    alignment: Alignment.topLeft,
+                    child: SingleChildScrollView(
+                      physics: const ClampingScrollPhysics(),
+                      child: _buildWideHeroShowcaseColumn(
+                        bookmark,
+                        includeTitle: false,
+                      ),
+                    ),
+                  ),
+                ),
+              ),
+            ],
+          ),
+        ),
+        plane2: Padding(
+          padding: EdgeInsets.fromLTRB(
+            logoLeftPad,
+            logoTop,
+            horizontalPad + safePad.right,
+            math.max(0.0, totalHeroHeight - (logoTop + logoBandHeight)),
+          ),
+          child: Align(
+            alignment: Alignment.bottomLeft,
+            child: StylizedClearLogoTitle(
+              title: _effectiveLookupTitle.isNotEmpty
+                  ? _effectiveLookupTitle
+                  : _video.title,
+              year: _effectiveLookupYear,
+              preferTv: _preferTvClearLogo,
+              isPrivate: _activeSite.isEffectivelyPrivate,
+              maxLogoHeight: compactWideH ? 62.0 : 82.0,
+              maxLogoWidth: 440.0,
+              alignment: Alignment.bottomLeft,
+              fallbackTitleBuilder: (_) => Text(
+                _video.title,
+                maxLines: 2,
+                overflow: TextOverflow.ellipsis,
+                style: const TextStyle(
+                  color: Colors.white,
+                  fontSize: 32,
+                  fontWeight: FontWeight.w800,
+                  letterSpacing: -0.6,
+                  height: 1.15,
+                  shadows: [
+                    Shadow(
+                      color: Color(0xB3000000),
+                      blurRadius: 18,
+                      offset: Offset(0, 4),
+                    ),
+                  ],
+                ),
+              ),
+            ),
+          ),
+        ),
+      ),
+    );
+  }
+
+  Widget _buildWideHeroShowcaseColumn(
+    WatchHistoryEntry? bookmark, {
+    bool includeTitle = true,
+  }) {
     final safeLineIdx = _video.lines.isEmpty
         ? 0
         : _selectedLine.clamp(0, _video.lines.length - 1);
@@ -4901,26 +5343,28 @@ class _DetailScreenState extends State<DetailScreen> {
       mainAxisSize: MainAxisSize.min,
       crossAxisAlignment: CrossAxisAlignment.start,
       children: [
-        Text(
-          _video.title,
-          maxLines: 2,
-          overflow: TextOverflow.ellipsis,
-          style: const TextStyle(
-            color: Colors.white,
-            fontSize: 32,
-            fontWeight: FontWeight.w800,
-            letterSpacing: -0.6,
-            height: 1.15,
-            shadows: [
-              Shadow(
-                color: Color(0xB3000000),
-                blurRadius: 18,
-                offset: Offset(0, 4),
-              ),
-            ],
+        if (includeTitle) ...[
+          Text(
+            _video.title,
+            maxLines: 2,
+            overflow: TextOverflow.ellipsis,
+            style: const TextStyle(
+              color: Colors.white,
+              fontSize: 32,
+              fontWeight: FontWeight.w800,
+              letterSpacing: -0.6,
+              height: 1.15,
+              shadows: [
+                Shadow(
+                  color: Color(0xB3000000),
+                  blurRadius: 18,
+                  offset: Offset(0, 4),
+                ),
+              ],
+            ),
           ),
-        ),
-        const SizedBox(height: 10),
+          const SizedBox(height: 10),
+        ],
         Wrap(
           spacing: 8,
           runSpacing: 6,

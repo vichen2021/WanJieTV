@@ -23,6 +23,30 @@ def prepare_api14():
 
 API14=prepare_api14()
 
+LITE_RUNTIME_JARS=[
+ {'name':'okhttp-3.12.13.jar','url':'https://repo.maven.apache.org/maven2/com/squareup/okhttp3/okhttp/3.12.13/okhttp-3.12.13.jar','sha256':'508234e024ef7e270ab1a6d5b356f5b98e786511239ca986d684fd1e2cf7bc82'},
+ {'name':'okio-1.17.2.jar','url':'https://repo.maven.apache.org/maven2/com/squareup/okio/okio/1.17.2/okio-1.17.2.jar','sha256':'f80ce42d2ffac47ad4c47e1d6f980d604d247ceb1a886705cf4581ab0c9fe2b8'},
+ {'name':'gson-2.8.9.jar','url':'https://repo.maven.apache.org/maven2/com/google/code/gson/gson/2.8.9/gson-2.8.9.jar','sha256':'d3999291855de495c94c743761b8ab5176cfeabe281a5ab0d8e8d45326fd703e'},
+ {'name':'jsoup-1.13.1.jar','url':'https://repo.maven.apache.org/maven2/org/jsoup/jsoup/1.13.1/jsoup-1.13.1.jar','sha256':'e2b99c0d2fa39f69f27efb1c0016390713feb2f2e02d8ea7f1c36b780271598a'},
+]
+
+def prepare_lite_runtime_jars():
+ out=[]
+ cache_dir=ROOT/'tools/lite-dependencies';cache_dir.mkdir(parents=True,exist_ok=True)
+ alt_dir=ROOT/'tools/java-dependencies'
+ for item in LITE_RUNTIME_JARS:
+  p=cache_dir/item['name']
+  if not p.exists():
+   alt=alt_dir/item['name']
+   if alt.exists() and hashlib.sha256(alt.read_bytes()).hexdigest()==item['sha256']:
+    shutil.copy2(alt,p)
+   else:
+    p.write_bytes(urllib.request.urlopen(item['url'],timeout=40).read())
+  if hashlib.sha256(p.read_bytes()).hexdigest()!=item['sha256']:
+   raise RuntimeError(f"Lite runtime dependency digest mismatch: {item['name']}")
+  out.append(p)
+ return out
+
 def build():
  candidate='--candidate' in sys.argv
  global BUILD,DIST
@@ -38,7 +62,7 @@ def build():
  digest=hashlib.sha256(dep.read_bytes()).hexdigest()
  if not pin.exists():raise RuntimeError('Record independently reviewed dependency digest in lite/zxing.sha256')
  if digest!=pin.read_text().strip():raise RuntimeError('ZXing digest mismatch')
- dependencies=[dep];native={}
+ dependencies=[dep]+prepare_lite_runtime_jars();native={}
  conscrypt_item={'name':'conscrypt-android','url':'https://repo.maven.apache.org/maven2/org/conscrypt/conscrypt-android/2.5.2/conscrypt-android-2.5.2.aar','sha256':'42d18979caf53f5ef68548c76d4c98b41adb910a32ad9448133f9c5b20bd65a3'}
  archive=ROOT/'tools/lite-dependencies'/conscrypt_item['url'].rsplit('/',1)[1];archive.parent.mkdir(parents=True,exist_ok=True)
  if not archive.exists():archive.write_bytes(urllib.request.urlopen(conscrypt_item['url'],timeout=40).read())

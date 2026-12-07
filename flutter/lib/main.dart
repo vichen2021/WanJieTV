@@ -1,6 +1,6 @@
 import 'dart:async';
 import 'dart:io';
-import 'dart:ui' show PlatformDispatcher, PointerDeviceKind;
+import 'dart:ui' show DisplayFeatureType, PlatformDispatcher, PointerDeviceKind;
 import 'package:window_manager/window_manager.dart';
 import 'package:flutter/cupertino.dart';
 import 'package:flutter/foundation.dart';
@@ -11,6 +11,7 @@ import 'core/app_notice_service.dart';
 import 'core/cms_account.dart';
 import 'core/cms_service_client.dart';
 import 'core/cms_client.dart';
+import 'core/curated_discovery.dart';
 import 'core/download_service.dart';
 import 'core/launch_diagnostics.dart';
 import 'core/macos_window_bounds.dart';
@@ -19,13 +20,15 @@ import 'core/ohos_runtime.dart';
 import 'core/secure_credential_store.dart';
 import 'core/storage_service.dart';
 import 'core/video_kernel.dart';
+import 'core/windows_profile_dir.dart';
+import 'core/windows_window_bounds.dart';
 import 'ui/adaptive_shell.dart';
 import 'ui/apple_theme.dart';
+import 'ui/ios_launch_splash.dart';
 import 'ui/ios_liquid_glass.dart';
 import 'ui/tv/tv_living_room_shell.dart';
 import 'ui/windows_title_bar.dart';
 import 'ui/windows_appearance.dart';
-
 typedef MarcoAppBootstrapResult = ({StorageService storage, CmsClient client});
 
 bool _isIosAppPlatform() =>
@@ -47,9 +50,15 @@ Future<MarcoAppBootstrapResult> _defaultBootstrapApp() async {
     }
   }
   MarcoLaunchDiagnostics.record('storage_init_start');
+  final curatedWarmFuture = CuratedDiscoveryService.warmFromDisk();
   final storage = await StorageService.init(
     deferSecureCredentialHydration: !kIsWeb && Platform.isIOS,
   );
+  // Let the tiny curated snapshot JSON finish hydrating before Frame 1 builds
+  // (bounded tightly so cold launch is never blocked on slow storage).
+  try {
+    await curatedWarmFuture.timeout(const Duration(milliseconds: 120));
+  } catch (_) {}
   MarcoLaunchDiagnostics.record(
     'storage_init_done',
     'subs=${storage.getSubscriptions().length}',
@@ -64,6 +73,12 @@ void _applyWinningBootstrapSideEffects(MarcoAppBootstrapResult result) {
   final storage = result.storage;
   MarcoMovieApp.configureBusiness(storage);
   final client = result.client;
+  if (!kIsWeb &&
+      Platform.isWindows &&
+      defaultTargetPlatform == TargetPlatform.windows) {
+    final boundsController = WindowsWindowBoundsController.installShared(storage);
+    unawaited(boundsController.restoreOnStartup());
+  }
   AppLog.instance.setLogDirectory(
     Directory('${storage.dataDirectory.path}/logs'),
   );
@@ -76,13 +91,18 @@ void _applyWinningBootstrapSideEffects(MarcoAppBootstrapResult result) {
           .catchError((_) {}),
     );
   }
-  if (!kIsWeb && Platform.isMacOS) {
+  if (!kIsWeb &&
+      Platform.isMacOS &&
+      defaultTargetPlatform == TargetPlatform.macOS) {
     final macBounds = MacosWindowBoundsController.installShared(storage);
     unawaited(macBounds.syncOnStartup(initialThemeMode: AppleTheme.mode.value));
     AppleTheme.mode.addListener(() {
       macBounds.applyAppearanceMode(AppleTheme.mode.value);
     });
   }
+  // Do not block Windows/desktop first frame on DownloadService disk/folder
+  // probing or completed-file checks; restore runs asynchronously in background
+  // while newly clicked downloads merge safely into the queue.
   unawaited(
     DownloadService.instance.init(client).catchError((Object e) {
       debugPrint('DownloadService init warning: $e');
@@ -90,8 +110,9 @@ void _applyWinningBootstrapSideEffects(MarcoAppBootstrapResult result) {
   );
 }
 
-Future<void> main() async {
+Future<void> main(List<String> args) async {
   WidgetsFlutterBinding.ensureInitialized();
+  configureWindowsDataDirOverride(args);
   AppLog.init();
   MarcoLaunchDiagnostics.record('dart_main');
   FlutterError.onError = (FlutterErrorDetails details) {
@@ -102,14 +123,11 @@ Future<void> main() async {
     debugPrint('Uncaught platform error: $error');
     return true;
   };
-  if (!kIsWeb && Platform.isIOS) {
-    try {
-      await OhosRuntime.ensureInitialized()
-          .timeout(const Duration(seconds: 2));
-    } catch (e) {
-      debugPrint('OhosRuntime init skipped on iOS: $e');
-    }
-  } else {
+  // On iOS/iPadOS, never block `runApp` on an unused HarmonyOS probe channel:
+  // painting Frame 1 synchronously inside `didFinishLaunchingWithOptions`
+  // prevents iPadOS Home Screen icon-zoom transactions from stalling on an
+  // unpresented CAMetalLayer surface.
+  if (!kIsWeb && !Platform.isIOS) {
     await OhosRuntime.ensureInitialized();
   }
   if (Platform.isWindows || Platform.isMacOS || Platform.isLinux) {
@@ -173,7 +191,8 @@ class MarcoBootstrapApp extends StatefulWidget {
   State<MarcoBootstrapApp> createState() => _MarcoBootstrapAppState();
 }
 
-class _MarcoBootstrapAppState extends State<MarcoBootstrapApp> {
+class _MarcoBootstrapAppState extends State<MarcoBootstrapApp>
+    with WidgetsBindingObserver {
   MarcoAppBootstrapResult? _ready;
   Object? _error;
   bool _timedOut = false;
@@ -183,10 +202,34 @@ class _MarcoBootstrapAppState extends State<MarcoBootstrapApp> {
   @override
   void initState() {
     super.initState();
+    WidgetsBinding.instance.addObserver(this);
     WidgetsBinding.instance.addPostFrameCallback((_) {
       MarcoLaunchDiagnostics.record('flutter_first_frame');
     });
     unawaited(_startBootstrap());
+  }
+
+  @override
+  void dispose() {
+    WidgetsBinding.instance.removeObserver(this);
+    super.dispose();
+  }
+
+  @override
+  void didChangeMetrics() {
+    // When iPadOS attaches/resizes the UIWindowScene after a Home Screen launch,
+    // force a fresh Flutter frame so the surface never remains blank.
+    WidgetsBinding.instance.scheduleFrame();
+    if (mounted && _ready == null) {
+      setState(() {});
+    }
+  }
+
+  @override
+  void didChangeAppLifecycleState(AppLifecycleState state) {
+    if (state == AppLifecycleState.resumed) {
+      WidgetsBinding.instance.scheduleFrame();
+    }
   }
 
   Future<void> _startBootstrap() async {
@@ -272,39 +315,22 @@ class _MarcoBootstrapAppState extends State<MarcoBootstrapApp> {
         isDark ? AppleColors.labelPrimary : ApplePalette.light.labelPrimary;
     final secondaryFg =
         isDark ? AppleColors.labelSecondary : ApplePalette.light.labelSecondary;
-    return MediaQuery.fromView(
-      view: View.of(context),
-      child: Directionality(
-        textDirection: TextDirection.ltr,
-        child: Theme(
-          data: isDark ? ThemeData.dark() : ThemeData.light(),
-          child: ColoredBox(
-            key: const ValueKey('marco-bootstrap-surface'),
-            color: bg,
-            child: Center(
-              child: Padding(
-                padding: const EdgeInsets.symmetric(horizontal: 32),
-                child: Column(
-                  mainAxisSize: MainAxisSize.min,
-                  children: [
-                    MarcoBrandLogo(
-                      iconSize: 56,
-                      fontSize: 20,
-                      stacked: true,
-                      forceLightInk: isDark,
-                    ),
-                    const SizedBox(height: 22),
-                    if (_error == null)
-                      CupertinoActivityIndicator(
+    final isIosStyleLaunch = _isIosAppPlatform();
+    Widget buildStatusAccessory(BuildContext innerContext) {
+      if (_error == null) {
+        return CupertinoActivityIndicator(
                         key: const ValueKey('marco-bootstrap-spinner'),
-                        animating: !View.of(context)
+          animating: !View.of(innerContext)
                             .platformDispatcher
                             .accessibilityFeatures
                             .disableAnimations,
-                        radius: 12,
+          radius: isIosStyleLaunch ? 10 : 12,
                         color: secondaryFg,
-                      )
-                    else ...[
+        );
+      }
+      return Column(
+        mainAxisSize: MainAxisSize.min,
+        children: [
                       Text(
                         _timedOut ? '初始化响应超时，请重试' : '初始化未完成，请重试',
                         textAlign: TextAlign.center,
@@ -341,12 +367,46 @@ class _MarcoBootstrapAppState extends State<MarcoBootstrapApp> {
                         child: const Text('重新加载'),
                       ),
                     ],
+      );
+    }
+
+    return MediaQuery.fromView(
+      view: View.of(context),
+      child: Directionality(
+        textDirection: TextDirection.ltr,
+        child: Theme(
+          data: isDark ? ThemeData.dark() : ThemeData.light(),
+          child: Builder(
+            builder: (innerContext) => ColoredBox(
+              key: const ValueKey('marco-bootstrap-surface'),
+              color: bg,
+              child: isIosStyleLaunch
+                  ? IosLaunchStageView(
+                      isDark: isDark,
+                      showWordmark: _error == null,
+                      bottomAccessory: buildStatusAccessory(innerContext),
+                    )
+                  : Center(
+                      child: Padding(
+                        padding: const EdgeInsets.symmetric(horizontal: 32),
+                        child: Column(
+                          mainAxisSize: MainAxisSize.min,
+                          children: [
+                            MarcoBrandLogo(
+                              iconSize: 56,
+                              fontSize: 20,
+                              stacked: true,
+                              forceLightInk: isDark,
+                            ),
+                            const SizedBox(height: 22),
+                            buildStatusAccessory(innerContext),
                   ],
                 ),
               ),
             ),
           ),
         ),
+      ),
       ),
     );
   }
@@ -428,27 +488,55 @@ class MarcoMovieApp extends StatefulWidget {
   State<MarcoMovieApp> createState() => _MarcoMovieAppState();
 }
 
+// A popped route stops being current before its overlay entries disappear.
+// Keep native chrome below the exiting sheet or detail until Flutter removes it.
+class _OhosDockNavigatorObserver extends NavigatorObserver {
+  final coveringTransitions = ValueNotifier<int>(0);
+
+  @override
+  void didPop(Route<dynamic> route, Route<dynamic>? previousRoute) {
+    if (previousRoute == null || route is! TransitionRoute<dynamic>) return;
+    coveringTransitions.value++;
+    route.completed.then((_) => coveringTransitions.value--);
+  }
+}
+
 class _MarcoMovieAppState extends State<MarcoMovieApp> {
+  late final _ohosDockObserver = _OhosDockNavigatorObserver();
+  late final _ohosWindowChanges = Listenable.merge([
+    OhosRuntime.reduceMotion,
+    OhosRuntime.foldGeometry,
+  ]);
   final IosRootTabNavigatorObserver _rootTabNavigatorObserver =
       IosRootTabNavigatorObserver();
 
   @override
   Widget build(BuildContext context) {
     final isWin = defaultTargetPlatform == TargetPlatform.windows;
-    final primaryFont = isWin ? 'Microsoft YaHei UI' : null;
+    final primaryFont = OhosRuntime.isOhos
+        ? 'HarmonyOS Sans'
+        : isWin
+            ? 'Microsoft YaHei UI'
+            : null;
+    final fontFallback = OhosRuntime.isOhos
+        ? const ['HarmonyOS Sans SC', 'sans-serif']
+        : MarcoMovieApp._cjkFontFallback;
     return ValueListenableBuilder<ThemeMode>(
       valueListenable: AppleTheme.mode,
       builder: (context, themeMode, _) {
         return MaterialApp(
           scrollBehavior: const AppScrollBehavior(),
-          navigatorObservers: <NavigatorObserver>[_rootTabNavigatorObserver],
-      title: '玩界影视',
+          navigatorObservers: <NavigatorObserver>[
+            _rootTabNavigatorObserver,
+            if (OhosRuntime.isOhos) _ohosDockObserver,
+          ],
+          title: '玩界影视',
           debugShowCheckedModeBanner: false,
           themeMode: themeMode,
           theme: ThemeData(
             brightness: Brightness.light,
             fontFamily: primaryFont,
-            fontFamilyFallback: MarcoMovieApp._cjkFontFallback,
+            fontFamilyFallback: fontFallback,
             scaffoldBackgroundColor: ApplePalette.light.background,
             canvasColor: ApplePalette.light.groupedPrimary,
             primaryColor: ApplePalette.light.accent,
@@ -458,11 +546,11 @@ class _MarcoMovieAppState extends State<MarcoMovieApp> {
               scaffoldBackgroundColor: ApplePalette.light.background,
               barBackgroundColor: ApplePalette.light.navBarBg,
               textTheme: CupertinoTextThemeData(
-                primaryColor: ApplePalette.light.labelPrimary,
+                primaryColor: ApplePalette.light.accent,
                 textStyle: TextStyle(
                   color: ApplePalette.light.labelPrimary,
                   fontFamily: primaryFont,
-                  fontFamilyFallback: MarcoMovieApp._cjkFontFallback,
+                  fontFamilyFallback: fontFallback,
                 ),
               ),
             ),
@@ -487,7 +575,7 @@ class _MarcoMovieAppState extends State<MarcoMovieApp> {
           darkTheme: ThemeData(
             brightness: Brightness.dark,
             fontFamily: primaryFont,
-            fontFamilyFallback: MarcoMovieApp._cjkFontFallback,
+            fontFamilyFallback: fontFallback,
             scaffoldBackgroundColor: AppleColors.background,
             canvasColor: AppleColors.groupedPrimary,
             primaryColor: AppleColors.systemBlue,
@@ -497,11 +585,11 @@ class _MarcoMovieAppState extends State<MarcoMovieApp> {
               scaffoldBackgroundColor: AppleColors.background,
               barBackgroundColor: const Color(0xB81C1C1E),
               textTheme: CupertinoTextThemeData(
-                primaryColor: AppleColors.labelPrimary,
+                primaryColor: AppleColors.systemBlue,
                 textStyle: TextStyle(
                   color: AppleColors.labelPrimary,
                   fontFamily: primaryFont,
-                  fontFamilyFallback: MarcoMovieApp._cjkFontFallback,
+                  fontFamilyFallback: fontFallback,
                 ),
               ),
             ),
@@ -543,13 +631,15 @@ class _MarcoMovieAppState extends State<MarcoMovieApp> {
                     Platform.isWindows &&
                     !Platform.environment.containsKey('FLUTTER_TEST'))
                 ? WindowsImmersiveFrame(child: child)
-                : child;
-            return AnnotatedRegion<SystemUiOverlayStyle>(
+                : (_isIosAppPlatform()
+                    ? IosLaunchCurtainHost(child: child)
+                    : child);
+            final content = AnnotatedRegion<SystemUiOverlayStyle>(
               value: overlayStyle,
               child: DefaultTextStyle.merge(
                 style: TextStyle(
                   fontFamily: primaryFont,
-                  fontFamilyFallback: MarcoMovieApp._cjkFontFallback,
+                  fontFamilyFallback: fontFallback,
                 ),
                 child: isWin
                     ? WindowsAppearanceHost(
@@ -558,6 +648,27 @@ class _MarcoMovieAppState extends State<MarcoMovieApp> {
                       )
                     : wrapped,
               ),
+            );
+            if (!OhosRuntime.isOhos) return content;
+            return ListenableBuilder(
+              listenable: _ohosWindowChanges,
+              child: content,
+              builder: (context, child) {
+                final media = MediaQuery.of(context);
+                final engineReportsFolds = media.displayFeatures.any((feature) =>
+                    feature.type == DisplayFeatureType.fold ||
+                    feature.type == DisplayFeatureType.hinge);
+                final folds = engineReportsFolds ? null : OhosRuntime.foldGeometry.value
+                    ?.featuresFor(media.size, media.devicePixelRatio);
+                return MediaQuery(
+                  data: media.copyWith(
+                    disableAnimations: OhosRuntime.reduceMotion.value || media.disableAnimations,
+                    displayFeatures: folds != null && folds.isNotEmpty
+                        ? [...media.displayFeatures, ...folds] : null,
+                  ),
+                  child: child!,
+                );
+              },
             );
           },
           home: ValueListenableBuilder<int>(
@@ -576,6 +687,8 @@ class _MarcoMovieAppState extends State<MarcoMovieApp> {
                 notices: MarcoMovieApp._notices,
                 services: MarcoMovieApp._services,
                 account: MarcoMovieApp._account,
+                ohosCoveringTransitions: OhosRuntime.isOhos
+                    ? _ohosDockObserver.coveringTransitions : null,
                 storage: widget.storage,
                 client: widget.client,
               );

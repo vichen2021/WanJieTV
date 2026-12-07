@@ -31,7 +31,7 @@ import java.util.concurrent.TimeUnit;
 final class CrashReportDialog {
     private static boolean promptedThisSession;
     private static CrashReportShareServer activeShareServer;
-    private static AppDialog activeShareDialog;
+    private static android.app.Dialog activeShareDialog;
 
     private CrashReportDialog() {}
 
@@ -39,7 +39,7 @@ final class CrashReportDialog {
         CrashReportShareServer srv = activeShareServer;
         activeShareServer = null;
         if (srv != null) srv.close();
-        AppDialog dlg = activeShareDialog;
+        android.app.Dialog dlg = activeShareDialog;
         activeShareDialog = null;
         if (dlg != null && dlg.isShowing()) {
             try {
@@ -626,17 +626,22 @@ final class CrashReportDialog {
                                 if (res.ok) {
                                     String tag =
                                             res.issueNumber > 0 ? ("#" + res.issueNumber) : "成功";
-                                    new AppDialog.Builder(a)
-                                            .setTitle("崩溃日志提交成功")
-                                            .setMessage(
-                                                    "已自动提交脱敏日志至 GitHub Issue "
-                                                            + tag
-                                                            + "。\n\n感谢你的反馈，我们会尽快跟进修复。"
-                                                            + (res.issueUrl.isEmpty()
-                                                                    ? ""
-                                                                    : ("\n\n地址：" + res.issueUrl)))
-                                            .setPositiveButton("知道了", null)
-                                            .show();
+                                    String msg =
+                                            "已自动提交脱敏日志至 GitHub Issue "
+                                                    + tag
+                                                    + "。\n\n感谢你的反馈，我们会尽快跟进修复。"
+                                                    + (res.issueUrl.isEmpty()
+                                                            ? ""
+                                                            : ("\n\n地址：" + res.issueUrl));
+                                    if (!a.isTvDevice()) {
+                                        a.notice("崩溃日志提交成功\n\n" + msg);
+                                    } else {
+                                        new AppDialog.Builder(a)
+                                                .setTitle("崩溃日志提交成功")
+                                                .setMessage(msg)
+                                                .setPositiveButton("知道了", null)
+                                                .show();
+                                    }
                                 } else {
                                     showQrFallbackDialog(a, chosen, res.errorMessage);
                                 }
@@ -663,21 +668,27 @@ final class CrashReportDialog {
             qrTargetUrl = CrashReportStore.buildGithubNewIssueUrl(chosen);
         }
 
+        final boolean tv = a.isTvDevice();
+        final MobileTheme.Palette p = tv ? null : MobileTheme.of(a);
         LinearLayout panel = a.vertical();
         panel.setGravity(Gravity.CENTER_HORIZONTAL);
         String reason =
                 failureReason == null || failureReason.isEmpty() ? "网络或服务不可达" : failureReason;
         TextView note =
                 a.text(
-                        lanMode
-                                ? ("自动提交 GitHub 失败（"
-                                        + reason
-                                        + "）。\n请用手机连接同一局域网并扫码，打开后可一键跳转 GitHub 提交 Issue、复制或下载完整脱敏日志：")
+                        tv
+                                ? (lanMode
+                                        ? ("自动提交 GitHub 失败（"
+                                                + reason
+                                                + "）。\n请用手机连接同一局域网并扫码，打开后可一键跳转 GitHub 提交 Issue、复制或下载完整脱敏日志：")
+                                        : ("自动提交 GitHub 失败（"
+                                                + reason
+                                                + "）。\n未检测到局域网地址，请直接用手机扫码打开预填好的 GitHub Issue 提交页："))
                                 : ("自动提交 GitHub 失败（"
                                         + reason
-                                        + "）。\n未检测到局域网地址，请直接用手机扫码打开预填好的 GitHub Issue 提交页："),
+                                        + "）。\n你可以直接在手机浏览器打开预填的 GitHub Issue 提交页，或复制链接发送反馈："),
                         13f,
-                        0xbce2e8f0);
+                        tv ? 0xbce2e8f0 : p.textSecondary);
         note.setLineSpacing(a.dp(2.5f), 1f);
         panel.addView(note, new LinearLayout.LayoutParams(-1, -2));
         a.gap(panel, 10);
@@ -689,16 +700,19 @@ final class CrashReportDialog {
             qr.setTag("crash-fallback-qr");
             qr.setContentDescription("崩溃日志扫码反馈二维码");
             qr.setImageBitmap(qrBmp);
-            panel.addView(qr, new LinearLayout.LayoutParams(qrSize, qrSize));
+            if (!tv) {
+                qr.setPadding(a.dp(8), a.dp(8), a.dp(8), a.dp(8));
+                qr.setBackground(a.bg(Color.WHITE, 14));
+                panel.addView(
+                        qr, new LinearLayout.LayoutParams(qrSize + a.dp(16), qrSize + a.dp(16)));
+            } else {
+                panel.addView(qr, new LinearLayout.LayoutParams(qrSize, qrSize));
+            }
         }
 
-        TextView urlTv =
-                a.text(
-                        lanMode
-                                ? qrTargetUrl
-                                : "https://github.com/Pilipala9919/MarcoMovie/issues/new",
-                        11.5f,
-                        MainActivity.WHITE);
+        final String issueTargetUrl =
+                lanMode ? qrTargetUrl : "https://github.com/Pilipala9919/MarcoMovie/issues/new";
+        TextView urlTv = a.text(issueTargetUrl, 11.5f, tv ? MainActivity.WHITE : p.accent);
         urlTv.setGravity(Gravity.CENTER);
         urlTv.setSingleLine(true);
         urlTv.setEllipsize(TextUtils.TruncateAt.MIDDLE);
@@ -707,14 +721,79 @@ final class CrashReportDialog {
 
         TextView expireTv =
                 a.text(
-                        lanMode ? "局域网扫码页有效 5 分钟 · 关闭弹窗立即停止服务" : "扫码将携带脱敏摘要直达 GitHub Issue",
+                        lanMode ? "局域网共享页有效 5 分钟 · 关闭即停止" : "链接将携带脱敏摘要直达 GitHub Issue",
                         11.5f,
-                        MainActivity.MUTED);
+                        tv ? MainActivity.MUTED : p.textSecondary);
         expireTv.setGravity(Gravity.CENTER);
         expireTv.setPadding(0, a.dp(4), 0, 0);
         panel.addView(expireTv, new LinearLayout.LayoutParams(-1, -2));
 
         final Runnable expiry = CrashReportDialog::closeActiveShareSession;
+        if (!tv) {
+            final String copyUrl = qrTargetUrl;
+            a.gap(panel, 12);
+            TextView openBtn = a.text("复制反馈链接并尝试打开浏览器", 14.5f, p.accentOnFill);
+            openBtn.setTypeface(null, Typeface.BOLD);
+            openBtn.setGravity(Gravity.CENTER);
+            openBtn.setMinimumHeight(a.dp(44));
+            openBtn.setBackground(a.bg(p.accent, 14));
+            MobileMotion.bindPress(openBtn, 0.96f);
+            openBtn.setOnClickListener(
+                    v -> {
+                        android.content.ClipboardManager cm =
+                                (android.content.ClipboardManager)
+                                        a.getSystemService(
+                                                android.content.Context.CLIPBOARD_SERVICE);
+                        if (cm != null) {
+                            cm.setPrimaryClip(
+                                    android.content.ClipData.newPlainText(
+                                            "Marco Movie Issue", copyUrl));
+                        }
+                        try {
+                            android.content.Intent viewIntent =
+                                    new android.content.Intent(
+                                            android.content.Intent.ACTION_VIEW,
+                                            android.net.Uri.parse(copyUrl));
+                            a.startActivity(viewIntent);
+                        } catch (Throwable ignored) {
+                            a.toast("已复制反馈链接，请粘贴至浏览器提交");
+                        }
+                    });
+            panel.addView(openBtn, new LinearLayout.LayoutParams(-1, a.dp(44)));
+            a.gap(panel, 8);
+
+            TextView retryBtn = a.text("重试自动提交", 14.5f, p.textPrimary);
+            retryBtn.setTypeface(null, Typeface.BOLD);
+            retryBtn.setGravity(Gravity.CENTER);
+            retryBtn.setMinimumHeight(a.dp(42));
+            retryBtn.setBackground(MobileTheme.subtleBg(a, 14));
+            MobileMotion.bindPress(retryBtn, 0.96f);
+            retryBtn.setOnClickListener(
+                    v -> {
+                        closeActiveShareSession();
+                        startHybridSubmit(a, chosen, true);
+                    });
+            panel.addView(retryBtn, new LinearLayout.LayoutParams(-1, a.dp(42)));
+
+            MobileBottomSheet.SheetHandle sh =
+                    MobileBottomSheet.showHandle(
+                            a, "提交崩溃日志", "自动提交失败时的备用方式", null, null, panel, true);
+            activeShareDialog = sh.dialog;
+            if (sh.dialog != null) {
+                sh.dialog.setOnDismissListener(
+                        d -> {
+                            a.ui.removeCallbacks(expiry);
+                            if (activeShareDialog == sh.dialog) activeShareDialog = null;
+                            CrashReportShareServer s = activeShareServer;
+                            activeShareServer = null;
+                            if (s != null) s.close();
+                        });
+            }
+            if (lanMode) {
+                a.ui.postDelayed(expiry, TimeUnit.MINUTES.toMillis(5));
+            }
+            return;
+        }
         final AppDialog dlg =
                 new AppDialog.Builder(a)
                         .setTitle("扫码提交崩溃日志")

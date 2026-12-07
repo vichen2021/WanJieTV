@@ -12,10 +12,12 @@ import android.view.WindowManager;
 import android.widget.FrameLayout;
 import android.widget.TextView;
 import com.pilipala.marcomovie.hud.EpisodeHoldSwitchOverlay;
+import java.util.Collections;
 import java.util.LinkedHashMap;
 import java.util.List;
 import java.util.Locale;
 import java.util.Map;
+import java.util.WeakHashMap;
 import java.util.concurrent.ExecutorService;
 import java.util.concurrent.Executors;
 import java.util.concurrent.Future;
@@ -44,8 +46,23 @@ final class PlaybackController {
                     });
     static final ExecutorService STORAGE_EXECUTOR = WatchHistory.STORAGE_EXECUTOR;
     private static final long DISK_SAVE_INTERVAL_MS = 15000L;
+    private static final Map<MainActivity, Boolean> SHORT_DRAMA_SESSIONS =
+            Collections.synchronizedMap(new WeakHashMap<MainActivity, Boolean>());
 
     private PlaybackController() {}
+
+    static void setShortDramaMode(MainActivity a, boolean enabled) {
+        if (a == null) return;
+        if (enabled) {
+            SHORT_DRAMA_SESSIONS.put(a, Boolean.TRUE);
+        } else {
+            SHORT_DRAMA_SESSIONS.remove(a);
+        }
+    }
+
+    static boolean isShortDramaMode(MainActivity a) {
+        return a != null && Boolean.TRUE.equals(SHORT_DRAMA_SESSIONS.get(a));
+    }
 
     static WatchHistory.Entry cloneBookmark(WatchHistory.Entry src) {
         return WatchHistory.cloneEntry(src);
@@ -55,7 +72,15 @@ final class PlaybackController {
         if (a.player == null || !a.prepared || a.playingBookmark == null) return;
         try {
             int rawPos = a.player.getCurrentPosition();
-            int position =
+            boolean isPlayingNow = a.player.isPlaying();
+            SeekCommitGuard guard = SeekCommitGuard.forHost(a);
+            guard.onPlaybackTick(rawPos, isPlayingNow, guard.buffering);
+            int position;
+            if (guard.isPendingSeek()) {
+                // Keep last confirmed reached position while a seek is still unconfirmed/stalled.
+                position = guard.historyPositionMs();
+            } else {
+                position =
                     a.playbackControls != null
                             ? a.playbackControls.displayPosition(rawPos)
                             : rawPos;
@@ -66,6 +91,10 @@ final class PlaybackController {
             }
             if (position < 1000 && a.playingBookmark.position >= 1000) {
                 position = a.playingBookmark.position;
+            }
+                if (guard.historyPositionMs() > 0 && guard.buffering) {
+                    position = guard.historyPositionMs();
+                }
             }
             a.playingBookmark.position = Math.max(0, position);
             int dur = a.player.getDuration();
@@ -98,9 +127,13 @@ final class PlaybackController {
         }
     }
 
+    private static Cms.Config playbackConfig(MainActivity a, Cms.Site site) {
+        return site != null && site.ownerConfig != null ? site.ownerConfig : a.config;
+    }
+
     static void resolveWebPage(
             MainActivity a, Cms.Site s, Cms.Video v, Cms.Episode ep, String prefix) {
-        String address = (prefix == null ? "" : prefix) + ep.url;
+        String address = ExternalParserResolver.buildWebParserUrl(prefix, ep.url);
         if (!Cms.isHttp(address)) {
             a.changingMiniEpisode = false;
             clearPlaybackLoading(a);
@@ -110,10 +143,10 @@ final class PlaybackController {
         final int ticket = a.generation;
         final int serial = a.playbackResolveSerial;
         try {
+            Cms.Config cfg = playbackConfig(a, s);
             List<Cms.SniffRule> sniffRules =
-                    a.config != null ? a.config.rules : java.util.Collections.emptyList();
-            List<String> adHosts =
-                    a.config != null ? a.config.ads : java.util.Collections.emptyList();
+                    cfg != null ? cfg.rules : java.util.Collections.emptyList();
+            List<String> adHosts = cfg != null ? cfg.ads : java.util.Collections.emptyList();
             String clickJs = ep.media != null ? ep.media.optString("click", "") : "";
             a.webResolver =
                     new WebResolver(
@@ -148,7 +181,10 @@ final class PlaybackController {
                                 }
                             });
             if (a.webResolver.view() != null) {
-                a.playbackLoading.addView(a.webResolver.view(), new FrameLayout.LayoutParams(1, 1));
+                ViewGroup host = a.playbackLoading != null ? a.playbackLoading : a.root;
+                if (host != null) {
+                    host.addView(a.webResolver.view(), new FrameLayout.LayoutParams(1, 1));
+                }
             }
         } catch (Exception error) {
             AppLog.w("PlaybackController", "WebResolver init failed", error);
@@ -209,14 +245,7 @@ final class PlaybackController {
         int epIdx = line != null ? line.episodes.indexOf(ep) : -1;
         for (WatchHistory.Entry entry : a.watchHistory()) {
             if (s.key.equals(entry.site) && v.id.equals(entry.id)) {
-                boolean sameName = ep.name != null && ep.name.equals(entry.episode);
-                boolean sameIndex =
-                        line != null
-                                && line.name != null
-                                && line.name.equals(entry.line)
-                                && epIdx >= 0
-                                && epIdx == entry.index;
-                if (sameName || sameIndex) {
+                if (HistoryResumeMatcher.matchesBookmarkSelection(line, ep, epIdx, entry)) {
                     return entry;
                 }
                 break;
@@ -238,33 +267,11 @@ final class PlaybackController {
     }
 
     private static boolean looksLikeNetdiskLine(Cms.Site s, Cms.Line line, String url) {
-        String combined =
-                ((s != null && s.name != null ? s.name : "")
-                                + " "
-                                + (line != null && line.name != null ? line.name : "")
-                                + " "
-                                + (url != null ? url : ""))
-                        .toLowerCase(Locale.ROOT);
-        return combined.contains("原画")
-                || combined.contains("原畫")
-                || combined.contains("网盘")
-                || combined.contains("百度")
-                || combined.contains("摆渡")
-                || combined.contains("夸克")
-                || combined.contains("夸父")
-                || combined.contains("阿里")
-                || combined.contains("天翼")
-                || combined.contains("移动")
-                || combined.contains("115")
-                || combined.contains("123")
-                || combined.contains("uc")
-                || combined.contains("pan")
-                || combined.contains("quark")
-                || combined.contains("baidu");
+        return !detectNetdiskDriveFromLine(s, line, url).isEmpty()
+                || NetdiskStore.isExtendedNetdiskLine(line);
     }
 
-    private static Cms.Episode findMatchingEpisode(
-            Cms.Line targetLine, Cms.Line fromLine, Cms.Episode ep) {
+    static Cms.Episode findMatchingEpisode(Cms.Line targetLine, Cms.Line fromLine, Cms.Episode ep) {
         if (targetLine == null || targetLine.episodes.isEmpty()) return null;
         if (ep != null && ep.name != null) {
             for (Cms.Episode candidate : targetLine.episodes) {
@@ -280,9 +287,129 @@ final class PlaybackController {
         return targetLine.episodes.get(0);
     }
 
+    static Cms.Episode matchUcShareFile(Cms.Line targetLine, JSONObject selected) {
+        if (targetLine == null
+                || selected == null
+                || !"uc".equals(NetdiskStore.detectDriveKeyFromLineName(targetLine.rawName())))
+            return null;
+        String fid = selected.optString("fid"), share = selected.optString("sId");
+        if (selected.isNull("fid")
+                || selected.isNull("sId")
+                || fid.trim().isEmpty()
+                || share.trim().isEmpty()) return null;
+        for (Cms.Episode candidate : targetLine.episodes) {
+            if (candidate == null || candidate.url == null || !candidate.url.startsWith("{"))
+                continue;
+            try {
+                JSONObject file = new JSONObject(candidate.url);
+                if (fid.equals(file.optString("fid")) && share.equals(file.optString("sId")))
+                    return candidate;
+            } catch (org.json.JSONException ignored) {
+            }
+        }
+        return null;
+    }
+
+    static String ucSharePage(Cms.Site site, Cms.Line line, Cms.Episode episode) {
+        if (site == null
+                || !"csp_WoGGGuard".equalsIgnoreCase(site.api)
+                || line == null
+                || !"uc".equals(NetdiskStore.detectDriveKeyFromLineName(line.rawName()))
+                || episode == null
+                || episode.url == null) return "";
+        try {
+            String shareId = new JSONObject(episode.url).optString("sId");
+            return shareId.matches("[A-Za-z0-9_-]{6,80}") ? "https://drive.uc.cn/s/" + shareId : "";
+        } catch (org.json.JSONException ignored) {
+            return "";
+        }
+    }
+
+    static void openUcSharePage(MainActivity a, String page) {
+        try {
+            a.startActivity(
+                    new android.content.Intent(
+                            android.content.Intent.ACTION_VIEW, Uri.parse(page)));
+        } catch (android.content.ActivityNotFoundException unavailable) {
+            a.toast("请安装可打开 UC 官方分享的浏览器");
+        }
+    }
+
     static void resolvePlayer(
             MainActivity a, Cms.Site s, Cms.Video v, Cms.Line line, Cms.Episode ep) {
         if (!s.supported() && a.playbackLoading != null) return;
+        final int choice = ++a.biliAuthRequest;
+        if (BiliPlayback.matches(s, line, ep)
+                && !(a.biliGuestGeneration == a.generation && a.biliGuestLine.get() == line)) {
+            a.activeLine = line;
+            a.activeEpisode = ep;
+            final int page = a.generation;
+            final MobileInlinePlayer inline = a.inlinePlayer;
+            a.worker.execute(
+                    () -> {
+                        boolean configured = AccountPanel.isDriveLoggedIn(a, "bili");
+                        a.ui.post(
+                                () -> {
+                                    if (a.isFinishing()
+                                            || a.generation != page
+                                            || choice != a.biliAuthRequest
+                                            || a.activeLine != line
+                                            || a.activeEpisode != ep
+                                            || a.inlinePlayer != inline) return;
+                                    if (configured) resolveSelectedEpisode(a, s, v, line, ep);
+                                    else offerBiliPlayback(a, s, v, line, ep, false);
+                                });
+                    });
+            return;
+        }
+        resolveSelectedEpisode(a, s, v, line, ep);
+    }
+
+    private static void offerBiliPlayback(
+            MainActivity a,
+            Cms.Site site,
+            Cms.Video video,
+            Cms.Line line,
+            Cms.Episode ep,
+            boolean denied) {
+        final int page = a.generation;
+        final MobileInlinePlayer inline = a.inlinePlayer;
+        final int choice = a.biliAuthRequest;
+        if (inline != null) inline.showAccountWaiting();
+        Runnable resume =
+                () -> {
+                    if (a.isFinishing()
+                            || a.generation != page
+                            || choice != a.biliAuthRequest
+                            || a.activeLine != line
+                            || a.activeEpisode != ep
+                            || a.inlinePlayer != inline) return;
+                    resolveSelectedEpisode(a, site, video, line, ep);
+                };
+        Runnable guest =
+                () -> {
+                    a.biliGuestGeneration = page;
+                    a.biliGuestLine = new java.lang.ref.WeakReference<>(line);
+                    resume.run();
+                };
+        BiliPlayback.offer(
+                a,
+                site,
+                ep,
+                denied,
+                resume,
+                guest,
+                () -> {
+                    if (a.generation == page
+                            && a.activeLine == line
+                            && a.activeEpisode == ep
+                            && inline != null
+                            && a.inlinePlayer == inline) inline.showResolveFailure("可以重试本集或选择其他线路");
+                });
+    }
+
+    private static void resolveSelectedEpisode(
+            MainActivity a, Cms.Site s, Cms.Video v, Cms.Line line, Cms.Episode ep) {
         if (a.miniMode) {
             a.changingMiniEpisode = true;
             showEpisodeDetails(a, s, v);
@@ -301,17 +428,25 @@ final class PlaybackController {
                     rewrittenEpUrl == null
                             ? ""
                             : rewrittenEpUrl.split("[?#]", 2)[0].toLowerCase(Locale.ROOT);
+            boolean declaredParser =
+                    ExternalParserResolver.declaredParserLine(
+                            playbackConfig(a, s), line != null ? line.rawName() : "");
             boolean looksLikeWebPage =
                     cleanPath.endsWith(".html")
                             || cleanPath.endsWith(".htm")
                             || cleanPath.endsWith(".shtml")
-                            || cleanPath.contains("/share/");
+                            || cleanPath.contains("/share/")
+                            || ExternalParserResolver.isKnownVipPageUrl(rewrittenEpUrl)
+                            || declaredParser;
             if (Cms.isDirectStreamUrl(rewrittenEpUrl)
                     || (!s.requiresParser && Cms.isMedia(rewrittenEpUrl) && !looksLikeWebPage)) {
                 openPlayer(a, s, v, ep);
                 return;
             }
-            if (v != null && v.lines != null) {
+            if (!declaredParser
+                    && !BiliPlayback.matches(s, line, ep)
+                    && v != null
+                    && v.lines != null) {
                 for (Cms.Line sibling : v.lines) {
                     if (sibling == line) continue;
                     Cms.Episode match = findMatchingEpisode(sibling, line, ep);
@@ -339,7 +474,7 @@ final class PlaybackController {
                                 Cms.Site targetSite = s;
                                 Cms.Line chosenLine = line;
                                 Cms.Episode chosenEp = ep;
-                                String targetFlag = line != null ? line.name : "";
+                                String targetFlag = line != null ? line.rawName() : "";
                                 String targetId = ep.url != null ? ep.url : "";
                                 if (targetId.regionMatches(true, 0, "push://", 0, 7)) {
                                     Cms.Site pushSite = findPushSite(a);
@@ -347,7 +482,10 @@ final class PlaybackController {
                                         targetSite = pushSite;
                                         String pushTarget = targetId.substring(7);
                                         Cms.Listing pushList =
-                                                Cms.listing(a.engine(pushSite).detail(pushTarget));
+                                                Cms.listing(
+                                                        SourceController.engineForPlayback(
+                                                                        a, pushSite)
+                                                                .detail(pushTarget));
                                         if (!pushList.videos.isEmpty()
                                                 && !pushList.videos.get(0).lines.isEmpty()
                                                 && !pushList.videos
@@ -368,7 +506,8 @@ final class PlaybackController {
                                 try {
                                     result =
                                             new JSONObject(
-                                                    a.engine(targetSite)
+                                                    SourceController.engineForPlayback(
+                                                                    a, targetSite)
                                                             .player(targetFlag, targetId));
                                     resolvedCandidate =
                                             MediaOptions.episode(targetSite, chosenEp, result);
@@ -379,7 +518,9 @@ final class PlaybackController {
                                             String pushTarget = resolvedCandidate.url.substring(7);
                                             Cms.Listing pushList =
                                                     Cms.listing(
-                                                            a.engine(pushSite).detail(pushTarget));
+                                                            SourceController.engineForPlayback(
+                                                                            a, pushSite)
+                                                                    .detail(pushTarget));
                                             if (!pushList.videos.isEmpty()
                                                     && !pushList.videos.get(0).lines.isEmpty()
                                                     && !pushList.videos
@@ -392,7 +533,8 @@ final class PlaybackController {
                                                         pushList.videos.get(0).lines.get(0);
                                                 JSONObject pushRes =
                                                         new JSONObject(
-                                                                a.engine(pushSite)
+                                                                SourceController.engineForPlayback(
+                                                                                a, pushSite)
                                                                         .player(
                                                                                 pLine.name,
                                                                                 pLine.episodes.get(
@@ -422,26 +564,55 @@ final class PlaybackController {
                                                                 && (result.optInt("parse", 0) != 0
                                                                         || result.optInt("jx", 0)
                                                                                 != 0)));
+                                JSONObject ucFile = null;
+                                if (result != null
+                                        && result.optBoolean("ucSharePlaceholder")
+                                        && s == targetSite
+                                        && line != null
+                                        && "csp_WoGGGuard".equalsIgnoreCase(s.api)
+                                        && "uc"
+                                                .equals(
+                                                        NetdiskStore.detectDriveKeyFromLineName(
+                                                                line.rawName()))) {
+                                    try {
+                                        ucFile = new JSONObject(targetId);
+                                    } catch (org.json.JSONException ignored) {
+                                    }
+                                }
                                 if (!primaryPlayable
                                         && v != null
                                         && v.lines != null
                                         && v.lines.size() > 1
-                                        && !looksLikeNetdiskLine(s, line, targetId)) {
+                                        && !BiliPlayback.authError(
+                                                s, line, ep, pluginMessage(result))
+                                        && !(result != null
+                                                && result.optInt("code", 0) == -101
+                                                && BiliPlayback.matches(s, line, ep))
+                                        && !(primaryError != null
+                                                && BiliPlayback.authError(
+                                                        s, line, ep, primaryError.getMessage()))
+                                        && (ucFile != null
+                                                || !looksLikeNetdiskLine(s, line, targetId))) {
                                     for (Cms.Line altLine : v.lines) {
                                         if (altLine == null
                                                 || altLine == line
                                                 || altLine.episodes.isEmpty()) {
                                             continue;
                                         }
-                                        Cms.Episode altEp = findMatchingEpisode(altLine, line, ep);
+                                        Cms.Episode altEp =
+                                                ucFile == null
+                                                        ? findMatchingEpisode(altLine, line, ep)
+                                                        : matchUcShareFile(altLine, ucFile);
                                         if (altEp == null || altEp.url == null) continue;
-                                        if (looksLikeNetdiskLine(s, altLine, altEp.url)) continue;
+                                        if (ucFile == null
+                                                && looksLikeNetdiskLine(s, altLine, altEp.url))
+                                            continue;
                                         try {
                                             JSONObject altRes =
                                                     new JSONObject(
-                                                            a.engine(s)
+                                                            SourceController.engineForPlayback(a, s)
                                                                     .player(
-                                                                            altLine.name,
+                                                                            altLine.rawName(),
                                                                             altEp.url));
                                             Cms.Episode altResolved =
                                                     MediaOptions.episode(s, altEp, altRes);
@@ -490,11 +661,9 @@ final class PlaybackController {
                                                         && s != null
                                                         && s.api != null
                                                         && s.api.startsWith(
-                                                                com.pilipala.emby.EmbyLibrary
-                                                                        .PREFIX))
+                                                                MobileEmbyLibrary.PREFIX))
                                                     try {
-                                                        com.pilipala.emby.EmbyAccounts.open(
-                                                                        a, s.api)
+                                                        MobileEmbyAccounts.open(a, s.api)
                                                                 .track(unused)
                                                                 .stop(0);
                                                     } catch (Exception ignored) {
@@ -511,6 +680,18 @@ final class PlaybackController {
                                                         resolved.url == null
                                                                 ? ""
                                                                 : resolved.url.trim();
+                                                String authMessage = pluginMessage(finalResult);
+                                                if (BiliPlayback.authError(
+                                                                s, finalLine, finalEp, authMessage)
+                                                        || (finalResult.optInt("code", 0) == -101
+                                                                && BiliPlayback.matches(
+                                                                        s, finalLine, finalEp))) {
+                                                    clearPlaybackLoading(a);
+                                                    a.changingMiniEpisode = false;
+                                                    offerBiliPlayback(
+                                                            a, s, v, finalLine, finalEp, true);
+                                                    return;
+                                                }
                                                 if (url.isEmpty() && finalEp.url != null) {
                                                     String fallbackEpUrl =
                                                             LocalProxy.rewrite(finalEp.url.trim());
@@ -521,16 +702,44 @@ final class PlaybackController {
                                                         resolved.url = fallbackEpUrl;
                                                     }
                                                 }
-                                                if (finalResult.optInt("parse", 0) != 0
-                                                        || finalResult.optInt("jx", 0) != 0) {
+                                                int parseFlag = finalResult.optInt("parse", 0);
+                                                int jxFlag = finalResult.optInt("jx", 0);
+                                                Cms.Config sourceConfig = playbackConfig(a, s);
+                                                if (ExternalParserResolver.inferMissingParserFlag(
+                                                        finalResult,
+                                                        url,
+                                                        sourceConfig,
+                                                        finalLine != null
+                                                                ? finalLine.rawName()
+                                                                : "")) {
+                                                    parseFlag = 1;
+                                                }
+                                                if (parseFlag != 0 || jxFlag != 0) {
                                                     String playPrefix =
-                                                            finalResult.optString(
-                                                                    "playUrl", s.playUrl);
-                                                    if ((playPrefix == null || playPrefix.isEmpty())
-                                                            && a.config != null
-                                                            && !a.config.parses.isEmpty()) {
+                                                            Cms.optSafeString(
+                                                                            finalResult,
+                                                                            "playUrl",
+                                                                            s.playUrl == null
+                                                                                    ? ""
+                                                                                    : s.playUrl)
+                                                                    .trim();
+                                                    List<Cms.Parse> cfgParses =
+                                                            sourceConfig != null
+                                                                    ? sourceConfig.parses
+                                                                    : java.util.Collections
+                                                                            .<Cms.Parse>emptyList();
+                                                    boolean needsJsonParser =
+                                                            ExternalParserResolver
+                                                                    .shouldRouteThroughExternalParsers(
+                                                                            parseFlag,
+                                                                            jxFlag,
+                                                                            playPrefix,
+                                                                            resolved.url,
+                                                                            cfgParses);
+                                                    if (needsJsonParser) {
                                                         clearPlaybackLoading(a);
-                                                        resolveCmsWithParser(a, s, v, resolved, "");
+                                                        resolveCmsWithParser(
+                                                                a, s, v, resolved, playPrefix);
                                                         return;
                                                     }
                                                     resolveWebPage(a, s, v, resolved, playPrefix);
@@ -539,28 +748,65 @@ final class PlaybackController {
                                                 clearPlaybackLoading(a);
                                                 if (url.isEmpty()) {
                                                     a.changingMiniEpisode = false;
+                                                    if (finalResult.optBoolean(
+                                                            "ucSharePlaceholder")) {
+                                                        String message =
+                                                                finalResult.optString("msg");
+                                                        String page =
+                                                                ucSharePage(s, finalLine, finalEp);
+                                                        failInPlaceSwitch(a, message);
+                                                        if (!page.isEmpty() && !a.privateMode) {
+                                                            if (a.inlinePlayer != null
+                                                                    && (a.current == null
+                                                                            || !a.current.player)) {
+                                                                a.inlinePlayer.offerUcSharePage(
+                                                                        page);
+                                                            } else {
+                                                                MobileBottomSheet.showConfirm(
+                                                                        a,
+                                                                        "UC 分享暂时无法直接播放",
+                                                                        message,
+                                                                        "查看 UC 官方分享",
+                                                                        false,
+                                                                        () ->
+                                                                                openUcSharePage(
+                                                                                        a, page));
+                                                            }
+                                                        }
+                                                        return;
+                                                    }
                                                     if (tryHistoryCrossSourceFailover(
                                                             a, s, a.resumeAt, "原片源未返回有效播放地址")) {
                                                         return;
                                                     }
                                                     String spiderMsg =
-                                                            finalResult
-                                                                    .optString(
+                                                            Cms.optSafeString(
+                                                                            finalResult,
                                                                             "msg",
-                                                                            finalResult.optString(
+                                                                            Cms.optSafeString(
+                                                                                    finalResult,
                                                                                     "message",
-                                                                                    finalResult
-                                                                                            .optString(
+                                                                                    Cms
+                                                                                            .optSafeString(
+                                                                                                    finalResult,
                                                                                                     "tip",
                                                                                                     "")))
                                                                     .trim();
-                                                    if (!spiderMsg.isEmpty()) {
-                                                        failInPlaceSwitch(a, spiderMsg);
-                                                    } else if (looksLikeNetdiskLine(
+                                                    if (looksLikeNetdiskLine(
                                                             s, finalLine, finalEp.url)) {
-                                                        failInPlaceSwitch(
+                                                        logNetdiskResolve(s, finalResult, "empty");
+                                                        offerPlayerNetdiskQrRetry(
                                                                 a,
-                                                                "该网盘线路未返回播放地址，请先在「网盘与账号」扫码登录对应网盘，或点击右上角 ⇄ 切换其他线路");
+                                                                s,
+                                                                v,
+                                                                finalLine,
+                                                                finalEp,
+                                                                finalResult,
+                                                                spiderMsg.isEmpty()
+                                                                        ? "该网盘线路需要扫码授权，扫码完成后将自动同步配置中心并继续当前线路播放。"
+                                                                        : spiderMsg);
+                                                    } else if (!spiderMsg.isEmpty()) {
+                                                        failInPlaceSwitch(a, spiderMsg);
                                                     } else {
                                                         failInPlaceSwitch(
                                                                 a, "当前线路未返回有效播放地址，请点击右上角 ⇄ 切换其他线路");
@@ -571,9 +817,16 @@ final class PlaybackController {
                                                         && !url.startsWith("magnet:?")) {
                                                     a.changingMiniEpisode = false;
                                                     if (looksLikeNetdiskLine(s, finalLine, url)) {
-                                                        failInPlaceSwitch(
+                                                        logNetdiskResolve(
+                                                                s, finalResult, "unsupported");
+                                                        offerPlayerNetdiskQrRetry(
                                                                 a,
-                                                                "该网盘线路需先在「网盘与账号」登录授权，或点击右上角 ⇄ 切换其他线路");
+                                                                s,
+                                                                v,
+                                                                finalLine,
+                                                                finalEp,
+                                                                finalResult,
+                                                                "该网盘线路需要扫码授权，扫码完成后将自动同步配置中心并继续播放。");
                                                     } else {
                                                         failInPlaceSwitch(
                                                                 a, "来源返回的播放协议暂不支持，请切换其他线路");
@@ -599,6 +852,11 @@ final class PlaybackController {
                                                     || ticket != a.generation) return;
                                             a.changingMiniEpisode = false;
                                             clearPlaybackLoading(a);
+                                            if (BiliPlayback.authError(
+                                                    s, line, ep, error.getMessage())) {
+                                                offerBiliPlayback(a, s, v, line, ep, true);
+                                                return;
+                                            }
                                             if (tryHistoryCrossSourceFailover(
                                                     a, s, a.resumeAt, "原片源解析失败")) {
                                                 return;
@@ -610,6 +868,46 @@ final class PlaybackController {
                             }
                         });
         a.pageRequests.add(request);
+    }
+
+    private static String pluginMessage(JSONObject result) {
+        if (result == null) return "";
+        return result.optString("msg")
+                + " "
+                + result.optString("message")
+                + " "
+                + result.optString("tip");
+    }
+
+    private static void logNetdiskResolve(Cms.Site site, JSONObject result, String stage) {
+        String api =
+                site != null && site.api != null && site.api.matches("csp_[A-Za-z0-9_]{1,72}")
+                        ? site.api
+                        : "other";
+        String message = pluginMessage(result).toLowerCase(java.util.Locale.ROOT);
+        AppLog.i(
+                "CloudPlayback",
+                "adapter="
+                        + api
+                        + " result="
+                        + stage
+                        + " code="
+                        + result.optInt("code", 0)
+                        + " status="
+                        + result.optInt("status", 0)
+                        + " urlField="
+                        + result.has("url")
+                        + " message="
+                        + !message.trim().isEmpty()
+                        + " auth="
+                        + (message.contains("扫码")
+                                || message.contains("登录")
+                                || message.contains("cookie")
+                                || message.contains("unauthorized"))
+                        + " missing="
+                        + (message.contains("失效")
+                                || message.contains("不存在")
+                                || message.contains("删除")));
     }
 
     private static String extractEmbeddedStreamUrl(String baseUrl, String body) {
@@ -640,105 +938,205 @@ final class PlaybackController {
         return "";
     }
 
+    private static String detectNetdiskDriveFromLine(Cms.Site s, Cms.Line line, String url) {
+        String provider = NetdiskStore.detectDriveKeyFromEpisodeUrl(url);
+        if (provider.isEmpty() && url != null && url.startsWith("push://"))
+            provider = NetdiskStore.detectDriveKeyFromEpisodeUrl(url.substring(7));
+        if (!provider.isEmpty()) return provider;
+        if (NetdiskStore.isExtendedNetdiskLine(line)
+                || NetdiskStore.hasExplicitDirectMediaUrl(line)) return "";
+        provider = NetdiskStore.detectLineDriveKey(line);
+        return !provider.isEmpty() || s == null
+                ? provider
+                : NetdiskStore.detectDriveKeyFromLineName(s.name);
+    }
+
+    static boolean netdiskLoginRequired(JSONObject result) {
+        if (result == null) return false;
+        String message = pluginMessage(result).toLowerCase(java.util.Locale.ROOT);
+        return result.optInt("code") == 401
+                || result.optInt("status") == 401
+                || message.contains("未登录")
+                || message.contains("请登录")
+                || message.contains("重新登录")
+                || message.contains("登录已过期")
+                || message.contains("扫码授权")
+                || message.contains("unauthorized")
+                || message.contains("login required");
+    }
+
+    static String netdiskSourceFailure(JSONObject result, String drive) {
+        String message = "";
+        for (String field : new String[] {"msg", "message", "tip"}) {
+            if (result != null && !result.isNull(field) && result.opt(field) instanceof String) {
+                message = result.optString(field).trim();
+                if (!message.isEmpty()) break;
+            }
+        }
+        String prefix = NetdiskStore.displayName(drive) + "线路";
+        if (message.isEmpty()) return prefix + "未返回可播放地址，请重试或切换线路";
+        message =
+                AppLog.sanitize(message)
+                        .replaceAll("(?i)https?://\\S+", "…")
+                        .replaceAll("[A-Za-z0-9_+/%=-]{20,}", "…")
+                        .replaceAll("\\p{Cntrl}", " ")
+                        .trim();
+        return prefix + "提示：" + message.substring(0, Math.min(message.length(), 120));
+    }
+
+    private static void offerPlayerNetdiskQrRetry(
+            final MainActivity a,
+            final Cms.Site s,
+            final Cms.Video v,
+            final Cms.Line line,
+            final Cms.Episode ep,
+            final JSONObject result,
+            final String reason) {
+        if (a == null || a.isFinishing()) return;
+        if (a.isTvDevice()) {
+            failInPlaceSwitch(a, reason);
+            return;
+        }
+        final String drive = detectNetdiskDriveFromLine(s, line, ep != null ? ep.url : "");
+        if (drive.isEmpty()) {
+            failInPlaceSwitch(a, "未能识别该线路所属网盘，请在云盘中心检查来源账号。");
+            return;
+        }
+        if (NetdiskStore.isLoggedIn(a, drive)) {
+            String scope = NetdiskCookieSync.siteScope(playbackConfig(a, s), s);
+            if (!netdiskLoginRequired(result)
+                    && NetdiskCookieSync.authorizedSiteAccounts(a, scope).containsKey(drive)) {
+                failInPlaceSwitch(a, netdiskSourceFailure(result, drive));
+                return;
+            }
+            int generation = a.generation;
+            MobileBottomSheet.showConfirm(
+                    a,
+                    NetdiskStore.displayName(drive) + "线路未能播放",
+                    "本机已有此网盘账号，可将已保存的网盘凭据同步到已添加的订阅源后重试。如授权已过期，可在云盘中心重新登录。",
+                    "同步并重试",
+                    false,
+                    () ->
+                            NetdiskCookieSync.syncAllSourcesAsync(
+                                    a,
+                                    false,
+                                    report -> {
+                                        if (a.generation != generation) return;
+                                        if (report != null && report.driveCount > 0)
+                                            resolvePlayer(a, s, v, line, ep);
+                                        else a.toast("同步失败，请检查云盘账号");
+                                    }));
+            return;
+        }
+        MobileBottomSheet.showConfirm(
+                a,
+                "需要登录" + NetdiskStore.displayName(drive),
+                reason,
+                "扫码登录并续播",
+                false,
+                () ->
+                        PersonalNetdiskBrowser.showQrLoginSheet(
+                                a,
+                                drive,
+                                true,
+                                () -> {
+                                    a.toast("登录完成，正在继续原线路播放…");
+                                    resolvePlayer(a, s, v, line, ep);
+                                }));
+    }
+
     static void resolveCmsWithParser(
             MainActivity a, Cms.Site s, Cms.Video v, Cms.Episode ep, String preferredPrefix) {
         if (a.playbackLoading != null) return;
         showPlaybackLoading(a);
         PluginDialogStyler.watch(a);
         final int serial = a.playbackResolveSerial, ticket = a.generation;
+        final String lineFlag = a.activeLine != null ? a.activeLine.rawName() : "";
         Future<?> request =
                 RequestScope.submit(
                         PLAYER_RESOLVE,
                         () -> {
-                            // 0. If ep.url is an HTML share wrapper with an embedded .m3u8/.mp4,
-                            // extract it directly before falling back to external parsers.
-                            if (ep.url != null && Cms.isHttp(ep.url)) {
-                                try {
-                                    String html = Cms.fetch(ep.url, s.headers);
-                                    String embedded = extractEmbeddedStreamUrl(ep.url, html);
-                                    if (Cms.isDirectStreamUrl(embedded)) {
-                                        final Cms.Episode directEp = new Cms.Episode();
-                                        directEp.name = ep.name;
-                                        directEp.url = embedded;
-                                        directEp.headers.putAll(
-                                                Cms.inheritedHeaders(s.api, embedded, s.headers));
+                            Cms.Config cfg = playbackConfig(a, s);
+                            List<Cms.Parse> allParses =
+                                    cfg != null && cfg.parses != null
+                                            ? cfg.parses
+                                            : java.util.Collections.<Cms.Parse>emptyList();
+                            final ExternalParserResolver.ResolutionOutcome outcome =
+                                    ExternalParserResolver.executeParserChain(
+                                            ep.url,
+                                            lineFlag,
+                                            preferredPrefix,
+                                            allParses,
+                                            s.headers,
+                                            s.name,
+                                            Cms::fetch,
+                                            PlaybackController::extractEmbeddedStreamUrl);
+                            if (Thread.currentThread().isInterrupted()) return;
                                         a.ui.post(
                                                 () -> {
                                                     if (serial != a.playbackResolveSerial
                                                             || ticket != a.generation
                                                             || a.isFinishing()) return;
+                                        if (ExternalParserResolver.ResolutionOutcome
+                                                .KIND_DIRECT_EMBEDDED
+                                                .equals(outcome.kind)) {
+                                            Cms.Episode directEp = new Cms.Episode();
+                                            directEp.name = ep.name;
+                                            directEp.url = outcome.url;
+                                            directEp.headers.putAll(
+                                                    Cms.inheritedHeaders(
+                                                            s.api, outcome.url, s.headers));
                                                     clearPlaybackLoading(a);
                                                     openPlayer(a, s, v, directEp);
-                                                });
-                                        return;
-                                    }
-                                } catch (Exception ignored) {
-                                }
-                            }
-                            // 1. Try preferredPrefix or JSON parsers in config.parses
-                            List<Cms.Parse> candidates = new java.util.ArrayList<>();
-                            if (preferredPrefix != null && Cms.isHttp(preferredPrefix)) {
-                                Cms.Parse direct = new Cms.Parse();
-                                direct.name = s.name;
-                                direct.url = preferredPrefix;
-                                direct.type = 1;
-                                direct.headers.putAll(s.headers);
-                                candidates.add(direct);
-                            }
-                            if (a.config != null && a.config.parses != null) {
-                                for (Cms.Parse p : a.config.parses) {
-                                    if (p != null && Cms.isHttp(p.url)) candidates.add(p);
-                                }
-                            }
-                            String webFallbackPrefix =
-                                    preferredPrefix != null ? preferredPrefix : "";
-                            for (int i = 0; i < Math.min(4, candidates.size()); i++) {
-                                if (Thread.currentThread().isInterrupted()) return;
-                                Cms.Parse p = candidates.get(i);
-                                if (p.type == 0 && webFallbackPrefix.isEmpty()) {
-                                    webFallbackPrefix = p.url;
-                                }
-                                if (p.type == 1 || p.type == 2 || p.type == 3 || i == 0) {
+                                        } else if (ExternalParserResolver.ResolutionOutcome
+                                                        .KIND_JSON_PARSER
+                                                        .equals(outcome.kind)
+                                                && outcome.rawJson != null) {
                                     try {
-                                        String targetUrl =
-                                                p.url + java.net.URLEncoder.encode(ep.url, "UTF-8");
-                                        String resp = Cms.fetch(targetUrl, p.headers);
-                                        if (resp != null && resp.trim().startsWith("{")) {
-                                            JSONObject jo = new JSONObject(resp.trim());
-                                            String mediaUrl = jo.optString("url", "").trim();
-                                            if (Cms.isMedia(mediaUrl)) {
-                                                final Cms.Episode resolved =
-                                                        MediaOptions.episode(s, ep, jo);
-                                                a.ui.post(
-                                                        () -> {
-                                                            if (serial != a.playbackResolveSerial
-                                                                    || ticket != a.generation
-                                                                    || a.isFinishing()) return;
+                                                Cms.Episode resolved =
+                                                        MediaOptions.episode(
+                                                                s, ep, outcome.rawJson);
+                                                if (resolved.headers.isEmpty()
+                                                        && !outcome.headers.isEmpty()) {
+                                                    resolved.headers.putAll(outcome.headers);
+                                                }
                                                             clearPlaybackLoading(a);
                                                             openPlayer(a, s, v, resolved);
-                                                        });
-                                                return;
+                                            } catch (Exception parseErr) {
+                                                a.changingMiniEpisode = false;
+                                                clearPlaybackLoading(a);
+                                                failInPlaceSwitch(a, a.message(parseErr));
                                             }
+                                        } else if (ExternalParserResolver.ResolutionOutcome
+                                                .KIND_WEB_SNIFF
+                                                .equals(outcome.kind)) {
+                                            Cms.Episode sniffEp = new Cms.Episode();
+                                            sniffEp.name = ep.name;
+                                            sniffEp.url = outcome.url;
+                                            sniffEp.headers.putAll(ep.headers);
+                                            Cms.mergeHeaders(sniffEp.headers, outcome.headers);
+                                            sniffEp.media = ep.media;
+                                            resolveWebPage(a, s, v, sniffEp, "");
+                                        } else if (ExternalParserResolver.ResolutionOutcome
+                                                .KIND_WEB_PARSER
+                                                .equals(outcome.kind)) {
+                                            if (!outcome.headers.isEmpty()) {
+                                                Cms.mergeHeaders(ep.headers, outcome.headers);
                                         }
-                                    } catch (Exception ignored) {
-                                    }
-                                }
-                            }
-                            final String finalPrefix = webFallbackPrefix;
-                            a.ui.post(
-                                    () -> {
-                                        if (serial != a.playbackResolveSerial
-                                                || ticket != a.generation
-                                                || a.isFinishing()) return;
-                                        if (Cms.isHttp(finalPrefix + ep.url)) {
-                                            resolveWebPage(a, s, v, ep, finalPrefix);
-                                        } else if (Cms.isMedia(ep.url)) {
+                                            resolveWebPage(a, s, v, ep, outcome.webPrefix);
+                                        } else if (ExternalParserResolver.ResolutionOutcome
+                                                .KIND_DIRECT_URL
+                                                .equals(outcome.kind)) {
                                             clearPlaybackLoading(a);
                                             openPlayer(a, s, v, ep);
                                         } else {
                                             a.changingMiniEpisode = false;
                                             clearPlaybackLoading(a);
-                                            failInPlaceSwitch(a, "此剧集需要外部解析，未找到可用解析接口");
+                                            failInPlaceSwitch(
+                                                    a,
+                                                    outcome.error.isEmpty()
+                                                            ? "此剧集需要外部解析，未找到可用解析接口"
+                                                            : outcome.error);
                                         }
                                     });
                         });
@@ -746,17 +1144,15 @@ final class PlaybackController {
     }
 
     static void showPlaybackLoading(MainActivity a) {
-        boolean inlineActive = a.inlinePlayer != null && !a.inlinePlayer.isClosed();
-        a.playbackLoadingFocus = inlineActive ? null : a.getCurrentFocus();
+        boolean showOverlay = a.isTvDevice();
+        a.playbackLoadingFocus = showOverlay ? a.getCurrentFocus() : null;
         if (a.markerHost != null) a.markerHost.abort();
         a.playbackLoading = new PlaybackLoading(a);
-        FrameLayout.LayoutParams lp =
-                inlineActive
-                        ? new FrameLayout.LayoutParams(1, 1)
-                        : new FrameLayout.LayoutParams(-1, -1);
-        a.root.addView(a.playbackLoading, lp);
+        if (showOverlay) {
+            a.root.addView(a.playbackLoading, new FrameLayout.LayoutParams(-1, -1));
+        }
         if (a.playerChrome != null) a.playerChrome.update();
-        if (!inlineActive) {
+        if (showOverlay) {
             a.playbackLoading.requestFocus();
         }
     }
@@ -780,6 +1176,7 @@ final class PlaybackController {
             if (e.url.startsWith("//")) {
                 e.url = "https:" + e.url;
             }
+            e.url = MediaOptions.stripInlineHeaders(e.url, e.headers);
             if (e.url.regionMatches(true, 0, "webview://", 0, 10)) {
                 e.url = e.url.substring(10).trim();
                 resolveWebPage(a, s, v, e, "");
@@ -908,10 +1305,14 @@ final class PlaybackController {
             Cms.Line line,
             Cms.Episode episode,
             int position) {
-        if (episode != null && episode.media != null && episode != a.activeEpisode) {
+        if (episode != null && episode.media != null) {
+            if (episode != a.activeEpisode) {
             episode.media.remove("_eofReconnectCount");
             episode.media.remove("_ioReconnectCount");
             episode.media.remove("_hwRetry");
+            } else {
+                clearTransientFallbackFlags(episode.media);
+            }
         }
         a.changingMiniEpisode = a.miniMode;
         a.resumeAt = position;
@@ -943,6 +1344,15 @@ final class PlaybackController {
 
     static void prepareInPlaceSwitch(MainActivity a, Cms.Line line, Cms.Episode episode) {
         a.fullscreenPlaybackSession++;
+        String incomingLeaseId =
+                episode != null && episode.media != null
+                        ? episode.media.optString("_cloudLeaseId", "")
+                        : "";
+        PersonalNetdiskBrowser.releaseActiveLeaseExcept(incomingLeaseId);
+        PersonalNetdiskBrowser.adoptLeaseIfMatching(incomingLeaseId);
+        SeekCommitGuard guard = SeekCommitGuard.forHost(a);
+        guard.onSeekFailedOrCancelled();
+        guard.buffering = false;
         finishSeek(a, false);
         savePlaybackHistory(a, true);
         stopWeb(a);
@@ -955,6 +1365,11 @@ final class PlaybackController {
             }
             a.player = null;
         }
+        String incomingBlurayLeaseId =
+                episode != null && episode.media != null
+                        ? episode.media.optString("_blurayLeaseId", "")
+                        : "";
+        BlurayIsoProxy.releaseInactiveLeases(a, incomingBlurayLeaseId);
         a.prepared = false;
         a.playing = false;
         if (a.playerChrome != null) {
@@ -962,12 +1377,56 @@ final class PlaybackController {
         }
     }
 
+    private static final java.util.WeakHashMap<MainActivity, Boolean> PRE_FULLSCREEN_PORTRAIT =
+            new java.util.WeakHashMap<>();
+
+    private static boolean readPreFullscreenPortrait(MainActivity a) {
+        if (a == null) return true;
+        Boolean cached = PRE_FULLSCREEN_PORTRAIT.get(a);
+        if (cached != null) return cached;
+        try {
+            return a.preFullscreenPortrait;
+        } catch (NoSuchFieldError ignored) {
+            return true;
+        }
+    }
+
+    private static void writePreFullscreenPortrait(MainActivity a, boolean portrait) {
+        if (a == null) return;
+        PRE_FULLSCREEN_PORTRAIT.put(a, portrait);
+        try {
+            a.preFullscreenPortrait = portrait;
+        } catch (NoSuchFieldError ignored) {
+        }
+    }
+
+    private static void refreshWindowTrackerSafe(MainActivity a) {
+        if (a == null) return;
+        try {
+            if (a.windowTracker != null) {
+                a.ui.post(
+                        () -> {
+                            try {
+                                if (a.windowTracker != null) a.windowTracker.refreshNow();
+                            } catch (Throwable ignored) {
+                            }
+                        });
+            }
+        } catch (NoSuchFieldError ignored) {
+        }
+    }
+
     static void showEpisodeDetails(MainActivity a, Cms.Site site, Cms.Video video) {
+        setShortDramaMode(a, false);
         releasePlayer(a);
         if (!a.isTvDevice()) {
             a.applyMobileSystemBars(false);
             a.setRequestedOrientation(android.content.pm.ActivityInfo.SCREEN_ORIENTATION_USER);
-            if (a.usableWidth > a.usableHeight && a.usableHeight > 0) {
+            if (shouldSwapToPortraitOnLeave(
+                    readPreFullscreenPortrait(a),
+                    a.usableWidth,
+                    a.usableHeight,
+                    resolveSmallestWidthDp(a))) {
                 int tmp = a.usableWidth;
                 a.usableWidth = a.usableHeight;
                 a.usableHeight = tmp;
@@ -984,8 +1443,41 @@ final class PlaybackController {
         }
     }
 
+    static boolean shouldSwapToPortraitOnLeave(
+            boolean preFullscreenPortrait,
+            int usableWidth,
+            int usableHeight,
+            float smallestWidthDp) {
+        if (usableWidth <= usableHeight || usableHeight <= 0) return false;
+        if (!preFullscreenPortrait) return false;
+        return smallestWidthDp < 600f;
+    }
+
+    private static float resolveSmallestWidthDp(MainActivity a) {
+        if (a == null) return 360f;
+        try {
+            if (a.windowTracker != null) {
+                MobileWindowState.WindowSnapshot snap = a.windowTracker.currentSnapshot();
+                if (snap != null && snap.widthPx > 0 && snap.heightPx > 0) {
+                    return Math.min(snap.widthDp(), snap.heightDp());
+                }
+            }
+            android.util.DisplayMetrics dm =
+                    a.getResources() != null ? a.getResources().getDisplayMetrics() : null;
+            float d = (dm != null && dm.density > 0f) ? dm.density : 1f;
+            int w = a.windowWidth();
+            int h = a.windowHeight();
+            if (w > 0 && h > 0) {
+                return Math.min(w, h) / d;
+            }
+        } catch (Throwable ignored) {
+        }
+        return 360f;
+    }
+
     static void leavePlayback(MainActivity a) {
         a.playerLocked = false;
+        setShortDramaMode(a, false);
         if (a.hideLockButton != null) {
             a.ui.removeCallbacks(a.hideLockButton);
             a.hideLockButton = null;
@@ -993,11 +1485,16 @@ final class PlaybackController {
         if (!a.isTvDevice()) {
             a.applyMobileSystemBars(false);
             a.setRequestedOrientation(android.content.pm.ActivityInfo.SCREEN_ORIENTATION_USER);
-            if (a.usableWidth > a.usableHeight && a.usableHeight > 0) {
+            if (shouldSwapToPortraitOnLeave(
+                    readPreFullscreenPortrait(a),
+                    a.usableWidth,
+                    a.usableHeight,
+                    resolveSmallestWidthDp(a))) {
                 int tmp = a.usableWidth;
                 a.usableWidth = a.usableHeight;
                 a.usableHeight = tmp;
             }
+            refreshWindowTrackerSafe(a);
         }
         if (!a.back.isEmpty()) {
             a.generation++;
@@ -1006,6 +1503,312 @@ final class PlaybackController {
             a.renderReturn(a.current);
             a.restore(a.current);
         } else a.onBackPressed();
+    }
+
+    static final class InlineReturn {
+        final Cms.Site site;
+        final Cms.Video video;
+        final Cms.Episode resolved;
+
+        InlineReturn(Cms.Site site, Cms.Video video, Cms.Episode resolved) {
+            this.site = site;
+            this.video = video;
+            this.resolved = resolved;
+        }
+    }
+
+    /**
+     * One-shot live {@link MoviePlayer} transfer between {@link MobileInlinePlayer} and fullscreen
+     * {@link #playerPage} so switching portrait inline ↔ landscape fullscreen rebinds the output
+     * surface in place without releasing the decoder, re-resolving URLs, re-buffering, or stalling.
+     */
+    static final class LivePlayerHandoff {
+        final MoviePlayer player;
+        final Cms.Site site;
+        final Cms.Video video;
+        final Cms.Line line;
+        final Cms.Episode rawEpisode;
+        final Cms.Episode resolvedEpisode;
+        final EnginePlan enginePlan;
+        final boolean playing;
+        final int videoWidth;
+        final int videoHeight;
+        final boolean hdrVideo;
+        final boolean compatibleOutput;
+        final String cloudLeaseId;
+        final VideoOutput.RetainedSurface retainedSurface;
+
+        LivePlayerHandoff(
+                MoviePlayer player,
+                Cms.Site site,
+                Cms.Video video,
+                Cms.Line line,
+                Cms.Episode rawEpisode,
+                Cms.Episode resolvedEpisode,
+                EnginePlan enginePlan,
+                boolean playing,
+                int videoWidth,
+                int videoHeight,
+                boolean hdrVideo,
+                boolean compatibleOutput,
+                String cloudLeaseId) {
+            this(
+                    player,
+                    site,
+                    video,
+                    line,
+                    rawEpisode,
+                    resolvedEpisode,
+                    enginePlan,
+                    playing,
+                    videoWidth,
+                    videoHeight,
+                    hdrVideo,
+                    compatibleOutput,
+                    cloudLeaseId,
+                    null);
+        }
+
+        LivePlayerHandoff(
+                MoviePlayer player,
+                Cms.Site site,
+                Cms.Video video,
+                Cms.Line line,
+                Cms.Episode rawEpisode,
+                Cms.Episode resolvedEpisode,
+                EnginePlan enginePlan,
+                boolean playing,
+                int videoWidth,
+                int videoHeight,
+                boolean hdrVideo,
+                boolean compatibleOutput,
+                String cloudLeaseId,
+                VideoOutput.RetainedSurface retainedSurface) {
+            this.player = player;
+            this.site = site;
+            this.video = video;
+            this.line = line;
+            this.rawEpisode = rawEpisode;
+            this.resolvedEpisode = resolvedEpisode;
+            this.enginePlan = enginePlan;
+            this.playing = playing;
+            this.videoWidth = videoWidth;
+            this.videoHeight = videoHeight;
+            this.hdrVideo = hdrVideo;
+            this.compatibleOutput = compatibleOutput;
+            this.cloudLeaseId = cloudLeaseId == null ? "" : cloudLeaseId;
+            this.retainedSurface = retainedSurface;
+        }
+    }
+
+    /**
+     * Pure-JVM output mode policy: {@link MpvPlayer} always renders sRGB via libplacebo on Android
+     * ({@code outputsHdrSurface() == false}) and destroys/re-initializes its HEVC decoder (wiping
+     * Dolby Vision RPU state) whenever {@code vo="null"} is triggered by a {@link
+     * android.view.SurfaceView} swap. Hosting {@link MpvPlayer} on {@link android.view.TextureView}
+     * allows zero-reinit {@link android.graphics.SurfaceTexture} handoff across inline/fullscreen
+     * transitions while keeping {@link android.view.SurfaceView} HDR passthrough intact for Media3.
+     */
+    static boolean shouldUseCompatibleVideoOutput(
+            int videoOutputPref, boolean softwareVideoActive, boolean mpvSelectedOrFallback) {
+        return videoOutputPref == 1 || softwareVideoActive || mpvSelectedOrFallback;
+    }
+
+    static boolean canHandoffLivePlayer(MoviePlayer mp, boolean prepared) {
+        if (mp == null || !prepared) return false;
+        if (mp instanceof SystemPlayer && android.os.Build.VERSION.SDK_INT < 26) {
+            return false;
+        }
+        return true;
+    }
+
+    static void detachAllPlayerListeners(MoviePlayer mp) {
+        if (mp == null) return;
+        try {
+            mp.setOnPreparedListener(null);
+            mp.setOnCompletionListener(null);
+            mp.setOnVideoSizeChangedListener(null);
+            mp.setOnErrorListener(null);
+            mp.setOnHdrChangedListener(null);
+            mp.setOnBufferingListener(null);
+            mp.setOnTextTracksChangedListener(null);
+            mp.setOnAudioTracksChangedListener(null);
+            mp.setSubtitleListener(null);
+            mp.setCuesListener(null);
+            mp.setOnSeekPositionListener(null);
+        } catch (Throwable ignored) {
+        }
+    }
+
+    private static LivePlayerHandoff consumeMatchingLiveHandoff(
+            MainActivity a, Cms.Site s, Cms.Video v, Cms.Episode ep) {
+        if (a == null || a.pendingLiveHandoff == null) return null;
+        LivePlayerHandoff candidate = a.pendingLiveHandoff;
+        a.pendingLiveHandoff = null;
+        boolean sameWork =
+                candidate.player != null
+                        && s != null
+                        && v != null
+                        && ep != null
+                        && candidate.site != null
+                        && candidate.video != null
+                        && candidate.resolvedEpisode != null
+                        && java.util.Objects.equals(candidate.site.key, s.key)
+                        && java.util.Objects.equals(candidate.video.id, v.id)
+                        && java.util.Objects.equals(candidate.resolvedEpisode.url, ep.url);
+        if (sameWork) {
+            return candidate;
+        }
+        try {
+            if (candidate.player != null) candidate.player.release();
+        } catch (Throwable ignored) {
+        }
+        if (candidate.retainedSurface != null) {
+            candidate.retainedSurface.releaseIfUnconsumed();
+        }
+        return null;
+    }
+
+    static boolean returnToPortraitInline(MainActivity a) {
+        InlineReturn session = a.fullscreenInlineReturn;
+        Cms.Line line = a.activeLine;
+        Cms.Episode episode = a.activeEpisode;
+        if (a.isTvDevice()
+                || a.isPortrait()
+                || a.playerLocked
+                || a.miniMode
+                || a.current == null
+                || !a.current.player
+                || a.isLive()
+                || a.isCast()
+                || session == null
+                || line == null
+                || episode == null) return false;
+
+        int position = a.player == null ? 0 : a.player.getCurrentPosition();
+        int resume =
+                resolveFallbackResumePosition(
+                        position,
+                        a.resumeAt,
+                        a.playingBookmark == null ? 0 : a.playingBookmark.position);
+        boolean paused = a.prepared && !a.playing;
+        boolean resolvingNewEpisode = a.playbackLoading != null;
+        JSONObject media = session.resolved.media;
+        int epNumber = Math.max(1, line.episodes.indexOf(episode) + 1);
+        a.inlineReturnLeaseId = resolvingNewEpisode ? "" : media.optString("_cloudLeaseId", "");
+        MoviePlayer livePlayer = null;
+        EnginePlan livePlan = null;
+        VideoOutput.RetainedSurface retainedSurface = null;
+        if (!resolvingNewEpisode && canHandoffLivePlayer(a.player, a.prepared)) {
+            livePlayer = a.player;
+            paused = !livePlayer.isPlaying() && (!a.playing);
+            int eng =
+                    livePlayer instanceof MpvPlayer
+                            ? ENGINE_MPV
+                            : (livePlayer instanceof SystemPlayer ? ENGINE_SYSTEM : ENGINE_MEDIA3);
+            livePlan =
+                    new EnginePlan(eng, false, 0, false, livePlayer.activeEngineShortLabel(), "");
+            savePlaybackHistory(a, true);
+            detachAllPlayerListeners(livePlayer);
+            if (livePlayer instanceof MpvPlayer
+                    && a.playbackControls != null
+                    && a.playbackControls.surface != null) {
+                retainedSurface = a.playbackControls.surface.detachTextureForHandoff();
+            }
+            if (retainedSurface == null) {
+                try {
+                    livePlayer.setSurface(null);
+                } catch (Throwable ignored) {
+                }
+            }
+            // Clear MainActivity ownership BEFORE releasePlayer so livePlayer stays running.
+            a.player = null;
+            a.prepared = false;
+            a.playing = false;
+        }
+        boolean handedOff = false;
+        try {
+            a.cancelPageRequests();
+            a.clearPlaybackLoading();
+            a.changingMiniEpisode = false;
+            setShortDramaMode(a, false);
+            String returningBlurayLeaseId =
+                    resolvingNewEpisode || media == null
+                            ? ""
+                            : media.optString("_blurayLeaseId", "");
+            if (livePlayer != null) {
+                releasePlayer(a, a.inlineReturnLeaseId, returningBlurayLeaseId);
+            }
+            a.applyMobileSystemBars(false);
+            boolean restorePortraitPhone = resolveSmallestWidthDp(a) < 600f;
+            a.setRequestedOrientation(
+                    restorePortraitPhone
+                            ? android.content.pm.ActivityInfo.SCREEN_ORIENTATION_PORTRAIT
+                            : android.content.pm.ActivityInfo.SCREEN_ORIENTATION_USER);
+            if (restorePortraitPhone && a.usableWidth > a.usableHeight && a.usableHeight > 0) {
+                int width = a.usableWidth;
+                a.usableWidth = a.usableHeight;
+                a.usableHeight = width;
+            }
+            MainActivity.Screen previous = a.back.peek();
+            if (previous != null && previous.mobileDetail) {
+                a.current = a.back.pop();
+            } else {
+                a.current =
+                        new MainActivity.Screen(
+                                () -> a.detail(session.site, session.video, session.video));
+            }
+            a.detail(session.site, session.video, session.video);
+            a.restore(a.current);
+            MobileInlinePlayer inline = MobileDetailScreen.obtainInlinePlayer(a);
+            if (inline == null) return true;
+            if (livePlayer != null) {
+                inline.adoptLivePlayer(
+                        livePlayer,
+                        session.site,
+                        session.video,
+                        line,
+                        episode,
+                        session.resolved,
+                        media.optInt("_tmdbId"),
+                        media.optBoolean("_isTv", true),
+                        media.optInt("_seasonNum", 1),
+                        epNumber,
+                        paused,
+                        livePlan,
+                        retainedSurface);
+            } else {
+                a.resumeAt = resume;
+                inline.startEpisode(
+                        session.site,
+                        session.video,
+                        line,
+                        episode,
+                        media.optInt("_tmdbId"),
+                        media.optBoolean("_isTv", true),
+                        media.optInt("_seasonNum", 1),
+                        epNumber,
+                        resolvingNewEpisode ? null : session.resolved,
+                        paused);
+            }
+            refreshWindowTrackerSafe(a);
+            handedOff = true;
+            return true;
+        } finally {
+            if (!handedOff && livePlayer != null) {
+                try {
+                    livePlayer.release();
+                } catch (Throwable ignored) {
+                }
+            }
+            if (!handedOff && retainedSurface != null) {
+                retainedSurface.releaseIfUnconsumed();
+            }
+            if (!handedOff && !a.inlineReturnLeaseId.isEmpty()) {
+                PersonalNetdiskBrowser.releaseActiveLeaseExcept("");
+            }
+            a.inlineReturnLeaseId = "";
+        }
     }
 
     static void minimizePlayback(MainActivity a) {
@@ -1071,10 +1874,26 @@ final class PlaybackController {
                         && !a.miniMode
                         && a.playerLocked;
         JSONObject embySession = ep.media.optJSONObject("embySession");
-        com.pilipala.emby.EmbyLibrary.Reporter retained = a.embyReporter;
+        MobileEmbyLibrary.Reporter retained = a.embyReporter;
         if (retained != null && retained.matches(embySession)) a.embyReporter = null;
         else retained = null;
-        releasePlayer(a);
+        String incomingLeaseId = ep.media != null ? ep.media.optString("_cloudLeaseId", "") : "";
+        final LivePlayerHandoff liveHandoff = consumeMatchingLiveHandoff(a, s, v, ep);
+        if (incomingLeaseId.isEmpty() && liveHandoff != null) {
+            incomingLeaseId = liveHandoff.cloudLeaseId;
+        }
+        String incomingBlurayLeaseId =
+                ep.media != null ? ep.media.optString("_blurayLeaseId", "") : "";
+        if (incomingBlurayLeaseId.isEmpty()
+                && liveHandoff != null
+                && liveHandoff.resolvedEpisode != null
+                && liveHandoff.resolvedEpisode.media != null) {
+            incomingBlurayLeaseId =
+                    liveHandoff.resolvedEpisode.media.optString("_blurayLeaseId", "");
+        }
+        releasePlayer(a, incomingLeaseId, incomingBlurayLeaseId);
+        PersonalNetdiskBrowser.adoptLeaseIfMatching(incomingLeaseId);
+        a.fullscreenInlineReturn = new InlineReturn(s, v, ep);
         try {
             android.app.ActivityManager am =
                     (android.app.ActivityManager)
@@ -1094,12 +1913,11 @@ final class PlaybackController {
         a.playingBookmark = null;
         if (s != null
                 && s.api != null
-                && s.api.startsWith(com.pilipala.emby.EmbyLibrary.PREFIX)
+                && s.api.startsWith(MobileEmbyLibrary.PREFIX)
                 && embySession != null) {
             try {
                 if (a.embyReporter == null)
-                    a.embyReporter =
-                            com.pilipala.emby.EmbyAccounts.open(a, s.api).track(embySession);
+                    a.embyReporter = MobileEmbyAccounts.open(a, s.api).track(embySession);
             } catch (Exception ignored) {
                 // Check-in setup must not prevent an already resolved video from playing.
             }
@@ -1126,18 +1944,24 @@ final class PlaybackController {
                     a.resumeAt > 0
                             ? a.resumeAt
                             : (a.resumeAt < 0 ? 0 : (saved != null ? saved.resume() : 0));
-            a.playingBookmark = new WatchHistory.Entry();
-            a.playingBookmark.site = s.key;
-            a.playingBookmark.id = bookmarkId;
-            a.playingBookmark.title = v.title;
-            a.playingBookmark.poster = v.poster;
-            a.playingBookmark.line = a.activeLine.name;
-            a.playingBookmark.episode = a.activeEpisode.name;
-            a.playingBookmark.index = a.activeLine.episodes.indexOf(a.activeEpisode);
-            a.playingBookmark.position = Math.max(0, initialResume);
-            a.playingBookmark.duration = saved != null ? Math.max(0, saved.duration) : 0;
-            a.playingBookmark.updated = System.currentTimeMillis();
-            a.lastBookmarkSave = a.playingBookmark.updated;
+            long nowMs = System.currentTimeMillis();
+            a.playingBookmark =
+                    WatchHistory.buildPlaybackEntry(
+                            s.key,
+                            bookmarkId,
+                            v.title,
+                            v.poster,
+                            a.activeLine.rawName(),
+                            a.activeLine.lineId(),
+                            NetdiskStore.detectLineDriveKey(a.activeLine),
+                            a.activeEpisode.name,
+                            a.activeEpisode.url,
+                            a.activeLine.episodes.indexOf(a.activeEpisode),
+                            initialResume,
+                            saved != null ? saved.duration : 0,
+                            nowMs,
+                            saved);
+            a.lastBookmarkSave = nowMs;
             final WatchHistory.Entry snapshot = cloneBookmark(a.playingBookmark);
             if (CmsLibraryScreen.enabled(a)) {
                 a.playingCmsItem = CmsLibraryScreen.item(a, s, bookmarkId);
@@ -1148,14 +1972,21 @@ final class PlaybackController {
             if (!CmsLibraryScreen.enabled(a)) CloudSyncDialog.scheduleAutoPush(a, false);
         }
         a.generation++;
+        AiSubtitleTranslator.cancelActiveTranslation();
         final int ticket = a.generation;
         final int sessionId = ++a.fullscreenPlaybackSession;
         a.getWindow().addFlags(WindowManager.LayoutParams.FLAG_KEEP_SCREEN_ON);
         if (!a.isTvDevice()) {
+            if (a.current == null || !a.current.player) {
+                writePreFullscreenPortrait(a, a.isPortrait());
+            }
             a.applyMobileSystemBars(true);
             if (!keepLocked) {
                 a.setRequestedOrientation(
-                        android.content.pm.ActivityInfo.SCREEN_ORIENTATION_SENSOR_LANDSCAPE);
+                        isShortDramaMode(a)
+                                ? android.content.pm.ActivityInfo.SCREEN_ORIENTATION_PORTRAIT
+                                : android.content.pm.ActivityInfo
+                                        .SCREEN_ORIENTATION_SENSOR_LANDSCAPE);
             } else if (android.os.Build.VERSION.SDK_INT >= 18) {
                 a.setRequestedOrientation(
                         android.content.pm.ActivityInfo.SCREEN_ORIENTATION_LOCKED);
@@ -1175,9 +2006,34 @@ final class PlaybackController {
                 a.prefs.getInt(Prefs.DECODER_MODE, 0) == 2
                         || (ep.media.optBoolean("_softwareFallback")
                                 && ep.media.optInt("_fallbackMode", 2) == 2);
+        int initialEngPref = a.prefs.getInt(Prefs.PLAYER_ENGINE, 0);
+        boolean proactiveDoviMpv =
+                (initialEngPref == ENGINE_MEDIA3 || initialEngPref == ENGINE_MPV)
+                        && !deviceSupportsNativeDolbyVision(a)
+                        && isLikelyDolbyVisionMedia(
+                                ep.url,
+                                ep.name,
+                                a.activeLine != null ? a.activeLine.name : "",
+                                v != null ? v.title : "",
+                                v != null ? v.remarks : "");
+        boolean mpvPlanned =
+                MpvPlayer.isAvailable()
+                        && (initialEngPref == ENGINE_MPV
+                                || ep.media.optBoolean(MEDIA_KEY_TRY_MPV_FALLBACK)
+                                || ep.media.optBoolean(MEDIA_KEY_FORCE_MPV_SOFTWARE_DOVI)
+                                || ep.media.optBoolean(MEDIA_KEY_PROACTIVE_DOVI_MPV)
+                                || proactiveDoviMpv);
+        VideoOutput.RetainedSurface adoptedSurface =
+                liveHandoff != null ? liveHandoff.retainedSurface : null;
         boolean useCompatibleOutput =
-                a.prefs.getInt(Prefs.VIDEO_OUTPUT, 0) == 1 || softwareVideoActive;
-        VideoOutput surface = new VideoOutput(a, useCompatibleOutput);
+                liveHandoff != null
+                        ? (liveHandoff.compatibleOutput
+                                || (adoptedSurface != null && adoptedSurface.isReadyForAdoption()))
+                        : shouldUseCompatibleVideoOutput(
+                                a.prefs.getInt(Prefs.VIDEO_OUTPUT, 0),
+                                softwareVideoActive,
+                                mpvPlanned);
+        VideoOutput surface = new VideoOutput(a, useCompatibleOutput, adoptedSurface);
         VideoOutput.setWindowHdrMode(a, false);
         a.playbackLayer = new FrameLayout(a);
         UiCompat.setDefaultFocusHighlightEnabled(a.playbackLayer, false);
@@ -1185,6 +2041,7 @@ final class PlaybackController {
         a.root.addView(a.playbackLayer, new FrameLayout.LayoutParams(-1, -1));
         a.playbackLayer.addView(surface, new FrameLayout.LayoutParams(-1, -1, Gravity.CENTER));
         a.playerChrome = new PlayerChrome(a, v, ep, "live".equals(s.key));
+        final int[] lastCutoutTopPx = new int[1];
         if (!a.isTvDevice()) {
             final PlayerChrome chrome = a.playerChrome;
             a.root.setOnApplyWindowInsetsListener(
@@ -1193,6 +2050,7 @@ final class PlaybackController {
                         int top = insets.getSystemWindowInsetTop();
                         int right = insets.getSystemWindowInsetRight();
                         int bottom = insets.getSystemWindowInsetBottom();
+                        int cutoutTop = 0;
                         if (android.os.Build.VERSION.SDK_INT >= 30) {
                             android.graphics.Insets safe =
                                     insets.getInsets(
@@ -1203,6 +2061,9 @@ final class PlaybackController {
                             left = safe.left;
                             top = safe.top;
                             right = safe.right;
+                            cutoutTop =
+                                    insets.getInsets(android.view.WindowInsets.Type.displayCutout())
+                                            .top;
                             android.graphics.Insets navigation =
                                     insets.getInsetsIgnoringVisibility(
                                             android.view.WindowInsets.Type.navigationBars());
@@ -1214,10 +2075,20 @@ final class PlaybackController {
                             android.view.DisplayCutout cutout = insets.getDisplayCutout();
                             left = Math.max(left, cutout.getSafeInsetLeft());
                             top = Math.max(top, cutout.getSafeInsetTop());
+                            cutoutTop = cutout.getSafeInsetTop();
                             right = Math.max(right, cutout.getSafeInsetRight());
                             bottom = Math.max(bottom, cutout.getSafeInsetBottom());
                         }
+                        lastCutoutTopPx[0] = cutoutTop;
                         chrome.safeInsets(left, top, right, bottom);
+                        if (a.playbackControls != null && a.playbackControls.danmaku != null) {
+                            a.playbackControls.danmaku.setPadding(
+                                    0,
+                                    computeDanmakuTopInsetPx(
+                                            view.getWidth(), view.getHeight(), cutoutTop),
+                                    0,
+                                    0);
+                        }
                         return insets;
                     });
             a.root.requestApplyInsets();
@@ -1231,12 +2102,22 @@ final class PlaybackController {
                 a.mobilePlayerOverlay.detach();
             }
             a.mobilePlayerOverlay = new MobilePlayerOverlay(a, s, v, ep);
+            if (a.foldableTabletop != null) {
+                a.foldableTabletop.detach();
+            }
+            a.foldableTabletop = new FoldableTabletopController(a, s, v, ep, a.playbackControls);
         }
         final PlaybackControls controls = a.playbackControls;
         a.root.addOnLayoutChangeListener(
                 (view, l, t, r, b, ol, ot, or, ob) -> {
                     int w = r - l, h = b - t;
                     if (w > 0 && h > 0) {
+                        if (!a.isTvDevice()
+                                && a.playbackControls != null
+                                && a.playbackControls.danmaku != null) {
+                            a.playbackControls.danmaku.setPadding(
+                                    0, computeDanmakuTopInsetPx(w, h, lastCutoutTopPx[0]), 0, 0);
+                        }
                         if (w != a.usableWidth || h != a.usableHeight) {
                             a.usableWidth = w;
                             a.usableHeight = h;
@@ -1256,6 +2137,234 @@ final class PlaybackController {
                 });
         a.setContentView(a.root);
         if (!a.isTvDevice()) a.root.requestApplyInsets();
+        if (liveHandoff != null && liveHandoff.player != null) {
+            adoptLiveHandoffInFullscreen(
+                    a, s, v, ep, surface, controls, liveHandoff, ticket, sessionId);
+        } else {
+            attachFullscreenSurfaceAndInit(a, s, v, ep, surface, controls, ticket, sessionId);
+        }
+        if (keepLocked) {
+            a.playerLocked = true;
+            a.controlsVisible = false;
+            if (a.playbackControls != null) a.playbackControls.visible(false);
+            if (a.playerOverlay != null) {
+                a.playerOverlay.animate().cancel();
+                a.playerOverlay.setAlpha(0f);
+                a.playerOverlay.setVisibility(View.GONE);
+            }
+            if (a.hideControls != null) a.ui.removeCallbacks(a.hideControls);
+            setUnlockButtonVisible(a, false, false);
+            a.root.requestFocus();
+        } else {
+            a.playbackControls.timeline.requestFocus();
+            if ("live".equals(s.key)) showControls(a, false);
+        }
+    }
+
+    /**
+     * Swaps ONLY the fullscreen {@link MoviePlayer} engine and its index-0 {@link VideoOutput}
+     * surface in place while keeping {@code a.root}, {@link PlayerChrome} (including the drama
+     * title), {@link PlaybackControls}, danmaku, and overlays steadily mounted so switching player
+     * kernels never flashes or rebuilds the HUD title.
+     */
+    static boolean swapFullscreenPlayerInPlace(
+            final MainActivity a,
+            final Cms.Site s,
+            final Cms.Video v,
+            final Cms.Episode ep,
+            int resumePosMs,
+            boolean clearManualSwitchFlags) {
+        if (a == null
+                || a.isFinishing()
+                || a.current == null
+                || !a.current.player
+                || a.miniMode
+                || a.isCast()
+                || a.playbackLayer == null
+                || a.playerChrome == null
+                || a.playbackControls == null
+                || s == null
+                || v == null
+                || ep == null
+                || ep.url == null
+                || ep.url.trim().isEmpty()) {
+            return false;
+        }
+        if (ep.media == null) {
+            ep.media = new JSONObject();
+        }
+        if (clearManualSwitchFlags) {
+            clearAllManualSwitchFlags(ep.media);
+            if (a.activeEpisode != null && a.activeEpisode.media != null) {
+                clearAllManualSwitchFlags(a.activeEpisode.media);
+            }
+        }
+        boolean wasPlaying = a.prepared ? a.playing : true;
+        SeekCommitGuard guard = SeekCommitGuard.forHost(a);
+        guard.onSeekFailedOrCancelled();
+        guard.buffering = false;
+        guard.pendingStartPaused = !wasPlaying;
+        finishSeek(a, false);
+        savePlaybackHistory(a, true);
+
+        final int ticket = a.generation;
+        final int sessionId = ++a.fullscreenPlaybackSession;
+
+        if (a.player != null) {
+            MoviePlayer outgoing = a.player;
+            a.player = null;
+            detachAllPlayerListeners(outgoing);
+            try {
+                outgoing.setSurface(null);
+            } catch (Throwable ignored) {
+            }
+            try {
+                outgoing.release();
+            } catch (Exception error) {
+                AppLog.w("PlaybackController", "in-place player.release failed", error);
+            }
+        }
+        a.prepared = false;
+        a.playing = false;
+        a.resumeAt = Math.max(0, resumePosMs);
+        VideoOutput.setWindowHdrMode(a, false);
+        a.playerChrome.setHdrSurfaceActive(false);
+
+        boolean softwareVideoActive =
+                a.prefs.getInt(Prefs.DECODER_MODE, 0) == 2
+                        || (ep.media.optBoolean("_softwareFallback")
+                                && ep.media.optInt("_fallbackMode", 2) == 2);
+        boolean mpvPlanned =
+                MpvPlayer.isAvailable()
+                        && (a.prefs.getInt(Prefs.PLAYER_ENGINE, 0) == ENGINE_MPV
+                                || ep.media.optBoolean(MEDIA_KEY_TRY_MPV_FALLBACK)
+                                || ep.media.optBoolean(MEDIA_KEY_FORCE_MPV_SOFTWARE_DOVI)
+                                || ep.media.optBoolean(MEDIA_KEY_PROACTIVE_DOVI_MPV));
+        boolean useCompatibleOutput =
+                shouldUseCompatibleVideoOutput(
+                        a.prefs.getInt(Prefs.VIDEO_OUTPUT, 0), softwareVideoActive, mpvPlanned);
+
+        final PlaybackControls controls = a.playbackControls;
+        VideoOutput oldSurface = controls.surface;
+        if (oldSurface != null && oldSurface.getParent() == a.playbackLayer) {
+            a.playbackLayer.removeView(oldSurface);
+        }
+        VideoOutput freshSurface = new VideoOutput(a, useCompatibleOutput);
+        a.playbackLayer.addView(
+                freshSurface, 0, new FrameLayout.LayoutParams(-1, -1, Gravity.CENTER));
+        controls.replaceSurface(freshSurface);
+        TouchPlayerGesture.attach(a, freshSurface);
+        controls.updateLabels();
+        if (a.playStatus != null) {
+            a.playStatus.setText("正在切换播放器内核…");
+        }
+        attachFullscreenSurfaceAndInit(a, s, v, ep, freshSurface, controls, ticket, sessionId);
+        return true;
+    }
+
+    private static void adoptLiveHandoffInFullscreen(
+            final MainActivity a,
+            final Cms.Site s,
+            final Cms.Video v,
+            final Cms.Episode ep,
+            final VideoOutput surface,
+            final PlaybackControls controls,
+            final LivePlayerHandoff handoff,
+            final int ticket,
+            final int sessionId) {
+        final MoviePlayer ready = handoff.player;
+        a.player = ready;
+        a.prepared = true;
+        a.playing = handoff.playing;
+        controls.updateLabels();
+        String playUrl = ep != null && ep.url != null ? ep.url : "";
+        bindFullscreenRuntimeListeners(
+                a, s, v, ep, surface, controls, ready, playUrl, ticket, sessionId);
+
+        surface.listen(
+                new VideoOutput.Listener() {
+                    public void available(Surface value) {
+                        if (!isFullscreenSessionActive(a, ticket, sessionId) || a.player != ready)
+                            return;
+                        ready.setSurface(value);
+                        if (surface.getWidth() > 0 && surface.getHeight() > 0) {
+                            ready.setSurfaceSize(surface.getWidth(), surface.getHeight());
+                        }
+                    }
+
+                    public void resized(int width, int height) {
+                        if (isFullscreenSessionActive(a, ticket, sessionId) && a.player == ready) {
+                            ready.setSurfaceSize(width, height);
+                        }
+                    }
+
+                    public void destroyed() {
+                        if (isFullscreenSessionActive(a, ticket, sessionId) && a.player == ready) {
+                            ready.setSurface(null);
+                        }
+                    }
+                });
+
+        boolean hdr = handoff.hdrVideo || ready.isHdrVideo();
+        boolean hdrSurface = hdr && surface.usesSurfaceView() && ready.outputsHdrSurface();
+        surface.setHdrContent(hdr);
+        VideoOutput.setWindowHdrMode(a, hdrSurface);
+        if (a.playerChrome != null) {
+            a.playerChrome.setHdrSurfaceActive(hdrSurface);
+            a.playerChrome.setLoading(false);
+        }
+        SeekCommitGuard guard = SeekCommitGuard.forHost(a);
+        guard.pendingStartPaused = false;
+        guard.buffering = false;
+        guard.reset(Math.max(0, ready.getCurrentPosition()));
+
+        boolean shouldPlay = a.foreground && handoff.playing;
+        a.playing = shouldPlay;
+        if (shouldPlay && !ready.isPlaying()) {
+            try {
+                ready.start();
+            } catch (Exception ignored) {
+            }
+        } else if (!shouldPlay && ready.isPlaying()) {
+            try {
+                ready.pause();
+            } catch (Exception ignored) {
+            }
+        }
+        controls.prepared(true);
+        int vw = handoff.videoWidth > 0 ? handoff.videoWidth : ready.getVideoWidth();
+        int vh = handoff.videoHeight > 0 ? handoff.videoHeight : ready.getVideoHeight();
+        if (vw > 0 && vh > 0) {
+            controls.resize(vw, vh);
+        }
+        savePlaybackHistoryOnPrepared(a);
+        if (a.playStatus != null) {
+            a.playStatus.setText(
+                    shouldPlay
+                            ? (a.isTvDevice()
+                                    ? "正在播放 · 确认暂停 · 上下键显示工具条"
+                                    : "正在播放 · 双击暂停 · 左右滑快进 · 上下滑调亮度音量")
+                            : (a.isTvDevice() ? "已暂停 · 按确认继续" : "已暂停 · 双击继续"));
+        }
+        clock(a, ticket, sessionId);
+        if (a.foreground) {
+            if (a.playerLocked) {
+                showControls(a, false);
+            } else {
+                scheduleHide(a);
+            }
+        }
+    }
+
+    private static void attachFullscreenSurfaceAndInit(
+            final MainActivity a,
+            final Cms.Site s,
+            final Cms.Video v,
+            final Cms.Episode ep,
+            final VideoOutput surface,
+            final PlaybackControls controls,
+            final int ticket,
+            final int sessionId) {
         final boolean useSystemBackend =
                 ep.media.optBoolean("_systemFallback")
                         || a.prefs.getInt(Prefs.PLAYER_ENGINE, 0) == 1;
@@ -1275,6 +2384,14 @@ final class PlaybackController {
                                     int engPref = a.prefs.getInt(Prefs.PLAYER_ENGINE, 0);
                                     final String playUrl = preparePlayUrl(a, s, ep, mediaHeaders);
                                     annotateLocalHlsMpvCompatibility(playUrl, ep.media);
+                                    annotateDolbyVisionPreflight(
+                                            playUrl,
+                                            ep.name,
+                                            a.activeLine != null ? a.activeLine.name : "",
+                                            v != null ? v.title : "",
+                                            v != null ? v.remarks : "",
+                                            ep.media,
+                                            deviceSupportsNativeDolbyVision(a));
                                     final EnginePlan plan =
                                             planEngine(engPref, ep.media, MpvPlayer.isAvailable());
                                     try {
@@ -1328,6 +2445,7 @@ final class PlaybackController {
                                                                         + "): "
                                                                         + actualPlan
                                                                                 .fallbackReason);
+                                                        if (a.isTvDevice())
                                                         a.toast(actualPlan.fallbackReason);
                                                     }
                                                     ready.configureDefaultAudio();
@@ -1353,560 +2471,9 @@ final class PlaybackController {
                                                                 surface.getHeight());
                                                     }
                                                 }
-                                                ready.bindSubtitles(
-                                                        controls.subtitle,
-                                                        text -> {
-                                                            if (ticket == a.generation) {
-                                                                controls.lastSubtitle =
-                                                                        String.valueOf(text);
-                                                            }
-                                                        });
-                                                ready.setOnTextTracksChangedListener(
-                                                        () -> {
-                                                            if (ticket == a.generation
-                                                                    && a.player == ready
-                                                                    && a.playbackControls
-                                                                            == controls) {
-                                                                controls
-                                                                        .onPlayerTextTracksChanged();
-                                                            }
-                                                        });
-                                                ready.setOnAudioTracksChangedListener(
-                                                        () -> {
-                                                            if (ticket == a.generation
-                                                                    && a.player == ready
-                                                                    && a.playbackControls
-                                                                            == controls) {
-                                                                controls
-                                                                        .onPlayerAudioTracksChanged();
-                                                            }
-                                                        });
-                                                ready.setOnHdrChangedListener(
-                                                        hdr -> {
-                                                            if (ticket != a.generation
-                                                                    || a.player != ready
-                                                                    || a.isFinishing()) return;
-                                                            boolean hdrSurface =
-                                                                    hdr
-                                                                            && surface
-                                                                                    .usesSurfaceView();
-                                                            surface.setHdrContent(hdr);
-                                                            VideoOutput.setWindowHdrMode(
-                                                                    a, hdrSurface);
-                                                            if (a.playerChrome != null) {
-                                                                a.playerChrome.setHdrSurfaceActive(
-                                                                        hdrSurface);
-                                                            }
-                                                        });
-                                                ready.setOnPreparedListener(
-                                                        mp -> {
-                                                            if (!isFullscreenSessionActive(
-                                                                            a, ticket, sessionId)
-                                                                    || a.player != ready) return;
-                                                            a.prepared = true;
-                                                            a.historyFallbackInFlight = false;
-                                                            a.historyFallbackBookmark = null;
-                                                            if (a.migratingHistoryOldKey != null) {
-                                                                String oldKey =
-                                                                        a.migratingHistoryOldKey;
-                                                                a.migratingHistoryOldKey = null;
-                                                                if (a.playingBookmark == null
-                                                                        || !oldKey.equals(
-                                                                                a.playingBookmark
-                                                                                        .key())) {
-                                                                    CloudSyncDialog
-                                                                            .removeHistoryWithTombstone(
-                                                                                    a, oldKey,
-                                                                                    null);
-                                                                }
-                                                            }
-                                                            boolean hdr = mp.isHdrVideo();
-                                                            boolean hdrSurface =
-                                                                    hdr
-                                                                            && surface
-                                                                                    .usesSurfaceView();
-                                                            surface.setHdrContent(hdr);
-                                                            VideoOutput.setWindowHdrMode(
-                                                                    a, hdrSurface);
-                                                            if (a.playerChrome != null) {
-                                                                a.playerChrome.setHdrSurfaceActive(
-                                                                        hdrSurface);
-                                                                a.playerChrome.setLoading(false);
-                                                            }
-                                                            a.playing = a.foreground;
-                                                            if (a.foreground) mp.start();
-                                                            else mp.pause();
-                                                            controls.prepared();
-                                                            if (!"live".equals(s.key)
-                                                                    && a.foreground
-                                                                    && !ep.media.optBoolean(
-                                                                            "_dvColorWarned")) {
-                                                                String dvEpName =
-                                                                        ep.media.optString(
-                                                                                "_episodeName",
-                                                                                ep.name != null
-                                                                                        ? ep.name
-                                                                                        : "");
-                                                                String dvLineName =
-                                                                        ep.media.optString(
-                                                                                "_lineName",
-                                                                                a.activeLine != null
-                                                                                                && a.activeLine
-                                                                                                                .name
-                                                                                                        != null
-                                                                                        ? a.activeLine
-                                                                                                .name
-                                                                                        : "");
-                                                                if (MoviePlayer
-                                                                        .looksLikeTranscodedDolbyVisionColorRisk(
-                                                                                dvEpName,
-                                                                                dvLineName,
-                                                                                mp
-                                                                                        .activeVideoMimeType())) {
-                                                                    try {
-                                                                        ep.media.put(
-                                                                                "_dvColorWarned",
-                                                                                true);
-                                                                    } catch (Exception ignored) {
-                                                                    }
-                                                                    a.toast(
-                                                                            "纯杜比视界片源经转码易偏色，建议选 HDR10 / SDR / DV+HDR 片源");
-                                                                }
-                                                            }
-                                                            savePlaybackHistoryOnPrepared(a);
-                                                            a.playStatus.setText(
-                                                                    a.foreground
-                                                                            ? ("live".equals(s.key)
-                                                                                    ? (a
-                                                                                                    .isTvDevice()
-                                                                                            ? "正在直播 · 上下换台 · 菜单键工具条"
-                                                                                            : "正在直播 · 单击显示选台工具栏")
-                                                                                    : (a
-                                                                                                    .isTvDevice()
-                                                                                            ? "正在播放 · 确认暂停 · 上下键显示工具条"
-                                                                                            : "正在播放 · 双击暂停 · 左右滑快进 · 上下滑调亮度音量"))
-                                                                            : (a.isTvDevice()
-                                                                                    ? "已暂停 · 按确认继续"
-                                                                                    : "已暂停 · 双击继续"));
-                                                            clock(a, ticket);
-                                                            if (a.changingMiniEpisode) {
-                                                                a.changingMiniEpisode = false;
-                                                                minimizePlayback(a);
-                                                            } else if (a.foreground) {
-                                                                if (a.playerLocked) {
-                                                                    showControls(a, false);
-                                                                } else if ("live".equals(s.key)) {
-                                                                    showControls(a, false);
-                                                                    a.toast(
-                                                                            "频道 "
-                                                                                    + (a.liveSession
-                                                                                                    == null
-                                                                                            ? ""
-                                                                                            : (a.liveSession
-                                                                                                                    .index
-                                                                                                            + 1)
-                                                                                                    + " · ")
-                                                                                    + v.title);
-                                                                } else scheduleHide(a);
-                                                            }
-                                                        });
-                                                ready.setOnVideoSizeChangedListener(
-                                                        (mp, w, h) -> {
-                                                            if (ticket == a.generation
-                                                                    && a.player == ready) {
-                                                                if (w > 0
-                                                                        && h > 0
-                                                                        && mp.isHdrVideo()) {
-                                                                    boolean hdrSurface =
-                                                                            surface
-                                                                                    .usesSurfaceView();
-                                                                    surface.setHdrContent(true);
-                                                                    VideoOutput.setWindowHdrMode(
-                                                                            a, hdrSurface);
-                                                                    if (a.playerChrome != null) {
-                                                                        a.playerChrome
-                                                                                .setHdrSurfaceActive(
-                                                                                        hdrSurface);
-                                                                    }
-                                                                }
-                                                                controls.resize(w, h);
-                                                                if ("live".equals(s.key)
-                                                                        && w > 0
-                                                                        && h > 0
-                                                                        && a.prefs != null) {
-                                                                    String updated =
-                                                                            LiveQualityPolicy
-                                                                                    .recordStreamSuccess(
-                                                                                            a.prefs
-                                                                                                    .getString(
-                                                                                                            Prefs
-                                                                                                                    .LIVE_STREAM_METRICS,
-                                                                                                            ""),
-                                                                                            ep.url,
-                                                                                            w,
-                                                                                            h,
-                                                                                            (int)
-                                                                                                    mp
-                                                                                                            .getFirstFrameMs(),
-                                                                                            System
-                                                                                                    .currentTimeMillis());
-                                                                    a.prefs
-                                                                            .edit()
-                                                                            .putString(
-                                                                                    Prefs
-                                                                                            .LIVE_STREAM_METRICS,
-                                                                                    updated)
-                                                                            .apply();
-                                                                }
-                                                            }
-                                                        });
-                                                ready.setOnCompletionListener(
-                                                        mp -> {
-                                                            if (ticket != a.generation
-                                                                    || sessionId
-                                                                            != a.fullscreenPlaybackSession
-                                                                    || a.player != ready) return;
-                                                            if (a.markerHost != null)
-                                                                a.markerHost.abort();
-                                                            int curPos = ready.getCurrentPosition();
-                                                            int curDur = ready.getDuration();
-                                                            if (curDur <= 0
-                                                                    && a.playingBookmark != null
-                                                                    && a.playingBookmark.duration
-                                                                            > 0) {
-                                                                curDur = a.playingBookmark.duration;
-                                                            }
-                                                            int eofRetries =
-                                                                    Math.max(
-                                                                            ep.media.optInt(
-                                                                                    "_eofReconnectCount",
-                                                                                    0),
-                                                                            a.activeEpisode != null
-                                                                                            && a.activeEpisode
-                                                                                                            .media
-                                                                                                    != null
-                                                                                    ? a
-                                                                                            .activeEpisode
-                                                                                            .media
-                                                                                            .optInt(
-                                                                                                    "_eofReconnectCount",
-                                                                                                    0)
-                                                                                    : 0);
-                                                            if (MoviePlayer
-                                                                            .isPrematureProgressiveEnd(
-                                                                                    "live"
-                                                                                            .equals(
-                                                                                                    s.key),
-                                                                                    curPos,
-                                                                                    curDur)
-                                                                    && eofRetries < 3
-                                                                    && a.activeLine != null
-                                                                    && a.activeEpisode != null) {
-                                                                try {
-                                                                    ep.media.put(
-                                                                            "_eofReconnectCount",
-                                                                            eofRetries + 1);
-                                                                    if (a.activeEpisode.media
-                                                                            != null) {
-                                                                        a.activeEpisode.media.put(
-                                                                                "_eofReconnectCount",
-                                                                                eofRetries + 1);
-                                                                    }
-                                                                } catch (Exception ignored) {
-                                                                }
-                                                                a.resumeAt = curPos;
-                                                                a.toast("网络波动，正在断点续连…");
-                                                                a.playStatus.setText(
-                                                                        "网络中断，正在断点续连…");
-                                                                final Cms.Line retryLine =
-                                                                        a.activeLine;
-                                                                final Cms.Episode retryEp =
-                                                                        a.activeEpisode;
-                                                                a.ui.postDelayed(
-                                                                        () -> {
-                                                                            if (isFullscreenRetrySessionActive(
-                                                                                    a, ticket,
-                                                                                    sessionId,
-                                                                                    retryLine,
-                                                                                    retryEp)) {
-                                                                                resolvePlayer(
-                                                                                        a, s, v,
-                                                                                        retryLine,
-                                                                                        retryEp);
-                                                                            }
-                                                                        },
-                                                                        450L);
-                                                                return;
-                                                            }
-                                                            if (a.playingBookmark != null) {
-                                                                if (curDur > 0) {
-                                                                    a.playingBookmark.duration =
-                                                                            curDur;
-                                                                    a.playingBookmark.position =
-                                                                            Math.max(
-                                                                                    a.playingBookmark
-                                                                                            .position,
-                                                                                    curDur);
-                                                                } else if (a.playingBookmark
-                                                                                .position
-                                                                        <= 0) {
-                                                                    a.playingBookmark.position =
-                                                                            1000;
-                                                                }
-                                                            }
-                                                            savePlaybackHistory(a, true);
-                                                            a.playing = false;
-                                                            stopEmbySession(a);
-                                                            a.playStatus.setText("播放结束");
-                                                            controls.completed();
-                                                        });
-                                                ready.setOnErrorListener(
-                                                        (mp, what, extra) -> {
-                                                            if (ticket != a.generation
-                                                                    || sessionId
-                                                                            != a.fullscreenPlaybackSession
-                                                                    || a.player != ready)
-                                                                return true;
-                                                            if (a.markerHost != null)
-                                                                a.markerHost.abort();
-                                                            int currentPos =
-                                                                    mp.getCurrentPosition();
-                                                            if (!"live".equals(s.key)
-                                                                    && what >= 2000
-                                                                    && what < 3000
-                                                                    && currentPos > 0
-                                                                    && a.activeLine != null
-                                                                    && a.activeEpisode != null) {
-                                                                int ioRetries =
-                                                                        Math.max(
-                                                                                ep.media.optInt(
-                                                                                        "_ioReconnectCount",
-                                                                                        0),
-                                                                                a.activeEpisode
-                                                                                                        .media
-                                                                                                != null
-                                                                                        ? a
-                                                                                                .activeEpisode
-                                                                                                .media
-                                                                                                .optInt(
-                                                                                                        "_ioReconnectCount",
-                                                                                                        0)
-                                                                                        : 0);
-                                                                if (ioRetries < 2) {
-                                                                    try {
-                                                                        ep.media.put(
-                                                                                "_ioReconnectCount",
-                                                                                ioRetries + 1);
-                                                                        if (a.activeEpisode.media
-                                                                                != null) {
-                                                                            a.activeEpisode.media
-                                                                                    .put(
-                                                                                            "_ioReconnectCount",
-                                                                                            ioRetries
-                                                                                                    + 1);
-                                                                        }
-                                                                    } catch (Exception ignored) {
-                                                                    }
-                                                                    a.resumeAt = currentPos;
-                                                                    a.toast("连接波动，正在刷新播放链接并续播…");
-                                                                    a.playStatus.setText(
-                                                                            "连接波动，正在刷新播放链接…");
-                                                                    final Cms.Line retryLine =
-                                                                            a.activeLine;
-                                                                    final Cms.Episode retryEp =
-                                                                            a.activeEpisode;
-                                                                    a.ui.postDelayed(
-                                                                            () -> {
-                                                                                if (isFullscreenRetrySessionActive(
-                                                                                        a, ticket,
-                                                                                        sessionId,
-                                                                                        retryLine,
-                                                                                        retryEp)) {
-                                                                                    resolvePlayer(
-                                                                                            a, s, v,
-                                                                                            retryLine,
-                                                                                            retryEp);
-                                                                                }
-                                                                            },
-                                                                            500L);
-                                                                    return true;
-                                                                }
-                                                            }
-                                                            boolean autoSwitchKernel =
-                                                                    shouldAutoSwitchKernel(a);
-                                                            int bookmarkPos =
-                                                                    a.playingBookmark != null
-                                                                            ? a.playingBookmark
-                                                                                    .position
-                                                                            : 0;
-                                                            FullscreenFallbackAction kernelAction =
-                                                                    decideFullscreenKernelFallback(
-                                                                            mp instanceof MpvPlayer,
-                                                                            what,
-                                                                            a.prefs.getInt(
-                                                                                    Prefs
-                                                                                            .DECODER_MODE,
-                                                                                    0),
-                                                                            a.prefs.getInt(
-                                                                                    Prefs
-                                                                                            .PLAYER_ENGINE,
-                                                                                    0),
-                                                                            ep.media,
-                                                                            mp
-                                                                                    .isUnsupportedDolbyVisionProfile5(),
-                                                                            mp.softFallbackMode(),
-                                                                            currentPos,
-                                                                            bookmarkPos,
-                                                                            a.resumeAt,
-                                                                            autoSwitchKernel);
-                                                            if (kernelAction.action
-                                                                    != FullscreenFallbackAction
-                                                                            .ACTION_NONE) {
-                                                                a.resumeAt =
-                                                                        kernelAction.resumeAtMs;
-                                                                a.playStatus.setText(
-                                                                        kernelAction.statusText);
-                                                                final Cms.Line retryLine =
-                                                                        a.activeLine;
-                                                                final Cms.Episode retryEp =
-                                                                        a.activeEpisode;
-                                                                if (kernelAction.delayMs > 0L) {
-                                                                    a.ui.postDelayed(
-                                                                            () -> {
-                                                                                if (isFullscreenRetrySessionActive(
-                                                                                        a, ticket,
-                                                                                        sessionId,
-                                                                                        retryLine,
-                                                                                        retryEp)) {
-                                                                                    playerPage(
-                                                                                            a, s, v,
-                                                                                            ep);
-                                                                                }
-                                                                            },
-                                                                            kernelAction.delayMs);
-                                                                } else {
-                                                                    a.ui.post(
-                                                                            () -> {
-                                                                                if (isFullscreenRetrySessionActive(
-                                                                                        a, ticket,
-                                                                                        sessionId,
-                                                                                        retryLine,
-                                                                                        retryEp)) {
-                                                                                    playerPage(
-                                                                                            a, s, v,
-                                                                                            ep);
-                                                                                }
-                                                                            });
-                                                                }
-                                                                return true;
-                                                            }
-                                                            if (tryAdvanceQualityOrLiveStream(
-                                                                    a, ticket, sessionId, s, v,
-                                                                    ep)) {
-                                                                return true;
-                                                            }
-                                                            if (v != null
-                                                                    && v.lines != null
-                                                                    && v.lines.size() > 1
-                                                                    && a.activeLine != null) {
-                                                                int curLineIdx =
-                                                                        v.lines.indexOf(
-                                                                                a.activeLine);
-                                                                int hopCount =
-                                                                        ep.media.optInt(
-                                                                                "_lineHopCount", 0);
-                                                                if (curLineIdx >= 0
-                                                                        && hopCount
-                                                                                < Math.min(
-                                                                                        3,
-                                                                                        v.lines
-                                                                                                        .size()
-                                                                                                - 1)) {
-                                                                    Cms.Line nextLine =
-                                                                            v.lines.get(
-                                                                                    (curLineIdx + 1)
-                                                                                            % v
-                                                                                                    .lines
-                                                                                                    .size());
-                                                                    Cms.Episode nextEp =
-                                                                            findMatchingEpisode(
-                                                                                    nextLine,
-                                                                                    a.activeLine,
-                                                                                    a.activeEpisode
-                                                                                                    != null
-                                                                                            ? a.activeEpisode
-                                                                                            : ep);
-                                                                    if (nextEp != null
-                                                                            && nextLine
-                                                                                    != a.activeLine) {
-                                                                        try {
-                                                                            nextEp.media.put(
-                                                                                    "_lineHopCount",
-                                                                                    hopCount + 1);
-                                                                        } catch (
-                                                                                Exception ignored) {
-                                                                        }
-                                                                        a.resumeAt =
-                                                                                mp
-                                                                                        .getCurrentPosition();
-                                                                        a.playStatus.setText(
-                                                                                "当前线路异常，正在切换至 "
-                                                                                        + nextLine.name
-                                                                                        + "…");
-                                                                        final Cms.Line origLine =
-                                                                                a.activeLine;
-                                                                        final Cms.Episode origEp =
-                                                                                a.activeEpisode;
-                                                                        a.ui.post(
-                                                                                () -> {
-                                                                                    if (isFullscreenRetrySessionActive(
-                                                                                            a,
-                                                                                            ticket,
-                                                                                            sessionId,
-                                                                                            origLine,
-                                                                                            origEp)) {
-                                                                                        rememberEpisodeOnBackStack(
-                                                                                                a,
-                                                                                                nextLine,
-                                                                                                nextEp);
-                                                                                        resolvePlayer(
-                                                                                                a,
-                                                                                                s,
-                                                                                                v,
-                                                                                                nextLine,
-                                                                                                nextEp);
-                                                                                    }
-                                                                                });
-                                                                        return true;
-                                                                    }
-                                                                }
-                                                            }
-                                                            if (tryHistoryCrossSourceFailover(
-                                                                    a,
-                                                                    s,
-                                                                    Math.max(
-                                                                            0,
-                                                                            mp
-                                                                                    .getCurrentPosition()),
-                                                                    "原片源播放失败")) {
-                                                                return true;
-                                                            }
-                                                            stopEmbySession(a);
-                                                            a.prepared = false;
-                                                            a.playing = false;
-                                                            if (a.playerChrome != null)
-                                                                a.playerChrome.setLoading(false);
-                                                            a.playStatus.setText(
-                                                                    mp.getFailureMessage(what)
-                                                                            + (autoSwitchKernel
-                                                                                    ? ""
-                                                                                    : "（自动切核已关闭）")
-                                                                            + "（"
-                                                                            + what
-                                                                            + "）");
-                                                            showControls(a, true);
-                                                            return true;
-                                                        });
+                                                bindFullscreenRuntimeListeners(
+                                                        a, s, v, ep, surface, controls, ready,
+                                                        playUrl, ticket, sessionId);
                                                 a.playStatus.setText("正在加载播放…");
                                                 ready.prepareAsync();
                                                 if ("live".equals(s.key)) {
@@ -1928,6 +2495,57 @@ final class PlaybackController {
                                                                     }
                                                                 },
                                                                 7500L);
+                                                    }
+                                                } else {
+                                                    String fsDrive =
+                                                            a.activeLine != null
+                                                                    ? NetdiskStore
+                                                                            .detectDriveKeyFromLineName(
+                                                                                    a.activeLine
+                                                                                            .rawName())
+                                                                    : "";
+                                                    boolean fsIso =
+                                                            BlurayIsoProxy.isIsoTarget(ep.url, ep)
+                                                                    || playUrl.contains("/bluray/");
+                                                    long prepareTimeoutMs =
+                                                            resolveVodPrepareTimeoutMs(
+                                                                    fsDrive,
+                                                                    "baidu".equals(fsDrive),
+                                                                    fsIso);
+                                                    if (prepareTimeoutMs > 0L) {
+                                                        a.ui.postDelayed(
+                                                                () -> {
+                                                                    if (!isFullscreenSessionActive(
+                                                                                    a, ticket,
+                                                                                    sessionId)
+                                                                            || a.prepared
+                                                                            || a.player != ready) {
+                                                                        return;
+                                                                    }
+                                                                    if (tryAdvanceQualityOrLiveStream(
+                                                                            a, ticket, sessionId, s,
+                                                                            v, ep)) {
+                                                                        return;
+                                                                    }
+                                                                    try {
+                                                                        ready.release();
+                                                                    } catch (Exception ignored) {
+                                                                    }
+                                                                    if (a.player == ready) {
+                                                                        a.player = null;
+                                                                    }
+                                                                    BlurayIsoProxy
+                                                                            .releaseInactiveLeases(
+                                                                                    a);
+                                                                    if (a.playerChrome != null) {
+                                                                        a.playerChrome.setLoading(
+                                                                                false);
+                                                                    }
+                                                                    a.playStatus.setText(
+                                                                            "线路加载超时，请点击重试或切换线路");
+                                                                    showControls(a, true);
+                                                                },
+                                                                prepareTimeoutMs);
                                                     }
                                                 }
                                                 return ready;
@@ -1989,22 +2607,410 @@ final class PlaybackController {
         if (!useSystemBackend) {
             launchPlayerInit.run();
         }
-        if (keepLocked) {
-            a.playerLocked = true;
-            a.controlsVisible = false;
-            if (a.playbackControls != null) a.playbackControls.visible(false);
-            if (a.playerOverlay != null) {
-                a.playerOverlay.animate().cancel();
-                a.playerOverlay.setAlpha(0f);
-                a.playerOverlay.setVisibility(View.GONE);
             }
-            if (a.hideControls != null) a.ui.removeCallbacks(a.hideControls);
-            setUnlockButtonVisible(a, false, false);
-            a.root.requestFocus();
+
+    private static void bindFullscreenRuntimeListeners(
+            final MainActivity a,
+            final Cms.Site s,
+            final Cms.Video v,
+            final Cms.Episode ep,
+            final VideoOutput surface,
+            final PlaybackControls controls,
+            final MoviePlayer ready,
+            final String playUrl,
+            final int ticket,
+            final int sessionId) {
+        ready.bindSubtitles(
+                controls.subtitle,
+                text -> {
+                    if (ticket == a.generation) {
+                        controls.lastSubtitle = String.valueOf(text);
+                    }
+                });
+        ready.setOnTextTracksChangedListener(
+                () -> {
+                    if (ticket == a.generation
+                            && a.player == ready
+                            && a.playbackControls == controls) {
+                        controls.onPlayerTextTracksChanged();
+                    }
+                });
+        ready.setOnAudioTracksChangedListener(
+                () -> {
+                    if (ticket == a.generation
+                            && a.player == ready
+                            && a.playbackControls == controls) {
+                        controls.onPlayerAudioTracksChanged();
+                    }
+                });
+        ready.setOnHdrChangedListener(
+                hdr -> {
+                    if (ticket != a.generation || a.player != ready || a.isFinishing()) return;
+                    boolean hdrSurface =
+                            hdr && surface.usesSurfaceView() && ready.outputsHdrSurface();
+                    surface.setHdrContent(hdr);
+                    VideoOutput.setWindowHdrMode(a, hdrSurface);
+                    if (a.playerChrome != null) {
+                        a.playerChrome.setHdrSurfaceActive(hdrSurface);
+                    }
+                });
+        ready.setOnBufferingListener(
+                buf -> {
+                    if (isFullscreenSessionActive(a, ticket, sessionId) && a.player == ready) {
+                        SeekCommitGuard.forHost(a).buffering = buf;
+                    }
+                });
+        ready.setOnPreparedListener(
+                mp -> {
+                    if (!isFullscreenSessionActive(a, ticket, sessionId) || a.player != ready)
+                        return;
+                    a.prepared = true;
+                    a.historyFallbackInFlight = false;
+                    a.historyFallbackBookmark = null;
+                    if (a.migratingHistoryOldKey != null) {
+                        String oldKey = a.migratingHistoryOldKey;
+                        a.migratingHistoryOldKey = null;
+                        if (a.playingBookmark == null || !oldKey.equals(a.playingBookmark.key())) {
+                            CloudSyncDialog.removeHistoryWithTombstone(a, oldKey, null);
+                        }
+                    }
+                    boolean hdr = mp.isHdrVideo();
+                    boolean hdrSurface = hdr && surface.usesSurfaceView() && mp.outputsHdrSurface();
+                    surface.setHdrContent(hdr);
+                    VideoOutput.setWindowHdrMode(a, hdrSurface);
+                    if (a.playerChrome != null) {
+                        a.playerChrome.setHdrSurfaceActive(hdrSurface);
+                        a.playerChrome.setLoading(false);
+                    }
+                    SeekCommitGuard guard = SeekCommitGuard.forHost(a);
+                    boolean startPaused = guard.pendingStartPaused;
+                    guard.pendingStartPaused = false;
+                    boolean shouldPlay = a.foreground && !startPaused;
+                    a.playing = shouldPlay;
+                    guard.buffering = false;
+                    guard.reset(Math.max(0, mp.getCurrentPosition()));
+                    if (shouldPlay) mp.start();
+                    else mp.pause();
+                    controls.prepared();
+                    if (!"live".equals(s.key)
+                            && a.foreground
+                            && !ep.media.optBoolean("_dvColorWarned")) {
+                        String dvEpName =
+                                ep.media.optString("_episodeName", ep.name != null ? ep.name : "");
+                        String dvLineName =
+                                ep.media.optString(
+                                        "_lineName",
+                                        a.activeLine != null && a.activeLine.name != null
+                                                ? a.activeLine.name
+                                                : "");
+                        if (MoviePlayer.looksLikeTranscodedDolbyVisionColorRisk(
+                                dvEpName, dvLineName, mp.activeVideoMimeType())) {
+                            try {
+                                ep.media.put("_dvColorWarned", true);
+                            } catch (Exception ignored) {
+                            }
+                            a.toast("纯杜比视界片源经转码易偏色，建议选 HDR10 / SDR / DV+HDR 片源");
+                        }
+                    }
+                    savePlaybackHistoryOnPrepared(a);
+                    a.playStatus.setText(
+                            a.foreground
+                                    ? ("live".equals(s.key)
+                                            ? (a.isTvDevice()
+                                                    ? "正在直播 · 上下换台 · 菜单键工具条"
+                                                    : "正在直播 · 单击显示选台工具栏")
+                                            : (a.isTvDevice()
+                                                    ? "正在播放 · 确认暂停 · 上下键显示工具条"
+                                                    : "正在播放 · 双击暂停 · 左右滑快进 · 上下滑调亮度音量"))
+                                    : (a.isTvDevice() ? "已暂停 · 按确认继续" : "已暂停 · 双击继续"));
+                    clock(a, ticket, sessionId);
+                    if (a.changingMiniEpisode) {
+                        a.changingMiniEpisode = false;
+                        minimizePlayback(a);
+                    } else if (a.foreground) {
+                        if (a.playerLocked) {
+                            showControls(a, false);
+                        } else if ("live".equals(s.key)) {
+                            showControls(a, false);
+                            a.toast(
+                                    "频道 "
+                                            + (a.liveSession == null
+                                                    ? ""
+                                                    : (a.liveSession.index + 1) + " · ")
+                                            + v.title);
+                        } else scheduleHide(a);
+                    }
+                });
+        ready.setOnVideoSizeChangedListener(
+                (mp, w, h) -> {
+                    if (ticket == a.generation && a.player == ready) {
+                        if (w > 0 && h > 0 && mp.isHdrVideo()) {
+                            boolean hdrSurface =
+                                    surface.usesSurfaceView() && mp.outputsHdrSurface();
+                            surface.setHdrContent(true);
+                            VideoOutput.setWindowHdrMode(a, hdrSurface);
+                            if (a.playerChrome != null) {
+                                a.playerChrome.setHdrSurfaceActive(hdrSurface);
+                            }
+                        }
+                        controls.resize(w, h);
+                        if ("live".equals(s.key) && w > 0 && h > 0 && a.prefs != null) {
+                            String updated =
+                                    LiveQualityPolicy.recordStreamSuccess(
+                                            a.prefs.getString(Prefs.LIVE_STREAM_METRICS, ""),
+                                            ep.url,
+                                            w,
+                                            h,
+                                            (int) mp.getFirstFrameMs(),
+                                            System.currentTimeMillis());
+                            a.prefs.edit().putString(Prefs.LIVE_STREAM_METRICS, updated).apply();
+                        }
+                    }
+                });
+        ready.setOnCompletionListener(
+                mp -> {
+                    if (ticket != a.generation
+                            || sessionId != a.fullscreenPlaybackSession
+                            || a.player != ready) return;
+                    if (a.markerHost != null) a.markerHost.abort();
+                    int curPos = ready.getCurrentPosition();
+                    int curDur = ready.getDuration();
+                    if (curDur <= 0
+                            && a.playingBookmark != null
+                            && a.playingBookmark.duration > 0) {
+                        curDur = a.playingBookmark.duration;
+                    }
+                    int eofRetries =
+                            Math.max(
+                                    ep.media.optInt("_eofReconnectCount", 0),
+                                    a.activeEpisode != null && a.activeEpisode.media != null
+                                            ? a.activeEpisode.media.optInt("_eofReconnectCount", 0)
+                                            : 0);
+                    if (MoviePlayer.isPrematureProgressiveEnd("live".equals(s.key), curPos, curDur)
+                            && eofRetries < 3
+                            && a.activeLine != null
+                            && a.activeEpisode != null) {
+                        try {
+                            ep.media.put("_eofReconnectCount", eofRetries + 1);
+                            if (a.activeEpisode.media != null) {
+                                a.activeEpisode.media.put("_eofReconnectCount", eofRetries + 1);
+                            }
+                        } catch (Exception ignored) {
+                        }
+                        a.resumeAt = curPos;
+                        if (a.isTvDevice()) a.toast("网络波动，正在断点续连…");
+                        a.playStatus.setText("网络中断，正在断点续连…");
+                        final Cms.Line retryLine = a.activeLine;
+                        final Cms.Episode retryEp = a.activeEpisode;
+                        a.ui.postDelayed(
+                                () -> {
+                                    if (isFullscreenRetrySessionActive(
+                                            a, ticket, sessionId, retryLine, retryEp)) {
+                                        resolvePlayer(a, s, v, retryLine, retryEp);
+                                    }
+                                },
+                                450L);
+                        return;
+                    }
+                    if (a.playingBookmark != null) {
+                        if (curDur > 0) {
+                            a.playingBookmark.duration = curDur;
+                            a.playingBookmark.position =
+                                    Math.max(a.playingBookmark.position, curDur);
+                        } else if (a.playingBookmark.position <= 0) {
+                            a.playingBookmark.position = 1000;
+                        }
+                    }
+                    savePlaybackHistory(a, true);
+                    a.playing = false;
+                    stopEmbySession(a);
+                    a.playStatus.setText("播放结束");
+                    controls.completed();
+                });
+        ready.setOnErrorListener(
+                (mp, what, extra) -> {
+                    if (ticket != a.generation
+                            || sessionId != a.fullscreenPlaybackSession
+                            || a.player != ready) return true;
+                    if (a.markerHost != null) a.markerHost.abort();
+                    int currentPos = mp.getCurrentPosition();
+                    AppLog.w(
+                            "PlaybackController",
+                            "playerPage error what="
+                                    + what
+                                    + " extra="
+                                    + extra
+                                    + " engine="
+                                    + mp.getClass().getSimpleName(),
+                            null);
+                    if (!"live".equals(s.key)
+                            && what >= 2000
+                            && what < 3000
+                            && (currentPos > 0
+                                    || (a.activeLine != null
+                                            && !NetdiskStore.detectDriveKeyFromLineName(
+                                                            a.activeLine.rawName())
+                                                    .isEmpty()))
+                            && a.activeLine != null
+                            && a.activeEpisode != null) {
+                        int ioRetries =
+                                Math.max(
+                                        ep.media.optInt("_ioReconnectCount", 0),
+                                        a.activeEpisode.media != null
+                                                ? a.activeEpisode.media.optInt(
+                                                        "_ioReconnectCount", 0)
+                                                : 0);
+                        if (ioRetries < 2) {
+                            try {
+                                ep.media.put("_ioReconnectCount", ioRetries + 1);
+                                if (a.activeEpisode.media != null) {
+                                    a.activeEpisode.media.put("_ioReconnectCount", ioRetries + 1);
+                                }
+                            } catch (Exception ignored) {
+                            }
+                            a.resumeAt = currentPos;
+                            if (a.isTvDevice()) a.toast("连接波动，正在刷新播放链接并续播…");
+                            a.playStatus.setText("连接波动，正在刷新播放链接…");
+                            final Cms.Line retryLine = a.activeLine;
+                            final Cms.Episode retryEp = a.activeEpisode;
+                            a.ui.postDelayed(
+                                    () -> {
+                                        if (isFullscreenRetrySessionActive(
+                                                a, ticket, sessionId, retryLine, retryEp)) {
+                                            resolvePlayer(a, s, v, retryLine, retryEp);
+                                        }
+                                    },
+                                    500L);
+                            return true;
+                        }
+                    }
+                    boolean autoSwitchKernel = shouldAutoSwitchKernel(a);
+                    if (autoSwitchKernel
+                            && !"live".equals(s.key)
+                            && wasLoopbackCacheOrHlsUrl(playUrl)
+                            && ep.media != null
+                            && !ep.media.optBoolean(MEDIA_KEY_DIRECT_URL_FALLBACK)
+                            && a.activeLine != null
+                            && a.activeEpisode != null) {
+                        try {
+                            ep.media.put(MEDIA_KEY_DIRECT_URL_FALLBACK, true);
+                            clearTransientFallbackFlags(ep.media);
+                        } catch (Exception ignored) {
+                        }
+                        a.resumeAt =
+                                resolveFallbackResumePosition(
+                                        currentPos,
+                                        a.playingBookmark != null ? a.playingBookmark.position : 0,
+                                        a.resumeAt);
+                        if (a.isTvDevice()) a.toast("本地代理异常，已切换直连播放");
+                        a.playStatus.setText("本地代理异常，正在切换直连播放…");
+                        final Cms.Line retryLine = a.activeLine;
+                        final Cms.Episode retryEp = a.activeEpisode;
+                        final int retryPos = a.resumeAt;
+                        a.ui.post(
+                                () -> {
+                                    if (isFullscreenRetrySessionActive(
+                                            a, ticket, sessionId, retryLine, retryEp)) {
+                                        if (!swapFullscreenPlayerInPlace(
+                                                a, s, v, ep, retryPos, false)) {
+                                            playerPage(a, s, v, ep);
+                                        }
+                                    }
+                                });
+                        return true;
+                    }
+                    int bookmarkPos = a.playingBookmark != null ? a.playingBookmark.position : 0;
+                    FullscreenFallbackAction kernelAction =
+                            decideFullscreenKernelFallback(
+                                    mp instanceof MpvPlayer,
+                                    what,
+                                    a.prefs.getInt(Prefs.DECODER_MODE, 0),
+                                    a.prefs.getInt(Prefs.PLAYER_ENGINE, 0),
+                                    ep.media,
+                                    mp.isUnsupportedDolbyVisionProfile5(),
+                                    mp.softFallbackMode(),
+                                    currentPos,
+                                    bookmarkPos,
+                                    a.resumeAt,
+                                    autoSwitchKernel,
+                                    MpvPlayer.isAvailable());
+                    if (kernelAction.action != FullscreenFallbackAction.ACTION_NONE) {
+                        a.resumeAt = kernelAction.resumeAtMs;
+                        a.playStatus.setText(kernelAction.statusText);
+                        final Cms.Line retryLine = a.activeLine;
+                        final Cms.Episode retryEp = a.activeEpisode;
+                        final int retryPos = kernelAction.resumeAtMs;
+                        Runnable runFallback =
+                                () -> {
+                                    if (isFullscreenRetrySessionActive(
+                                            a, ticket, sessionId, retryLine, retryEp)) {
+                                        if (!swapFullscreenPlayerInPlace(
+                                                a, s, v, ep, retryPos, false)) {
+                                            playerPage(a, s, v, ep);
+                                        }
+                                    }
+                                };
+                        if (kernelAction.delayMs > 0L) {
+                            a.ui.postDelayed(runFallback, kernelAction.delayMs);
         } else {
-            a.playbackControls.timeline.requestFocus();
-            if ("live".equals(s.key)) showControls(a, false);
+                            a.ui.post(runFallback);
         }
+                        return true;
+                    }
+                    if (tryAdvanceQualityOrLiveStream(a, ticket, sessionId, s, v, ep)) {
+                        return true;
+                    }
+                    if (v != null
+                            && v.lines != null
+                            && v.lines.size() > 1
+                            && a.activeLine != null) {
+                        int curLineIdx = v.lines.indexOf(a.activeLine);
+                        int hopCount = ep.media.optInt("_lineHopCount", 0);
+                        if (curLineIdx >= 0 && hopCount < Math.min(3, v.lines.size() - 1)) {
+                            Cms.Line nextLine = v.lines.get((curLineIdx + 1) % v.lines.size());
+                            Cms.Episode nextEp =
+                                    findMatchingEpisode(
+                                            nextLine,
+                                            a.activeLine,
+                                            a.activeEpisode != null ? a.activeEpisode : ep);
+                            if (nextEp != null && nextLine != a.activeLine) {
+                                try {
+                                    nextEp.media.put("_lineHopCount", hopCount + 1);
+                                } catch (Exception ignored) {
+                                }
+                                a.resumeAt = mp.getCurrentPosition();
+                                a.playStatus.setText("当前线路异常，正在切换至 " + nextLine.name + "…");
+                                final Cms.Line origLine = a.activeLine;
+                                final Cms.Episode origEp = a.activeEpisode;
+                                a.ui.post(
+                                        () -> {
+                                            if (isFullscreenRetrySessionActive(
+                                                    a, ticket, sessionId, origLine, origEp)) {
+                                                rememberEpisodeOnBackStack(a, nextLine, nextEp);
+                                                resolvePlayer(a, s, v, nextLine, nextEp);
+                                            }
+                                        });
+                                return true;
+                            }
+                        }
+                    }
+                    if (tryHistoryCrossSourceFailover(
+                            a, s, Math.max(0, mp.getCurrentPosition()), "原片源播放失败")) {
+                        return true;
+                    }
+                    stopEmbySession(a);
+                    a.prepared = false;
+                    a.playing = false;
+                    if (a.playerChrome != null) a.playerChrome.setLoading(false);
+                    a.playStatus.setText(
+                            mp.getFailureMessage(what)
+                                    + (autoSwitchKernel ? "" : "（自动切核已关闭）")
+                                    + "（"
+                                    + what
+                                    + "）");
+                    showControls(a, true);
+                    return true;
+                });
     }
 
     static boolean isPlayerLocked(MainActivity a) {
@@ -2118,6 +3124,16 @@ final class PlaybackController {
             setUnlockButtonVisible(a, true, true);
             return;
         }
+        if (a.foldableTabletop != null && a.foldableTabletop.isTabletopActive()) {
+            a.controlsVisible = false;
+            if (a.playerOverlay != null) {
+                a.playerOverlay.animate().cancel();
+                a.playerOverlay.setAlpha(0f);
+                a.playerOverlay.setVisibility(View.GONE);
+            }
+            if (a.hideControls != null) a.ui.removeCallbacks(a.hideControls);
+            return;
+        }
         boolean changed = a.controlsVisible != visible;
         a.controlsVisible = visible;
         if (visible && a.playClock != null && a.player != null && a.prepared) {
@@ -2192,7 +3208,14 @@ final class PlaybackController {
     }
 
     static void clock(MainActivity a, int ticket) {
-        if (ticket != a.generation || a.player == null || !a.prepared) return;
+        clock(a, ticket, a != null ? a.fullscreenPlaybackSession : 0);
+    }
+
+    static void clock(MainActivity a, int ticket, int sessionId) {
+        if (ticket != a.generation
+                || sessionId != a.fullscreenPlaybackSession
+                || a.player == null
+                || !a.prepared) return;
         updateInMemoryBookmark(a);
         savePlaybackHistory(a, false);
         try {
@@ -2224,9 +3247,10 @@ final class PlaybackController {
                 if (a.playbackControls != null) a.playbackControls.tick();
             }
             if (a.playerChrome != null) a.playerChrome.update();
+            if (a.foldableTabletop != null) a.foldableTabletop.onPlaybackTick();
         } catch (Exception ignored) {
         }
-        a.ui.postDelayed(() -> clock(a, ticket), 1000);
+        a.ui.postDelayed(() -> clock(a, ticket, sessionId), 1000);
     }
 
     static void togglePlayback(MainActivity a) {
@@ -2235,7 +3259,7 @@ final class PlaybackController {
                 && a.playbackControls != null
                 && a.playbackControls.site != null
                 && a.playbackControls.site.api != null
-                && a.playbackControls.site.api.startsWith(com.pilipala.emby.EmbyLibrary.PREFIX)) {
+                && a.playbackControls.site.api.startsWith(MobileEmbyLibrary.PREFIX)) {
             a.resumeAt = -1;
             resolvePlayer(
                     a,
@@ -2263,6 +3287,7 @@ final class PlaybackController {
                                 : "正在播放 · 双击暂停 · 左右滑快进 · 上下滑调亮度音量");
             }
             if (a.playerChrome != null) a.playerChrome.update();
+            if (a.foldableTabletop != null) a.foldableTabletop.syncDynamicStates();
             if (a.embyReporter != null)
                 a.embyReporter.update(a.player.getCurrentPosition(), !a.playing);
         } catch (Exception error) {
@@ -2312,11 +3337,13 @@ final class PlaybackController {
         a.seekGesture.cancel();
         a.ui.removeCallbacks(a.seekPulse);
         if (commit && a.player != null && a.prepared) {
+            SeekCommitGuard.forHost(a).beginSeek(target);
             a.player.seekTo(target);
-            if (a.playingBookmark != null) {
-                a.playingBookmark.position = Math.max(0, target);
+            if (a.playbackControls != null) {
+                a.playbackControls.recordUserSeek(target);
             }
-            savePlaybackHistory(a, true);
+            // Do NOT persist unconfirmed target to WatchHistory before playback reaches & advances
+            // at the destination; SeekCommitGuard commits it once confirmed.
         }
         if (a.playStatus != null) a.playStatus.setText(a.seekStatus);
         if (a.playerChrome != null && a.playerChrome.seekHint != null) {
@@ -2477,7 +3504,71 @@ final class PlaybackController {
     static final int ENGINE_MPV = 3;
     static final String MEDIA_KEY_MPV_INCOMPATIBLE_LOCAL_HLS = "_mpvIncompatibleLocalHls";
     static final String MEDIA_KEY_SINGLE_PLAY_FALLBACK_FROM_MPV = "_singlePlayFallbackFromMpv";
+    static final String MEDIA_KEY_DIRECT_URL_FALLBACK = "_directUrlFallback";
+    static final String MEDIA_KEY_TRY_MPV_FALLBACK = "_tryMpvFallback";
+    static final String MEDIA_KEY_FORCE_MPV_SOFTWARE_DOVI = "_mpvSoftwareDovi";
+    static final String MEDIA_KEY_PROACTIVE_DOVI_MPV = "_proactiveDoviMpv";
+    private static final java.util.regex.Pattern DOLBY_VISION_TOKEN_PATTERN =
+            java.util.regex.Pattern.compile(
+                    "(?:杜比视界|Dolby[\\s._\\-]*Vision|\\bDoVi\\b|\\bdvhe\\b|\\bdvh1\\b|"
+                            + "(?:^|[\\s._\\-\\[\\(【（])DV(?=$|[\\s._\\-\\]\\)】）]))",
+                    java.util.regex.Pattern.CASE_INSENSITIVE);
     private static final int LOCAL_HLS_INSPECT_MAX_CHILDREN = 32;
+
+    /**
+     * Proactive pre-open Dolby Vision metadata matcher (Android Mobile parity with iOS {@code
+     * IosMpvProfile.isLikelyDolbyVisionMedia}). Routes Dolby Vision sources directly to {@link
+     * MpvPlayer} ({@code hwdec=no + vo=gpu-next}) before opening on devices lacking native DV
+     * hardware decoding, eliminating Media3 false starts and mid-stream decoder restarts.
+     */
+    static boolean isLikelyDolbyVisionMedia(
+            String url,
+            String episodeName,
+            String lineName,
+            String videoTitle,
+            String videoRemarks) {
+        StringBuilder combined = new StringBuilder();
+        if (episodeName != null && !episodeName.isEmpty()) combined.append(episodeName).append(' ');
+        if (lineName != null && !lineName.isEmpty()) combined.append(lineName).append(' ');
+        if (videoTitle != null && !videoTitle.isEmpty()) combined.append(videoTitle).append(' ');
+        if (videoRemarks != null && !videoRemarks.isEmpty()) {
+            combined.append(videoRemarks).append(' ');
+        }
+        if (url != null && !url.isEmpty()) combined.append(url);
+        return combined.length() > 0 && DOLBY_VISION_TOKEN_PATTERN.matcher(combined).find();
+    }
+
+    static boolean deviceSupportsNativeDolbyVision(android.content.Context context) {
+        if (context == null) return false;
+        return DecoderRenderersFactory.hasDisplayDolbyVisionSupport(context)
+                && DecoderRenderersFactory.hasNativeDolbyVisionDecoder();
+    }
+
+    static boolean annotateDolbyVisionPreflight(
+            String playUrl,
+            String episodeName,
+            String lineName,
+            String videoTitle,
+            String videoRemarks,
+            JSONObject media,
+            boolean nativeDolbyVisionSupported) {
+        boolean proactive =
+                !nativeDolbyVisionSupported
+                        && isLikelyDolbyVisionMedia(
+                                playUrl, episodeName, lineName, videoTitle, videoRemarks);
+        if (media != null) {
+            try {
+                if (proactive) {
+                    media.put(MEDIA_KEY_PROACTIVE_DOVI_MPV, true);
+                    media.put(MEDIA_KEY_FORCE_MPV_SOFTWARE_DOVI, true);
+                } else {
+                    media.remove(MEDIA_KEY_PROACTIVE_DOVI_MPV);
+                }
+            } catch (Exception ignored) {
+            }
+        }
+        return proactive;
+    }
 
     /** Deterministic engine selection plan shared by both fullscreen and mobile inline players. */
     static final class EnginePlan {
@@ -2748,6 +3839,14 @@ final class PlaybackController {
         boolean swFallback = m.optBoolean("_softwareFallback");
         boolean mpvFallback = m.optBoolean("_mpvFallback");
 
+        if (m.optBoolean(MEDIA_KEY_TRY_MPV_FALLBACK)
+                && !mpvFallback
+                && mpvAvailable
+                && drmScheme.isEmpty()
+                && !m.optBoolean(MEDIA_KEY_MPV_INCOMPATIBLE_LOCAL_HLS)) {
+            return new EnginePlan(
+                    ENGINE_MPV, false, 0, false, "MPV", "Media3 / 系统播放器异常，已切换 MPV 兼容内核");
+        }
         if (sysFallback) {
             return new EnginePlan(
                     ENGINE_SYSTEM, false, 0, false, "Android 系统播放器", "已回退至 Android 系统播放器");
@@ -2809,6 +3908,14 @@ final class PlaybackController {
         }
         if (preferIjk) {
             return new EnginePlan(ENGINE_IJK, false, 0, true, "IJK 兼容模式", "");
+        }
+        if (engPref == ENGINE_MEDIA3
+                && !mpvFallback
+                && mpvAvailable
+                && drmScheme.isEmpty()
+                && !m.optBoolean(MEDIA_KEY_MPV_INCOMPATIBLE_LOCAL_HLS)
+                && m.optBoolean(MEDIA_KEY_PROACTIVE_DOVI_MPV)) {
+            return new EnginePlan(ENGINE_MPV, false, 0, false, "MPV", "");
         }
         return new EnginePlan(ENGINE_MEDIA3, false, 0, false, "Media3", "");
     }
@@ -2960,6 +4067,7 @@ final class PlaybackController {
         static final int ACTION_HW_RETRY = 2;
         static final int ACTION_SOFTWARE_FALLBACK = 3;
         static final int ACTION_SYSTEM_FALLBACK = 4;
+        static final int ACTION_MEDIA3_TO_MPV = 5;
 
         final int action;
         final int resumeAtMs;
@@ -2977,6 +4085,33 @@ final class PlaybackController {
                 new FullscreenFallbackAction(ACTION_NONE, 0, 0L, "");
     }
 
+    static FullscreenFallbackAction decideFullscreenKernelFallback(
+            boolean isMpv,
+            int errorWhat,
+            int decoderMode,
+            int enginePref,
+            JSONObject media,
+            boolean unsupportedDv5,
+            int softFallbackMode,
+            int currentPosMs,
+            int bookmarkPosMs,
+            int existingResumeAtMs,
+            boolean autoSwitchKernel) {
+        return decideFullscreenKernelFallback(
+                isMpv,
+                errorWhat,
+                decoderMode,
+                enginePref,
+                media,
+                unsupportedDv5,
+                softFallbackMode,
+                currentPosMs,
+                bookmarkPosMs,
+                existingResumeAtMs,
+                autoSwitchKernel,
+                false);
+    }
+
     /**
      * Unified fullscreen kernel-fallback decision enforcing {@link Prefs#AUTO_SWITCH_KERNEL} and
      * preserving the playback position across kernel switches.
@@ -2992,7 +4127,8 @@ final class PlaybackController {
             int currentPosMs,
             int bookmarkPosMs,
             int existingResumeAtMs,
-            boolean autoSwitchKernel) {
+            boolean autoSwitchKernel,
+            boolean mpvAvailable) {
         if (media == null) return FullscreenFallbackAction.NONE;
         int resumePos =
                 resolveFallbackResumePosition(currentPosMs, bookmarkPosMs, existingResumeAtMs);
@@ -3041,7 +4177,9 @@ final class PlaybackController {
                         0L,
                         "正在尝试内置软解码…");
             }
-            if (!media.optBoolean("_systemFallback") && enginePref != ENGINE_SYSTEM) {
+            if (!media.optBoolean("_systemFallback")
+                    && enginePref != ENGINE_SYSTEM
+                    && !unsupportedDv5) {
                 try {
                     media.put("_systemFallback", true);
                 } catch (Exception ignored) {
@@ -3053,48 +4191,242 @@ final class PlaybackController {
                         "正在切换至系统硬件播放器…");
             }
         }
+        JSONObject drmObj = media.optJSONObject("drm");
+        String drmScheme =
+                drmObj == null
+                        ? media.optString("drmScheme", "")
+                        : drmObj.optString("scheme", drmObj.optString("type", ""));
+        if (autoSwitchKernel
+                && mpvAvailable
+                && !isMpv
+                && enginePref != ENGINE_MPV
+                && drmScheme.isEmpty()
+                && !media.optBoolean("_mpvFallback")
+                && !media.optBoolean(MEDIA_KEY_TRY_MPV_FALLBACK)
+                && !media.optBoolean(MEDIA_KEY_MPV_INCOMPATIBLE_LOCAL_HLS)) {
+            try {
+                media.put(MEDIA_KEY_TRY_MPV_FALLBACK, true);
+                if (unsupportedDv5) {
+                    media.put(MEDIA_KEY_FORCE_MPV_SOFTWARE_DOVI, true);
+                }
+            } catch (Exception ignored) {
+            }
+            return new FullscreenFallbackAction(
+                    FullscreenFallbackAction.ACTION_MEDIA3_TO_MPV,
+                    resumePos,
+                    0L,
+                    unsupportedDv5 ? "检测到杜比视界 Profile 5，正在切换 MPV 色彩映射内核…" : "正在尝试 MPV 兼容内核…");
+        }
         return FullscreenFallbackAction.NONE;
     }
 
-    /**
-     * Advances the shared engine fallback ladder ({@code MPV -> Media3 -> Media3 SW -> System})
-     * when {@code autoSwitchKernel} is enabled. Returns the fallback description, or {@code null}
-     * when no fallback step remains.
-     */
     static String advanceFallbackPlan(
             JSONObject media, int activeEngine, boolean softwareActive, boolean autoSwitchKernel) {
+        return advanceFallbackPlan(
+                media, activeEngine, softwareActive, autoSwitchKernel, false, false, false);
+    }
+
+    static String advanceFallbackPlan(
+            JSONObject media,
+            int activeEngine,
+            boolean softwareActive,
+            boolean autoSwitchKernel,
+            boolean mpvAvailable,
+            boolean wasProxiedLoopback) {
+        return advanceFallbackPlan(
+                media,
+                activeEngine,
+                softwareActive,
+                autoSwitchKernel,
+                mpvAvailable,
+                wasProxiedLoopback,
+                false);
+    }
+
+    /**
+     * Advances the shared engine fallback ladder ({@code Proxy->Direct -> MPV -> Media3 -> Media3 SW
+     * -> System -> MPV}) when {@code autoSwitchKernel} is enabled. For Dolby Vision Profile 5 on
+     * devices lacking native DV hardware codecs, skips Media3 SW and Android {@code MediaPlayer}
+     * (which produces purple/green IPT-PQ-C2 corruption) and escalates directly to MPV.
+     */
+    static String advanceFallbackPlan(
+            JSONObject media,
+            int activeEngine,
+            boolean softwareActive,
+            boolean autoSwitchKernel,
+            boolean mpvAvailable,
+            boolean wasProxiedLoopback,
+            boolean unsupportedDv5) {
         if (!autoSwitchKernel || media == null) return null;
         try {
+            if (wasProxiedLoopback && !media.optBoolean(MEDIA_KEY_DIRECT_URL_FALLBACK)) {
+                media.put(MEDIA_KEY_DIRECT_URL_FALLBACK, true);
+                clearTransientFallbackFlags(media);
+                return "本地代理异常，已自动切换直连播放";
+            }
             if (activeEngine == ENGINE_MPV && !media.optBoolean("_mpvFallback")) {
                 media.put("_mpvFallback", true);
                 return "MPV 播放异常，已自动回退 Media3";
             }
-            if ((activeEngine == ENGINE_MEDIA3 || activeEngine == ENGINE_IJK)
+            if (!unsupportedDv5
+                    && (activeEngine == ENGINE_MEDIA3 || activeEngine == ENGINE_IJK)
                     && !softwareActive
                     && !media.optBoolean("_softwareFallback")) {
                 media.put("_softwareFallback", true);
                 media.put("_fallbackMode", 2);
                 return "硬解异常，已自动切换软件解码";
             }
-            if (activeEngine != ENGINE_SYSTEM && !media.optBoolean("_systemFallback")) {
+            if (!unsupportedDv5
+                    && activeEngine != ENGINE_SYSTEM
+                    && activeEngine != ENGINE_MPV
+                    && !media.optBoolean("_systemFallback")) {
                 media.put("_systemFallback", true);
                 return "已自动切换 Android 系统播放器";
+            }
+            JSONObject drmObj = media.optJSONObject("drm");
+            String drmScheme =
+                    drmObj == null
+                            ? media.optString("drmScheme", "")
+                            : drmObj.optString("scheme", drmObj.optString("type", ""));
+            if (mpvAvailable
+                    && activeEngine != ENGINE_MPV
+                    && drmScheme.isEmpty()
+                    && !media.optBoolean("_mpvFallback")
+                    && !media.optBoolean(MEDIA_KEY_TRY_MPV_FALLBACK)
+                    && !media.optBoolean(MEDIA_KEY_MPV_INCOMPATIBLE_LOCAL_HLS)) {
+                media.put(MEDIA_KEY_TRY_MPV_FALLBACK, true);
+                if (unsupportedDv5) {
+                    media.put(MEDIA_KEY_FORCE_MPV_SOFTWARE_DOVI, true);
+                }
+                return unsupportedDv5 ? "检测到杜比视界 Profile 5，已自动切换 MPV 色彩映射内核" : "已自动切换 MPV 兼容内核";
             }
         } catch (Exception ignored) {
         }
         return null;
     }
 
+    static int computeDanmakuTopInsetPx(int rootWidth, int rootHeight, int displayCutoutTopPx) {
+        if (rootWidth <= 0 || rootHeight <= 0 || rootWidth >= rootHeight) {
+            return 0;
+        }
+        return Math.max(0, displayCutoutTopPx);
+    }
+
+    static boolean wasLoopbackCacheOrHlsUrl(String url) {
+        if (url == null || url.isEmpty()) return false;
+        try {
+            java.net.URI uri = java.net.URI.create(url.trim());
+            if (!ProxyAddress.isLoopbackHost(uri.getHost())) return false;
+            String path = uri.getPath();
+            return path != null && (path.startsWith("/kcache/") || path.startsWith("/hls"));
+        } catch (Exception ignored) {
+            return false;
+        }
+    }
+
+    static void clearTransientFallbackFlags(JSONObject media) {
+        if (media == null) return;
+        media.remove("_hwRetry");
+        media.remove("_softwareFallback");
+        media.remove("_fallbackMode");
+        media.remove("_systemFallback");
+        media.remove("_tryMpvFallback");
+        media.remove("_mpvFallback");
+    }
+
+    static void clearAllManualSwitchFlags(JSONObject media) {
+        if (media == null) return;
+        clearTransientFallbackFlags(media);
+        media.remove(MEDIA_KEY_SINGLE_PLAY_FALLBACK_FROM_MPV);
+        media.remove(MEDIA_KEY_DIRECT_URL_FALLBACK);
+        media.remove("_eofReconnectCount");
+        media.remove("_ioReconnectCount");
+    }
+
+    static void launchExternalPlayer(MainActivity a, Cms.Video v, Cms.Episode ep) {
+        if (a == null) return;
+        if (ep == null || ep.url == null || ep.url.trim().isEmpty()) {
+            a.toast("当前播放地址尚未就绪");
+            return;
+        }
+        String raw = ep.url.trim();
+        if (raw.startsWith("//")) raw = "https:" + raw;
+        Map<String, String> headers = new LinkedHashMap<>(ep.headers);
+        raw = MediaOptions.stripInlineHeaders(raw, headers);
+        try {
+            String launchUrl =
+                    Cms.isHttp(raw)
+                            ? ProxyAddress.normalizeMediaHttpUrl(Cms.normalizeHttp(raw))
+                            : raw;
+            android.content.Intent intent =
+                    new android.content.Intent(android.content.Intent.ACTION_VIEW);
+            intent.setDataAndType(Uri.parse(launchUrl), "video/*");
+            String title =
+                    (v != null && v.title != null && !v.title.isEmpty() ? v.title + " - " : "")
+                            + (ep.name != null ? ep.name : "");
+            if (!title.isEmpty()) {
+                intent.putExtra("title", title);
+            }
+            if (!headers.isEmpty()) {
+                java.util.ArrayList<String> pairs = new java.util.ArrayList<>();
+                for (Map.Entry<String, String> entry : headers.entrySet()) {
+                    if (entry.getKey() != null && entry.getValue() != null) {
+                        pairs.add(entry.getKey());
+                        pairs.add(entry.getValue());
+                    }
+                }
+                if (!pairs.isEmpty()) {
+                    intent.putExtra("headers", pairs.toArray(new String[0]));
+                }
+            }
+            a.startActivity(android.content.Intent.createChooser(intent, "选择外部播放器打开"));
+        } catch (Exception e) {
+            a.toast("未找到可用的外部播放器");
+        }
+    }
+
+    static long resolveVodPrepareTimeoutMs(String streamDrive, boolean baiduDrive, boolean isIso) {
+        if (baiduDrive) return 30_000L;
+        if (isIso) return 25_000L;
+        if (streamDrive != null && !streamDrive.trim().isEmpty()) return 25_000L;
+        return 0L;
+    }
+
     static String preparePlayUrl(
             MainActivity a, Cms.Site s, Cms.Episode ep, Map<String, String> mediaHeaders)
             throws Exception {
-        String rawPlayUrl = Cms.isHttp(ep.url) ? Cms.normalizeHttp(ep.url) : ep.url;
+        String rawPlayUrl =
+                Cms.isHttp(ep.url)
+                        ? ProxyAddress.normalizeMediaHttpUrl(Cms.normalizeHttp(ep.url))
+                        : ep.url;
         if (!Cms.isHttp(rawPlayUrl)) {
+            return rawPlayUrl;
+        }
+        if (ep.media != null && ep.media.optBoolean(MEDIA_KEY_DIRECT_URL_FALLBACK)) {
             return rawPlayUrl;
         }
         String playUrl = rawPlayUrl;
         boolean isLiveStream = ep.media != null && ep.media.optBoolean("live");
         String declaredMime = MediaOptions.mime(ep.media);
+        if (!isLiveStream && BlurayIsoProxy.isIsoTarget(rawPlayUrl, ep)) {
+            try {
+                BlurayIsoProxy isoProxy = BlurayIsoProxy.shared();
+                BlurayIsoProxy.Lease isoLease = isoProxy.open(rawPlayUrl, mediaHeaders);
+                if (isoLease != null) {
+                    if (ep.media != null) {
+                        try {
+                            ep.media.put("_blurayLeaseId", isoLease.id);
+                        } catch (Exception ignored) {
+                        }
+                    }
+                    return isoProxy.leaseUrl(isoLease);
+                }
+            } catch (BlurayIsoProxy.BlurayIsoException isoErr) {
+                throw isoErr;
+            } catch (Exception isoErr) {
+                AppLog.w("PlaybackController", "Blu-ray ISO proxy fallback to direct URL", isoErr);
+            }
+        }
         if (!isLiveStream
                 && a.prefs.getBoolean(Prefs.HLS_PROXY_ENABLED, true)
                 && HlsStreamProxy.looksLikeHls(rawPlayUrl, declaredMime)) {
@@ -3128,10 +4460,38 @@ final class PlaybackController {
     }
 
     static void releasePlayer(MainActivity a) {
+        releasePlayer(a, "");
+    }
+
+    static void releasePlayer(MainActivity a, String keepCloudLeaseId) {
+        releasePlayer(a, keepCloudLeaseId, "");
+    }
+
+    static void releasePlayer(MainActivity a, String keepCloudLeaseId, String keepBlurayLeaseId) {
         if (a == null) return;
         // Immediately revoke any in-flight fullscreen PLAYER_INIT session before releasing active
         // resources so delayed background init can never create or start a player after exit.
         a.fullscreenPlaybackSession++;
+        a.fullscreenInlineReturn = null;
+        if (a.pendingLiveHandoff != null) {
+            LivePlayerHandoff orphan = a.pendingLiveHandoff;
+            a.pendingLiveHandoff = null;
+            if (orphan.player != null) {
+                try {
+                    orphan.player.release();
+                } catch (Throwable ignored) {
+                }
+            }
+            if (orphan.retainedSurface != null) {
+                orphan.retainedSurface.releaseIfUnconsumed();
+            }
+        }
+        AiSubtitleTranslator.cancelActiveTranslation();
+        PersonalNetdiskBrowser.releaseActiveLeaseExcept(
+                a.inlineReturnLeaseId.isEmpty() ? keepCloudLeaseId : a.inlineReturnLeaseId);
+        SeekCommitGuard guard = SeekCommitGuard.forHost(a);
+        guard.onSeekFailedOrCancelled();
+        guard.buffering = false;
         if (a.inlinePlayer != null) {
             a.inlinePlayer.detach();
             a.inlinePlayer = null;
@@ -3145,6 +4505,10 @@ final class PlaybackController {
         }
         a.playerLocked = false;
         a.touchPlayerGesture = null;
+        if (a.foldableTabletop != null) {
+            a.foldableTabletop.detach();
+            a.foldableTabletop = null;
+        }
         if (a.mobilePlayerOverlay != null) {
             a.mobilePlayerOverlay.detach();
             a.mobilePlayerOverlay = null;
@@ -3166,6 +4530,7 @@ final class PlaybackController {
             }
             a.player = null;
         }
+        BlurayIsoProxy.releaseInactiveLeases(a, keepBlurayLeaseId);
         VideoOutput.setWindowHdrMode(a, false);
         android.view.Window win = a.getWindow();
         if (win != null) {

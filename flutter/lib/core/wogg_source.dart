@@ -77,6 +77,9 @@ class WoggSource {
       id: video.id,
       title: video.title,
       poster: video.poster,
+      backdrop: video.backdrop,
+      backdropFocus: video.backdropFocus,
+      clearLogo: video.clearLogo,
       remarks: video.remarks,
       year: video.year,
       area: video.area,
@@ -93,7 +96,7 @@ class WoggSource {
   static WatchHistoryEntry normalizeCachedBookmark(
       CmsSite site, CmsVideo video, WatchHistoryEntry bookmark) {
     if (!supports(site) ||
-        bookmark.site != site.key ||
+        !bookmark.matchesSite(site) ||
         bookmark.id != video.id ||
         bookmark.episode.trim().isEmpty ||
         video.lines.any((line) => line.name == bookmark.line)) {
@@ -139,6 +142,7 @@ class WoggSource {
     }
     return WatchHistoryEntry(
       site: bookmark.site,
+      sourceId: bookmark.sourceId,
       id: bookmark.id,
       title: bookmark.title,
       poster: bookmark.poster,
@@ -158,7 +162,7 @@ class WoggSource {
   static (int lineIndex, int episodeIndex)? resolveCachedBookmarkTarget(
       CmsSite site, CmsVideo video, WatchHistoryEntry bookmark) {
     if (!supports(site) ||
-        bookmark.site != site.key ||
+        !bookmark.matchesSite(site) ||
         bookmark.id != video.id) {
       return null;
     }

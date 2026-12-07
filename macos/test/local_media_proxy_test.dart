@@ -1,4 +1,5 @@
 // Local loopback + synthetic upstream only; no external network calls.
+import 'dart:async';
 import 'dart:convert';
 import 'dart:io';
 import 'dart:typed_data';
@@ -509,5 +510,83 @@ void main() {
       Uri.parse('https://main-cdn.test/live.m3u8'),
     );
     expect(liveAfter, livePlaylist);
+  });
+
+  test(
+      'DiskBlockCache retries without Range when upstream rejects block-0 Range probe with 403 and streams chunked 200 OK immediately',
+      () async {
+    final tmpDir = await Directory.systemTemp.createTemp('marco_lmp_range403_');
+    addTearDown(() async {
+      if (await tmpDir.exists()) {
+        await tmpDir.delete(recursive: true);
+      }
+    });
+
+    // 1. Upstream rejects Range: bytes=0-262143 with 403, succeeds on plain GET:
+    final seenRanges = <String?>[];
+    final payload = Uint8List.fromList(List<int>.generate(4096, (i) => i & 0xFF));
+    final cache = DiskBlockCache(directory: tmpDir);
+    final lease = await LocalMediaLease.open(
+      target: Uri.parse('https://strict-cdn.test/video.mp4'),
+      isCancelled: () => false,
+      enableDiskCache: true,
+      diskCache: cache,
+      client: MockClient((request) async {
+        final range = request.headers['range'] ?? request.headers['Range'];
+        seenRanges.add(range);
+        if (range != null) {
+          return http.Response('forbidden range', HttpStatus.forbidden);
+        }
+        return http.Response.bytes(
+          payload,
+          HttpStatus.ok,
+          headers: {
+            'content-type': 'video/mp4',
+            'content-length': '${payload.length}',
+          },
+        );
+      }),
+    );
+    try {
+      final res = await http.get(lease.url);
+      expect(res.statusCode, 200);
+      expect(res.bodyBytes, payload);
+      expect(seenRanges, ['bytes=0-262143', null]);
+    } finally {
+      await lease.close();
+    }
+
+    // 2. Chunked 200 OK without Content-Length flushes first bytes immediately without waiting for EOF:
+    final streamCtl = StreamController<List<int>>();
+    final chunkedLease = await LocalMediaLease.open(
+      target: Uri.parse('https://chunked-vod.test/stream.flv'),
+      isCancelled: () => false,
+      enableDiskCache: true,
+      diskCache: cache,
+      client: MockClient.streaming((request, bodyStream) async {
+        return http.StreamedResponse(
+          streamCtl.stream,
+          HttpStatus.ok,
+          headers: {'content-type': 'video/x-flv'},
+        );
+      }),
+    );
+    final ioClient = HttpClient();
+    addTearDown(() => ioClient.close(force: true));
+    try {
+      final req = await ioClient.getUrl(chunkedLease.url);
+      final respFuture = req.close();
+      // Emit a small FLV header chunk while keeping upstream stream open!
+      streamCtl.add(const [0x46, 0x4C, 0x56, 0x01, 0x05, 0x00, 0x00, 0x00, 0x09]);
+      final resp = await respFuture.timeout(const Duration(seconds: 3));
+      expect(resp.statusCode, HttpStatus.ok);
+      final firstChunk = await resp.first.timeout(const Duration(seconds: 3));
+      expect(firstChunk.take(3).toList(), [0x46, 0x4C, 0x56]);
+    } finally {
+      if (!streamCtl.isClosed) {
+        await streamCtl.close();
+      }
+      await chunkedLease.close();
+    }
   });
 }

@@ -201,7 +201,34 @@ public final class PlayerGestureChecks {
         }
     }
 
+    private static void testPerRegionMappings() {
+        Env env = defaultEnv();
+        Spy spy = new Spy();
+        PlayerGestureStateMachine fsm = new PlayerGestureStateMachine(spy);
+        fsm.config().doubleTapLeft = "forward_10s";
+        fsm.config().holdRight = "play_pause";
+        fsm.config().holdCenter = "none";
+        fsm.onPointerDown(0, 1, 150, 250, 1000, env);
+        fsm.onPointerUp(0, 150, 250, 1030, env);
+        fsm.onPointerDown(0, 1, 150, 250, 1130, env);
+        fsm.onPointerUp(0, 150, 250, 1160, env);
+        check(spy.lastSeekStepMs == 10000, "left zone can seek forward independently");
+        fsm.onTick(2000);
+        env.playing = false;
+        fsm.onPointerDown(0, 1, 860, 250, 2100, env);
+        fsm.onTick(2451, env);
+        fsm.onPointerUp(0, 860, 250, 2500, env);
+        check(
+                spy.doubleTapPlayPauses == 1 && spy.singleTaps == 0,
+                "right hold resumes paused video exactly once");
+        fsm.onPointerDown(0, 1, 500, 250, 3100, env);
+        fsm.onTick(3500, env);
+        fsm.onPointerUp(0, 500, 250, 3600, env);
+        check(spy.boostStarts == 0 && spy.singleTaps == 0, "disabled center hold consumes release");
+    }
+
     public static void main(String[] args) {
+        testPerRegionMappings();
         testSingleTapAndDoubleTapCenterModes();
         testSecondTapDragDoesNotTriggerDoubleTap();
         testMultiTapSideSeekComboNeverTogglesControls();

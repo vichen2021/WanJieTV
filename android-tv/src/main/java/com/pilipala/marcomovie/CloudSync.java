@@ -1,5 +1,8 @@
 package com.pilipala.marcomovie;
 
+import com.google.gson.JsonElement;
+import com.google.gson.JsonObject;
+import com.google.gson.JsonParser;
 import java.io.ByteArrayOutputStream;
 import java.io.IOException;
 import java.io.InputStream;
@@ -56,7 +59,7 @@ final class CloudSync {
                     .readTimeout(10, TimeUnit.SECONDS)
                     .followRedirects(false)
                     .build();
-    private static final Set<String> NO_CONDITIONAL_WRITE_HOSTS =
+    private static final Set<String> NO_CONDITIONAL_CREATE_HOSTS =
             Collections.synchronizedSet(new HashSet<>());
     private static final ThreadLocal<ExecutorService> ACTIVE_SERIAL_EXECUTOR = new ThreadLocal<>();
 
@@ -280,22 +283,48 @@ final class CloudSync {
                     ExecutorService prev = ACTIVE_SERIAL_EXECUTOR.get();
                     ACTIVE_SERIAL_EXECUTOR.set(serialExecutor);
                     try {
-                        String localHist = store.readHistoryJson();
-                        String localFav = store.readFavoritesJson();
-                        String localTomb = store.readTombstonesJson();
-                        MergeResult res =
-                                merge(
-                                        localHist,
-                                        localFav,
-                                        localTomb,
-                                        localSubscriptions,
-                                        syncSubscriptions,
-                                        syncHistory,
-                                        remotePayloadJson,
-                                        now);
-                        store.writeMerged(
-                                res.historyJson, res.favoritesJson, res.tombstonesJson, res);
-                        return res;
+                        final int maxEpochRetries = 4;
+                        for (int attempt = 0; attempt <= maxEpochRetries; attempt++) {
+                            long epochBeforeRead = WatchHistory.restoreEpoch();
+                            String localHist = store.readHistoryJson();
+                            String localFav = store.readFavoritesJson();
+                            String localTomb = store.readTombstonesJson();
+                            if (epochBeforeRead != WatchHistory.restoreEpoch()) {
+                                if (attempt < maxEpochRetries) {
+                                    continue;
+                                }
+                                throw new IOException("本地数据刚被备份还原更新，已取消过期云同步合并");
+                            }
+                            MergeResult res =
+                                    merge(
+                                            localHist,
+                                            localFav,
+                                            localTomb,
+                                            localSubscriptions,
+                                            syncSubscriptions,
+                                            syncHistory,
+                                            remotePayloadJson,
+                                            now);
+                            synchronized (WatchHistory.PERSISTENCE_LOCK) {
+                                if (epochBeforeRead != WatchHistory.restoreEpoch()) {
+                                    // A manual backup restore committed while this merge was
+                                    // reading or computing; discard the stale merge result so it is
+                                    // neither written locally nor uploaded remotely, and recompute
+                                    // from the post-restore local state.
+                                    if (attempt < maxEpochRetries) {
+                                        continue;
+                                    }
+                                    throw new IOException("本地数据刚被备份还原更新，已取消过期云同步合并");
+                                }
+                                store.writeMerged(
+                                        res.historyJson,
+                                        res.favoritesJson,
+                                        res.tombstonesJson,
+                                        res);
+                                return res;
+                            }
+                        }
+                        throw new IOException("本地数据刚被备份还原更新，已取消过期云同步合并");
                     } finally {
                         ACTIVE_SERIAL_EXECUTOR.set(prev);
                     }
@@ -555,6 +584,13 @@ final class CloudSync {
     static final class Tombstones {
         final Map<String, Long> stamps = new LinkedHashMap<>();
 
+        static boolean owns(String key) {
+            return key.startsWith("hist:")
+                    || key.startsWith("fav:")
+                    || key.startsWith("add:")
+                    || key.startsWith("sub:");
+        }
+
         static Tombstones read(String raw) {
             Tombstones t = new Tombstones();
             if (raw == null || raw.isEmpty()) return t;
@@ -562,7 +598,10 @@ final class CloudSync {
                 JSONObject obj = new JSONObject(raw);
                 Iterator<String> keys = obj.keys();
                 List<String> names = new ArrayList<>();
-                while (keys.hasNext()) names.add(keys.next());
+                while (keys.hasNext()) {
+                    String key = keys.next();
+                    if (owns(key)) names.add(key);
+                }
                 Collections.sort(names, (a, b) -> Long.compare(obj.optLong(b), obj.optLong(a)));
                 for (int i = 0; i < Math.min(MAX_TOMBSTONES, names.size()); i++) {
                     String k = names.get(i);
@@ -808,6 +847,9 @@ final class CloudSync {
                         && !"MarcoMovie-1".equals(schema)) {
                     throw new IllegalArgumentException("不支持的同步文件格式: " + schema);
                 }
+                if (SCHEMA.equals(schema) && root.optInt("version", 1) > VERSION) {
+                    throw new IllegalArgumentException("同步文件版本较新，请升级电视端后再同步");
+                }
                 JSONObject remoteTombObj = root.optJSONObject("tombstones");
                 rawRemoteTombsObj = remoteTombObj;
                 if (remoteTombObj != null) {
@@ -998,6 +1040,7 @@ final class CloudSync {
                 Iterator<String> rk = rawRemoteTombsObj.keys();
                 while (rk.hasNext()) {
                     String k = rk.next();
+                    if (!Tombstones.owns(k)) continue;
                     try {
                         cloudTombs.put(k, rawRemoteTombsObj.optLong(k));
                     } catch (JSONException ignored) {
@@ -1280,11 +1323,11 @@ final class CloudSync {
 
     static boolean isHostMarkedNoConditionalWrite(String rawOrFileUrl) {
         String key = extractHostKey(rawOrFileUrl);
-        return !key.isEmpty() && NO_CONDITIONAL_WRITE_HOSTS.contains(key);
+        return !key.isEmpty() && NO_CONDITIONAL_CREATE_HOSTS.contains(key);
     }
 
     static void clearNoConditionalWriteHostsForTest() {
-        NO_CONDITIONAL_WRITE_HOSTS.clear();
+        NO_CONDITIONAL_CREATE_HOSTS.clear();
     }
 
     private static boolean isIfNoneMatchRejectedStatus(int code) {
@@ -1351,6 +1394,41 @@ final class CloudSync {
         return "Basic " + base64EncodeUtf8(u + ":" + p);
     }
 
+    /**
+     * Round-trip sections owned by other clients only to the document they came from. They never
+     * enter local preferences, LAN exports or the payload for a new WebDAV file. Gson preserves
+     * number literals in opaque account IDs as well as nested arrays, objects and explicit nulls.
+     */
+    static String webdavWritePayload(String remote, String merged) {
+        if (remote == null || remote.trim().isEmpty()) return merged;
+        JsonObject original = JsonParser.parseString(remote).getAsJsonObject();
+        JsonObject result = JsonParser.parseString(merged).getAsJsonObject();
+        if (!result.has("schema") || !SCHEMA.equals(result.get("schema").getAsString())) {
+            throw new IllegalArgumentException("无法生成有效的同步文件");
+        }
+        JsonElement schema =
+                original.has("schema") ? original.get("schema") : original.get("format");
+        // Full backups (including old schema-less exports) may contain private preferences
+        // and drive credentials. Only a sync envelope can opt arbitrary sections into sharing.
+        boolean syncDocument =
+                schema != null && schema.isJsonPrimitive() && SCHEMA.equals(schema.getAsString());
+        for (Map.Entry<String, JsonElement> field : original.entrySet()) {
+            String name = field.getKey();
+            if (result.has(name) || (!syncDocument && !"emby_accounts".equals(name))) continue;
+            result.add(name, field.getValue());
+        }
+        JsonElement originalTombs = original.get("tombstones");
+        if (syncDocument && originalTombs != null && originalTombs.isJsonObject()) {
+            JsonObject resultTombs = result.getAsJsonObject("tombstones");
+            for (Map.Entry<String, JsonElement> field :
+                    originalTombs.getAsJsonObject().entrySet()) {
+                if (!Tombstones.owns(field.getKey()))
+                    resultTombs.add(field.getKey(), field.getValue());
+            }
+        }
+        return result.toString();
+    }
+
     /** Executes a bidirectional WebDAV GET -> merge -> PUT sync cycle. */
     static MergeResult syncWebdav(
             String rawUrl, String username, String password, MergeCallback merger)
@@ -1361,7 +1439,7 @@ final class CloudSync {
 
         int maxRetries = 2;
         int attempt = 0;
-        boolean sawAbsent412 = false;
+        boolean retryPlainCreate = false;
         java.util.Random rand = new java.util.Random();
 
         while (true) {
@@ -1369,45 +1447,60 @@ final class CloudSync {
             String etag = null;
             boolean fileAbsent = false;
 
-            HttpURLConnection getConn = openConnection(fileUrl, "GET", auth, 12000);
-            try {
-                int code = getConn.getResponseCode();
-                if (code >= 200 && code < 300) {
-                    remoteJson = readBody(getConn.getInputStream(), MAX_SYNC_BYTES);
-                    String h = getConn.getHeaderField("ETag");
-                    if (h != null && !h.trim().isEmpty()) {
-                        String trimmedEtag = h.trim();
-                        if (!isWeakEtag(trimmedEtag)) {
-                            etag = trimmedEtag;
+            boolean ensuredParentsBeforeGet = false;
+            for (int getPass = 0; getPass < 2; getPass++) {
+                HttpURLConnection getConn = openConnection(fileUrl, "GET", auth, 12000);
+                try {
+                    // Some DAV servers add a compression suffix to ETags for negotiated gzip.
+                    getConn.setRequestProperty("Accept-Encoding", "identity");
+                    int code = getConn.getResponseCode();
+                    if (code >= 200 && code < 300) {
+                        remoteJson = readBody(getConn.getInputStream(), MAX_SYNC_BYTES);
+                        String h = getConn.getHeaderField("ETag");
+                        if (h != null && !h.trim().isEmpty()) {
+                            String trimmedEtag = h.trim();
+                            if (!isWeakEtag(trimmedEtag)) {
+                                etag = trimmedEtag;
+                            }
                         }
+                        break;
+                    } else if (code == 401 || code == 403) {
+                        drainConnectionStreams(getConn);
+                        throw new IOException("WebDAV 认证失败 (HTTP " + code + ")，请检查账号或应用专用密码");
+                    } else if (code == 404) {
+                        drainConnectionStreams(getConn);
+                        fileAbsent = true;
+                        break;
+                    } else if (code == 409) {
+                        drainConnectionStreams(getConn);
+                        if (!ensuredParentsBeforeGet) {
+                            ensuredParentsBeforeGet = true;
+                            ensureParentCollections(rawUrl, fileUrl, auth);
+                            continue;
+                        }
+                        fileAbsent = true;
+                        break;
+                    } else {
+                        drainConnectionStreams(getConn);
+                        throw new IOException("WebDAV 读取失败 (HTTP " + code + ")");
                     }
-                } else if (code == 401 || code == 403) {
-                    drainConnectionStreams(getConn);
-                    throw new IOException("WebDAV 认证失败 (HTTP " + code + ")，请检查账号或应用专用密码");
-                } else if (code == 404) {
-                    drainConnectionStreams(getConn);
-                    fileAbsent = true;
-                } else {
-                    drainConnectionStreams(getConn);
-                    throw new IOException("WebDAV 读取失败 (HTTP " + code + ")");
+                } finally {
+                    getConn.disconnect();
                 }
-            } finally {
-                getConn.disconnect();
             }
 
             MergeResult merged = merger.merge(remoteJson);
-            byte[] payloadBytes = merged.payloadJson.getBytes(StandardCharsets.UTF_8);
+            byte[] payloadBytes =
+                    webdavWritePayload(remoteJson, merged.payloadJson)
+                            .getBytes(StandardCharsets.UTF_8);
             if (payloadBytes.length > MAX_SYNC_BYTES) {
                 throw new IOException("同步数据超出 8 MB 大小限制");
             }
 
-            boolean skipCond = !hostKey.isEmpty() && NO_CONDITIONAL_WRITE_HOSTS.contains(hostKey);
-            boolean absent412Fallback = fileAbsent && sawAbsent412;
-            String condIfMatch =
-                    (!skipCond && !fileAbsent && etag != null && !etag.isEmpty()) ? etag : null;
-            boolean condIfNoneMatch = !skipCond && fileAbsent && !absent412Fallback;
-            boolean usedConditional = (condIfMatch != null) || condIfNoneMatch;
-
+            boolean skipCreateCondition =
+                    retryPlainCreate || NO_CONDITIONAL_CREATE_HOSTS.contains(hostKey);
+            boolean condIfNoneMatch = fileAbsent && !skipCreateCondition;
+            String condIfMatch = fileAbsent ? null : etag;
             int putCode = putBytes(fileUrl, auth, payloadBytes, condIfMatch, condIfNoneMatch);
             if (putCode == 404 || putCode == 409) {
                 ensureParentCollections(rawUrl, fileUrl, auth);
@@ -1415,23 +1508,15 @@ final class CloudSync {
             }
 
             if (condIfNoneMatch && isIfNoneMatchRejectedStatus(putCode)) {
-                int retryCode = putBytes(fileUrl, auth, payloadBytes, null, false);
-                if (retryCode == 404 || retryCode == 409) {
-                    ensureParentCollections(rawUrl, fileUrl, auth);
-                    retryCode = putBytes(fileUrl, auth, payloadBytes, null, false);
-                }
-                if (retryCode >= 200 && retryCode < 300) {
-                    if (!hostKey.isEmpty()) NO_CONDITIONAL_WRITE_HOSTS.add(hostKey);
-                    return merged;
-                }
-                putCode = retryCode;
+                // Re-read before trying the server's plain-create fallback: a peer may already
+                // have created the file. Existing files must still honor their strong ETag.
+                retryPlainCreate = true;
+                continue;
             }
 
             if (putCode == 412) {
-                if (attempt < maxRetries && !(fileAbsent && sawAbsent412)) {
-                    if (condIfNoneMatch) {
-                        sawAbsent412 = true;
-                    }
+                if (attempt < maxRetries) {
+                    if (condIfNoneMatch) retryPlainCreate = true;
                     attempt++;
                     AppLog.w(
                             "CloudSync",
@@ -1450,22 +1535,8 @@ final class CloudSync {
                     }
                     continue;
                 }
-                if (usedConditional) {
-                    AppLog.w(
-                            "CloudSync",
-                            "WebDAV 412 retries exhausted; falling back to unconditional PUT",
-                            null);
-                    int fallbackCode = putBytes(fileUrl, auth, payloadBytes, null, false);
-                    if (fallbackCode == 404 || fallbackCode == 409) {
-                        ensureParentCollections(rawUrl, fileUrl, auth);
-                        fallbackCode = putBytes(fileUrl, auth, payloadBytes, null, false);
-                    }
-                    if (fallbackCode >= 200 && fallbackCode < 300) {
-                        if (!hostKey.isEmpty()) NO_CONDITIONAL_WRITE_HOSTS.add(hostKey);
-                        return merged;
-                    }
-                    putCode = fallbackCode;
-                }
+                // An existing resource still changed after the retries. Its latest library
+                // must not be replaced with an unconditional write of our stale snapshot.
             }
 
             if (putCode == 401 || putCode == 403) {
@@ -1474,8 +1545,8 @@ final class CloudSync {
             if (putCode < 200 || putCode >= 300) {
                 throw new IOException(formatWebdavWriteError(putCode));
             }
-            if (absent412Fallback && !hostKey.isEmpty()) {
-                NO_CONDITIONAL_WRITE_HOSTS.add(hostKey);
+            if (fileAbsent && retryPlainCreate && !hostKey.isEmpty()) {
+                NO_CONDITIONAL_CREATE_HOSTS.add(hostKey);
             }
             return merged;
         }
@@ -1749,9 +1820,34 @@ final class CloudSync {
         }
     }
 
+    static String toAsciiRequestUrl(String targetUrl) {
+        if (targetUrl == null) return "";
+        String normalized = targetUrl.trim().replace(" ", "%20");
+        try {
+            return URI.create(normalized).toASCIIString();
+        } catch (Exception ignored) {
+            try {
+                URL raw = new URL(normalized);
+                URI rebuilt =
+                        new URI(
+                                raw.getProtocol(),
+                                raw.getUserInfo(),
+                                raw.getHost(),
+                                raw.getPort(),
+                                raw.getPath(),
+                                raw.getQuery(),
+                                raw.getRef());
+                return rebuilt.toASCIIString();
+            } catch (Exception ignored2) {
+                return normalized;
+            }
+        }
+    }
+
     private static HttpURLConnection openConnection(
             String targetUrl, String method, String auth, int timeoutMs) throws IOException {
-        HttpURLConnection conn = (HttpURLConnection) new URL(targetUrl).openConnection();
+        HttpURLConnection conn =
+                (HttpURLConnection) new URL(toAsciiRequestUrl(targetUrl)).openConnection();
         conn.setInstanceFollowRedirects(false);
         conn.setConnectTimeout(timeoutMs);
         conn.setReadTimeout(timeoutMs);

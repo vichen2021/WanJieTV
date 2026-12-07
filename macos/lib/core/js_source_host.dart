@@ -41,6 +41,7 @@ class JsSourceHost {
   static final _webViewJsSessions = <String, _WebViewJsSessionSpec>{};
   static Future<List<String>>? _catvodAssets;
   static final _playbackPins = <String, Set<Object>>{};
+  static final _evictOnUnpin = <String>{};
   static ScriptProxyServer? _proxyServer;
   static int _generation = 0;
   static int get generation => _generation;
@@ -74,6 +75,15 @@ class JsSourceHost {
       if (!pins.remove(token)) return;
       if (pins.isEmpty && identical(_playbackPins[sessionKey], pins)) {
         _playbackPins.remove(sessionKey);
+        if (_evictOnUnpin.remove(sessionKey)) {
+          final retiredWorker = _sessions.remove(sessionKey);
+          if (retiredWorker != null) {
+            unawaited(retiredWorker.close());
+          }
+          if (_webViewJsSessions.remove(sessionKey) != null) {
+            unawaited(_disposeWebViewJs(sessionKey: sessionKey));
+          }
+        }
       }
       _notifyCapacity();
     };
@@ -116,21 +126,48 @@ class JsSourceHost {
 
   /// Removal is synchronous; teardown follows on each runtime's owning isolate.
   /// A loader started before this boundary cannot recreate a deleted session.
-  static Future<void> retainSessions(Set<String> keys) {
+  ///
+  /// When [preservePinned] is true (e.g. background subscription refresh while
+  /// playback is active), sessions currently pinned by an active player stay
+  /// alive until their last playback pin releases, at which point they are
+  /// automatically evicted.
+  static Future<void> retainSessions(
+    Set<String> keys, {
+    bool preservePinned = false,
+  }) {
     _generation++;
-    _playbackPins.removeWhere((key, _) => !keys.contains(key));
-    final removed = _sessions.keys.where((key) => !keys.contains(key)).toList();
+    final effectiveKeys = Set<String>.of(keys);
+    _evictOnUnpin.removeWhere(keys.contains);
+    if (preservePinned) {
+      for (final entry in _playbackPins.entries) {
+        if (entry.value.isNotEmpty && !keys.contains(entry.key)) {
+          effectiveKeys.add(entry.key);
+          _evictOnUnpin.add(entry.key);
+        }
+      }
+    } else {
+      _evictOnUnpin.removeWhere((key) => !keys.contains(key));
+    }
+    _playbackPins.removeWhere((key, _) => !effectiveKeys.contains(key));
+    final removed =
+        _sessions.keys.where((key) => !effectiveKeys.contains(key)).toList();
     final closing = <Future<void>>[];
     for (final key in removed) {
       closing.add(_sessions.remove(key)!.close());
     }
-    final removedWebView =
-        _webViewJsSessions.keys.where((key) => !keys.contains(key)).toList();
+    final removedWebView = _webViewJsSessions.keys
+        .where((key) => !effectiveKeys.contains(key))
+        .toList();
     for (final key in removedWebView) {
       _webViewJsSessions.remove(key);
       closing.add(_disposeWebViewJs(sessionKey: key));
     }
-    closing.add(DesktopWebViewJsBridge.instance.retainSessions(keys));
+    closing.add(
+      DesktopWebViewJsBridge.instance.retainSessions(
+        keys,
+        preservePinned: preservePinned,
+      ),
+    );
     _notifyCapacity();
     return Future.wait(closing);
   }
@@ -172,6 +209,7 @@ class JsSourceHost {
         rawExtension: webSpec.rawExtension,
         sessionKey: sessionKey,
         catDetails: webSpec.catDetails,
+        netdiskConfig: webSpec.netdiskConfig,
         budget: budget,
         cancellation: cancellation,
       );
@@ -232,6 +270,7 @@ class JsSourceHost {
     Duration budget = const Duration(seconds: 12),
     List<String> pythonPrelude = const [],
     Map<String, Object?> pythonPackage = const {},
+    Map<String, dynamic>? netdiskConfig,
     String? sessionKey,
     int? expectedGeneration,
     bool catDetails = false,
@@ -243,6 +282,9 @@ class JsSourceHost {
       'assets/js-host/module-interop.js',
     );
     final ownedModules = Map<String, String>.from(modules);
+    final ownedNetdiskConfig = netdiskConfig == null
+        ? null
+        : Map<String, dynamic>.from(netdiskConfig);
     var catvod = false;
     if (pythonPrelude.isEmpty) {
       for (final item in modules.entries) {
@@ -323,6 +365,7 @@ class JsSourceHost {
         rawExtension: rawExtension,
         sessionKey: sessionKey,
         catDetails: catDetails,
+        netdiskConfig: ownedNetdiskConfig,
         budget: budget,
         cancellation: cancellation,
       );
@@ -339,6 +382,7 @@ class JsSourceHost {
           interop,
           Map<String, Object?>.from(pythonPackage),
           rawExtension,
+          ownedNetdiskConfig,
         ], catDetails: catDetails);
     if (sessionKey != null) _sessions[sessionKey] = selected;
     try {
@@ -355,6 +399,7 @@ class JsSourceHost {
             extension: extension,
             rawExtension: rawExtension,
             catDetails: catDetails,
+            netdiskConfig: ownedNetdiskConfig,
           );
         }
         return _invokeWebViewJs(
@@ -366,6 +411,7 @@ class JsSourceHost {
           rawExtension: rawExtension,
           sessionKey: sessionKey,
           catDetails: catDetails,
+          netdiskConfig: ownedNetdiskConfig,
           budget: budget,
           cancellation: cancellation,
         );
@@ -465,6 +511,7 @@ class JsSourceHost {
     String? rawExtension,
     String? sessionKey,
     bool catDetails = false,
+    Map<String, dynamic>? netdiskConfig,
     Duration budget = const Duration(seconds: 12),
     Completer<void>? cancellation,
   }) async {
@@ -478,6 +525,8 @@ class JsSourceHost {
       'rawExtension': rawExtension,
       'sessionKey': sessionKey ?? '',
       'catDetails': catDetails,
+      if (netdiskConfig != null && netdiskConfig.isNotEmpty)
+        'netdiskConfig': netdiskConfig,
       'timeoutMs': budget.inMilliseconds,
     };
     final Future<String> callFuture;
@@ -852,6 +901,7 @@ class _JsRuntimeSession {
   final String interop;
   final Map<String, Object?> pythonPackage;
   final String? rawExtension;
+  final Map<String, dynamic>? netdiskConfig;
   final String proxyBase;
   late final QuickJsRuntime2 runtime;
   late HttpClient client;
@@ -877,7 +927,8 @@ class _JsRuntimeSession {
       interop = configuration[5] as String,
       pythonPackage = configuration[6] as Map<String, Object?>,
       rawExtension = configuration[7] as String?,
-      proxyBase = configuration[8] as String {
+      netdiskConfig = configuration[8] as Map<String, dynamic>?,
+      proxyBase = configuration[9] as String {
     runtime = QuickJsRuntime2(
       memoryLimit: 48 * 1024 * 1024,
       stackSize: 512 * 1024,
@@ -1077,6 +1128,81 @@ class _JsRuntimeSession {
           return [value[0], value[1], chunks.join(''), value[3] ?? {}, 1];
         };
       ''');
+    if (netdiskConfig != null && netdiskConfig!.isNotEmpty) {
+      await checked('''(() => {
+        const cfg = ${jsonEncode(netdiskConfig)};
+        globalThis.__MARCO_NETDISK_CONFIG__ = cfg;
+        const pan = (cfg && typeof cfg.pan === 'object' && cfg.pan) ? cfg.pan : {};
+        const store = Object.create(null);
+        const seed = (bucket, key, value) => {
+          if (typeof value !== 'string' || !value) return;
+          if (!store[bucket]) store[bucket] = Object.create(null);
+          store[bucket][key] = value;
+        };
+        for (const [k, v] of Object.entries(cfg)) {
+          if (typeof v === 'string' && v) {
+            seed('pan', k, v);
+            seed('netdisk', k, v);
+            seed('', k, v);
+          }
+        }
+        for (const [drive, entry] of Object.entries(pan)) {
+          if (entry && typeof entry === 'object' && !Array.isArray(entry)) {
+            const val = typeof entry.cookie === 'string'
+              ? entry.cookie
+              : (typeof entry.token === 'string' ? entry.token : '');
+            if (val) {
+              seed('pan', drive, val);
+              seed('pan', drive + '_cookie', val);
+              if (drive === 'ali' || drive === 'pikpak') {
+                seed('pan', drive + '_token', val);
+              }
+              seed(drive, 'cookie', val);
+              seed(drive, 'token', val);
+            }
+          }
+        }
+        if (typeof globalThis.local === 'undefined') {
+          globalThis.local = {
+            get(bucket, key) {
+              const b = String(bucket ?? '');
+              const k = String(key ?? '');
+              return (store[b] && Object.prototype.hasOwnProperty.call(store[b], k))
+                ? store[b][k]
+                : '';
+            },
+            set(bucket, key, value) {
+              const b = String(bucket ?? '');
+              const k = String(key ?? '');
+              if (!store[b]) store[b] = Object.create(null);
+              store[b][k] = value == null ? '' : String(value);
+            },
+            delete(bucket, key) {
+              const b = String(bucket ?? '');
+              const k = String(key ?? '');
+              if (store[b]) delete store[b][k];
+            },
+          };
+        }
+        if (typeof globalThis.ENV === 'undefined') {
+          const envMap = Object.create(null);
+          for (const [k, v] of Object.entries(cfg)) {
+            if (typeof v === 'string' && v) envMap[k] = v;
+          }
+          globalThis.ENV = {
+            get(key, fallback = '') {
+              const k = String(key ?? '');
+              return Object.prototype.hasOwnProperty.call(envMap, k)
+                ? envMap[k]
+                : fallback;
+            },
+            set(key, value) {
+              envMap[String(key ?? '')] = value == null ? '' : String(value);
+            },
+          };
+        }
+      })();''');
+    }
     if (modules.containsKey('catvod')) {
       await checked('''(() => { let closed = false;
         const base = ${jsonEncode(proxyBase)}, encode = encodeURIComponent;
@@ -1765,6 +1891,7 @@ class _WebViewJsSessionSpec {
   final Object? extension;
   final String? rawExtension;
   final bool catDetails;
+  final Map<String, dynamic>? netdiskConfig;
 
   const _WebViewJsSessionSpec({
     required this.entry,
@@ -1772,5 +1899,6 @@ class _WebViewJsSessionSpec {
     required this.extension,
     required this.rawExtension,
     required this.catDetails,
+    this.netdiskConfig,
   });
 }

@@ -51,7 +51,15 @@ final class MobileRootShell {
     static final int TAB_SETTINGS = 3;
     static final int TAB_SEARCH = 4;
 
-    private static final String[] TAB_NAMES = {"发现", "直播", "片库", "设置", "搜索"};
+    static final int DOCK_POS_AUTO = 0;
+    static final int DOCK_POS_BOTTOM = 1;
+    static final int DOCK_POS_TOP = 2;
+    static final int DOCK_POS_LEFT = 3;
+    static final int DOCK_POS_RIGHT = 4;
+
+    private static final String FEATURE_HINGE_ANGLE = "android.hardware.sensor.hinge_angle";
+
+    private static final String[] TAB_NAMES = {"发现", "直播", "我的", "设置", "搜索"};
     private static final int[] TAB_ICON_IDS = {
         MobileIcons.IC_DISCOVER,
         MobileIcons.IC_LIVE,
@@ -65,6 +73,30 @@ final class MobileRootShell {
     static int settingsSubPage = 0;
     static String settingsHighlightKey = "";
     static String pendingSearchKeyword = "";
+    private static int pendingRelayoutTab = -1;
+    private static int pendingRelayoutScrollY = -1;
+
+    static void recordRelayoutScrollState(int tab, int scrollY) {
+        pendingRelayoutTab = tab;
+        pendingRelayoutScrollY = Math.max(0, scrollY);
+    }
+
+    static int peekPendingRelayoutTab() {
+        return pendingRelayoutTab;
+    }
+
+    static int consumeRelayoutScrollForTab(int tab) {
+        if (pendingRelayoutTab != tab) return -1;
+        int y = pendingRelayoutScrollY;
+        pendingRelayoutTab = -1;
+        pendingRelayoutScrollY = -1;
+        return y;
+    }
+
+    static void clearPendingRelayoutScrollState() {
+        pendingRelayoutTab = -1;
+        pendingRelayoutScrollY = -1;
+    }
 
     final MainActivity a;
     FrameLayout shellRoot;
@@ -83,7 +115,333 @@ final class MobileRootShell {
     private boolean renderedDark;
     private int renderedAccent;
     boolean isSideRailLayout;
+    int activeDockPosition = DOCK_POS_BOTTOM;
+    private int renderedDockPref = DOCK_POS_AUTO;
+    private int hiddenDockTab;
+    private boolean unifiedDock;
+
+    /** Stable tab IDs in display order. Detached search is rendered separately. */
+    static int[] dockTabs(int hidden, boolean includeSearch) {
+        int end = includeSearch ? TAB_SEARCH + 1 : TAB_SEARCH;
+        boolean hideOne = hidden >= TAB_HOME && hidden < TAB_SEARCH;
+        int[] tabs = new int[end - (hideOne ? 1 : 0)];
+        int pos = 0;
+        for (int tab = TAB_HOME; tab < end; tab++) {
+            if (!hideOne || tab != hidden) tabs[pos++] = tab;
+        }
+        return tabs;
+    }
+
+    private FrameLayout sideRailWrap;
     private int lastRenderedTab = -1;
+    private int lastInsetTop;
+    private int lastInsetBottom;
+    private int lastInsetLeft;
+    private int lastInsetRight;
+
+    /**
+     * Pure-JVM check determining whether a layout change requires rebuilding the shell and Hero
+     * carousel (handles orientation switches, Dock-edge changes, AND same-orientation foldable
+     * fold/unfold or split-screen width changes).
+     */
+    static boolean shouldRelayoutForResize(
+            boolean prevPortrait,
+            int prevWidthPx,
+            int prevDockPos,
+            int nextW,
+            int nextH,
+            int nextDockPos,
+            int widthThresholdPx) {
+        if (nextW <= 0 || nextH <= 0) return false;
+        boolean orientChanged = (nextW < nextH) != prevPortrait;
+        boolean dockChanged = nextDockPos != prevDockPos;
+        boolean widthChanged =
+                prevWidthPx > 0 && Math.abs(nextW - prevWidthPx) >= Math.max(1, widthThresholdPx);
+        return orientChanged || dockChanged || widthChanged;
+    }
+
+    /** Pure-JVM viewport-clamped box &amp; scrollability plan for the Dock quick-action menu. */
+    static final class QuickMenuLayout {
+        final int left;
+        final int top;
+        final int width;
+        final int height;
+        final boolean scrollable;
+
+        QuickMenuLayout(int left, int top, int width, int height, boolean scrollable) {
+            this.left = left;
+            this.top = top;
+            this.width = width;
+            this.height = height;
+            this.scrollable = scrollable;
+        }
+    }
+
+    static QuickMenuLayout computeQuickMenuLayout(
+            int dockPos,
+            int rootW,
+            int rootH,
+            int insetL,
+            int insetT,
+            int insetR,
+            int insetB,
+            int ancLeft,
+            int ancTop,
+            int ancW,
+            int ancH,
+            int contentW,
+            int contentH,
+            int padPx,
+            int gapPx) {
+        int safePad = Math.max(0, padPx);
+        int maxW = Math.max(1, rootW - Math.max(0, insetL) - Math.max(0, insetR) - safePad * 2);
+        int maxH = Math.max(1, rootH - Math.max(0, insetT) - Math.max(0, insetB) - safePad * 2);
+        int menuW = Math.min(maxW, Math.max(1, contentW));
+        boolean scrollable = contentH > maxH;
+        int menuH = scrollable ? maxH : Math.max(1, contentH);
+        int[] origin =
+                computeQuickMenuOrigin(
+                        dockPos, rootW, rootH, insetL, insetT, insetR, insetB, ancLeft, ancTop,
+                        ancW, ancH, menuW, menuH, safePad, gapPx);
+        return new QuickMenuLayout(origin[0], origin[1], menuW, menuH, scrollable);
+    }
+
+    /**
+     * Pure-JVM viewport-clamped anchor math for the Dock quick-action menu across all four Dock
+     * edges (Top / Bottom / Left / Right), guaranteed to stay strictly within real viewport bounds
+     * and system insets regardless of menu height or split-screen compactness.
+     */
+    static int[] computeQuickMenuOrigin(
+            int dockPos,
+            int rootW,
+            int rootH,
+            int insetL,
+            int insetT,
+            int insetR,
+            int insetB,
+            int ancLeft,
+            int ancTop,
+            int ancW,
+            int ancH,
+            int menuW,
+            int menuH,
+            int padPx,
+            int gapPx) {
+        int minLeft = Math.max(0, insetL) + Math.max(0, padPx);
+        int maxLeft = Math.max(minLeft, rootW - Math.max(0, insetR) - menuW - Math.max(0, padPx));
+        int minTop = Math.max(0, insetT) + Math.max(0, padPx);
+        int maxTop = Math.max(minTop, rootH - Math.max(0, insetB) - menuH - Math.max(0, padPx));
+
+        int rawLeft;
+        int rawTop;
+        if (dockPos == DOCK_POS_LEFT) {
+            rawLeft = ancLeft + ancW + gapPx;
+            rawTop = ancTop;
+        } else if (dockPos == DOCK_POS_RIGHT) {
+            rawLeft = ancLeft - menuW - gapPx;
+            rawTop = ancTop;
+        } else if (dockPos == DOCK_POS_TOP) {
+            rawLeft = (ancLeft + ancW / 2) - menuW / 2;
+            rawTop = ancTop + ancH + gapPx;
+        } else {
+            rawLeft = (ancLeft + ancW / 2) - menuW / 2;
+            rawTop = ancTop - menuH - gapPx;
+        }
+        int clampedLeft = Math.max(minLeft, Math.min(maxLeft, rawLeft));
+        int clampedTop = Math.max(minTop, Math.min(maxTop, rawTop));
+        return new int[] {clampedLeft, clampedTop};
+    }
+
+    /**
+     * Pure-JVM large-screen tablet &amp; foldable detector.
+     *
+     * <p>Returns {@code true} for Android tablets, unfolded book-style foldables, and devices
+     * advertising {@code android.hardware.sensor.hinge_angle} (even while folded on the outer
+     * cover screen), while staying {@code false} for ordinary bar phones in both portrait and
+     * landscape orientations.
+     */
+    static boolean isTabletOrFoldableDevice(
+            int smallestScreenWidthDp,
+            int screenLayoutSize,
+            float windowWidthDp,
+            float windowHeightDp,
+            boolean hasHingeAngleFeature) {
+        if (hasHingeAngleFeature) return true;
+        if (smallestScreenWidthDp >= 580) return true;
+        if (screenLayoutSize >= android.content.res.Configuration.SCREENLAYOUT_SIZE_LARGE) {
+            return true;
+        }
+        return Math.min(windowWidthDp, windowHeightDp) >= 540f;
+    }
+
+    static boolean isTabletOrFoldable(MainActivity a) {
+        if (a == null || a.isTvDevice()) return false;
+        int swDp = 0;
+        int layoutSize = 0;
+        float density = 1f;
+        try {
+            android.content.res.Resources res = a.getResources();
+            if (res != null) {
+                if (res.getDisplayMetrics() != null && res.getDisplayMetrics().density > 0f) {
+                    density = res.getDisplayMetrics().density;
+                }
+                android.content.res.Configuration cfg = res.getConfiguration();
+                if (cfg != null) {
+                    swDp = cfg.smallestScreenWidthDp;
+                    layoutSize =
+                            cfg.screenLayout
+                                    & android.content.res.Configuration.SCREENLAYOUT_SIZE_MASK;
+                }
+            }
+            android.content.res.Configuration sysCfg =
+                    android.content.res.Resources.getSystem().getConfiguration();
+            if (sysCfg != null) {
+                swDp = Math.max(swDp, sysCfg.smallestScreenWidthDp);
+                int sysSize =
+                        sysCfg.screenLayout
+                                & android.content.res.Configuration.SCREENLAYOUT_SIZE_MASK;
+                layoutSize = Math.max(layoutSize, sysSize);
+            }
+        } catch (Throwable ignored) {
+        }
+        boolean hasHinge = false;
+        try {
+            if (a.getPackageManager() != null) {
+                hasHinge = a.getPackageManager().hasSystemFeature(FEATURE_HINGE_ANGLE);
+            }
+        } catch (Throwable ignored) {
+        }
+        float winWDp = a.windowWidth() / density;
+        float winHDp = a.windowHeight() / density;
+        return isTabletOrFoldableDevice(swDp, layoutSize, winWDp, winHDp, hasHinge);
+    }
+
+    /**
+     * Pure-JVM resolver turning the saved {@link Prefs#TABLET_DOCK_POSITION} preference into one of
+     * the four concrete edges ({@link #DOCK_POS_TOP}, {@link #DOCK_POS_BOTTOM}, {@link
+     * #DOCK_POS_LEFT}, {@link #DOCK_POS_RIGHT}).
+     */
+    static int resolveDockPosition(
+            int savedPref, boolean isTabletOrFoldable, float windowWidthDp, boolean portrait) {
+        if (isTabletOrFoldable) {
+            if (savedPref == DOCK_POS_BOTTOM
+                    || savedPref == DOCK_POS_TOP
+                    || savedPref == DOCK_POS_LEFT
+                    || savedPref == DOCK_POS_RIGHT) {
+                return savedPref;
+            }
+        }
+        return (windowWidthDp >= 640f && !portrait) ? DOCK_POS_LEFT : DOCK_POS_BOTTOM;
+    }
+
+    static String dockPositionLabel(int pref) {
+        switch (pref) {
+            case DOCK_POS_BOTTOM:
+                return "底部";
+            case DOCK_POS_TOP:
+                return "顶部";
+            case DOCK_POS_LEFT:
+                return "左侧";
+            case DOCK_POS_RIGHT:
+                return "右侧";
+            case DOCK_POS_AUTO:
+            default:
+                return "自动适配";
+        }
+    }
+
+    private static int currentEffectiveDockPosition(MainActivity a) {
+        if (a != null && a.windowTracker != null) {
+            MobileWindowState.WindowSnapshot snap = a.windowTracker.currentSnapshot();
+            if (snap != null && snap.widthPx > 0 && snap.heightPx > 0) {
+                float widthDp = snap.widthDp();
+                float heightDp = snap.heightDp();
+                boolean portrait = snap.widthPx < snap.heightPx;
+                int pref = a.mobilePrefs().getInt(Prefs.TABLET_DOCK_POSITION, DOCK_POS_AUTO);
+                boolean tabletOrFold =
+                        isTabletOrFoldable(a)
+                                || Math.min(widthDp, heightDp) >= 540f
+                                || snap.foldFeature.present;
+                return resolveDockPosition(pref, tabletOrFold, widthDp, portrait);
+            }
+        }
+        float density =
+                a.getResources() != null && a.getResources().getDisplayMetrics() != null
+                        ? Math.max(1f, a.getResources().getDisplayMetrics().density)
+                        : 1f;
+        float widthDp = a.windowWidth() / density;
+        int pref = a.mobilePrefs().getInt(Prefs.TABLET_DOCK_POSITION, DOCK_POS_AUTO);
+        return resolveDockPosition(pref, isTabletOrFoldable(a), widthDp, a.isPortrait());
+    }
+
+    int getSideRailLeftPx() {
+        if (activeDockPosition != DOCK_POS_LEFT) return 0;
+        if (sideRailWrap != null && sideRailWrap.getWidth() > 0) {
+            return sideRailWrap.getWidth();
+        }
+        return Math.max(0, lastInsetLeft) + a.dp(94);
+    }
+
+    int getSideRailRightPx() {
+        if (activeDockPosition != DOCK_POS_RIGHT) return 0;
+        if (sideRailWrap != null && sideRailWrap.getWidth() > 0) {
+            return sideRailWrap.getWidth();
+        }
+        return Math.max(0, lastInsetRight) + a.dp(94);
+    }
+
+    int getTopDockClearancePx() {
+        if (activeDockPosition != DOCK_POS_TOP) return 0;
+        int topInset = Math.max(a.statusBarHeight(), lastInsetTop);
+        int dockH =
+                floatingDockWrap != null && floatingDockWrap.getHeight() > 0
+                        ? floatingDockWrap.getHeight()
+                        : a.dp(64);
+        return topInset + dockH + a.dp(10);
+    }
+
+    int getBottomDockClearancePx() {
+        if (activeDockPosition != DOCK_POS_BOTTOM) return 0;
+        int botInset = Math.max(a.navigationBarHeight(), lastInsetBottom);
+        int dockH =
+                floatingDockWrap != null && floatingDockWrap.getHeight() > 0
+                        ? floatingDockWrap.getHeight()
+                        : a.dp(64);
+        return botInset + dockH + a.dp(14);
+    }
+
+    private boolean pendingPostureRebuild;
+
+    void onPostureSnapshotChanged(MobileWindowState.WindowSnapshot snapshot) {
+        if (a == null
+                || a.isFinishing()
+                || (Build.VERSION.SDK_INT >= 17 && a.isDestroyed())
+                || shellRoot == null
+                || a.root != shellRoot) {
+            return;
+        }
+        int nextDockPos = currentEffectiveDockPosition(a);
+        if (nextDockPos != activeDockPosition) {
+            if (pendingPostureRebuild) return;
+            pendingPostureRebuild = true;
+            MobileHomePage.captureHeroStateForRelayout();
+            a.ui.post(
+                    () -> {
+                        pendingPostureRebuild = false;
+                        if (!a.isFinishing()
+                                && (Build.VERSION.SDK_INT < 17 || !a.isDestroyed())
+                                && a.root == shellRoot
+                                && a.current != null
+                                && a.current.home) {
+                            show(a);
+                        }
+                    });
+            return;
+        }
+        if (activeTab == TAB_HOME) {
+            MobileHomePage.relayoutForCurrentPosture(a);
+        }
+    }
 
     private boolean dockCollapseFullHide;
     private MotionSpring dockCollapseSpring;
@@ -164,6 +522,36 @@ final class MobileRootShell {
         return -1;
     }
 
+    /**
+     * Viewport-clipped hit-tester for scrollable low-height Dock quick menus: releasing outside the
+     * visible card/scroll viewport or over an item scrolled out of view ALWAYS returns {@code -1}.
+     */
+    static int hitTestQuickAction(
+            float fingerX,
+            float fingerY,
+            float menuLeft,
+            float menuRight,
+            float viewportTop,
+            float viewportBottom,
+            float[] itemTops,
+            float[] itemBottoms,
+            float slopPx) {
+        if (itemTops == null || itemBottoms == null || itemTops.length == 0) return -1;
+        if (viewportBottom <= viewportTop) return -1;
+        if (fingerX < menuLeft || fingerX > menuRight) return -1;
+        if (fingerY < viewportTop || fingerY > viewportBottom) return -1;
+        int n = Math.min(itemTops.length, itemBottoms.length);
+        for (int i = 0; i < n; i++) {
+            float visTop = Math.max(itemTops[i], viewportTop);
+            float visBottom = Math.min(itemBottoms[i], viewportBottom);
+            if (visBottom <= visTop) continue;
+            if (fingerY >= visTop && fingerY <= visBottom) {
+                return i;
+            }
+        }
+        return -1;
+    }
+
     interface TextAction {
         void run(String text);
     }
@@ -180,6 +568,7 @@ final class MobileRootShell {
     private TextView collapsedPillLabel;
     private MobileIcons.IconView searchBubbleIcon;
     private MobileIcons.IconView collapsedSearchIcon;
+    private int renderedHomeSectionsRev = -1;
 
     MobileRootShell(MainActivity activity) {
         this.a = activity;
@@ -187,10 +576,13 @@ final class MobileRootShell {
 
     static void resetStaticState() {
         activeTab = TAB_HOME;
+        MobileLivePage.clearRelayoutState();
+        MobileHomePage.clearHeroRelayoutState();
         librarySubTab = 0;
         settingsSubPage = 0;
         settingsHighlightKey = "";
         pendingSearchKeyword = "";
+        clearPendingRelayoutScrollState();
         MobileSearchPage.invalidateSession();
         MobilePosterTransition.clearSavedState(null);
     }
@@ -289,6 +681,27 @@ final class MobileRootShell {
     }
 
     static void show(MainActivity a) {
+        if (a != null
+                && a.mobileShell == null
+                && activeTab == TAB_HOME
+                && a.mobilePrefs().getInt(Prefs.NAV_HIDDEN_TAB, -1) == TAB_HOME) {
+            activeTab = TAB_LIVE;
+        }
+        if (a != null && a.mobileShell != null && a.mobileShell.contentContainer != null) {
+            if (activeTab == TAB_HOME) {
+                MobileHomePage.captureHeroStateForRelayout();
+            }
+            if (activeTab == TAB_LIVE) {
+                MobileLivePage.captureForRelayout();
+            }
+            int curScroll = findFirstScrollY(a.mobileShell.contentContainer);
+            if (curScroll > 0) {
+                recordRelayoutScrollState(activeTab, curScroll);
+                if (activeTab == TAB_SETTINGS && a.pendingSettingsScrollY < 0) {
+                    a.pendingSettingsScrollY = curScroll;
+                }
+            }
+        }
         MobileRootShell shell = new MobileRootShell(a);
         a.mobileShell = shell;
         shell.render();
@@ -317,6 +730,11 @@ final class MobileRootShell {
                 || a.isPortrait() != renderedPortrait
                 || MobileTheme.isDark(a) != renderedDark
                 || a.mobileAccentColor() != renderedAccent
+                || a.mobilePrefs().getInt(Prefs.NAV_HIDDEN_TAB, -1) != hiddenDockTab
+                || (a.mobilePrefs().getInt(Prefs.NAV_STYLE, 0) == 1) != unifiedDock
+                || a.mobilePrefs().getInt(Prefs.TABLET_DOCK_POSITION, DOCK_POS_AUTO)
+                        != renderedDockPref
+                || currentEffectiveDockPosition(a) != activeDockPosition
                 || a.isFinishing()) {
             return false;
         }
@@ -326,9 +744,20 @@ final class MobileRootShell {
         }
         a.applyMobileSystemBars(false);
         a.root = shellRoot;
-        a.setContentView(shellRoot);
+        ViewGroup content = a.findViewById(android.R.id.content);
+        if (shellRoot.getParent() != content || content == null) {
+            if (shellRoot.getParent() instanceof ViewGroup) {
+                ((ViewGroup) shellRoot.getParent()).removeView(shellRoot);
+            }
+            a.setContentView(shellRoot);
+        }
         a.watchRootLayout(shellRoot);
         expandDock();
+        if (activeTab == TAB_HOME && renderedHomeSectionsRev != MobileHomeSections.revision()) {
+            renderedHomeSectionsRev = MobileHomeSections.revision();
+            switchTab(TAB_HOME);
+            return true;
+        }
         ImageLoader.resumeMissingPosters(a, shellRoot);
         return true;
     }
@@ -349,8 +778,9 @@ final class MobileRootShell {
             switchTab(TAB_SETTINGS);
             return true;
         }
-        if (activeTab != TAB_HOME) {
-            switchTab(TAB_HOME);
+        int landingTab = hiddenDockTab == TAB_HOME ? TAB_LIVE : TAB_HOME;
+        if (activeTab != landingTab) {
+            switchTab(landingTab);
             return true;
         }
         return false;
@@ -403,6 +833,28 @@ final class MobileRootShell {
         }
     }
 
+    void bindReturnToTop(FrameLayout host, ScrollView scroll, Runnable onScrollExtra) {
+        MobileTheme.Palette p = MobileTheme.of(a);
+        TextView toTop = a.text("↑ 回顶部", 13, p.accent);
+        toTop.setContentDescription("回到顶部");
+        toTop.setGravity(Gravity.CENTER);
+        toTop.setBackground(MobileTheme.cardBg(a, 999));
+        toTop.setVisibility(View.GONE);
+        FrameLayout.LayoutParams params =
+                new FrameLayout.LayoutParams(a.dp(86), a.dp(44), Gravity.BOTTOM | Gravity.RIGHT);
+        params.rightMargin = a.dp(12);
+        params.bottomMargin = a.navigationBarHeight() + a.dp(74);
+        host.addView(toTop, params);
+        toTop.setOnClickListener(v -> scroll.smoothScrollTo(0, 0));
+        bindScrollBehavior(
+                scroll,
+                () -> {
+                    if (onScrollExtra != null) onScrollExtra.run();
+                    toTop.setVisibility(
+                            scroll.getScrollY() >= a.dp(100) ? View.VISIBLE : View.GONE);
+                });
+    }
+
     void bindScrollBehavior(final ScrollView sv) {
         bindScrollBehavior(sv, null);
     }
@@ -442,6 +894,16 @@ final class MobileRootShell {
         } else {
             sv.getViewTreeObserver().addOnScrollChangedListener(handleScroll::run);
         }
+        final int restoreY = consumeRelayoutScrollForTab(activeTab);
+        if (restoreY > 0) {
+            sv.post(
+                    () -> {
+                        if (UiCompat.isAttached(sv)) {
+                            sv.scrollTo(0, restoreY);
+                            handleScroll.run();
+                        }
+                    });
+        }
     }
 
     private void ensureDockSpring() {
@@ -465,6 +927,8 @@ final class MobileRootShell {
         if (floatingDockWrap == null || expandedDockLayer == null) return;
         float p = Math.max(0f, Math.min(1f, rawProgress));
         boolean reduced = MobileMotion.isReduced(a);
+        boolean isTop = activeDockPosition == DOCK_POS_TOP;
+        float sign = isTop ? -1f : 1f;
         if (dockCollapseFullHide) {
             if (collapsedDockLayer != null) {
                 collapsedDockLayer.setAlpha(0f);
@@ -472,7 +936,7 @@ final class MobileRootShell {
             }
             float alpha = 1f - p;
             expandedDockLayer.setAlpha(alpha);
-            expandedDockLayer.setTranslationY(reduced ? 0f : p * a.dp(96));
+            expandedDockLayer.setTranslationY(reduced ? 0f : sign * p * a.dp(96));
             expandedDockLayer.setScaleX(reduced ? 1f : (1f - 0.04f * p));
             expandedDockLayer.setScaleY(reduced ? 1f : (1f - 0.04f * p));
             expandedDockLayer.setVisibility(alpha > 0.01f ? View.VISIBLE : View.INVISIBLE);
@@ -489,7 +953,7 @@ final class MobileRootShell {
             expandedDockLayer.setScaleY(1f);
         } else {
             float expT = 1f - expA;
-            expandedDockLayer.setTranslationY(expT * a.dp(6));
+            expandedDockLayer.setTranslationY(sign * expT * a.dp(6));
             float expS = 1f - 0.05f * expT;
             expandedDockLayer.setScaleX(expS);
             expandedDockLayer.setScaleY(expS);
@@ -504,7 +968,7 @@ final class MobileRootShell {
                 collapsedDockLayer.setScaleY(1f);
             } else {
                 float colT = 1f - colA;
-                collapsedDockLayer.setTranslationY(colT * a.dp(6));
+                collapsedDockLayer.setTranslationY(sign * colT * a.dp(6));
                 float colS = 1f - 0.05f * colT;
                 collapsedDockLayer.setScaleX(colS);
                 collapsedDockLayer.setScaleY(colS);
@@ -607,12 +1071,15 @@ final class MobileRootShell {
         MobileTheme.Palette p = MobileTheme.of(a);
         renderedDark = p.isDark;
         renderedAccent = p.accent;
+        hiddenDockTab = a.mobilePrefs().getInt(Prefs.NAV_HIDDEN_TAB, -1);
+        unifiedDock = a.mobilePrefs().getInt(Prefs.NAV_STYLE, 0) == 1;
         dockCollapsed = false;
         dockCollapseFullHide = false;
         dockCollapseSpring = null;
         lastRenderedTab = -1;
         statusBarVeil = null;
         floatingDockWrap = null;
+        sideRailWrap = null;
         expandedDockLayer = null;
         collapsedDockLayer = null;
         mainCapsule = null;
@@ -638,14 +1105,33 @@ final class MobileRootShell {
         a.setContentView(shellRoot);
         a.watchRootLayout(shellRoot);
         renderedPortrait = a.isPortrait();
+        renderedDockPref = a.mobilePrefs().getInt(Prefs.TABLET_DOCK_POSITION, DOCK_POS_AUTO);
+        activeDockPosition = currentEffectiveDockPosition(a);
+        isSideRailLayout =
+                activeDockPosition == DOCK_POS_LEFT || activeDockPosition == DOCK_POS_RIGHT;
         final boolean builtPortrait = renderedPortrait;
+        final int builtDockPosition = activeDockPosition;
+        final int[] builtWidthRef = {Math.max(0, a.windowWidth())};
+        final int widthRelayoutThreshold = a.dp(48);
         shellRoot.addOnLayoutChangeListener(
                 (view, l, t, r, b, ol, ot, or, ob) -> {
                     int w = r - l, h = b - t;
                     if (w <= 0 || h <= 0 || a.root != shellRoot) return;
                     a.usableWidth = w;
                     a.usableHeight = h;
-                    if ((w < h) != builtPortrait) {
+                    if (builtWidthRef[0] <= 0) {
+                        builtWidthRef[0] = w;
+                    }
+                    int nextDockPos = currentEffectiveDockPosition(a);
+                    if (shouldRelayoutForResize(
+                            builtPortrait,
+                            builtWidthRef[0],
+                            builtDockPosition,
+                            w,
+                            h,
+                            nextDockPos,
+                            widthRelayoutThreshold)) {
+                        builtWidthRef[0] = w;
                         a.ui.post(
                                 () -> {
                                     if (!a.isFinishing()
@@ -662,30 +1148,53 @@ final class MobileRootShell {
         ambientCanvas = new AmbientCanvasView(a);
         shellRoot.addView(ambientCanvas, new FrameLayout.LayoutParams(-1, -1));
 
-        float widthDp = a.windowWidth() / a.getResources().getDisplayMetrics().density;
-        isSideRailLayout = widthDp >= 640 && !a.isPortrait();
-
         if (isSideRailLayout) {
+            boolean rightRail = activeDockPosition == DOCK_POS_RIGHT;
             LinearLayout mainRow = a.row();
             mainRow.setGravity(Gravity.TOP);
             shellRoot.addView(mainRow, new FrameLayout.LayoutParams(-1, -1));
 
             FrameLayout railWrap = new FrameLayout(a);
+            railWrap.setTag(rightRail ? "mobile-right-rail" : "mobile-left-rail");
             railWrap.setPadding(
-                    a.dp(12),
+                    a.dp(rightRail ? 6 : 12),
                     a.statusBarHeight() + a.dp(12),
-                    a.dp(6),
+                    a.dp(rightRail ? 12 : 6),
                     a.navigationBarHeight() + a.dp(12));
+
+            // Wrap vertical side rail in a fill-viewport ScrollView so compact split-screen or
+            // short landscape heights remain smoothly scrollable with zero clipped items.
+            android.widget.ScrollView railScroll = new android.widget.ScrollView(a);
+            railScroll.setTag("mobile-side-rail-scroll");
+            railScroll.setFillViewport(true);
+            railScroll.setVerticalScrollBarEnabled(false);
+            railScroll.setOverScrollMode(View.OVER_SCROLL_NEVER);
+            FrameLayout railCenterHost = new FrameLayout(a);
             LinearLayout rail = buildVerticalSideRail(p);
-            railWrap.addView(
+            railCenterHost.addView(
                     rail, new FrameLayout.LayoutParams(a.dp(76), -2, Gravity.CENTER_VERTICAL));
-            mainRow.addView(railWrap, new LinearLayout.LayoutParams(-2, -1));
+            railScroll.addView(railCenterHost, new FrameLayout.LayoutParams(-2, -2));
+            railWrap.addView(railScroll, new FrameLayout.LayoutParams(-2, -1));
+            sideRailWrap = railWrap;
 
             contentContainer = new FrameLayout(a);
-            mainRow.addView(contentContainer, new LinearLayout.LayoutParams(0, -1, 1f));
+            if (rightRail) {
+                mainRow.addView(contentContainer, new LinearLayout.LayoutParams(0, -1, 1f));
+                mainRow.addView(railWrap, new LinearLayout.LayoutParams(-2, -1));
+            } else {
+                mainRow.addView(railWrap, new LinearLayout.LayoutParams(-2, -1));
+                mainRow.addView(contentContainer, new LinearLayout.LayoutParams(0, -1, 1f));
+            }
         } else {
+            boolean topDock = activeDockPosition == DOCK_POS_TOP;
             contentContainer = new FrameLayout(a);
-            shellRoot.addView(contentContainer, new FrameLayout.LayoutParams(-1, -1));
+            FrameLayout.LayoutParams contentLp = new FrameLayout.LayoutParams(-1, -1);
+            if (topDock) {
+                // Reserve clean vertical headroom for the 64dp floating top Dock so every tab's
+                // header starts neatly below the top capsule with zero overlap.
+                contentLp.topMargin = a.dp(74);
+            }
+            shellRoot.addView(contentContainer, contentLp);
 
             // Immersive status-bar fade veil so scrolled content glides smoothly beneath system
             // icons without harsh visual collisions on Android 15/16 Edge-to-Edge screens.
@@ -704,33 +1213,50 @@ final class MobileRootShell {
                     statusBarVeil,
                     new FrameLayout.LayoutParams(-1, a.statusBarHeight() + a.dp(14), Gravity.TOP));
 
-            floatingDockWrap = buildFloatingBottomDock(p);
+            floatingDockWrap = buildFloatingHorizontalDock(p, topDock);
             FrameLayout.LayoutParams dockLp =
-                    new FrameLayout.LayoutParams(-1, a.dp(64), Gravity.BOTTOM);
-            dockLp.bottomMargin = a.navigationBarHeight() + a.dp(10);
+                    new FrameLayout.LayoutParams(
+                            -1, a.dp(64), topDock ? Gravity.TOP : Gravity.BOTTOM);
+            if (topDock) {
+                dockLp.topMargin = a.statusBarHeight() + a.dp(8);
+            } else {
+                dockLp.bottomMargin = a.navigationBarHeight() + a.dp(10);
+            }
             shellRoot.addView(floatingDockWrap, dockLp);
         }
 
-        // Live Android 15/16 WindowInsets listener keeps status-bar veil & floating dock margin
-        // pixel-locked to the real system gesture bar / punch-hole cutout after first attach.
+        // Live Android 15/16 WindowInsets listener keeps status-bar veil, horizontal dock
+        // left/right cutouts, and side-rail opposite-edge content padding pixel-locked on all 4
+        // edges.
         if (Build.VERSION.SDK_INT >= 23) {
             shellRoot.setOnApplyWindowInsetsListener(
                     (v, insets) -> {
                         if (insets != null) {
                             int topInset;
                             int bottomInset;
+                            int leftInset;
+                            int rightInset;
                             if (Build.VERSION.SDK_INT >= 30) {
-                                topInset =
+                                android.graphics.Insets topBars =
                                         insets.getInsets(
-                                                        WindowInsets.Type.statusBars()
-                                                                | WindowInsets.Type.displayCutout())
-                                                .top;
-                                bottomInset =
-                                        insets.getInsets(WindowInsets.Type.navigationBars()).bottom;
+                                                WindowInsets.Type.statusBars()
+                                                        | WindowInsets.Type.displayCutout());
+                                android.graphics.Insets navBars =
+                                        insets.getInsets(WindowInsets.Type.navigationBars());
+                                topInset = topBars.top;
+                                bottomInset = navBars.bottom;
+                                leftInset = Math.max(topBars.left, navBars.left);
+                                rightInset = Math.max(topBars.right, navBars.right);
                             } else {
                                 topInset = insets.getSystemWindowInsetTop();
                                 bottomInset = insets.getSystemWindowInsetBottom();
+                                leftInset = insets.getSystemWindowInsetLeft();
+                                rightInset = insets.getSystemWindowInsetRight();
                             }
+                            lastInsetTop = Math.max(0, topInset);
+                            lastInsetBottom = Math.max(0, bottomInset);
+                            lastInsetLeft = Math.max(0, leftInset);
+                            lastInsetRight = Math.max(0, rightInset);
                             if (statusBarVeil != null && topInset > 0) {
                                 ViewGroup.LayoutParams slp = statusBarVeil.getLayoutParams();
                                 int targetH = topInset + a.dp(14);
@@ -743,11 +1269,66 @@ final class MobileRootShell {
                                 FrameLayout.LayoutParams dlp =
                                         (FrameLayout.LayoutParams)
                                                 floatingDockWrap.getLayoutParams();
-                                int clampedBottom = Math.max(0, Math.min(a.dp(56), bottomInset));
-                                int targetMargin = clampedBottom + a.dp(10);
-                                if (dlp != null && dlp.bottomMargin != targetMargin) {
-                                    dlp.bottomMargin = targetMargin;
-                                    floatingDockWrap.setLayoutParams(dlp);
+                                if (dlp != null) {
+                                    boolean changed = false;
+                                    if (activeDockPosition == DOCK_POS_TOP) {
+                                        int clampedTop = Math.max(0, Math.min(a.dp(64), topInset));
+                                        int targetTop = clampedTop + a.dp(8);
+                                        if (dlp.topMargin != targetTop) {
+                                            dlp.topMargin = targetTop;
+                                            changed = true;
+                                        }
+                                    } else {
+                                        int clampedBottom =
+                                                Math.max(0, Math.min(a.dp(56), bottomInset));
+                                        int targetBottom = clampedBottom + a.dp(10);
+                                        if (dlp.bottomMargin != targetBottom) {
+                                            dlp.bottomMargin = targetBottom;
+                                            changed = true;
+                                        }
+                                    }
+                                    if (dlp.leftMargin != lastInsetLeft
+                                            || dlp.rightMargin != lastInsetRight) {
+                                        dlp.leftMargin = lastInsetLeft;
+                                        dlp.rightMargin = lastInsetRight;
+                                        changed = true;
+                                    }
+                                    if (changed) {
+                                        floatingDockWrap.setLayoutParams(dlp);
+                                    }
+                                }
+                                if (contentContainer != null
+                                        && (contentContainer.getPaddingLeft() != lastInsetLeft
+                                                || contentContainer.getPaddingRight()
+                                                        != lastInsetRight)) {
+                                    contentContainer.setPadding(
+                                            lastInsetLeft, 0, lastInsetRight, 0);
+                                }
+                            }
+                            if (sideRailWrap != null) {
+                                boolean rightRail = activeDockPosition == DOCK_POS_RIGHT;
+                                int padL = rightRail ? a.dp(6) : (lastInsetLeft + a.dp(12));
+                                int padR = rightRail ? (lastInsetRight + a.dp(12)) : a.dp(6);
+                                int padT = Math.max(a.statusBarHeight(), lastInsetTop) + a.dp(12);
+                                int padB =
+                                        Math.max(a.navigationBarHeight(), lastInsetBottom)
+                                                + a.dp(12);
+                                if (sideRailWrap.getPaddingLeft() != padL
+                                        || sideRailWrap.getPaddingRight() != padR
+                                        || sideRailWrap.getPaddingTop() != padT
+                                        || sideRailWrap.getPaddingBottom() != padB) {
+                                    sideRailWrap.setPadding(padL, padT, padR, padB);
+                                }
+                                // Apply opposite-side inset to contentContainer so right cutout/nav
+                                // bar is respected with Left rail and left cutout/nav bar with
+                                // Right rail.
+                                if (contentContainer != null) {
+                                    int cPadL = rightRail ? lastInsetLeft : 0;
+                                    int cPadR = rightRail ? 0 : lastInsetRight;
+                                    if (contentContainer.getPaddingLeft() != cPadL
+                                            || contentContainer.getPaddingRight() != cPadR) {
+                                        contentContainer.setPadding(cPadL, 0, cPadR, 0);
+                                    }
                                 }
                             }
                         }
@@ -758,8 +1339,7 @@ final class MobileRootShell {
         switchTab(activeTab);
     }
 
-    private FrameLayout buildFloatingBottomDock(MobileTheme.Palette p) {
-        boolean unifiedFiveBar = a.mobilePrefs().getInt(Prefs.NAV_STYLE, 0) == 1;
+    private FrameLayout buildFloatingHorizontalDock(MobileTheme.Palette p, boolean isTopDock) {
         float dockElev = a.dp(p.isDark ? 10f : 6f);
         int availW = a.windowWidth();
 
@@ -768,7 +1348,7 @@ final class MobileRootShell {
         FrameLayout stage = new FrameLayout(a);
         stage.setClipChildren(false);
         stage.setClipToPadding(false);
-        stage.setTag("mobile-bottom-dock");
+        stage.setTag(isTopDock ? "mobile-top-dock" : "mobile-bottom-dock");
 
         // Layer A: Expanded Android 16 / Material 3 Expressive Floating Navigation Bar
         expandedDockLayer = a.row();
@@ -784,14 +1364,10 @@ final class MobileRootShell {
         mainCapsule = navTrack;
         activeNavTrack = navTrack;
 
-        int tabCount = unifiedFiveBar ? 5 : 4;
-        int fourCellW =
-                Math.max(
-                        a.dp(54),
-                        Math.min(
-                                a.dp(66),
-                                (availW - a.dp(32) - a.dp(10) - a.dp(56) - a.dp(14)) / 4));
-        for (int i = 0; i < tabCount; i++) {
+        int[] tabs = dockTabs(hiddenDockTab, unifiedDock);
+        int cellWidth =
+                Math.max(1, Math.min(a.dp(66), (availW - a.dp(32 + 10 + 56 + 14)) / tabs.length));
+        for (int i : tabs) {
             final int idx = i;
             LinearLayout cell = a.vertical();
             cell.setGravity(Gravity.CENTER);
@@ -816,14 +1392,14 @@ final class MobileRootShell {
 
             bindDockTabQuickGestures(cell, idx);
             LinearLayout.LayoutParams cellLp =
-                    unifiedFiveBar
+                    unifiedDock
                             ? new LinearLayout.LayoutParams(0, a.dp(52), 1f)
-                            : new LinearLayout.LayoutParams(fourCellW, a.dp(52));
+                            : new LinearLayout.LayoutParams(cellWidth, a.dp(52));
             mainCapsule.addView(cell, cellLp);
         }
 
-        if (unifiedFiveBar) {
-            int barW = Math.min(Math.max(a.dp(280), availW - a.dp(32)), a.dp(384));
+        if (unifiedDock) {
+            int barW = Math.min(Math.max(1, availW - a.dp(32)), a.dp(14 + 74 * tabs.length));
             expandedDockLayer.addView(mainCapsule, new LinearLayout.LayoutParams(barW, a.dp(64)));
         } else {
             expandedDockLayer.addView(mainCapsule, new LinearLayout.LayoutParams(-2, a.dp(64)));
@@ -831,6 +1407,7 @@ final class MobileRootShell {
             // Detached "+1" Material 3 Expressive Morphing Search FAB (56dp circle -> squircle)
             FrameLayout sWrap = new FrameLayout(a);
             sWrap.setTag("mobile-nav-search");
+            sWrap.setContentDescription(TAB_NAMES[TAB_SEARCH]);
             sWrap.setBackground(MobileTheme.dockFrostBg(a, 28f));
             UiCompat.setElevation(sWrap, dockElev);
 
@@ -874,7 +1451,7 @@ final class MobileRootShell {
 
         MobileIcons.IconView expandChevron =
                 MobileIcons.create(a, MobileIcons.IC_CHEVRON_DOWN, 12.5f, p.textTertiary);
-        expandChevron.setRotation(180f);
+        expandChevron.setRotation(isTopDock ? 0f : 180f);
         LinearLayout.LayoutParams miniChevLp =
                 new LinearLayout.LayoutParams(a.dp(12.5f), a.dp(12.5f));
         miniChevLp.leftMargin = a.dp(6);
@@ -885,8 +1462,9 @@ final class MobileRootShell {
         collapsedPill = miniExpand;
         collapsedDockLayer.addView(miniExpand, new LinearLayout.LayoutParams(-2, a.dp(46)));
 
-        if (!unifiedFiveBar) {
+        if (!unifiedDock) {
             FrameLayout miniSearch = new FrameLayout(a);
+            miniSearch.setContentDescription(TAB_NAMES[TAB_SEARCH]);
             miniSearch.setBackground(MobileTheme.dockFrostBg(a, 23f));
             UiCompat.setElevation(miniSearch, dockElev);
             collapsedSearchIcon = MobileIcons.create(a, MobileIcons.IC_SEARCH, 19f, p.textPrimary);
@@ -913,7 +1491,7 @@ final class MobileRootShell {
         UiCompat.setElevation(rail, a.dp(p.isDark ? 10f : 6f));
         activeNavTrack = rail;
 
-        for (int i = 0; i < 5; i++) {
+        for (int i : dockTabs(hiddenDockTab, true)) {
             final int tabIdx = i;
             LinearLayout cell = a.vertical();
             cell.setGravity(Gravity.CENTER);
@@ -985,6 +1563,7 @@ final class MobileRootShell {
                     draggedDuringMenu[0] = false;
                     cancelHold.run();
                     view.animate().cancel();
+                    view.setTranslationX(0f);
                     view.setTranslationY(0f);
                     view.setScaleX(1f);
                     view.setScaleY(1f);
@@ -1022,14 +1601,39 @@ final class MobileRootShell {
                     } else if (act == MotionEvent.ACTION_MOVE) {
                         float dx = ev.getRawX() - downX[0];
                         float dy = downY[0] - ev.getRawY();
+                        // Compute inward pull away from whichever screen edge hosts the Dock
+                        float inwardPull;
+                        float crossAxis;
+                        if (activeDockPosition == DOCK_POS_TOP) {
+                            inwardPull = ev.getRawY() - downY[0];
+                            crossAxis = Math.abs(dx);
+                        } else if (activeDockPosition == DOCK_POS_LEFT) {
+                            inwardPull = dx;
+                            crossAxis = Math.abs(dy);
+                        } else if (activeDockPosition == DOCK_POS_RIGHT) {
+                            inwardPull = -dx;
+                            crossAxis = Math.abs(dy);
+                        } else {
+                            inwardPull = dy;
+                            crossAxis = Math.abs(dx);
+                        }
                         if (!menuActive[0]) {
-                            if (Math.abs(dx) > touchSlop * 1.4f && dy < touchSlop) {
+                            if (crossAxis > touchSlop * 1.4f && inwardPull < touchSlop) {
                                 cancelHold.run();
                             }
-                            if (dy > 0f && !reduced) {
-                                v.setTranslationY(-MobileMotion.rubberBand(dy, maxPullPx));
+                            if (inwardPull > 0f && !reduced) {
+                                float rb = MobileMotion.rubberBand(inwardPull, maxPullPx);
+                                if (activeDockPosition == DOCK_POS_TOP) {
+                                    v.setTranslationY(rb);
+                                } else if (activeDockPosition == DOCK_POS_LEFT) {
+                                    v.setTranslationX(rb);
+                                } else if (activeDockPosition == DOCK_POS_RIGHT) {
+                                    v.setTranslationX(-rb);
+                                } else {
+                                    v.setTranslationY(-rb);
+                                }
                             }
-                            if (dy >= pullTriggerPx) {
+                            if (inwardPull >= pullTriggerPx) {
                                 openMenuNow.run();
                                 if (sessionRef[0] != null) {
                                     draggedDuringMenu[0] = true;
@@ -1047,11 +1651,13 @@ final class MobileRootShell {
                         cancelHold.run();
                         v.animate().cancel();
                         if (reduced) {
+                            v.setTranslationX(0f);
                             v.setTranslationY(0f);
                             v.setScaleX(1f);
                             v.setScaleY(1f);
                         } else {
                             v.animate()
+                                    .translationX(0f)
                                     .translationY(0f)
                                     .scaleX(1f)
                                     .scaleY(1f)
@@ -1064,6 +1670,9 @@ final class MobileRootShell {
                             menuActive[0] = false;
                             sessionRef[0] = null;
                             if (act == MotionEvent.ACTION_UP && s != null) {
+                                if (draggedDuringMenu[0]) {
+                                    s.updateHover(ev.getRawX(), ev.getRawY());
+                                }
                                 if (s.hoveredIndex >= 0) {
                                     s.commitHovered();
                                 } else if (draggedDuringMenu[0]) {
@@ -1094,11 +1703,13 @@ final class MobileRootShell {
     private final class QuickMenuSession {
         final FrameLayout overlay;
         final LinearLayout card;
+        final ScrollView menuScroll;
         final List<DockQuickAction> actions;
         final List<LinearLayout> rowViews;
         final List<MobileIcons.IconView> rowIcons;
         final List<TextView> rowLabels;
         final int[] cardLoc = new int[2];
+        final int[] scrollLoc = new int[2];
         final int[] rowLoc = new int[2];
         final float[] itemTops;
         final float[] itemBottoms;
@@ -1107,12 +1718,14 @@ final class MobileRootShell {
         QuickMenuSession(
                 FrameLayout overlay,
                 LinearLayout card,
+                ScrollView menuScroll,
                 List<DockQuickAction> actions,
                 List<LinearLayout> rowViews,
                 List<MobileIcons.IconView> rowIcons,
                 List<TextView> rowLabels) {
             this.overlay = overlay;
             this.card = card;
+            this.menuScroll = menuScroll;
             this.actions = actions;
             this.rowViews = rowViews;
             this.rowIcons = rowIcons;
@@ -1126,6 +1739,16 @@ final class MobileRootShell {
             card.getLocationOnScreen(cardLoc);
             float menuLeft = cardLoc[0];
             float menuRight = cardLoc[0] + card.getWidth();
+            float viewportTop;
+            float viewportBottom;
+            if (menuScroll != null && menuScroll.getHeight() > 0) {
+                menuScroll.getLocationOnScreen(scrollLoc);
+                viewportTop = scrollLoc[1];
+                viewportBottom = scrollLoc[1] + menuScroll.getHeight();
+            } else {
+                viewportTop = cardLoc[1];
+                viewportBottom = cardLoc[1] + card.getHeight();
+            }
             for (int i = 0; i < rowViews.size(); i++) {
                 LinearLayout rv = rowViews.get(i);
                 rv.getLocationOnScreen(rowLoc);
@@ -1134,7 +1757,15 @@ final class MobileRootShell {
             }
             int next =
                     hitTestQuickAction(
-                            rawX, rawY, menuLeft, menuRight, itemTops, itemBottoms, a.dp(24));
+                            rawX,
+                            rawY,
+                            menuLeft,
+                            menuRight,
+                            viewportTop,
+                            viewportBottom,
+                            itemTops,
+                            itemBottoms,
+                            0f);
             if (next != hoveredIndex) {
                 hoveredIndex = next;
                 applyHighlight(next);
@@ -1185,6 +1816,14 @@ final class MobileRootShell {
         UiCompat.setElevation(card, a.dp(14f));
         card.setClickable(true);
 
+        final ScrollView menuScroll = new ScrollView(a);
+        menuScroll.setTag("dock-quick-menu-scroll");
+        menuScroll.setVerticalScrollBarEnabled(true);
+        menuScroll.setOverScrollMode(View.OVER_SCROLL_IF_CONTENT_SCROLLS);
+        final LinearLayout itemsBox = a.vertical();
+        menuScroll.addView(itemsBox, new ScrollView.LayoutParams(-1, -2));
+        card.addView(menuScroll, new LinearLayout.LayoutParams(-1, -2));
+
         final List<LinearLayout> rowViews = new ArrayList<>();
         final List<MobileIcons.IconView> rowIcons = new ArrayList<>();
         final List<TextView> rowLabels = new ArrayList<>();
@@ -1219,39 +1858,59 @@ final class MobileRootShell {
                         dismissQuickMenu(false);
                         executeDockQuickAction(act.id);
                     });
-            card.addView(row, new LinearLayout.LayoutParams(menuW, -2));
+            itemsBox.addView(row, new LinearLayout.LayoutParams(menuW, -2));
             rowViews.add(row);
             rowIcons.add(ic);
             rowLabels.add(tv);
         }
 
-        // Compute anchored position right above (or beside, on side rail) the pressed Dock button
+        // Measure unconstrained natural item height so low-height split-screen clamps the outer
+        // card height cleanly while menuScroll scrolls smoothly to the very last action row.
         int[] rootLoc = new int[2];
         int[] ancLoc = new int[2];
         shellRoot.getLocationOnScreen(rootLoc);
         anchor.getLocationOnScreen(ancLoc);
-        int rootW = Math.max(a.dp(300), shellRoot.getWidth());
-        int rootH = Math.max(a.dp(480), shellRoot.getHeight());
-        int ancCenterX = ancLoc[0] - rootLoc[0] + anchor.getWidth() / 2;
-        int ancTopY = ancLoc[1] - rootLoc[1];
+        int rootW = Math.max(1, shellRoot.getWidth());
+        int rootH = Math.max(1, shellRoot.getHeight());
+        int insetL = Math.max(0, lastInsetLeft);
+        int insetR = Math.max(0, lastInsetRight);
+        int insetT = Math.max(a.statusBarHeight(), lastInsetTop);
+        int insetB = Math.max(a.navigationBarHeight(), lastInsetBottom);
+        int pad = a.dp(12);
+        int maxMenuW = Math.max(a.dp(120), rootW - insetL - insetR - pad * 2);
+        itemsBox.measure(
+                View.MeasureSpec.makeMeasureSpec(maxMenuW, View.MeasureSpec.AT_MOST),
+                View.MeasureSpec.makeMeasureSpec(0, View.MeasureSpec.UNSPECIFIED));
+        int naturalContentW = Math.max(menuW, itemsBox.getMeasuredWidth()) + a.dp(12);
+        int naturalContentH = Math.max(a.dp(48), itemsBox.getMeasuredHeight()) + a.dp(12);
 
-        FrameLayout.LayoutParams clp;
-        if (isSideRailLayout) {
-            clp = new FrameLayout.LayoutParams(-2, -2, Gravity.LEFT | Gravity.TOP);
-            clp.leftMargin =
-                    Math.min(
-                            rootW - menuW - a.dp(16),
-                            ancLoc[0] - rootLoc[0] + anchor.getWidth() + a.dp(12));
-            clp.topMargin =
-                    Math.max(a.statusBarHeight() + a.dp(16), Math.min(rootH - a.dp(240), ancTopY));
-        } else {
-            clp = new FrameLayout.LayoutParams(-2, -2, Gravity.LEFT | Gravity.BOTTOM);
-            int left = ancCenterX - (menuW + a.dp(12)) / 2;
-            left = Math.max(a.dp(14), Math.min(rootW - menuW - a.dp(26), left));
-            clp.leftMargin = left;
-            clp.bottomMargin =
-                    Math.max(a.navigationBarHeight() + a.dp(82), rootH - ancTopY + a.dp(12));
-        }
+        int ancLeftX = ancLoc[0] - rootLoc[0];
+        int ancTopY = ancLoc[1] - rootLoc[1];
+        QuickMenuLayout layout =
+                computeQuickMenuLayout(
+                        activeDockPosition,
+                        rootW,
+                        rootH,
+                        insetL,
+                        insetT,
+                        insetR,
+                        insetB,
+                        ancLeftX,
+                        ancTopY,
+                        anchor.getWidth(),
+                        anchor.getHeight(),
+                        naturalContentW,
+                        naturalContentH,
+                        pad,
+                        a.dp(12));
+
+        FrameLayout.LayoutParams clp =
+                new FrameLayout.LayoutParams(
+                        layout.width,
+                        layout.scrollable ? layout.height : -2,
+                        Gravity.LEFT | Gravity.TOP);
+        clp.leftMargin = layout.left;
+        clp.topMargin = layout.top;
         overlay.addView(card, clp);
         shellRoot.addView(overlay, new FrameLayout.LayoutParams(-1, -1));
         activeQuickMenuOverlay = overlay;
@@ -1276,7 +1935,8 @@ final class MobileRootShell {
                     .setInterpolator(MotionTokens.createStandardInterpolator())
                     .start();
         }
-        return new QuickMenuSession(overlay, card, actions, rowViews, rowIcons, rowLabels);
+        return new QuickMenuSession(
+                overlay, card, menuScroll, actions, rowViews, rowIcons, rowLabels);
     }
 
     private boolean dismissQuickMenu(boolean animate) {
@@ -1415,44 +2075,171 @@ final class MobileRootShell {
     }
 
     void showQuickSourceAndModeSheet() {
-        final List<String> labels = new ArrayList<>();
-        final List<Runnable> actions = new ArrayList<>();
-        int selectedIdx = 0;
+        final MobileTheme.Palette p = MobileTheme.of(a);
+        final MobileBottomSheet.SheetHandle[] handleRef = new MobileBottomSheet.SheetHandle[1];
+        LinearLayout content = a.vertical();
+        content.setPadding(a.dp(2), a.dp(4), a.dp(2), a.dp(8));
 
+        final LinearLayout cardsHost = a.vertical();
+        content.addView(cardsHost, new LinearLayout.LayoutParams(-1, -2));
+
+        final Runnable[] rebuildCards = new Runnable[1];
+        rebuildCards[0] =
+                () -> {
+                    cardsHost.removeAllViews();
+                    if (a.config == null || a.config.sites.isEmpty()) {
+                        TextView empty = a.text("尚未导入片源配置，可先导入订阅源或查看推荐榜单。", 13f, p.textSecondary);
+                        empty.setPadding(a.dp(4), a.dp(8), a.dp(4), a.dp(12));
+                        cardsHost.addView(empty);
+                        return;
+                    }
+                    String selKey = a.prefs.getString(Prefs.SELECTED_SITE, "");
+                    boolean activePresent = false;
+                    for (Cms.Site cand : a.config.sites) {
+                        if (cand != null && activeSite != null && cand.key.equals(activeSite.key)) {
+                            activePresent = true;
+                            break;
+                        }
+                    }
+                    if (!activePresent) {
+                        Cms.Site fallback = null;
+                        for (Cms.Site cand : a.config.sites) {
+                            if (cand != null && cand.key.equals(selKey) && a.available(cand)) {
+                                fallback = cand;
+                                break;
+                            }
+                            if (fallback == null && cand != null && a.available(cand)) {
+                                fallback = cand;
+                            }
+                        }
+                        activeSite = fallback;
+                    }
+
+                    float density = Math.max(1f, a.getResources().getDisplayMetrics().density);
+                    float fontScale = a.getResources().getConfiguration().fontScale;
+                    float windowWidthDp = a.windowWidth() / density;
+                    float availWidthDp =
+                            SourcePickerLayout.computeQuickSwitchContentWidthDp(
+                                    windowWidthDp, a.isPortrait());
+                    int cols =
+                            SourcePickerLayout.resolveQuickSwitchColumns(availWidthDp, fontScale);
+                    int gapPx = a.dp(8);
+
+                    LinearLayout row = null;
+                    int colIdx = 0;
+                    for (final Cms.Site s : a.config.sites) {
+                        if (s == null || !a.available(s)) continue;
+                        if (row == null || colIdx == cols) {
+                            row = a.row();
+                            row.setBaselineAligned(false);
+                            LinearLayout.LayoutParams rlp = new LinearLayout.LayoutParams(-1, -2);
+                            rlp.bottomMargin = gapPx;
+                            cardsHost.addView(row, rlp);
+                            colIdx = 0;
+                        }
+                        final boolean isCur = activeSite != null && s.key.equals(activeSite.key);
+                        final boolean isPref = SourcePreferences.isPreferred(a, s);
+                        LinearLayout card =
+                                SourcePickerLayout.buildMobileSourceCard(
+                                        a,
+                                        s,
+                                        isCur,
+                                        isPref,
+                                        true,
+                                        () -> {
+                                            if (handleRef[0] != null) handleRef[0].dismiss();
+                                            SourcePicker.commitSelectedSiteForCrashGuard(a, s.key);
+                                            activeSite = s;
+                                            switchTab(TAB_HOME);
+                                        },
+                                        () -> {
+                                            a.prefs
+                                                    .edit()
+                                                    .putString(
+                                                            Prefs.PREFERRED_SITE,
+                                                            isPref
+                                                                    ? ""
+                                                                    : SourcePreferences.identity(s))
+                                                    .apply();
+                                            a.toast(isPref ? "已取消常用片源" : "已设为常用片源");
+                                            if (rebuildCards[0] != null) rebuildCards[0].run();
+                                        },
+                                        anchorView ->
+                                                SourcePicker.showAnchoredSiteBubble(
+                                                        a,
+                                                        a.config,
+                                                        s,
+                                                        anchorView,
+                                                        rebuildCards[0]));
+                        LinearLayout.LayoutParams clp = new LinearLayout.LayoutParams(0, -2, 1f);
+                        if (colIdx + 1 < cols) clp.rightMargin = gapPx;
+                        row.addView(card, clp);
+                        colIdx++;
+                    }
+                    if (row != null && colIdx > 0 && colIdx < cols) {
+                        for (int pad = colIdx; pad < cols; pad++) {
+                            LinearLayout.LayoutParams plp = new LinearLayout.LayoutParams(0, 1, 1f);
+                            if (pad + 1 < cols) plp.rightMargin = gapPx;
+                            row.addView(new View(a), plp);
+                        }
+                    }
+                };
+        rebuildCards[0].run();
+
+        final boolean hasMultiDepots =
+                a.config != null && a.config.depots != null && a.config.depots.length() > 1;
+        LinearLayout footerRow = a.row();
+        footerRow.setPadding(0, a.dp(6), 0, 0);
         if (a.config != null && !a.config.sites.isEmpty()) {
-            for (final Cms.Site s : a.config.sites) {
-                if (!a.available(s)) continue;
-                boolean isCur = activeSite != null && s.key.equals(activeSite.key);
-                if (isCur) selectedIdx = labels.size();
-                labels.add("片源 · " + s.name);
-                actions.add(
-                        () -> {
-                            a.prefs
-                                    .edit()
-                                    .putString(Prefs.SELECTED_SITE, s.key)
-                                    .putString(Prefs.RECOVERED_SKIP_SITE, "")
-                                    .apply();
-                            activeSite = s;
-                            switchTab(TAB_HOME);
-                        });
-            }
-            if (a.config.depots != null && a.config.depots.length() > 1) {
-                labels.add("切换多仓仓库 (" + a.config.depots.length() + " 个子仓)");
-                actions.add(() -> SourcePicker.showWarehouses(a));
-            }
+            TextView fullPickerBtn = a.text("分组与整理", 12.5f, p.textPrimary);
+            fullPickerBtn.setTypeface(null, Typeface.BOLD);
+            fullPickerBtn.setGravity(Gravity.CENTER);
+            fullPickerBtn.setBackground(MobileTheme.subtleBg(a, 999));
+            MobileMotion.bindPress(fullPickerBtn, 0.95f);
+            fullPickerBtn.setOnClickListener(
+                    v -> {
+                        if (handleRef[0] != null) handleRef[0].dismiss();
+                        SourcePicker.showMobileFullSourceSheet(a, "全部");
+                    });
+            LinearLayout.LayoutParams flp = new LinearLayout.LayoutParams(0, a.dp(38), 1f);
+            flp.rightMargin = a.dp(8);
+            footerRow.addView(fullPickerBtn, flp);
         }
-        labels.add("导入或更新配置源");
-        actions.add(() -> UiWidgets.showMobileImportDialog(a));
-
-        UiWidgets.showDrawerPicker(
-                a,
-                "快速切换首页与片源",
-                "按住底栏「发现」图标上滑可随时呼出此面板",
-                labels.toArray(new String[0]),
-                selectedIdx,
-                idx -> {
-                    if (idx >= 0 && idx < actions.size()) actions.get(idx).run();
+        if (a.config != null) {
+            TextView depotBtn =
+                    a.text(
+                            hasMultiDepots ? ("多仓 (" + a.config.depots.length() + ")") : "订阅管理",
+                            12.5f,
+                            p.textPrimary);
+            depotBtn.setTypeface(null, Typeface.BOLD);
+            depotBtn.setGravity(Gravity.CENTER);
+            depotBtn.setBackground(MobileTheme.subtleBg(a, 999));
+            MobileMotion.bindPress(depotBtn, 0.95f);
+            depotBtn.setOnClickListener(
+                    v -> {
+                        if (handleRef[0] != null) handleRef[0].dismiss();
+                        SourcePicker.showMobileDepotCardsSheet(a, hasMultiDepots ? 0 : 1);
+                    });
+            LinearLayout.LayoutParams dlp = new LinearLayout.LayoutParams(0, a.dp(38), 1f);
+            dlp.rightMargin = a.dp(8);
+            footerRow.addView(depotBtn, dlp);
+        }
+        TextView importBtn = a.text("导入配置", 12.5f, p.accentOnFill);
+        importBtn.setTypeface(null, Typeface.BOLD);
+        importBtn.setGravity(Gravity.CENTER);
+        importBtn.setBackground(MobileTheme.accentPillBg(a, 999));
+        MobileMotion.bindPress(importBtn, 0.95f);
+        importBtn.setOnClickListener(
+                v -> {
+                    if (handleRef[0] != null) handleRef[0].dismiss();
+                    UiWidgets.showMobileImportDialog(a);
                 });
+        footerRow.addView(importBtn, new LinearLayout.LayoutParams(0, a.dp(38), 1f));
+        content.addView(footerRow, new LinearLayout.LayoutParams(-1, -2));
+
+        handleRef[0] =
+                MobileBottomSheet.showHandle(
+                        a, "切换片源", "点选切换 · 点击右侧按钮或长按可在气泡内收藏/排序/编辑", null, null, content, true);
     }
 
     private void performTabHaptic(View v) {
@@ -1474,6 +2261,10 @@ final class MobileRootShell {
             a.pendingSettingsScrollY = -1;
         }
         int prevTab = lastRenderedTab;
+        if (prevTab >= 0 && prevTab != index) {
+            clearPendingRelayoutScrollState();
+            MobileLivePage.clearRelayoutState();
+        }
         activeTab = index;
         lastRenderedTab = index;
         MobileShell.syncFromRootTab(index);
@@ -1484,7 +2275,9 @@ final class MobileRootShell {
         boolean switched = prevTab >= 0 && prevTab != index;
 
         if (activeNavTrack != null) {
-            activeNavTrack.setActiveIndex(index, switched);
+            View selected = index >= 0 && index < tabItemViews.length ? tabItemViews[index] : null;
+            activeNavTrack.setActiveIndex(
+                    selected == null ? -1 : activeNavTrack.indexOfChild(selected), switched);
         }
         if (switched) {
             performTabHaptic(activeNavTrack != null ? activeNavTrack : shellRoot);
@@ -1558,6 +2351,7 @@ final class MobileRootShell {
                 break;
             case TAB_HOME:
             default:
+                renderedHomeSectionsRev = MobileHomeSections.revision();
                 MobileHomePage.render(this, contentContainer);
                 break;
         }

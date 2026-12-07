@@ -103,6 +103,7 @@ final class EditionImpl {
     }
 
     static void onActivityDestroy(MainActivity a) {
+        LanCastMediaRelay.revokeActive();
         if (a.inlinePlayer != null) {
             a.inlinePlayer.detach();
             a.inlinePlayer = null;
@@ -114,6 +115,7 @@ final class EditionImpl {
     }
 
     static void onPrivacySwitch(MainActivity a) {
+        LanCastMediaRelay.revokeActive();
         MobileRootShell.resetStaticState();
     }
 
@@ -159,91 +161,113 @@ final class EditionImpl {
      * the same LAN or open a temporary QR receiver for peer-to-peer LAN sync.
      */
     static void showMobileLanTransferSheet(MainActivity a) {
+        final MobileTheme.Palette p = MobileTheme.of(a);
         LinearLayout panel = a.vertical();
-        panel.setPadding(a.dp(4), a.dp(6), a.dp(4), a.dp(4));
-        panel.addView(
-                a.text(
-                        "输入同一局域网内 Marco Movie 电视端显示的配对地址，即可将手机当前片源地址一键推送至电视：",
-                        13,
-                        MainActivity.MUTED));
+        panel.setPadding(a.dp(2), a.dp(4), a.dp(2), a.dp(4));
+        TextView tip =
+                a.text("输入同一局域网内 Marco Movie 电视端显示的配对地址，即可将手机当前片源地址一键推送至电视：", 13f, p.textSecondary);
+        tip.setLineSpacing(a.dp(3), 1f);
+        panel.addView(tip);
         a.gap(panel, 10);
 
         final EditText tvUrlInput = new EditText(a);
         tvUrlInput.setHint("http://tv.example.test:端口/...");
-        tvUrlInput.setHintTextColor(0xff6b7280);
-        tvUrlInput.setTextColor(MainActivity.WHITE);
-        tvUrlInput.setTextSize(14);
+        tvUrlInput.setHintTextColor(p.textTertiary);
+        tvUrlInput.setTextColor(p.textPrimary);
+        tvUrlInput.setTextSize(14f);
         tvUrlInput.setSingleLine(true);
         tvUrlInput.setPadding(a.dp(12), a.dp(10), a.dp(12), a.dp(10));
-        tvUrlInput.setBackground(a.bg(0xff1e2623, 12));
+        tvUrlInput.setBackground(MobileTheme.subtleBg(a, 12));
         panel.addView(tvUrlInput, new LinearLayout.LayoutParams(-1, -2));
         a.gap(panel, 10);
 
         final EditText payloadInput = new EditText(a);
         payloadInput.setHint("要推送给电视的配置网址 (https://…)");
-        payloadInput.setHintTextColor(0xff6b7280);
-        payloadInput.setTextColor(MainActivity.WHITE);
+        payloadInput.setHintTextColor(p.textTertiary);
+        payloadInput.setTextColor(p.textPrimary);
         payloadInput.setTextSize(13.5f);
         payloadInput.setSingleLine(true);
         payloadInput.setPadding(a.dp(12), a.dp(10), a.dp(12), a.dp(10));
-        payloadInput.setBackground(a.bg(0xff1e2623, 12));
+        payloadInput.setBackground(MobileTheme.subtleBg(a, 12));
         if (a.configOrigin != null && !a.configOrigin.isEmpty()) {
             payloadInput.setText(a.configOrigin);
         }
         panel.addView(payloadInput, new LinearLayout.LayoutParams(-1, -2));
+        a.gap(panel, 14);
 
-        new AppDialog.Builder(a)
-                .setTitle("发送到电视 / 局域网互联")
-                .setView(panel)
-                .setNegativeButton("取消", null)
-                .setNeutralButton("本机同步码", (d, w) -> showLocalSyncQr(a))
-                .setPositiveButton(
-                        "推送至电视",
-                        (d, w) -> {
-                            final String target = tvUrlInput.getText().toString().trim();
-                            final String originUrl = payloadInput.getText().toString().trim();
-                            if (!Cms.isHttp(target) || !Cms.isHttp(originUrl)) {
-                                a.toast("请填写有效的局域网接收地址与 HTTP/HTTPS 配置地址");
-                                return;
-                            }
-                            a.worker.execute(
-                                    () -> {
-                                        try {
-                                            HttpURLConnection conn =
-                                                    (HttpURLConnection)
-                                                            new URL(Cms.normalizeHttp(target))
-                                                                    .openConnection();
-                                            conn.setRequestMethod("POST");
-                                            conn.setDoOutput(true);
-                                            conn.setConnectTimeout(8000);
-                                            conn.setReadTimeout(12000);
-                                            conn.setRequestProperty(
-                                                    "Content-Type",
-                                                    "application/x-www-form-urlencoded; charset=UTF-8");
-                                            byte[] body =
-                                                    ("url=" + URLEncoder.encode(originUrl, "UTF-8"))
-                                                            .getBytes("UTF-8");
-                                            try (OutputStream out = conn.getOutputStream()) {
-                                                out.write(body);
-                                            }
-                                            int code = conn.getResponseCode();
-                                            conn.disconnect();
-                                            a.ui.post(
-                                                    () ->
-                                                            a.toast(
-                                                                    code >= 200 && code < 300
-                                                                            ? "已成功推送至电视端"
-                                                                            : "电视端返回状态码：" + code));
-                                        } catch (Exception ex) {
-                                            a.ui.post(() -> a.toast("推送失败：" + a.message(ex)));
-                                        }
-                                    });
-                        })
-                .show();
+        final MobileBottomSheet.SheetHandle[] hRef = new MobileBottomSheet.SheetHandle[1];
+        TextView pushBtn = a.text("推送至电视", 15f, p.accentOnFill);
+        pushBtn.setTypeface(null, android.graphics.Typeface.BOLD);
+        pushBtn.setGravity(Gravity.CENTER);
+        pushBtn.setMinimumHeight(a.dp(46));
+        pushBtn.setBackground(a.bg(p.accent, 14));
+        MobileMotion.bindPress(pushBtn, 0.96f);
+        pushBtn.setOnClickListener(
+                v -> {
+                    final String target = tvUrlInput.getText().toString().trim();
+                    final String originUrl = payloadInput.getText().toString().trim();
+                    if (!Cms.isHttp(target) || !Cms.isHttp(originUrl)) {
+                        a.toast("请填写有效的局域网接收地址与 HTTP/HTTPS 配置地址");
+                        return;
+                    }
+                    if (hRef[0] != null) hRef[0].dismiss();
+                    a.worker.execute(
+                            () -> {
+                                try {
+                                    HttpURLConnection conn =
+                                            (HttpURLConnection)
+                                                    new URL(Cms.normalizeHttp(target))
+                                                            .openConnection();
+                                    conn.setRequestMethod("POST");
+                                    conn.setDoOutput(true);
+                                    conn.setConnectTimeout(8000);
+                                    conn.setReadTimeout(12000);
+                                    conn.setRequestProperty(
+                                            "Content-Type",
+                                            "application/x-www-form-urlencoded; charset=UTF-8");
+                                    byte[] body =
+                                            ("address=" + URLEncoder.encode(originUrl, "UTF-8"))
+                                                    .getBytes("UTF-8");
+                                    try (OutputStream out = conn.getOutputStream()) {
+                                        out.write(body);
+                                    }
+                                    int code = conn.getResponseCode();
+                                    conn.disconnect();
+                                    a.ui.post(
+                                            () ->
+                                                    a.toast(
+                                                            code >= 200 && code < 300
+                                                                    ? "已成功推送至电视端"
+                                                                    : "电视端返回状态码：" + code));
+                                } catch (Exception ex) {
+                                    a.ui.post(() -> a.toast("推送失败：" + a.message(ex)));
+                                }
+                            });
+                });
+        panel.addView(pushBtn, new LinearLayout.LayoutParams(-1, a.dp(46)));
+        a.gap(panel, 8);
+
+        TextView qrBtn = a.text("打开本机局域网同步码", 14.5f, p.textPrimary);
+        qrBtn.setTypeface(null, android.graphics.Typeface.BOLD);
+        qrBtn.setGravity(Gravity.CENTER);
+        qrBtn.setMinimumHeight(a.dp(44));
+        qrBtn.setBackground(MobileTheme.subtleBg(a, 14));
+        MobileMotion.bindPress(qrBtn, 0.96f);
+        qrBtn.setOnClickListener(
+                v -> {
+                    if (hRef[0] != null) hRef[0].dismiss();
+                    showLocalSyncQr(a);
+                });
+        panel.addView(qrBtn, new LinearLayout.LayoutParams(-1, a.dp(44)));
+
+        hRef[0] =
+                MobileBottomSheet.showHandle(
+                        a, "发送到电视 / 局域网互联", "同一 Wi-Fi 下快速推源或互传配置", null, null, panel, true);
     }
 
     private static void showLocalSyncQr(MainActivity a) {
         try {
+            final MobileTheme.Palette p = MobileTheme.of(a);
             String ip = lanIp();
             final ConfigTransferServer server =
                     new ConfigTransferServer(
@@ -289,17 +313,30 @@ final class EditionImpl {
             qr.setBackground(a.bg(Color.WHITE, 14));
             box.addView(qr, new LinearLayout.LayoutParams(size + a.dp(20), size + a.dp(20)));
             a.gap(box, 10);
-            TextView addr = a.text(url, 12.5f, MainActivity.MUTED);
+            TextView addr = a.text(url, 12.5f, p.textSecondary);
             addr.setGravity(Gravity.CENTER);
             box.addView(addr);
-            AppDialog dlg =
-                    new AppDialog.Builder(a)
-                            .setTitle("本机局域网同步接收码")
-                            .setView(box)
-                            .setNegativeButton("关闭", (d, w) -> server.close())
-                            .create();
-            dlg.setOnDismissListener(d -> server.close());
-            dlg.show();
+            a.gap(box, 14);
+            final MobileBottomSheet.SheetHandle[] hRef = new MobileBottomSheet.SheetHandle[1];
+            TextView closeBtn = a.text("关闭并停止监听", 14.5f, p.textPrimary);
+            closeBtn.setTypeface(null, android.graphics.Typeface.BOLD);
+            closeBtn.setGravity(Gravity.CENTER);
+            closeBtn.setMinimumHeight(a.dp(44));
+            closeBtn.setBackground(MobileTheme.subtleBg(a, 14));
+            MobileMotion.bindPress(closeBtn, 0.96f);
+            closeBtn.setOnClickListener(
+                    v -> {
+                        if (hRef[0] != null) hRef[0].dismiss();
+                    });
+            box.addView(closeBtn, new LinearLayout.LayoutParams(-1, a.dp(44)));
+            hRef[0] =
+                    MobileBottomSheet.showHandle(
+                            a, "本机局域网同步接收码", "关闭抽屉即停止局域网监听", null, null, box, true);
+            if (hRef[0].dialog != null) {
+                hRef[0].dialog.setOnDismissListener(d -> server.close());
+            } else {
+                server.close();
+            }
         } catch (Exception e) {
             a.toast("无法启动局域网接收：" + a.message(e));
         }

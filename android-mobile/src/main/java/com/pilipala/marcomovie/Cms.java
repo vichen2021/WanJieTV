@@ -189,6 +189,7 @@ public final class Cms {
         public String name = "", url = "";
         public int type;
         public final Map<String, String> headers = new LinkedHashMap<>();
+        public final List<String> flags = new ArrayList<>();
     }
 
     public static final class SniffRule {
@@ -231,6 +232,7 @@ public final class Cms {
         public final List<Parse> parses = new ArrayList<>();
         public final List<SniffRule> rules = new ArrayList<>();
         public final List<String> ads = new ArrayList<>();
+        public final List<String> flags = new ArrayList<>();
         public String raw;
         public String spider;
         public String origin = "", warehouse = "";
@@ -248,13 +250,41 @@ public final class Cms {
         public static final int MAX_EXT_SIZE = 128 * 1024;
 
         public String key = "", name = "", api = "", playUrl = "", jar = "";
-        public String originalKey = "", originalApi = "", group = "默认分组";
+        public String originalKey = "", originalApi = "", group = "默认分组", sourceOrigin = "";
         public int type;
         public final Map<String, String> headers = new LinkedHashMap<>();
         public boolean requiresParser;
         public boolean searchable = true;
+        public boolean quickSearch = true;
+        public boolean changeable = true;
+        public int timeout;
         public Object ext;
         public boolean extTooLarge;
+        public transient Config ownerConfig;
+
+        Site withRuntimeExt(Object runtimeExt) {
+            Site copy = new Site();
+            copy.key = key;
+            copy.name = name;
+            copy.api = api;
+            copy.playUrl = playUrl;
+            copy.jar = jar;
+            copy.originalKey = originalKey;
+            copy.originalApi = originalApi;
+            copy.group = group;
+            copy.sourceOrigin = sourceOrigin;
+            copy.type = type;
+            copy.headers.putAll(headers);
+            copy.requiresParser = requiresParser;
+            copy.searchable = searchable;
+            copy.quickSearch = quickSearch;
+            copy.changeable = changeable;
+            copy.timeout = timeout;
+            copy.ext = runtimeExt;
+            copy.extTooLarge = extTooLarge;
+            copy.ownerConfig = ownerConfig;
+            return copy;
+        }
 
         public String siteId() {
             return originalKey != null && !originalKey.isEmpty() ? originalKey : key;
@@ -288,13 +318,22 @@ public final class Cms {
                     || lowerApi.contains("sokaka")
                     || lowerApi.contains("seedhub")
                     || lowerApi.contains("pansou")
+                    || lowerApi.contains("pansearch")
                     || lowerApi.contains("s_zps")
+                    || lowerApi.contains("juju")
                     || lowerApi.contains("ypanso")
                     || lowerApi.contains("bpanso")
                     || lowerApi.contains("yiso")
                     || lowerApi.contains("panta")
                     || lowerApi.contains("mypan")
                     || lowerKey.contains("mypan")
+                    || lowerKey.contains("szps")
+                    || lowerKey.contains("s_zps")
+                    || lowerKey.contains("juju")
+                    || lowerName.contains("聚剧")
+                    || lowerName.contains("四盘")
+                    || lowerName.contains("盘搜")
+                    || lowerName.contains("搜盘")
                     || lowerName.contains("我的云盘")
                     || lowerName.contains("我的网盘")
                     || lowerName.contains("我的┃网盘")
@@ -302,6 +341,27 @@ public final class Cms {
                     || lowerName.contains("云盘")
                     || lowerApi.contains("alipansou")
                     || lowerApi.contains("tudou");
+        }
+
+        public static boolean isGenericPlaceholderVodId(String id) {
+            if (id == null) return true;
+            String trimmed = id.trim();
+            return trimmed.isEmpty() || "0".equals(trimmed) || "1".equals(trimmed);
+        }
+
+        public static boolean looksLikeNetdiskShareId(String id) {
+            if (id == null) return false;
+            String lower = id.trim().toLowerCase(Locale.ROOT);
+            return lower.startsWith("push://")
+                    || lower.startsWith("mmshare://")
+                    || lower.contains("pan.quark.cn")
+                    || lower.contains("aliyundrive.com")
+                    || lower.contains("alipan.com")
+                    || lower.contains("pan.baidu.com")
+                    || lower.contains("uc.cn")
+                    || lower.contains("cloud.189.cn")
+                    || lower.contains("123pan.com")
+                    || lower.contains("pan.xunlei.com");
         }
 
         public boolean supported() {
@@ -421,7 +481,17 @@ public final class Cms {
 
     public static final class Line {
         public String name;
+        public String rawName;
+        public String lineId;
         public final List<Episode> episodes = new ArrayList<>();
+
+        public String rawName() {
+            return (rawName != null && !rawName.isEmpty()) ? rawName : (name == null ? "" : name);
+        }
+
+        public String lineId() {
+            return (lineId != null && !lineId.isEmpty()) ? lineId : rawName();
+        }
     }
 
     public static final class Episode {
@@ -1096,7 +1166,7 @@ public final class Cms {
         String rawSpider = optSafeString(root, "spider", "").trim();
         if (rawSpider.isEmpty()) rawSpider = optSafeString(root, "jar", "").trim();
         if (!rawSpider.isEmpty()) {
-            String[] spParts = rawSpider.split(";md5;", 2);
+            String[] spParts = rawSpider.split("(?i);md5;", 2);
             out.spider =
                     resolve(origin, spParts[0]) + (spParts.length == 2 ? ";md5;" + spParts[1] : "");
         } else {
@@ -1117,14 +1187,19 @@ public final class Cms {
                 p.headers.put("User-Agent", USER_AGENT);
                 copySafeHeaders(p.headers, pj.opt("header"));
                 copySafeHeaders(p.headers, pj.opt("headers"));
+                appendStringList(p.flags, pj.opt("flag"));
+                appendStringList(p.flags, pj.opt("flags"));
                 JSONObject pExt = pj.optJSONObject("ext");
                 if (pExt != null) {
                     copySafeHeaders(p.headers, pExt.opt("header"));
                     copySafeHeaders(p.headers, pExt.opt("headers"));
+                    appendStringList(p.flags, pExt.opt("flag"));
+                    appendStringList(p.flags, pExt.opt("flags"));
                 }
                 out.parses.add(p);
             }
         }
+        appendStringList(out.flags, root.opt("flags"));
         JSONArray rulesArr = root.optJSONArray("rules");
         if (rulesArr != null) {
             for (int i = 0; i < Math.min(200, rulesArr.length()); i++) {
@@ -1159,19 +1234,23 @@ public final class Cms {
             if (j == null) continue;
             Site s = new Site();
             String rawKey = optSafeString(j, "key", "").trim();
+            String marcoRawKey = optSafeString(j, "_marco_raw_key", "").trim();
             s.key = rawKey.isEmpty() ? "site-" + i : rawKey;
             String rawName = optSafeString(j, "name", "").trim();
             s.name = rawName.isEmpty() ? s.key : rawName;
             if (!keys.add(s.key)) s.key = s.key + "-" + i;
-            s.originalKey = s.key;
+            s.originalKey =
+                    !marcoRawKey.isEmpty() ? marcoRawKey : (!rawKey.isEmpty() ? rawKey : s.key);
             String rawGroup = optSafeString(j, "group", "").trim();
             s.group = rawGroup.isEmpty() ? "默认分组" : rawGroup;
             s.type = Json.integer(j, "type", -1);
             s.api = resolve(origin, optSafeString(j, "api", "").trim());
             s.originalApi = s.api;
+            String siteOrigin = optSafeString(j, "_marco_origin", "").trim();
+            s.sourceOrigin = !siteOrigin.isEmpty() ? siteOrigin : (origin == null ? "" : origin);
             String rawJar = optSafeString(j, "jar", "").trim();
             if (!rawJar.isEmpty()) {
-                String[] jarParts = rawJar.split(";md5;", 2);
+                String[] jarParts = rawJar.split("(?i);md5;", 2);
                 s.jar =
                         resolve(origin, jarParts[0])
                                 + (jarParts.length == 2 ? ";md5;" + jarParts[1] : "");
@@ -1188,6 +1267,10 @@ public final class Cms {
                 s.playUrl = defaultJsonParseUrl;
             }
             s.searchable = Json.integer(j, "searchable", 1) != 0;
+            s.quickSearch = Json.integer(j, "quickSearch", 1) != 0;
+            s.changeable = Json.integer(j, "changeable", 1) != 0;
+            int rawTimeout = Json.integer(j, "timeout", 0);
+            s.timeout = rawTimeout > 0 ? Math.min(60, rawTimeout) : 0;
             Object rawExt = j.isNull("ext") ? null : j.opt("ext");
             if (rawExt == JSONObject.NULL
                     || JSONObject.NULL.equals(rawExt)
@@ -2551,8 +2634,13 @@ public final class Cms {
         // Track whether a non-idempotent POST body has started transmission across direct, UA
         // fallback, and DoH phases. Once true, never resend on 403 or post-send read failures.
         final boolean[] bodyWritten = {false};
+        final boolean searchFast = RequestScope.isSearchFastFail();
+        final int directConnectTimeout =
+                searchFast ? RequestScope.boundedTimeoutMs(4500, 1500) : 12000;
         final int directReadTimeout =
-                directReadTimeoutMsOverride > 0 ? directReadTimeoutMsOverride : 18000;
+                directReadTimeoutMsOverride > 0
+                        ? directReadTimeoutMsOverride
+                        : (searchFast ? RequestScope.boundedTimeoutMs(6500, 2000) : 18000);
         try {
             String directRes =
                     fetchOnce(
@@ -2563,7 +2651,7 @@ public final class Cms {
                             false,
                             false,
                             null,
-                            12000,
+                            directConnectTimeout,
                             directReadTimeout,
                             null,
                             bodyWritten,
@@ -2603,11 +2691,20 @@ public final class Cms {
                                 || (!(firstFailure instanceof UnknownHostException)
                                         && !(firstFailure instanceof ConnectException)
                                         && !(firstFailure instanceof SocketTimeoutException)));
-        String[] fallbackUas = {MOBILE_USER_AGENT, TVBOX_USER_AGENT, SAFARI_USER_AGENT, USER_AGENT};
-        if (tryUaFallback) {
+        String[] fallbackUas =
+                searchFast
+                        ? new String[] {MOBILE_USER_AGENT}
+                        : new String[] {
+                            MOBILE_USER_AGENT, TVBOX_USER_AGENT, SAFARI_USER_AGENT, USER_AGENT
+                        };
+        if (tryUaFallback && (!searchFast || RequestScope.remainingBudgetMs() > 2500)) {
             for (String candidateUa : fallbackUas) {
                 if (candidateUa.equals(primaryUa)) continue;
                 RequestScope.checkCurrent();
+                int uaConnectTimeout =
+                        searchFast ? RequestScope.boundedTimeoutMs(3500, 1200) : 12000;
+                int uaReadTimeout =
+                        searchFast ? RequestScope.boundedTimeoutMs(4500, 1500) : directReadTimeout;
                 try {
                     String uaRes =
                             fetchOnce(
@@ -2618,8 +2715,8 @@ public final class Cms {
                                     true,
                                     false,
                                     null,
-                                    12000,
-                                    directReadTimeout,
+                                    uaConnectTimeout,
+                                    uaReadTimeout,
                                     null,
                                     bodyWritten,
                                     rejectHtml);
@@ -2650,15 +2747,22 @@ public final class Cms {
 
         // Phase B: DoH resolution fallback against DNS pollution / blackhole / edge resets.
         // GET requests race up to 4 IPs concurrently; POST requests stay strictly single-write.
+        boolean allowDohRetry =
+                !bodyWritten[0] && (!searchFast || RequestScope.remainingBudgetMs() > 2500);
         List<InetAddress> dohAddrs =
-                bodyWritten[0] ? Collections.emptyList() : resolveViaDoh(initialUrl.getHost());
+                allowDohRetry ? resolveViaDoh(initialUrl.getHost()) : Collections.emptyList();
         if (!dohAddrs.isEmpty()) {
             String[] dohUas =
-                    primaryUa.equals(MOBILE_USER_AGENT)
-                            ? new String[] {primaryUa, TVBOX_USER_AGENT, SAFARI_USER_AGENT}
-                            : new String[] {
-                                primaryUa, MOBILE_USER_AGENT, TVBOX_USER_AGENT, SAFARI_USER_AGENT
-                            };
+                    searchFast
+                            ? new String[] {primaryUa}
+                            : (primaryUa.equals(MOBILE_USER_AGENT)
+                                    ? new String[] {primaryUa, TVBOX_USER_AGENT, SAFARI_USER_AGENT}
+                                    : new String[] {
+                                        primaryUa,
+                                        MOBILE_USER_AGENT,
+                                        TVBOX_USER_AGENT,
+                                        SAFARI_USER_AGENT
+                                    });
             DohRaceOutcome raceOut;
             try {
                 raceOut =
@@ -3103,7 +3207,7 @@ public final class Cms {
         throw new NonRetryableFetchException("来源重定向次数过多");
     }
 
-    private static HttpURLConnection openConnectionWithOverride(
+    static HttpURLConnection openConnectionWithOverride(
             URL url, InetAddress overrideIp, boolean forceDirect) throws IOException {
         if (overrideIp == null) {
             return openHttpConnection(url, forceDirect);
@@ -3584,11 +3688,27 @@ public final class Cms {
         }
     }
 
+    static final String PLACEHOLDER_TITLE = "未命名影片";
+
+    static boolean isPlaceholderTitle(String title) {
+        if (title == null) return true;
+        String trimmed = title.trim();
+        return trimmed.isEmpty() || PLACEHOLDER_TITLE.equals(trimmed);
+    }
+
+    static String resolveBestTitle(String primary, String fallback) {
+        if (!isPlaceholderTitle(primary)) return primary.trim();
+        if (!isPlaceholderTitle(fallback)) return fallback.trim();
+        return primary != null && !primary.trim().isEmpty() ? primary.trim() : PLACEHOLDER_TITLE;
+    }
+
     private static Video video(JSONObject j) {
         Video v = new Video();
         v.id = optSafeString(j, "vod_id", "");
-        String vTitle = optSafeString(j, "vod_name", "");
-        v.title = vTitle.isEmpty() ? "未命名影片" : vTitle;
+        String vTitle = optSafeString(j, "vod_name", "").trim();
+        if (vTitle.isEmpty()) vTitle = optSafeString(j, "name", "").trim();
+        if (vTitle.isEmpty()) vTitle = optSafeString(j, "title", "").trim();
+        v.title = vTitle.isEmpty() ? PLACEHOLDER_TITLE : vTitle;
         v.poster = optSafeString(j, "vod_pic", "");
         if (v.poster.isEmpty()) v.poster = optSafeString(j, "vod_pic_thumb", "");
         if (v.poster.isEmpty()) v.poster = optSafeString(j, "vod_pic_slide", "");
@@ -3695,7 +3815,8 @@ public final class Cms {
         if (v.id.isEmpty()) v.id = xmlTagValue(block, "vod_id");
         v.title = xmlTagValue(block, "name");
         if (v.title.isEmpty()) v.title = xmlTagValue(block, "vod_name");
-        if (v.title.isEmpty()) v.title = "未命名影片";
+        if (v.title.isEmpty()) v.title = xmlTagValue(block, "title");
+        if (v.title.isEmpty()) v.title = PLACEHOLDER_TITLE;
         v.poster = xmlTagValue(block, "pic");
         if (v.poster.isEmpty()) v.poster = xmlTagValue(block, "vod_pic");
         v.remarks = xmlTagValue(block, "note");
@@ -3856,6 +3977,281 @@ public final class Cms {
             return (HttpURLConnection) url.openConnection(Proxy.NO_PROXY);
         }
         return (HttpURLConnection) url.openConnection();
+    }
+
+    static final class MediaConnection {
+        final HttpURLConnection conn;
+        final int statusCode;
+        final String finalUrl;
+        final Map<String, String> effectiveHeaders;
+
+        MediaConnection(
+                HttpURLConnection conn,
+                int statusCode,
+                String finalUrl,
+                Map<String, String> effectiveHeaders) {
+            this.conn = conn;
+            this.statusCode = statusCode;
+            this.finalUrl = finalUrl;
+            this.effectiveHeaders = effectiveHeaders;
+        }
+    }
+
+    private static String findHeaderIgnoreCase(Map<String, String> headers, String targetKey) {
+        if (headers == null || targetKey == null) return null;
+        for (Map.Entry<String, String> e : headers.entrySet()) {
+            if (e.getKey() != null && targetKey.equalsIgnoreCase(e.getKey())) {
+                return e.getValue();
+            }
+        }
+        return null;
+    }
+
+    private static boolean hasCrossOriginReferer(Map<String, String> headers, URL targetUrl) {
+        String ref = findHeaderIgnoreCase(headers, "Referer");
+        if (ref == null || ref.trim().isEmpty() || targetUrl == null) return false;
+        try {
+            String refHost = new URL(ref.trim()).getHost();
+            String tgtHost = targetUrl.getHost();
+            return refHost != null && tgtHost != null && !refHost.equalsIgnoreCase(tgtHost);
+        } catch (Exception ignored) {
+            return false;
+        }
+    }
+
+    private static MediaConnection openMediaOnce(
+            URL startUrl,
+            Map<String, String> baseHeaders,
+            String rangeHeader,
+            String overrideUa,
+            boolean stripCrossOriginReferer,
+            boolean useDoh,
+            int connectTimeoutMs,
+            int readTimeoutMs)
+            throws IOException {
+        URL cur = startUrl;
+        Map<String, String> forwarded = new LinkedHashMap<>();
+        if (baseHeaders != null) {
+            for (Map.Entry<String, String> e : baseHeaders.entrySet()) {
+                String k = e.getKey();
+                String v = e.getValue();
+                if (k == null
+                        || v == null
+                        || v.isEmpty()
+                        || k.equalsIgnoreCase("Host")
+                        || k.equalsIgnoreCase("Range")) {
+                    continue;
+                }
+                if (stripCrossOriginReferer && k.equalsIgnoreCase("Referer")) {
+                    continue;
+                }
+                forwarded.put(k, v);
+            }
+        }
+        if (overrideUa != null && !overrideUa.isEmpty()) {
+            for (Iterator<String> it = forwarded.keySet().iterator(); it.hasNext(); ) {
+                if ("User-Agent".equalsIgnoreCase(it.next())) it.remove();
+            }
+            forwarded.put("User-Agent", overrideUa);
+        } else {
+            String existingUa = findHeaderIgnoreCase(forwarded, "User-Agent");
+            if (existingUa == null || existingUa.trim().isEmpty()) {
+                forwarded.put("User-Agent", USER_AGENT);
+            }
+        }
+
+        Map<String, RedirectCookie> redirectCookies = new LinkedHashMap<>();
+        boolean forceDirect = false;
+        for (int hop = 0; hop < 6; hop++) {
+            if (Thread.currentThread().isInterrupted()) throw new InterruptedIOException();
+            InetAddress dohOverride = null;
+            if (useDoh) {
+                List<InetAddress> addrs = resolveViaDoh(cur.getHost());
+                if (!addrs.isEmpty()) dohOverride = addrs.get(0);
+            }
+            boolean canFallbackDirect =
+                    !forceDirect && dohOverride == null && hasActiveHttpProxy(cur);
+            HttpURLConnection c = openConnectionWithOverride(cur, dohOverride, forceDirect);
+            c.setConnectTimeout(connectTimeoutMs);
+            c.setReadTimeout(readTimeoutMs);
+            c.setInstanceFollowRedirects(false);
+            for (Map.Entry<String, String> e : forwarded.entrySet()) {
+                c.setRequestProperty(e.getKey(), e.getValue());
+            }
+            if (rangeHeader != null && !rangeHeader.isEmpty()) {
+                c.setRequestProperty("Range", rangeHeader);
+            }
+            RequestScope.attach(c);
+            int status;
+            try {
+                status = c.getResponseCode();
+            } catch (ConnectException | SocketTimeoutException proxyIo) {
+                RequestScope.detach(c);
+                c.disconnect();
+                if (canFallbackDirect) {
+                    forceDirect = true;
+                    hop--;
+                    continue;
+                }
+                throw proxyIo;
+            } catch (IOException ioErr) {
+                RequestScope.detach(c);
+                c.disconnect();
+                throw ioErr;
+            }
+            if (canFallbackDirect && (status == 502 || status == 503 || status == 504)) {
+                RequestScope.detach(c);
+                c.disconnect();
+                forceDirect = true;
+                hop--;
+                continue;
+            }
+            List<String> setCookies = null;
+            for (Map.Entry<String, List<String>> entry : c.getHeaderFields().entrySet()) {
+                if ("set-cookie".equalsIgnoreCase(entry.getKey())) {
+                    setCookies = entry.getValue();
+                    break;
+                }
+            }
+            for (RedirectCookie cookie : parseSetCookies(setCookies, cur)) {
+                redirectCookies.put(
+                        cookie.domain
+                                + "|"
+                                + cookie.hostOnly
+                                + "|"
+                                + cookie.path
+                                + "|"
+                                + cookie.name,
+                        cookie);
+            }
+            if (status == 301 || status == 302 || status == 303 || status == 307 || status == 308) {
+                String loc = c.getHeaderField("Location");
+                RequestScope.detach(c);
+                c.disconnect();
+                if (loc == null || loc.trim().isEmpty()) {
+                    throw new IOException("重定向缺少地址");
+                }
+                String resolvedStr =
+                        ProxyAddress.normalizeMediaHttpUrl(new URL(cur, loc.trim()).toString());
+                if (!isHttp(resolvedStr)) {
+                    throw new IOException("不支持此重定向协议");
+                }
+                URL target = new URL(resolvedStr);
+                if (target.getUserInfo() != null) {
+                    throw new IOException("来源重定向不能注入登录凭据");
+                }
+                forwarded = inheritedHeaders(cur.toString(), target.toString(), forwarded);
+                mergeRedirectCookies(forwarded, redirectCookies.values(), target);
+                cur = target;
+                continue;
+            }
+            return new MediaConnection(
+                    c,
+                    status,
+                    cur.toString(),
+                    Collections.unmodifiableMap(new LinkedHashMap<>(forwarded)));
+        }
+        throw new IOException("媒体重定向次数过多");
+    }
+
+    static MediaConnection openMediaConnection(
+            String rawUrl,
+            Map<String, String> headers,
+            String rangeHeader,
+            int connectTimeoutMs,
+            int readTimeoutMs)
+            throws IOException {
+        String normalized = ProxyAddress.normalizeMediaHttpUrl(rawUrl);
+        if (!isHttp(normalized)) {
+            throw new IOException("不支持的媒体地址");
+        }
+        URL startUrl = new URL(normalized);
+        String callerUa = findHeaderIgnoreCase(headers, "User-Agent");
+        boolean defaultUa =
+                callerUa == null
+                        || callerUa.trim().isEmpty()
+                        || callerUa.startsWith("okhttp/")
+                        || callerUa.startsWith("MarcoMovie/");
+        try {
+            MediaConnection mc =
+                    openMediaOnce(
+                            startUrl,
+                            headers,
+                            rangeHeader,
+                            null,
+                            false,
+                            false,
+                            connectTimeoutMs,
+                            readTimeoutMs);
+            if (mc.statusCode == 403
+                    && !(isLoopbackUrlHost(startUrl.getHost())
+                            && startUrl.getPort() == ProxyAddress.port)) {
+                if (defaultUa) {
+                    RequestScope.detach(mc.conn);
+                    mc.conn.disconnect();
+                    mc =
+                            openMediaOnce(
+                                    startUrl,
+                                    headers,
+                                    rangeHeader,
+                                    MOBILE_USER_AGENT,
+                                    false,
+                                    false,
+                                    connectTimeoutMs,
+                                    readTimeoutMs);
+                }
+                if (mc.statusCode == 403 && hasCrossOriginReferer(headers, startUrl)) {
+                    RequestScope.detach(mc.conn);
+                    mc.conn.disconnect();
+                    mc =
+                            openMediaOnce(
+                                    startUrl,
+                                    headers,
+                                    rangeHeader,
+                                    MOBILE_USER_AGENT,
+                                    true,
+                                    false,
+                                    connectTimeoutMs,
+                                    readTimeoutMs);
+                }
+            }
+            return mc;
+        } catch (IOException firstErr) {
+            if (Thread.currentThread().isInterrupted()
+                    || isLoopbackUrlHost(startUrl.getHost())
+                    || shouldBypassDoh(startUrl.getHost())) {
+                throw firstErr;
+            }
+            List<InetAddress> dohAddrs = resolveViaDoh(startUrl.getHost());
+            if (dohAddrs.isEmpty()) {
+                throw firstErr;
+            }
+            MediaConnection dohMc =
+                    openMediaOnce(
+                            startUrl,
+                            headers,
+                            rangeHeader,
+                            null,
+                            false,
+                            true,
+                            connectTimeoutMs,
+                            readTimeoutMs);
+            if (dohMc.statusCode == 403 && defaultUa) {
+                RequestScope.detach(dohMc.conn);
+                dohMc.conn.disconnect();
+                dohMc =
+                        openMediaOnce(
+                                startUrl,
+                                headers,
+                                rangeHeader,
+                                MOBILE_USER_AGENT,
+                                false,
+                                true,
+                                connectTimeoutMs,
+                                readTimeoutMs);
+            }
+            return dohMc;
+        }
     }
 
     public static void assertMedia(String address, Map<String, String> headers) throws Exception {

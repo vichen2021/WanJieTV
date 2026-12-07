@@ -15,10 +15,15 @@ final class PrivacySpace {
     private static long lastTap;
     private static int taps;
     private static boolean dialogOpen;
-    private static AppDialog pendingDialog;
+    private static android.app.Dialog pendingDialog;
+    private static java.lang.ref.WeakReference<MainActivity> pendingDialogOwner;
 
     static void cancelPrompt(MainActivity owner) {
-        if (pendingDialog != null && pendingDialog.a == owner) pendingDialog.dismiss();
+        if (pendingDialog != null
+                && pendingDialogOwner != null
+                && pendingDialogOwner.get() == owner) {
+            pendingDialog.dismiss();
+        }
         taps = 0;
     }
 
@@ -73,13 +78,17 @@ final class PrivacySpace {
         EditText pin = input(a, "4 位数字密码");
         LinearLayout.LayoutParams pinLp = new LinearLayout.LayoutParams(-1, -2);
         pinLp.topMargin = a.dp(10);
-        panel.addView(TvQrInputHelper.wrap(a, pin, "4 位隐私密码", false, true, true, null), pinLp);
+        panel.addView(
+                tv ? TvQrInputHelper.wrap(a, pin, "4 位隐私密码", false, true, true, null) : pin, pinLp);
         EditText confirm = input(a, "再次输入密码");
         if (setup) {
             LinearLayout.LayoutParams confirmLp = new LinearLayout.LayoutParams(-1, -2);
             confirmLp.topMargin = a.dp(10);
             panel.addView(
-                    TvQrInputHelper.wrap(a, confirm, "确认 4 位隐私密码", false, true, true, null),
+                    tv
+                            ? TvQrInputHelper.wrap(
+                                    a, confirm, "确认 4 位隐私密码", false, true, true, null)
+                            : confirm,
                     confirmLp);
         }
         if (a.isTvDevice()) {
@@ -128,24 +137,12 @@ final class PrivacySpace {
                                 }));
         }
         dialogOpen = true;
-        AppDialog dialog =
-                new AppDialog.Builder(a)
-                        .setTitle(setup ? "设置隐私密码" : "隐私空间")
-                        .setView(panel)
-                        .setNegativeButton("取消", null)
-                        .setPositiveButton(setup ? "设置并进入" : "进入", null)
-                        .create();
-        pendingDialog = dialog;
-        dialog.setOnDismissListener(
-                d -> {
-                    dialogOpen = false;
-                    if (pendingDialog == dialog) pendingDialog = null;
-                });
-        dialog.show();
-        final android.widget.Button submit = dialog.getButton(-1);
-        submit.setOnClickListener(
-                button -> {
-                    if (!submit.isEnabled()
+        final android.app.Dialog[] activeDlg = new android.app.Dialog[1];
+        final android.view.View[] submitBtnRef = new android.view.View[1];
+        final Runnable onSubmit =
+                () -> {
+                    android.view.View submit = submitBtnRef[0];
+                    if ((submit != null && !submit.isEnabled())
                             || tvContext != null
                                     && !tvContext.matches(a.config, a.privateMode, a.engineEpoch))
                         return;
@@ -159,7 +156,7 @@ final class PrivacySpace {
                         a.toast(setup ? "请输入两次相同的 4 位数字密码" : "请输入 4 位数字密码");
                         return;
                     }
-                    submit.setEnabled(false);
+                    if (submit != null) submit.setEnabled(false);
                     a.worker.execute(
                             () -> {
                                 try {
@@ -182,6 +179,8 @@ final class PrivacySpace {
                                     }
                                     a.ui.post(
                                             () -> {
+                                                android.app.Dialog dialog = activeDlg[0];
+                                                if (dialog == null) return;
                                                 if (tvContext != null
                                                         && !tvContext.matches(
                                                                 a.config,
@@ -193,7 +192,7 @@ final class PrivacySpace {
                                                 if (a.isFinishing()
                                                         || a.isDestroyed()
                                                         || !dialog.isShowing()) return;
-                                                submit.setEnabled(true);
+                                                if (submit != null) submit.setEnabled(true);
                                                 if (!a.foreground) {
                                                     dialog.dismiss();
                                                     return;
@@ -236,19 +235,97 @@ final class PrivacySpace {
                                 } catch (Exception error) {
                                     a.ui.post(
                                             () -> {
-                                                if (dialog.isShowing()
+                                                android.app.Dialog dialog = activeDlg[0];
+                                                if (dialog != null
+                                                        && dialog.isShowing()
                                                         && (tvContext == null
                                                                 || tvContext.matches(
                                                                         a.config,
                                                                         a.privateMode,
                                                                         a.engineEpoch))) {
-                                                    submit.setEnabled(true);
+                                                    if (submit != null) submit.setEnabled(true);
                                                     a.toast("隐私密码验证失败，请重试");
                                                 }
                                             });
                                 }
                             });
+                };
+
+        if (!tv) {
+            a.gap(panel, 14);
+            android.widget.TextView enterBtn =
+                    a.text(setup ? "设置并进入" : "进入隐私空间", 15f, p.accentOnFill);
+            enterBtn.setTypeface(null, android.graphics.Typeface.BOLD);
+            enterBtn.setGravity(android.view.Gravity.CENTER);
+            enterBtn.setMinimumHeight(a.dp(46));
+            enterBtn.setBackground(a.bg(p.accent, 14));
+            MobileMotion.bindPress(enterBtn, 0.96f);
+            enterBtn.setOnClickListener(v -> onSubmit.run());
+            submitBtnRef[0] = enterBtn;
+            panel.addView(enterBtn, new LinearLayout.LayoutParams(-1, a.dp(46)));
+
+            a.gap(panel, 8);
+            android.widget.TextView cancelBtn = a.text("取消", 14.5f, p.textPrimary);
+            cancelBtn.setTypeface(null, android.graphics.Typeface.BOLD);
+            cancelBtn.setGravity(android.view.Gravity.CENTER);
+            cancelBtn.setMinimumHeight(a.dp(44));
+            cancelBtn.setBackground(MobileTheme.subtleBg(a, 14));
+            MobileMotion.bindPress(cancelBtn, 0.96f);
+            cancelBtn.setOnClickListener(
+                    v -> {
+                        if (activeDlg[0] != null) activeDlg[0].dismiss();
+                    });
+            panel.addView(cancelBtn, new LinearLayout.LayoutParams(-1, a.dp(44)));
+
+            MobileBottomSheet.SheetHandle sh =
+                    MobileBottomSheet.showHandle(
+                            a,
+                            setup ? "设置隐私密码" : "隐私空间",
+                            setup ? "4 位数字口令独立隔离，不进入云同步" : "输入 4 位数字密码解锁",
+                            null,
+                            null,
+                            panel,
+                            true);
+            activeDlg[0] = sh.dialog;
+            pendingDialog = sh.dialog;
+            pendingDialogOwner = new java.lang.ref.WeakReference<>(a);
+            if (sh.dialog != null) {
+                sh.dialog.setOnDismissListener(
+                        d -> {
+                            dialogOpen = false;
+                            if (pendingDialog == sh.dialog) {
+                                pendingDialog = null;
+                                pendingDialogOwner = null;
+                            }
+                        });
+            } else {
+                dialogOpen = false;
+            }
+            return;
+        }
+
+        AppDialog dialog =
+                new AppDialog.Builder(a)
+                        .setTitle(setup ? "设置隐私密码" : "隐私空间")
+                        .setView(panel)
+                        .setNegativeButton("取消", null)
+                        .setPositiveButton(setup ? "设置并进入" : "进入", null)
+                        .create();
+        activeDlg[0] = dialog;
+        pendingDialog = dialog;
+        pendingDialogOwner = new java.lang.ref.WeakReference<>(a);
+        dialog.setOnDismissListener(
+                d -> {
+                    dialogOpen = false;
+                    if (pendingDialog == dialog) {
+                        pendingDialog = null;
+                        pendingDialogOwner = null;
+                    }
                 });
+        dialog.show();
+        final android.widget.Button submit = dialog.getButton(-1);
+        submitBtnRef[0] = submit;
+        submit.setOnClickListener(button -> onSubmit.run());
     }
 
     private static EditText input(MainActivity a, String hint) {
@@ -258,22 +335,22 @@ final class PrivacySpace {
         input.setHint(hint);
         input.setTextColor(tv ? MainActivity.WHITE : p.textPrimary);
         input.setHintTextColor(tv ? 0x80ebebf5 : p.textTertiary);
-        if (!tv) {
-            input.setBackground(MobileTheme.subtleBg(a, 12));
-            input.setPadding(a.dp(12), a.dp(10), a.dp(12), a.dp(10));
-        }
         input.setTextSize(15f);
         input.setInputType(InputType.TYPE_CLASS_NUMBER | InputType.TYPE_NUMBER_VARIATION_PASSWORD);
         input.setFilters(
                 new android.text.InputFilter[] {new android.text.InputFilter.LengthFilter(4)});
         input.setSingleLine(true);
         input.setPadding(a.dp(14), a.dp(11), a.dp(14), a.dp(11));
-        android.graphics.drawable.GradientDrawable gd =
-                new android.graphics.drawable.GradientDrawable();
-        gd.setCornerRadius(a.dp(14));
-        gd.setColor(0x20ffffff);
-        gd.setStroke(Math.max(1, a.dp(1)), 0x33ffffff);
-        input.setBackground(gd);
+        if (tv) {
+            android.graphics.drawable.GradientDrawable gd =
+                    new android.graphics.drawable.GradientDrawable();
+            gd.setCornerRadius(a.dp(14));
+            gd.setColor(0x20ffffff);
+            gd.setStroke(Math.max(1, a.dp(1)), 0x33ffffff);
+            input.setBackground(gd);
+        } else {
+            input.setBackground(MobileTheme.subtleBg(a, 12));
+        }
         LinearLayout.LayoutParams lp = new LinearLayout.LayoutParams(-1, -2);
         lp.topMargin = a.dp(10);
         input.setLayoutParams(lp);

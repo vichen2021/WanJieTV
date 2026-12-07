@@ -2,7 +2,6 @@ package com.pilipala.marcomovie;
 
 import android.content.Context;
 import android.graphics.Canvas;
-import android.graphics.Color;
 import android.graphics.Paint;
 import android.graphics.Path;
 import android.graphics.Rect;
@@ -17,10 +16,8 @@ import android.widget.HorizontalScrollView;
 import android.widget.ImageView;
 import android.widget.LinearLayout;
 import android.widget.TextView;
-import java.text.SimpleDateFormat;
-import java.util.Date;
+
 import java.util.List;
-import java.util.Locale;
 
 /**
  * Apple tvOS-inspired "Mine" hub featuring a frosted profile & live workspace status hero, a
@@ -98,6 +95,7 @@ final class TvV17MineScreen {
                         a.privateMode ? 0x44fbbf24 : 0x24ffffff,
                         a.dp(1)));
         LinearLayout.LayoutParams pillLp = new LinearLayout.LayoutParams(-2, -2);
+        statusPill.setMaxWidth(a.windowWidth() / 3);
         pillLp.leftMargin = a.dp(14);
         header.addView(statusPill, pillLp);
 
@@ -113,8 +111,7 @@ final class TvV17MineScreen {
         statsLp.rightMargin = a.dp(18);
         header.addView(inlineStats, statsLp);
 
-        String clockText = new SimpleDateFormat("HH:mm", Locale.getDefault()).format(new Date());
-        TextView clock = a.text(clockText, 15.5f, 0xc8ebebf5);
+        TextView clock = TvPageSurface.clock(a);
         clock.setTypeface(null, Typeface.BOLD);
         clock.setFontFeatureSettings("tnum");
         header.addView(clock);
@@ -145,9 +142,17 @@ final class TvV17MineScreen {
         viewport.setFocusable(false);
         viewport.setFillViewport(true);
         viewport.setHorizontalScrollBarEnabled(false);
+        viewport.setHorizontalFadingEdgeEnabled(true);
+        viewport.setFadingEdgeLength(a.dp(28));
         viewport.setClipChildren(false);
         viewport.setClipToPadding(false);
-        viewport.setPadding(a.dp(2), a.dp(6), a.dp(2), a.dp(8));
+        viewport.setPadding(a.dp(10), a.dp(6), a.dp(18), a.dp(8));
+
+        final TextView scrollHint = a.text("左右滑动查看更多 ›", 11f, 0x88ebebf5);
+        scrollHint.setTag("mine-actions-scroll-hint");
+        scrollHint.setGravity(Gravity.END);
+        scrollHint.setPadding(0, a.dp(2), a.dp(4), 0);
+        scrollHint.setVisibility(View.GONE);
 
         LinearLayout row = a.row();
         row.setTag("mine-actions");
@@ -229,9 +234,9 @@ final class TvV17MineScreen {
                     () -> a.open(new MainActivity.Screen(a::settings), true))
         };
 
-        final int minimum = a.dp(106);
+        final int minimum = a.dp(144);
         final int gap = a.dp(10);
-        final int height = a.dp(88);
+        final int height = a.dp(100);
         for (int i = 0; i < tiles.length; i++) {
             final View tile = tiles[i];
             tile.setId(View.generateViewId());
@@ -241,8 +246,8 @@ final class TvV17MineScreen {
         }
         for (int i = 0; i < tiles.length; i++) {
             final View tile = tiles[i];
-            if (i > 0) tile.setNextFocusLeftId(tiles[i - 1].getId());
-            if (i + 1 < tiles.length) tile.setNextFocusRightId(tiles[i + 1].getId());
+            tile.setNextFocusLeftId(tiles[Math.max(0, i - 1)].getId());
+            tile.setNextFocusRightId(tiles[Math.min(tiles.length - 1, i + 1)].getId());
             final View.OnFocusChangeListener prev = tile.getOnFocusChangeListener();
             tile.setOnFocusChangeListener(
                     (v, focused) -> {
@@ -255,9 +260,9 @@ final class TvV17MineScreen {
                                         }
                                         Rect rect =
                                                 new Rect(
-                                                        tile.getLeft() - a.dp(6),
+                                                        tile.getLeft() - a.dp(18),
                                                         0,
-                                                        tile.getRight() + a.dp(6),
+                                                        tile.getRight() + a.dp(22),
                                                         row.getHeight());
                                         viewport.requestChildRectangleOnScreen(row, rect, true);
                                     });
@@ -278,8 +283,14 @@ final class TvV17MineScreen {
                             tile.setLayoutParams(size);
                         }
                     }
+                    int totalW = tiles.length * width + Math.max(0, tiles.length - 1) * gap;
+                    int nextHintVis = totalW > available + a.dp(4) ? View.VISIBLE : View.GONE;
+                    if (scrollHint.getVisibility() != nextHintVis) {
+                        scrollHint.setVisibility(nextHintVis);
+                    }
                 });
         a.body.addView(viewport, new LinearLayout.LayoutParams(-1, -2));
+        a.body.addView(scrollHint, new LinearLayout.LayoutParams(-1, -2));
     }
 
     private LinearLayout buildActionTile(
@@ -291,52 +302,54 @@ final class TvV17MineScreen {
             Runnable onClick) {
         LinearLayout tile = a.vertical();
         tile.setTag(tag);
-        tile.setGravity(Gravity.CENTER);
+        tile.setGravity(Gravity.START | Gravity.CENTER_VERTICAL);
         tile.setFocusable(true);
         tile.setFocusableInTouchMode(true);
         tile.setClickable(true);
         UiCompat.setDefaultFocusHighlightEnabled(tile, false);
-        tile.setPadding(a.dp(10), a.dp(12), a.dp(10), a.dp(10));
-        tile.setBackground(glassSurface(0x52151a26, 16, 0x22ffffff));
+        tile.setPadding(a.dp(16), a.dp(10), a.dp(14), a.dp(10));
 
         final MineGlyph glyph = new MineGlyph(a, iconKind, accentColor);
-        tile.addView(glyph, new LinearLayout.LayoutParams(a.dp(24), a.dp(24)));
+        tile.addView(glyph, new LinearLayout.LayoutParams(a.dp(28), a.dp(28)));
 
         final TextView titleTv = a.text(title, 13.5f, TvV17Theme.TEXT);
         titleTv.setTypeface(Typeface.create("sans-serif-medium", Typeface.BOLD));
         titleTv.setSingleLine(true);
         titleTv.setEllipsize(TextUtils.TruncateAt.END);
-        titleTv.setGravity(Gravity.CENTER);
+        titleTv.setGravity(Gravity.START);
         titleTv.setPadding(0, a.dp(7), 0, 0);
         tile.addView(titleTv);
 
         final TextView subTv = a.text(subtitle, 10.5f, 0x99ebebf5);
         subTv.setSingleLine(true);
         subTv.setEllipsize(TextUtils.TruncateAt.END);
-        subTv.setGravity(Gravity.CENTER);
+        subTv.setGravity(Gravity.START);
         subTv.setPadding(0, a.dp(2), 0, 0);
         tile.addView(subTv);
 
         a.pressFeedback(tile);
         tile.setOnClickListener(v -> onClick.run());
-        tile.setOnFocusChangeListener(
-                (v, focused) -> {
+        final int tint = FocusMotion.lerpColor(0xff202430, accentColor, 0.22f);
+        final android.graphics.drawable.GradientDrawable tileBg =
+                glassSurface(tint, 18, 0x38ffffff);
+        tile.setBackground(tileBg);
+        final int tileStrokePx = Math.max(1, a.dp(1));
+        final FocusMotion.SpringHandle tileSpring =
+                FocusMotion.bindCustomSpring(
+                        a,
+                        tile,
+                        1.048f,
+                        p -> {
                     FocusMotion.unclipAncestors(tile);
-                    tile.setBackground(
-                            focused
-                                    ? TvV17Surface.rounded(
-                                            0xf8ffffff, a.dp(16), 0xffffffff, a.dp(1))
-                                    : glassSurface(0x52151a26, 16, 0x22ffffff));
-                    glyph.setTint(focused ? 0xff0b0e14 : accentColor);
-                    titleTv.setTextColor(focused ? 0xff0b0e14 : TvV17Theme.TEXT);
-                    subTv.setTextColor(focused ? 0xff475569 : 0x99ebebf5);
-                    UiCompat.setElevation(tile, focused ? a.dp(10) : 0);
-                    tile.animate()
-                            .scaleX(focused ? 1.05f : 1f)
-                            .scaleY(focused ? 1.05f : 1f)
-                            .setDuration(a.reduced ? 0 : 120)
-                            .start();
+                            tileBg.setColor(FocusMotion.lerpColor(tint, 0xfff5f7fb, p));
+                            tileBg.setStroke(
+                                    tileStrokePx, FocusMotion.lerpColor(0x38ffffff, 0xffffffff, p));
+                            glyph.setTint(FocusMotion.lerpColor(accentColor, 0xff0b0e14, p));
+                            titleTv.setTextColor(
+                                    FocusMotion.lerpColor(TvV17Theme.TEXT, 0xff0b0e14, p));
+                            subTv.setTextColor(FocusMotion.lerpColor(0x99ebebf5, 0xff475569, p));
                 });
+        tile.setOnFocusChangeListener((v, focused) -> tileSpring.setFocused(focused));
         return tile;
     }
 
@@ -362,20 +375,49 @@ final class TvV17MineScreen {
         HorizontalScrollView scroll = new HorizontalScrollView(a);
         scroll.setFocusable(false);
         scroll.setHorizontalScrollBarEnabled(false);
+        scroll.setHorizontalFadingEdgeEnabled(true);
+        scroll.setFadingEdgeLength(a.dp(28));
         scroll.setClipChildren(false);
         scroll.setClipToPadding(false);
-        scroll.setPadding(a.dp(2), a.dp(4), a.dp(2), a.dp(8));
+        scroll.setPadding(a.dp(10), a.dp(6), a.dp(24), a.dp(10));
 
         LinearLayout shelf = a.row();
         shelf.setClipChildren(false);
         shelf.setClipToPadding(false);
         int count = Math.min(MAX_HISTORY_SHELF, history.size());
+        View[] cards = new View[count];
         for (int i = 0; i < count; i++) {
             final WatchHistory.Entry entry = history.get(i);
-            LinearLayout card = buildContinueCard(entry);
+            final LinearLayout card = buildContinueCard(entry);
+            card.setId(View.generateViewId());
+            cards[i] = card;
+            final View.OnFocusChangeListener prev = card.getOnFocusChangeListener();
+            card.setOnFocusChangeListener(
+                    (v, focused) -> {
+                        if (prev != null) prev.onFocusChange(v, focused);
+                        if (focused) {
+                            scroll.post(
+                                    () -> {
+                                        if (!card.hasFocus() || !scroll.isAttachedToWindow()) {
+                                            return;
+                                        }
+                                        Rect rect =
+                                                new Rect(
+                                                        card.getLeft() - a.dp(20),
+                                                        0,
+                                                        card.getRight() + a.dp(24),
+                                                        shelf.getHeight());
+                                        scroll.requestChildRectangleOnScreen(shelf, rect, false);
+                                    });
+                        }
+                    });
             LinearLayout.LayoutParams lp = new LinearLayout.LayoutParams(a.dp(246), -2);
             if (i + 1 < count) lp.rightMargin = a.dp(16);
             shelf.addView(card, lp);
+        }
+        for (int i = 0; i < count; i++) {
+            if (i > 0) cards[i].setNextFocusLeftId(cards[i - 1].getId());
+            if (i + 1 < count) cards[i].setNextFocusRightId(cards[i + 1].getId());
         }
         scroll.addView(shelf, new HorizontalScrollView.LayoutParams(-2, -2));
         a.body.addView(scroll, new LinearLayout.LayoutParams(-1, -2));
@@ -387,8 +429,9 @@ final class TvV17MineScreen {
         card.setFocusable(true);
         card.setFocusableInTouchMode(true);
         card.setClickable(true);
+        card.setClipChildren(false);
+        card.setClipToPadding(false);
         UiCompat.setDefaultFocusHighlightEnabled(card, false);
-        TvFocusFrame.attachCard(card, "mine-history");
         card.setPadding(a.dp(5), a.dp(5), a.dp(5), a.dp(8));
 
         FrameLayout frame = new FrameLayout(a);
@@ -475,8 +518,9 @@ final class TvV17MineScreen {
                     return true;
                 });
         TvMenuAction.bind(card, this::openHistory);
+        TvV17PosterCard.focus(a, card, name, false, 14);
         card.setOnFocusChangeListener(
-                (v, focused) -> TvV17PosterCard.focus(a, card, name, focused));
+                (v, focused) -> TvV17PosterCard.focus(a, card, name, focused, 14));
         return card;
     }
 
@@ -497,21 +541,50 @@ final class TvV17MineScreen {
         HorizontalScrollView scroll = new HorizontalScrollView(a);
         scroll.setFocusable(false);
         scroll.setHorizontalScrollBarEnabled(false);
+        scroll.setHorizontalFadingEdgeEnabled(true);
+        scroll.setFadingEdgeLength(a.dp(28));
         scroll.setClipChildren(false);
         scroll.setClipToPadding(false);
-        scroll.setPadding(a.dp(2), a.dp(4), a.dp(2), a.dp(10));
+        scroll.setPadding(a.dp(10), a.dp(6), a.dp(24), a.dp(10));
 
         LinearLayout shelf = a.row();
         shelf.setClipChildren(false);
         shelf.setClipToPadding(false);
         FavoritesScreen handler = new FavoritesScreen(a);
         int count = Math.min(MAX_FAVORITES_SHELF, favorites.size());
+        View[] cards = new View[count];
         for (int i = 0; i < count; i++) {
             final Favorites.Entry entry = favorites.get(i);
-            LinearLayout card = buildFavoriteCard(entry, handler);
+            final LinearLayout card = buildFavoriteCard(entry, handler);
+            card.setId(View.generateViewId());
+            cards[i] = card;
+            final View.OnFocusChangeListener prev = card.getOnFocusChangeListener();
+            card.setOnFocusChangeListener(
+                    (v, focused) -> {
+                        if (prev != null) prev.onFocusChange(v, focused);
+                        if (focused) {
+                            scroll.post(
+                                    () -> {
+                                        if (!card.hasFocus() || !scroll.isAttachedToWindow()) {
+                                            return;
+                                        }
+                                        Rect rect =
+                                                new Rect(
+                                                        card.getLeft() - a.dp(20),
+                                                        0,
+                                                        card.getRight() + a.dp(24),
+                                                        shelf.getHeight());
+                                        scroll.requestChildRectangleOnScreen(shelf, rect, false);
+                                    });
+                        }
+                    });
             LinearLayout.LayoutParams lp = new LinearLayout.LayoutParams(a.dp(146), -2);
             if (i + 1 < count) lp.rightMargin = a.dp(15);
             shelf.addView(card, lp);
+        }
+        for (int i = 0; i < count; i++) {
+            if (i > 0) cards[i].setNextFocusLeftId(cards[i - 1].getId());
+            if (i + 1 < count) cards[i].setNextFocusRightId(cards[i + 1].getId());
         }
         scroll.addView(shelf, new HorizontalScrollView.LayoutParams(-2, -2));
         a.body.addView(scroll, new LinearLayout.LayoutParams(-1, -2));
@@ -524,8 +597,9 @@ final class TvV17MineScreen {
         card.setFocusable(true);
         card.setFocusableInTouchMode(true);
         card.setClickable(true);
+        card.setClipChildren(false);
+        card.setClipToPadding(false);
         UiCompat.setDefaultFocusHighlightEnabled(card, false);
-        TvFocusFrame.attachCard(card, "mine-favorites");
         card.setPadding(a.dp(5), a.dp(5), a.dp(5), a.dp(8));
 
         ImageView art = new ImageView(a);
@@ -548,8 +622,9 @@ final class TvV17MineScreen {
                     return true;
                 });
         TvMenuAction.bind(card, () -> handler.manage(entry));
+        TvV17PosterCard.focus(a, card, name, false, 12);
         card.setOnFocusChangeListener(
-                (v, focused) -> TvV17PosterCard.focus(a, card, name, focused));
+                (v, focused) -> TvV17PosterCard.focus(a, card, name, focused, 12));
         return card;
     }
 
@@ -586,25 +661,25 @@ final class TvV17MineScreen {
         more.setClickable(true);
         UiCompat.setDefaultFocusHighlightEnabled(more, false);
         more.setPadding(a.dp(12), a.dp(5), a.dp(12), a.dp(5));
-        more.setBackground(TvV17Surface.rounded(0x1cffffff, a.dp(999), 0x22ffffff, a.dp(1)));
+        final android.graphics.drawable.GradientDrawable moreBg =
+                TvV17Surface.rounded(0x1cffffff, a.dp(999), 0x22ffffff, a.dp(1));
+        more.setBackground(moreBg);
+        final int moreStrokePx = Math.max(1, a.dp(1));
         a.pressFeedback(more);
         more.setOnClickListener(v -> action.run());
-        more.setOnFocusChangeListener(
-                (v, focused) -> {
+        final FocusMotion.SpringHandle moreSpring =
+                FocusMotion.bindCustomSpring(
+                        a,
+                        more,
+                        1.04f,
+                        p -> {
                     FocusMotion.unclipAncestors(more);
-                    more.setBackground(
-                            TvV17Surface.rounded(
-                                    focused ? 0xf8ffffff : 0x1cffffff,
-                                    a.dp(999),
-                                    focused ? 0xffffffff : 0x22ffffff,
-                                    a.dp(1)));
-                    more.setTextColor(focused ? 0xff0b0e14 : 0xccebebf5);
-                    more.animate()
-                            .scaleX(focused ? 1.05f : 1f)
-                            .scaleY(focused ? 1.05f : 1f)
-                            .setDuration(a.reduced ? 0 : 110)
-                            .start();
+                            moreBg.setColor(FocusMotion.lerpColor(0x1cffffff, 0xf8ffffff, p));
+                            moreBg.setStroke(
+                                    moreStrokePx, FocusMotion.lerpColor(0x22ffffff, 0xffffffff, p));
+                            more.setTextColor(FocusMotion.lerpColor(0xccebebf5, 0xff0b0e14, p));
                 });
+        more.setOnFocusChangeListener((v, focused) -> moreSpring.setFocused(focused));
         row.addView(more);
         a.body.addView(row, new LinearLayout.LayoutParams(-1, -2));
     }

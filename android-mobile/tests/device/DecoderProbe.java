@@ -168,7 +168,10 @@ public final class DecoderProbe extends Instrumentation {
                 prefs.edit().putBoolean(key, spec.getBoolean(key)).commit();
             }
         try {
-            player = new MoviePlayer(activity, spec.getInt("mode"));
+            player =
+                    spec.optBoolean("mpv")
+                            ? new MpvPlayer(activity)
+                            : new MoviePlayer(activity, spec.getInt("mode"));
             player.setSurface(surface);
             player.setAudioAttributes(
                     new android.media.AudioAttributes.Builder()
@@ -194,6 +197,29 @@ public final class DecoderProbe extends Instrumentation {
             item.put("prepared", prepared);
             if (!prepared) {
                 item.put("error", player.getLastError()).put("passed", false);
+                return;
+            }
+            if (spec.has("track_heights")) {
+                JSONArray heights = spec.getJSONArray("track_heights");
+                for (int n = 0; n < heights.length(); n++) {
+                    int expected = heights.getInt(n);
+                    VideoTrackOption chosen = null;
+                    for (VideoTrackOption opt : player.listVideoTracks())
+                        if (opt.height == expected) chosen = opt;
+                    if (chosen == null) throw new IOException("No " + expected + "p track");
+                    int before = player.getCurrentPosition();
+                    player.selectTrack(2, chosen.index);
+                    long deadline = SystemClock.elapsedRealtime() + 8000;
+                    while (SystemClock.elapsedRealtime() < deadline
+                            && (player.getVideoHeight() != expected || !player.isPlaying()))
+                        SystemClock.sleep(100);
+                    int actual = player.getVideoHeight();
+                    item.put("decoded_" + n, player.getVideoWidth() + "x" + actual);
+                    if (actual != expected || player.getCurrentPosition() + 1000 < before)
+                        throw new IOException(
+                                "Track switch did not reach requested size and position");
+                }
+                item.put("passed", true);
                 return;
             }
             int start = player.getCurrentPosition();

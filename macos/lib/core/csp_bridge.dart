@@ -2,6 +2,7 @@ import 'dart:async';
 import 'dart:convert';
 import 'cms_parser.dart';
 import 'csp_rule_engines.dart';
+import 'jar_dex_inspector.dart';
 import 'trailer_source.dart';
 import 'models.dart';
 import 'wogg_netdisk_adapter.dart';
@@ -35,16 +36,39 @@ class CspBridge {
         (n.contains('请先点击') && n.contains('配置'));
   }
 
+  static bool isP2pOnlySite(CmsSite site) {
+    final lowerApi = site.api.trim().toLowerCase();
+    return RegExp(
+      r'^csp_(?:sixv|p2p|magnet|thunderbt|xunleibt)[a-z0-9_]*$',
+      caseSensitive: false,
+    ).hasMatch(lowerApi);
+  }
+
+  static bool isLocalUtilitySite(CmsSite site) {
+    final lowerApi = site.api.trim().toLowerCase();
+    if (lowerApi.startsWith('csp_localscript.') ||
+        lowerApi.startsWith('csp_localrule.')) {
+      return false;
+    }
+    return RegExp(
+      r'^csp_(?:local(?:file|media|storage)?|danmaku|danmu)(?:guard|spider)?$',
+      caseSensitive: false,
+    ).hasMatch(lowerApi);
+  }
+
   static bool canHandleSite(CmsSite site) {
     final lowerApi = site.api.trim().toLowerCase();
     if (lowerApi.startsWith('csp_')) {
       return !RegExp(
-        r'^csp_(?:unknown|unknownguard|testpending.*|local.*)$',
+        r'^csp_(?:unknown|unknownguard|testpending.*|local(?:script|rule)\..*)$',
         caseSensitive: false,
       ).hasMatch(lowerApi);
     }
     final cleanApi = lowerApi.split('?').first;
-    if (cleanApi.endsWith('.js') || cleanApi.endsWith('.mjs') || cleanApi.endsWith('.py') || cleanApi.endsWith('.jar')) {
+    if (cleanApi.endsWith('.js') ||
+        cleanApi.endsWith('.mjs') ||
+        cleanApi.endsWith('.py') ||
+        cleanApi.endsWith('.jar')) {
       return true;
     }
     return false;
@@ -57,6 +81,8 @@ class CspBridge {
     return lowerKey == 'cc' ||
         lowerKey == 'push_agent' ||
         lowerApi.startsWith('csp_push') ||
+        lowerApi.startsWith('csp_danmaku') ||
+        lowerApi.startsWith('csp_danmu') ||
         name.contains('请勿信') ||
         isBannerNoticeSite(site);
   }
@@ -210,9 +236,80 @@ class CspBridge {
     'csp_sportaikanqiu': 'wexkanqiu-v1',
     'csp_sportaiwweguard': 'wexwwe-v1',
     'csp_sportaiwwe': 'wexwwe-v1',
+    // Mainstream multi-depot community aliases (short & renamed variants).
+    'csp_czzyguard': 'newcz-v1',
+    'csp_czzy': 'newcz-v1',
+    'csp_czsppguard': 'newcz-v1',
+    'csp_czspp': 'newcz-v1',
+    'csp_cz01guard': 'newcz-v1',
+    'csp_cz01': 'newcz-v1',
+    'csp_changzhangguard': 'newcz-v1',
+    'csp_changzhang': 'newcz-v1',
+    'csp_guaziguard': 'appgz-v1',
+    'csp_guazi': 'appgz-v1',
+    'csp_wencaiguard': 'jpys-v1',
+    'csp_wencai': 'jpys-v1',
+    'csp_nuomiguard': 'nmyswv-v1',
+    'csp_nuomi': 'nmyswv-v1',
+    'csp_nmysguard': 'nmyswv-v1',
+    'csp_nmys': 'nmyswv-v1',
+    'csp_haimianguard': 'hmys-v1',
+    'csp_haimian': 'hmys-v1',
+    'csp_biteguard': 'bttwoo-v1',
+    'csp_bite': 'bttwoo-v1',
+    'csp_liboguard': 'libvio-v1',
+    'csp_libo': 'libvio-v1',
+    'csp_reboguard': 'wexrebo-v1',
+    'csp_rebo': 'wexrebo-v1',
+    'csp_fengyunguard': 'fy-v1',
+    'csp_fengyun': 'fy-v1',
+    'csp_jianpianguard': 'jpj-v1',
+    'csp_jianpian': 'jpj-v1',
+    'csp_juxiafanguard': 'wexjuxiafan-v1',
+    'csp_juxiafan': 'wexjuxiafan-v1',
+    'csp_dubokuguard': 'wexduboku-v1',
+    'csp_duboku': 'wexduboku-v1',
+    'csp_ikanbotguard': 'wexikanbot-v1',
+    'csp_ikanbot': 'wexikanbot-v1',
+    'csp_hanxiaoquanguard': 'wexhanxiaoquan-v1',
+    'csp_hanxiaoquan': 'wexhanxiaoquan-v1',
+    'csp_boboguard': 'wexbobo-v1',
+    'csp_bobo': 'wexbobo-v1',
+    'csp_moduguard': 'wexmodu-v1',
+    'csp_modu': 'wexmodu-v1',
+    'csp_qimiaoguard': 'wexqimiao-v1',
+    'csp_qimiao': 'wexqimiao-v1',
+    'csp_haokanguard': 'wexhaokan-v1',
+    'csp_haokan': 'wexhaokan-v1',
+    'csp_wexwoggguard': 'wexwogg-v1',
+    'csp_wexwogg': 'wexwogg-v1',
+    'csp_wexmuouguard': 'wexmuou-v1',
+    'csp_wexmuou': 'wexmuou-v1',
+    'csp_wexlabiguard': 'wexlabi-v1',
+    'csp_wexlabi': 'wexlabi-v1',
+    'csp_wexduoduoguard': 'wexduoduo-v1',
+    'csp_wexduoduo': 'wexduoduo-v1',
+    'csp_wexzhizhenguard': 'wexzhizhen-v1',
+    'csp_wexzhizhen': 'wexzhizhen-v1',
+    'csp_wexshandianguard': 'wexshandian-v1',
+    'csp_wexshandian': 'wexshandian-v1',
+    'csp_wexhubanguard': 'wexhuban-v1',
+    'csp_wexhuban': 'wexhuban-v1',
+    'csp_wexxiaopanguard': 'wexxiaopan-v1',
+    'csp_wexxiaopan': 'wexxiaopan-v1',
   }[site.api.toLowerCase()];
 
-  static bool hasAdapter(CmsSite site) => WoggSource.supports(site) || (guardAdapterFor(site) != null && site.pluginReference.trim().isNotEmpty) || site.isDrpySource || site.isRemoteScriptSource || site.isJavaScriptSource || site.isPythonSource || TrailerSource.matches(site) || hasBuiltinAdapter(site);
+  static bool hasAdapter(CmsSite site) =>
+      WoggSource.supports(site) ||
+      (guardAdapterFor(site) != null &&
+          site.pluginReference.trim().isNotEmpty) ||
+      site.isDrpySource ||
+      site.isRemoteScriptSource ||
+      site.isJavaScriptSource ||
+      site.isPythonSource ||
+      TrailerSource.matches(site) ||
+      hasBuiltinAdapter(site) ||
+      JarDexInspector.canInspectJarSite(site);
 
   static bool supportsLivePlugin(CmsSite site) =>
       WoggSource.supports(site) ||
@@ -232,9 +329,19 @@ class CspBridge {
       WoggNetdiskAdapter.supports(site);
 
   static bool hasBuiltinAdapter(CmsSite site) =>
-      !site.api.startsWith('csp_Local') && (usesWoggNetdiskAdapter(site) || CspRuleEngines.supports(site) || isDoubanSite(site) || isMyDriveSite(site) || isBiliSite(site) ||
-      isTuxiaobeiSite(site) || isFirstAidSite(site) || isHuyaSite(site) ||
-      isDouyuSite(site) || backendsForSite(site).isNotEmpty);
+      !site.api.startsWith('csp_LocalScript.') &&
+      !site.api.startsWith('csp_LocalRule.') &&
+      (usesWoggNetdiskAdapter(site) ||
+          CspRuleEngines.supports(site) ||
+          isDoubanSite(site) ||
+          isMyDriveSite(site) ||
+          isLocalUtilitySite(site) ||
+          isBiliSite(site) ||
+          isTuxiaobeiSite(site) ||
+          isFirstAidSite(site) ||
+          isHuyaSite(site) ||
+          isDouyuSite(site) ||
+          backendsForSite(site).isNotEmpty);
 
   static bool isDoubanSite(CmsSite site) {
     if (isBannerNoticeSite(site)) return true;
@@ -270,6 +377,14 @@ class CspBridge {
 
   static bool isNetdiskSite(CmsSite site) {
     if (isMyDriveSite(site)) return true;
+    if (isP2pOnlySite(site) || isLocalUtilitySite(site)) return false;
+    if (CspRuleEngines.isAppApiSite(site) ||
+        CspRuleEngines.isXbpqSite(site) ||
+        CspRuleEngines.isXyqSite(site) ||
+        CspRuleEngines.isXpathSite(site) ||
+        CspRuleEngines.isWebDavOrAlistSite(site)) {
+      return false;
+    }
     final lowerApi = site.api.toLowerCase();
     final lowerName = site.name.toLowerCase();
     final lowerKey = site.key.toLowerCase();
@@ -280,6 +395,36 @@ class CspBridge {
       return false;
     }
     return lowerApi.contains('wogg') ||
+        lowerApi.contains('wanou') ||
+        lowerApi.contains('wobg') ||
+        lowerApi.contains('muou') ||
+        lowerApi.contains('mugu') ||
+        lowerApi.contains('labi') ||
+        lowerApi.contains('duoduo') ||
+        lowerApi.contains('zhizhen') ||
+        lowerApi.contains('ouge') ||
+        lowerApi.contains('shandian') ||
+        lowerApi.contains('huban') ||
+        lowerApi.contains('xiaomi') ||
+        lowerApi.contains('erxiao') ||
+        lowerApi.contains('tudou') ||
+        lowerApi.contains('paper') ||
+        lowerApi.contains('zhaozy') ||
+        lowerApi.contains('upyun') ||
+        lowerApi.contains('gitcafe') ||
+        lowerApi.contains('dovx') ||
+        lowerApi.contains('tgsou') ||
+        lowerApi.contains('tgsearch') ||
+        lowerApi.contains('yunpan') ||
+        lowerApi.contains('cloudpan') ||
+        lowerApi.contains('pansearch') ||
+        lowerApi.contains('pansoso') ||
+        lowerApi.contains('panhub') ||
+        lowerApi.contains('mipan') ||
+        lowerApi.contains('duopan') ||
+        lowerApi.contains('fourkzn') ||
+        lowerApi.contains('fishcloud') ||
+        lowerApi.contains('kkpan') ||
         lowerApi.contains('ainew') ||
         lowerApi.contains('qwmkv') ||
         lowerApi.contains('soai') ||
@@ -298,6 +443,11 @@ class CspBridge {
         lowerApi.contains('baidu') ||
         lowerApi.contains('alipan') ||
         lowerApi.contains('aliyundrive') ||
+        lowerApi.contains('115') ||
+        lowerApi.contains('xunlei') ||
+        lowerApi.contains('tianyi') ||
+        lowerApi.contains('guangya') ||
+        lowerApi.contains('pikpak') ||
         lowerName.contains('玩偶') ||
         lowerName.contains('木偶') ||
         lowerName.contains('多多') ||
@@ -330,8 +480,16 @@ class CspBridge {
         lowerName.contains('观影') ||
         lowerName.contains('七味') ||
         lowerName.contains('快影') ||
+        lowerName.contains('小纸条') ||
+        lowerName.contains('天翼') ||
+        lowerName.contains('迅雷') ||
+        lowerName.contains('光鸭') ||
+        lowerName.contains('移动云盘') ||
+        lowerName.contains('115') ||
+        lowerName.contains('pikpak') ||
         lowerName.contains('4k') ||
         lowerName.contains('云盘') ||
+        lowerName.contains('网盘') ||
         lowerKey.contains('wogg') ||
         lowerKey.contains('seedhub') ||
         lowerKey.contains('zpan') ||
@@ -548,8 +706,10 @@ class CspBridge {
   static List<({String name, String api})> backendsForSite(CmsSite site) {
     // Non-MacCMS HTML scrapers / Guard adapters are handled by their own adapters.
     if ((guardAdapterFor(site) != null && site.pluginReference.trim().isNotEmpty) ||
-        CspRuleEngines.supports(site) ||
+        CspRuleEngines.supportsExplicitRule(site) ||
         isNetdiskSite(site) ||
+        isP2pOnlySite(site) ||
+        isLocalUtilitySite(site) ||
         isBiliSite(site) ||
         isDoubanSite(site) ||
         isMyDriveSite(site) ||
@@ -600,7 +760,7 @@ class CspBridge {
           if (decoded.startsWith('{')) {
             final map = jsonDecode(decoded);
             if (map is Map) {
-              for (final k in const ['api', 'url', 'host', 'site']) {
+              for (final k in const ['api', 'url', 'host', 'site', 'siteUrl', 'domain', 'server']) {
                 final v = map[k];
                 if (v is String) addCandidate(v);
               }
@@ -609,9 +769,9 @@ class CspBridge {
         } catch (_) {}
       } else if (ext.startsWith('{')) {
         try {
-          final map = jsonDecode(ext);
+          final map = jsonDecode(CmsParser.stripJsonComments(ext));
           if (map is Map) {
-            for (final k in const ['api', 'url', 'host', 'site']) {
+            for (final k in const ['api', 'url', 'host', 'site', 'siteUrl', 'domain', 'server']) {
               final v = map[k];
               if (v is String) addCandidate(v);
             }
@@ -624,14 +784,19 @@ class CspBridge {
 
   static Future<(List<CmsCategory>, CmsListing)> fetchHome(
     CmsSite site,
-    CspHttpTextFetcher fetchText,
-  ) async {
+    CspHttpTextFetcher fetchText, {
+    WoggPostFetcher? postJson,
+    CspHttpFormPoster? postForm,
+  }) async {
     if (TrailerSource.matches(site)) return ([TrailerSource.category], await TrailerSource.list(1, '', fetchText));
     if (usesWoggNetdiskAdapter(site)) {
-      return WoggNetdiskAdapter(site, fetchText).home();
+      return WoggNetdiskAdapter(site, fetchText, postJson: postJson).home();
     }
-    if (CspRuleEngines.supports(site)) {
-      return CspRuleEngines.fetchHome(site, fetchText);
+    if (CspRuleEngines.supportsExplicitRule(site)) {
+      return CspRuleEngines.fetchHome(site, fetchText, postForm: postForm);
+    }
+    if (isLocalUtilitySite(site)) {
+      return (const [CmsCategory(id: 'local', name: '本地媒体')], const CmsListing());
     }
     if (isDoubanSite(site)) {
       return _fetchDoubanHome(fetchText);
@@ -654,6 +819,10 @@ class CspBridge {
     if (isBiliSite(site)) {
       return _fetchBiliHome(site, fetchText);
     }
+    if (site.api.trim().toLowerCase() != 'csp_portable' &&
+        CspRuleEngines.isAdaptiveHttpCspSite(site)) {
+      return CspRuleEngines.fetchHome(site, fetchText, postForm: postForm);
+    }
     return _fetchConfiguredHome(site, fetchText);
   }
 
@@ -664,14 +833,26 @@ class CspBridge {
     CspHttpTextFetcher fetchText, {
     List<String> childIds = const [],
     CmsFilter? filter,
+    WoggPostFetcher? postJson,
+    CspHttpFormPoster? postForm,
   }) async {
     if (TrailerSource.matches(site)) return TrailerSource.list(page, '', fetchText);
     if (usesWoggNetdiskAdapter(site)) {
-      return WoggNetdiskAdapter(site, fetchText)
+      return WoggNetdiskAdapter(site, fetchText, postJson: postJson)
           .category(categoryId, page, filter: filter);
     }
-    if (CspRuleEngines.supports(site)) {
-      return CspRuleEngines.fetchCategory(site, categoryId, page, fetchText, filter: filter);
+    if (CspRuleEngines.supportsExplicitRule(site)) {
+      return CspRuleEngines.fetchCategory(
+        site,
+        categoryId,
+        page,
+        fetchText,
+        filter: filter,
+        postForm: postForm,
+      );
+    }
+    if (isLocalUtilitySite(site)) {
+      return const CmsListing();
     }
     if (isDoubanSite(site)) {
       return _fetchDoubanCategory(categoryId, page, fetchText);
@@ -693,6 +874,17 @@ class CspBridge {
     }
     if (isBiliSite(site)) {
       return _fetchBiliSearch(categoryId, page, fetchText);
+    }
+    if (site.api.trim().toLowerCase() != 'csp_portable' &&
+        CspRuleEngines.isAdaptiveHttpCspSite(site)) {
+      return CspRuleEngines.fetchCategory(
+        site,
+        categoryId,
+        page,
+        fetchText,
+        filter: filter,
+        postForm: postForm,
+      );
     }
     return _fetchConfiguredCategory(site, categoryId, page, fetchText, childIds);
   }
@@ -727,16 +919,25 @@ class CspBridge {
     CmsSite site,
     String keyword,
     int page,
-    CspHttpTextFetcher fetchText,
-  ) async {
+    CspHttpTextFetcher fetchText, {
+    WoggPostFetcher? postJson,
+    CspHttpFormPoster? postForm,
+  }) async {
     if (TrailerSource.matches(site)) return TrailerSource.list(page, keyword, fetchText);
     if (usesWoggNetdiskAdapter(site)) {
-      return WoggNetdiskAdapter(site, fetchText).search(keyword, page);
+      return WoggNetdiskAdapter(site, fetchText, postJson: postJson)
+          .search(keyword, page);
     }
-    if (CspRuleEngines.supports(site)) {
-      return CspRuleEngines.fetchSearch(site, keyword, page, fetchText);
+    if (CspRuleEngines.supportsExplicitRule(site)) {
+      return CspRuleEngines.fetchSearch(
+        site,
+        keyword,
+        page,
+        fetchText,
+        postForm: postForm,
+      );
     }
-    if (isDoubanSite(site) || isMyDriveSite(site)) {
+    if (isDoubanSite(site) || isMyDriveSite(site) || isLocalUtilitySite(site)) {
       return const CmsListing();
     }
     if (isBiliSite(site)) {
@@ -749,20 +950,41 @@ class CspBridge {
           .toList(growable: false);
       return CmsListing(page: 1, pageCount: 1, videos: filtered);
     }
+    if (site.api.trim().toLowerCase() != 'csp_portable' &&
+        CspRuleEngines.isAdaptiveHttpCspSite(site)) {
+      return CspRuleEngines.fetchSearch(
+        site,
+        keyword,
+        page,
+        fetchText,
+        postForm: postForm,
+      );
+    }
     return _fetchConfiguredSearch(site, keyword, page, fetchText);
   }
 
   static Future<CmsVideo> fetchDetail(
     CmsSite site,
     CmsVideo fallback,
-    CspHttpTextFetcher fetchText,
-  ) async {
+    CspHttpTextFetcher fetchText, {
+    WoggPostFetcher? postJson,
+    CspHttpFormPoster? postForm,
+  }) async {
     if (TrailerSource.matches(site)) return TrailerSource.detail(fallback, fetchText);
     if (usesWoggNetdiskAdapter(site)) {
-      return WoggNetdiskAdapter(site, fetchText).detail(fallback);
+      return WoggNetdiskAdapter(site, fetchText, postJson: postJson)
+          .detail(fallback);
     }
-    if (CspRuleEngines.supports(site)) {
-      return CspRuleEngines.fetchDetail(site, fallback, fetchText);
+    if (CspRuleEngines.supportsExplicitRule(site)) {
+      return CspRuleEngines.fetchDetail(
+        site,
+        fallback,
+        fetchText,
+        postForm: postForm,
+      );
+    }
+    if (isLocalUtilitySite(site)) {
+      return fallback;
     }
     if (isTuxiaobeiSite(site)) {
       final cleanId = fallback.id.contains(r'$')
@@ -835,6 +1057,15 @@ class CspBridge {
       return _withoutLines(fallback);
     }
     if (isBiliSite(site) || isDouyuSite(site)) return fallback;
+    if (site.api.trim().toLowerCase() != 'csp_portable' &&
+        CspRuleEngines.isAdaptiveHttpCspSite(site)) {
+      return CspRuleEngines.fetchDetail(
+        site,
+        fallback,
+        fetchText,
+        postForm: postForm,
+      );
+    }
 
     final backends = _requireBackends(site);
     final bound = _homeBackendBySite[_backendKey(site)];
@@ -881,11 +1112,20 @@ class CspBridge {
   static Future<CmsEpisode> resolveEpisodeForPlayback(
     CmsSite site,
     CmsEpisode episode,
-    CspHttpTextFetcher fetchText,
-  ) async {
+    CspHttpTextFetcher fetchText, {
+    CspHttpFormPoster? postForm,
+  }) async {
     if (TrailerSource.matches(site)) return TrailerSource.resolve(episode, fetchText);
-    if (CspRuleEngines.supports(site)) {
-      return CspRuleEngines.resolveEpisodeForPlayback(site, episode, fetchText);
+    if (episode.url.trim().startsWith('mmappget://play?') ||
+        CspRuleEngines.supportsExplicitRule(site) ||
+        (site.api.trim().toLowerCase() != 'csp_portable' &&
+            CspRuleEngines.isAdaptiveHttpCspSite(site))) {
+      return CspRuleEngines.resolveEpisodeForPlayback(
+        site,
+        episode,
+        fetchText,
+        postForm: postForm,
+      );
     }
     final rawUrl = episode.url.trim();
 

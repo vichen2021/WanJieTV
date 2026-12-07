@@ -1,33 +1,243 @@
 package com.pilipala.marcomovie;
 
+import android.content.Context;
+import android.content.SharedPreferences;
 import java.util.ArrayList;
 import java.util.Collections;
+import java.util.HashMap;
+import java.util.Iterator;
+import java.util.LinkedHashMap;
 import java.util.LinkedHashSet;
 import java.util.List;
 import java.util.Locale;
+import java.util.Map;
 import java.util.Set;
 import org.json.JSONArray;
+import org.json.JSONObject;
 
 /**
- * Pure-Java user preferences for Live TV (favorite channels, hidden/blocked groups, channel
- * filtering, and virtual group synthesis). Shared across Android TV and Android Mobile.
+ * Pure-Java user preferences for Live TV (favorite channels, hidden/blocked groups, custom channel
+ * ordering, channel filtering, and virtual group synthesis). Stored in dedicated {@link
+ * SharedPreferences} ({@value #ORDER_PREF_FILE}) for ordering so {@link Prefs#KEYS} stays invariant.
  */
 final class LivePreferences {
     static final String FAVORITES_GROUP_NAME = "★ 收藏频道";
     static final String SEARCH_GROUP_NAME = "搜索结果";
+    static final String ORDER_PREF_FILE = "live_channel_order";
+    static final String KEY_GROUP_ORDERS_JSON = "group_orders_v1";
+
+    static final String ORDER_UP = "up";
+    static final String ORDER_DOWN = "down";
+    static final String ORDER_TOP = "top";
+    static final String ORDER_BOTTOM = "bottom";
+    static final String ORDER_RESET = "reset";
 
     private LivePreferences() {}
 
     static String channelFavoriteKey(LiveCatalog.Channel channel) {
-        if (channel == null) return "";
-        return channelFavoriteKey(channel.name);
+        return LiveSession.channelFavoriteKey(channel);
     }
 
     static String channelFavoriteKey(String channelName) {
-        if (channelName == null) return "";
-        String canon = LiveQualityPolicy.canonicalChannelName(channelName);
-        String clean = canon == null || canon.trim().isEmpty() ? channelName.trim() : canon.trim();
-        return clean.toLowerCase(Locale.ROOT);
+        return LiveSession.channelFavoriteKey(channelName);
+    }
+
+    static String channelOrderBaseKey(LiveCatalog.Channel channel) {
+        return LiveSession.channelOrderBaseKey(channel);
+    }
+
+    static List<String> assignGroupChannelKeys(List<LiveCatalog.Channel> channels) {
+        return LiveSession.assignGroupChannelKeys(channels);
+    }
+
+    static String channelOrderKeyAt(List<LiveCatalog.Channel> channels, int index) {
+        if (channels == null || index < 0 || index >= channels.size()) return "";
+        List<String> keys = assignGroupChannelKeys(channels);
+        return index < keys.size() ? keys.get(index) : "";
+    }
+
+    static Map<String, List<String>> readGroupOrders(String rawJson) {
+        Map<String, List<String>> out = new LinkedHashMap<String, List<String>>();
+        if (rawJson == null || rawJson.trim().isEmpty()) return out;
+        try {
+            JSONObject obj = new JSONObject(rawJson);
+            Iterator<String> it = obj.keys();
+            while (it.hasNext()) {
+                String gName = it.next();
+                if (gName == null) continue;
+                String cleanGroup = gName.trim();
+                if (cleanGroup.isEmpty() || SEARCH_GROUP_NAME.equals(cleanGroup)) continue;
+                JSONArray arr = obj.optJSONArray(gName);
+                if (arr == null || arr.length() == 0) continue;
+                List<String> keys = new ArrayList<String>(arr.length());
+                Set<String> seen = new LinkedHashSet<String>();
+                for (int i = 0; i < arr.length(); i++) {
+                    String k = arr.optString(i, "").trim();
+                    if (!k.isEmpty() && seen.add(k)) {
+                        keys.add(k);
+                    }
+                }
+                if (!keys.isEmpty()) {
+                    out.put(cleanGroup, keys);
+                }
+            }
+        } catch (Exception ignored) {
+        }
+        return out;
+    }
+
+    static String serializeGroupOrders(Map<String, List<String>> orders) {
+        JSONObject obj = new JSONObject();
+        if (orders != null) {
+            for (Map.Entry<String, List<String>> entry : orders.entrySet()) {
+                String gName = entry.getKey() == null ? "" : entry.getKey().trim();
+                List<String> keys = entry.getValue();
+                if (gName.isEmpty()
+                        || SEARCH_GROUP_NAME.equals(gName)
+                        || keys == null
+                        || keys.isEmpty()) {
+                    continue;
+                }
+                JSONArray arr = new JSONArray();
+                Set<String> seen = new LinkedHashSet<String>();
+                for (String k : keys) {
+                    if (k != null) {
+                        String clean = k.trim();
+                        if (!clean.isEmpty() && seen.add(clean)) {
+                            arr.put(clean);
+                        }
+                    }
+                }
+                if (arr.length() > 0) {
+                    try {
+                        obj.put(gName, arr);
+                    } catch (Exception ignored) {
+                    }
+                }
+            }
+        }
+        return obj.toString();
+    }
+
+    static Map<String, List<String>> loadGroupOrders(Context ctx) {
+        if (ctx == null) return Collections.emptyMap();
+        try {
+            SharedPreferences sp = ctx.getSharedPreferences(ORDER_PREF_FILE, Context.MODE_PRIVATE);
+            return readGroupOrders(sp.getString(KEY_GROUP_ORDERS_JSON, "{}"));
+        } catch (Exception ignored) {
+            return Collections.emptyMap();
+        }
+    }
+
+    static void saveGroupOrders(Context ctx, Map<String, List<String>> orders) {
+        if (ctx == null) return;
+        try {
+            SharedPreferences sp = ctx.getSharedPreferences(ORDER_PREF_FILE, Context.MODE_PRIVATE);
+            if (orders == null || orders.isEmpty()) {
+                sp.edit().remove(KEY_GROUP_ORDERS_JSON).apply();
+            } else {
+                sp.edit().putString(KEY_GROUP_ORDERS_JSON, serializeGroupOrders(orders)).apply();
+            }
+        } catch (Exception ignored) {
+        }
+    }
+
+    static List<LiveCatalog.Channel> applyGroupChannelOrder(
+            List<LiveCatalog.Channel> channels, List<String> customOrder) {
+        return LiveSession.applyGroupChannelOrder(channels, customOrder);
+    }
+
+    static Map<String, List<String>> reorderChannelInGroup(
+            Map<String, List<String>> currentOrders,
+            String groupName,
+            List<LiveCatalog.Channel> displayedChannels,
+            int index,
+            String op) {
+        Map<String, List<String>> next = new LinkedHashMap<String, List<String>>();
+        if (currentOrders != null) {
+            for (Map.Entry<String, List<String>> entry : currentOrders.entrySet()) {
+                if (entry.getKey() != null && entry.getValue() != null) {
+                    next.put(entry.getKey(), new ArrayList<String>(entry.getValue()));
+                }
+            }
+        }
+        String gKey = groupName == null ? "" : groupName.trim();
+        if (gKey.isEmpty() || SEARCH_GROUP_NAME.equals(gKey)) return next;
+        if (ORDER_RESET.equals(op)) {
+            next.remove(gKey);
+            return next;
+        }
+        if (displayedChannels == null
+                || displayedChannels.isEmpty()
+                || index < 0
+                || index >= displayedChannels.size()) {
+            return next;
+        }
+        List<String> keys = new ArrayList<String>(assignGroupChannelKeys(displayedChannels));
+        if (ORDER_UP.equals(op)) {
+            if (index > 0) {
+                Collections.swap(keys, index, index - 1);
+            }
+        } else if (ORDER_DOWN.equals(op)) {
+            if (index + 1 < keys.size()) {
+                Collections.swap(keys, index, index + 1);
+            }
+        } else if (ORDER_TOP.equals(op)) {
+            if (index > 0) {
+                String moved = keys.remove(index);
+                keys.add(0, moved);
+            }
+        } else if (ORDER_BOTTOM.equals(op)) {
+            if (index + 1 < keys.size()) {
+                String moved = keys.remove(index);
+                keys.add(moved);
+            }
+        }
+        next.put(gKey, keys);
+        return next;
+    }
+
+    static int reorderChannel(
+            Context ctx,
+            String groupName,
+            List<LiveCatalog.Channel> displayedChannels,
+            int index,
+            String op) {
+        Map<String, List<String>> current = loadGroupOrders(ctx);
+        Map<String, List<String>> updated =
+                reorderChannelInGroup(current, groupName, displayedChannels, index, op);
+        saveGroupOrders(ctx, updated);
+        if (displayedChannels == null || displayedChannels.isEmpty()) return 0;
+        int last = displayedChannels.size() - 1;
+        if (ORDER_UP.equals(op)) return Math.max(0, index - 1);
+        if (ORDER_DOWN.equals(op)) return Math.min(last, index + 1);
+        if (ORDER_TOP.equals(op)) return 0;
+        if (ORDER_BOTTOM.equals(op)) return last;
+        return Math.max(0, Math.min(last, index));
+    }
+
+    static boolean setGroupCustomOrderKeys(
+            Context ctx, String groupName, List<String> orderedKeys) {
+        String gKey = groupName == null ? "" : groupName.trim();
+        if (ctx == null || gKey.isEmpty() || SEARCH_GROUP_NAME.equals(gKey)) return false;
+        Map<String, List<String>> current =
+                new LinkedHashMap<String, List<String>>(loadGroupOrders(ctx));
+        if (orderedKeys == null || orderedKeys.isEmpty()) {
+            current.remove(gKey);
+        } else {
+            List<String> clean = new ArrayList<String>(orderedKeys.size());
+            Set<String> seen = new LinkedHashSet<String>();
+            for (String k : orderedKeys) {
+                if (k != null) {
+                    String t = k.trim();
+                    if (!t.isEmpty() && seen.add(t)) clean.add(t);
+                }
+            }
+            if (clean.isEmpty()) current.remove(gKey);
+            else current.put(gKey, clean);
+        }
+        saveGroupOrders(ctx, current);
+        return true;
     }
 
     static Set<String> readStringSet(String rawJson) {
@@ -112,72 +322,51 @@ final class LivePreferences {
     }
 
     /**
-     * Applies blocked-group filtering, search filtering, and favorite-group synthesis without
-     * mutating the original cached {@link LiveCatalog.Catalog}.
+     * Applies blocked-group filtering, search filtering, custom per-group ordering, and
+     * favorite-group synthesis (preserving user insertion/custom order) without mutating the
+     * original cached {@link LiveCatalog.Catalog}.
      */
     static List<LiveCatalog.Group> buildDisplayGroups(
             LiveCatalog.Catalog raw,
             Set<String> favorites,
             Set<String> blockedGroups,
             String searchQuery) {
-        List<LiveCatalog.Group> out = new ArrayList<LiveCatalog.Group>();
-        if (raw == null || raw.groups == null || raw.groups.isEmpty()) return out;
-        String q = searchQuery == null ? "" : searchQuery.trim().toLowerCase(Locale.ROOT);
-        Set<String> favSet = favorites == null ? Collections.<String>emptySet() : favorites;
-        Set<String> blockedSet =
-                blockedGroups == null ? Collections.<String>emptySet() : blockedGroups;
+        return buildDisplayGroups(raw, favorites, blockedGroups, searchQuery, null);
+    }
 
-        if (!q.isEmpty()) {
-            LiveCatalog.Group searchGroup = new LiveCatalog.Group();
-            searchGroup.name = SEARCH_GROUP_NAME;
-            Set<String> seen = new LinkedHashSet<String>();
-            for (LiveCatalog.Group g : raw.groups) {
-                if (g == null || g.channels == null) continue;
-                String gName = g.name == null ? "" : g.name.trim();
-                if (!gName.isEmpty() && blockedSet.contains(gName)) continue;
-                for (LiveCatalog.Channel ch : g.channels) {
-                    if (ch == null || ch.name == null) continue;
-                    String epg = ch.options.get("epg");
-                    boolean matchName = ch.name.toLowerCase(Locale.ROOT).contains(q);
-                    boolean matchEpg = epg != null && epg.toLowerCase(Locale.ROOT).contains(q);
-                    if (matchName || matchEpg) {
-                        String key = channelFavoriteKey(ch) + "|" + ch.name;
-                        if (seen.add(key)) {
-                            searchGroup.channels.add(ch);
-                        }
-                    }
-                }
-            }
-            out.add(searchGroup);
-            return out;
-        }
+    static List<LiveCatalog.Group> buildDisplayGroups(
+            LiveCatalog.Catalog raw,
+            Set<String> favorites,
+            Set<String> blockedGroups,
+            String searchQuery,
+            Map<String, List<String>> groupOrders) {
+        return LiveSession.buildDisplayGroups(
+                raw, favorites, blockedGroups, searchQuery, groupOrders);
+    }
 
-        LiveCatalog.Group favGroup = new LiveCatalog.Group();
-        favGroup.name = FAVORITES_GROUP_NAME;
-        Set<String> seenFavs = new LinkedHashSet<String>();
-        List<LiveCatalog.Group> visible = new ArrayList<LiveCatalog.Group>(raw.groups.size());
+    static LiveSession openSession(
+            MainActivity a, LiveCatalog.Source source, LiveCatalog.Catalog catalog) {
+        return new LiveSession(
+                source, catalog, loadFavorites(a), loadBlockedGroups(a), loadGroupOrders(a));
+    }
 
-        for (LiveCatalog.Group g : raw.groups) {
-            if (g == null || g.channels == null || g.channels.isEmpty()) continue;
-            String gName = g.name == null ? "" : g.name.trim();
-            if (!gName.isEmpty() && blockedSet.contains(gName)) continue;
-            visible.add(g);
-            if (!favSet.isEmpty()) {
-                for (LiveCatalog.Channel ch : g.channels) {
-                    if (isFavorite(favSet, ch)) {
-                        String key = channelFavoriteKey(ch);
-                        if (seenFavs.add(key)) {
-                            favGroup.channels.add(ch);
-                        }
-                    }
-                }
-            }
-        }
-        if (!favGroup.channels.isEmpty()) {
-            out.add(favGroup);
-        }
-        out.addAll(visible);
-        return out;
+    static LiveSession openSessionForChannel(
+            MainActivity a,
+            LiveCatalog.Source source,
+            LiveCatalog.Catalog catalog,
+            LiveCatalog.Channel channel) {
+        return LiveSession.forChannel(
+                source,
+                catalog,
+                channel,
+                loadFavorites(a),
+                loadBlockedGroups(a),
+                loadGroupOrders(a));
+    }
+
+    static void refreshSession(MainActivity a, LiveSession session) {
+        if (a == null || session == null) return;
+        session.refresh(loadFavorites(a), loadBlockedGroups(a), loadGroupOrders(a));
     }
 
     /** Resolves preferred initial live source index honoring the user's last selected source. */
@@ -187,7 +376,8 @@ final class LivePreferences {
             String wanted = lastSourceUrl.trim();
             for (int i = 0; i < sources.size(); i++) {
                 LiveCatalog.Source s = sources.get(i);
-                if (s != null && wanted.equals(s.url)) return i;
+                if (s != null && (wanted.equals(s.selectionKey()) || wanted.equals(s.url)))
+                    return i;
             }
         }
         return 0;

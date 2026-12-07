@@ -3,8 +3,11 @@ import 'dart:convert';
 import 'dart:io';
 import 'dart:math' as math;
 
+import 'package:http/http.dart' as http;
+
 import 'container_metadata_reader.dart';
 import 'models.dart';
+import 'tmdb_service.dart';
 
 /// Broad media work form used to prevent cross-medium mismatches (especially
 /// separating `动态漫画 / 动态漫` from regular 3D/2D `动漫 / 动画` and live-action
@@ -331,17 +334,18 @@ class LineEpisodeScrapeResult {
   }
 }
 
-/// Search candidate returned by in-series manual scraping (Douban / Bangumi /
-/// Bilibili PGC) so the user can inspect and bind the exact official work.
+/// Search candidate returned by in-series manual scraping (TMDB / Douban /
+/// Bangumi / Bilibili PGC) so the user can inspect and bind the exact official
+/// work.
 class SeriesScrapeCandidate {
-  final String source; // 'douban' | 'bangumi' | 'bilibili'
+  final String source; // 'tmdb' | 'douban' | 'bangumi' | 'bilibili'
   final String subjectId;
   final String title;
   final String subtitle;
   final String year;
   final bool isTv;
   final bool isMotionComic;
-  final String mediaBadge; // e.g. '动漫' | '动态漫画' | '剧集' | '电影'
+  final String mediaBadge; // e.g. 'TMDB 剧集' | 'TMDB 电影' | '动漫' | '动态漫画' | '剧集' | '电影'
   final String posterUrl;
   final String backdropUrl;
   final String synopsis;
@@ -399,7 +403,7 @@ class SeriesScrapeCandidate {
 class SeriesScrapeOverride {
   final String matchedTitle;
   final String matchedYear;
-  final String source; // 'douban' | 'bangumi' | 'bilibili' | 'custom' | ''
+  final String source; // 'tmdb' | 'douban' | 'bangumi' | 'bilibili' | 'custom' | ''
   final String subjectId;
   final bool isTv;
   final bool isMotionComic;
@@ -2485,10 +2489,22 @@ class SeriesScraper {
     if (u.isEmpty) return '';
     if (u.startsWith('//')) u = 'https:$u';
     if (u.contains('doubanio.com')) {
+      if (u.startsWith('http://')) {
+        u = u.replaceFirst('http://', 'https://');
+      }
       u = u
           .replaceFirst('img9.doubanio.com', 'img3.doubanio.com')
           .replaceFirst('/s_ratio_poster/', '/l_ratio_poster/')
-          .replaceFirst('/m_ratio_poster/', '/l_ratio_poster/');
+          .replaceFirst('/m_ratio_poster/', '/l_ratio_poster/')
+          .replaceFirst('/view/photo/sqxs/', '/view/photo/l/')
+          .replaceFirst('/view/photo/s/', '/view/photo/l/')
+          .replaceFirst('/view/photo/m/', '/view/photo/l/')
+          .replaceFirst('/view/photo/small/', '/view/photo/l/')
+          .replaceFirst('/view/photo/medium/', '/view/photo/l/')
+          .replaceFirst('/view/photo/spic/', '/view/photo/lpic/')
+          .replaceFirst('/view/photo/mpic/', '/view/photo/lpic/')
+          .replaceFirst('/view/subject/s/', '/view/subject/l/')
+          .replaceFirst('/view/subject/m/', '/view/subject/l/');
       // Strip Rexxar `qnmob3-sign` small h/120 resize when unsigned, or normalize.
       if (u.contains('qnmob3-sign.doubanio.com') &&
           u.contains('/view/photo/large/public/')) {
@@ -2512,6 +2528,13 @@ class SeriesScraper {
       }
       final atIdx = u.indexOf('@');
       if (atIdx > 0) u = u.substring(0, atIdx);
+    } else if (u.contains('puui.qpic.cn') || u.contains('vpic.video.qq.com')) {
+      u = u.replaceFirst(RegExp(r'/(?:160|220|260|332|350|496)(?=(?:\?|$))'), '/0');
+    } else if (u.contains('iqiyipic.com')) {
+      u = u.replaceFirst(
+        RegExp(r'_\d{2,4}_\d{2,4}(?=\.(?:jpg|jpeg|webp|png)(?:\?|$))', caseSensitive: false),
+        '',
+      );
     }
     return u;
   }
@@ -2538,254 +2561,351 @@ class SeriesScraper {
     return null;
   }
 
-  /// Searches Douban Rexxar (`search/weixin`), Bangumi (`api.bgm.tv`), and
-  /// Bilibili PGC (`media_bangumi` / `media_ft`) for interactive in-series
-  /// scraping. [filter] may be `'all'`, `'standard'`, `'motion_comic'`, or
-  /// `'movie'`.
+  /// Searches TMDB (when user-configured), Douban Rexxar (`search/weixin`),
+  /// Bangumi (`api.bgm.tv`), and Bilibili PGC (`media_bangumi` / `media_ft`)
+  /// for interactive in-series scraping. [filter] may be `'all'`, `'standard'`,
+  /// `'motion_comic'`, or `'movie'`.
   static Future<List<SeriesScrapeCandidate>> searchCandidates(
     String keyword, {
     String filter = 'all',
   }) async {
     final q = keyword.trim();
     if (q.isEmpty) return const [];
-    if (Platform.environment.containsKey('FLUTTER_TEST')) {
+    final inFlutterTest = Platform.environment.containsKey('FLUTTER_TEST');
+    final tmdbConfigured = TmdbArtworkService.currentConfig.isConfigured;
+    if (inFlutterTest && !tmdbConfigured) {
       return const [];
     }
 
+    final tmdbList = <SeriesScrapeCandidate>[];
     final doubanList = <SeriesScrapeCandidate>[];
     final bangumiList = <SeriesScrapeCandidate>[];
     final biliList = <SeriesScrapeCandidate>[];
     final bidCookie = 'bid=${_randomBid()}';
 
     await Future.wait([
-      // 1. Douban Rexxar weixin search
-      () async {
-        final body = await _getText(
-          Uri.https('m.douban.com', '/rexxar/api/v2/search/weixin', {
-            'q': q,
-            'count': '12',
-          }),
-          headers: {
-            'User-Agent': _mobileUa,
-            'Referer': 'https://m.douban.com/',
-            'Cookie': bidCookie,
-            'Accept': 'application/json',
-          },
-        );
-        if (body == null) return;
-        try {
-          final decoded = jsonDecode(body);
-          if (decoded is! Map) return;
-          final subjects = decoded['subjects'];
-          final items =
-              (subjects is Map ? subjects['items'] : null) ?? decoded['items'];
-          if (items is! List) return;
-          for (final entry in items.whereType<Map>()) {
-            final target = entry['target'] is Map
-                ? Map<String, dynamic>.from(entry['target'] as Map)
-                : Map<String, dynamic>.from(entry);
-            final type =
-                (entry['target_type'] ?? target['type'] ?? '')
-                    .toString()
-                    .toLowerCase();
-            if (type != 'movie' && type != 'tv') continue;
-            final id = (target['id'] ?? '').toString().trim();
-            final title = (target['title'] ?? '').toString().trim();
-            if (id.isEmpty || title.isEmpty) continue;
-            final year = (target['year'] ?? '').toString().trim();
-            final cardSub = (target['card_subtitle'] ?? '').toString().trim();
-            final isMc = isMotionComicText(title, extraContext: cardSub);
-            final isAnime = cardSub.contains('动画') || cardSub.contains('动漫');
-            final badge = isMc
-                ? '动态漫画'
-                : (isAnime ? '动漫' : (type == 'tv' ? '剧集' : '电影'));
-            final ratingMap = target['rating'];
-            final rawRating =
-                ratingMap is Map ? ratingMap['value'] : target['rating'];
-            final rating = rawRating is num
-                ? rawRating.toDouble()
-                : double.tryParse('$rawRating');
-            final pic = target['pic'];
-            final rawCover = (target['cover_url'] ??
-                    (pic is Map ? (pic['large'] ?? pic['normal'] ?? '') : ''))
-                .toString()
-                .trim();
-            doubanList.add(
-              SeriesScrapeCandidate(
-                source: 'douban',
-                subjectId: id,
-                title: title,
-                subtitle: cardSub,
-                year: year,
-                isTv: type == 'tv',
-                isMotionComic: isMc,
-                mediaBadge: badge,
-                posterUrl: _upgradeCoverUrl(rawCover),
-                rating:
-                    (rating != null && rating >= 2.0 && rating <= 10.0)
-                        ? rating
-                        : null,
-              ),
-            );
-          }
-        } catch (_) {}
-      }(),
-
-      // 2. Bangumi Open API (great for anime & donghua)
-      () async {
-        final body = await _getText(
-          Uri.parse(
-            'https://api.bgm.tv/search/subject/${Uri.encodeComponent(q)}?responseGroup=large',
-          ),
-          headers: {
-            'User-Agent': _desktopUa,
-            'Accept': 'application/json',
-          },
-        );
-        if (body == null) return;
-        try {
-          final decoded = jsonDecode(body);
-          final list = decoded is Map ? decoded['list'] : null;
-          if (list is! List) return;
-          for (final item in list.whereType<Map>().take(10)) {
-            final t = item['type'];
-            if (t != 2 && t != 6) continue;
-            final id = (item['id'] ?? '').toString().trim();
-            final nameCn = (item['name_cn'] ?? '').toString().trim();
-            final name = (item['name'] ?? '').toString().trim();
-            final title = nameCn.isNotEmpty ? nameCn : name;
-            if (id.isEmpty || title.isEmpty) continue;
-            final airDate = (item['air_date'] ?? '').toString().trim();
-            final yMatch = RegExp(r'^((?:19|20)\d{2})').firstMatch(airDate);
-            final year = yMatch?.group(1) ?? '';
-            final summary = (item['summary'] ?? '').toString().trim();
-            final isMc = isMotionComicText(
-              '$nameCn $name',
-              extraContext: summary,
-            );
-            final badge = isMc ? '动态漫画' : (t == 2 ? '动漫' : '剧集');
-            final images = item['images'];
-            final cover = images is Map
-                ? (images['large'] ?? images['common'] ?? '').toString().trim()
-                : '';
-            final eps = (item['eps_count'] ?? item['eps']) as num?;
-            final ratingMap = item['rating'];
-            final rawScore = ratingMap is Map ? ratingMap['score'] : null;
-            final score = rawScore is num ? rawScore.toDouble() : null;
-            bangumiList.add(
-              SeriesScrapeCandidate(
-                source: 'bangumi',
-                subjectId: id,
-                title: title,
-                subtitle: [
-                  if (name.isNotEmpty && name != title) name,
-                  if (eps != null && eps.toInt() > 0) '共 ${eps.toInt()} 集',
-                  'Bangumi',
-                ].join(' · '),
-                year: year,
-                isTv: true,
-                isMotionComic: isMc,
-                mediaBadge: badge,
-                posterUrl: _upgradeCoverUrl(cover),
-                synopsis: summary,
-                rating: (score != null && score >= 2.0 && score <= 10.0)
-                    ? score
-                    : null,
-                episodeCount: eps?.toInt(),
-              ),
-            );
-          }
-        } catch (_) {}
-      }(),
-
-      // 3. Bilibili PGC (`media_bangumi` + `media_ft`)
-      () async {
-        for (final stype in const ['media_bangumi', 'media_ft']) {
-          final body = await _getText(
-            Uri.parse(
-              'https://api.bilibili.com/x/web-interface/search/type?search_type=$stype&keyword=${Uri.encodeQueryComponent(q)}',
-            ),
-            headers: {
-              'User-Agent': _desktopUa,
-              'Referer': 'https://search.bilibili.com/',
-              'Cookie': _biliCookie,
-              'Accept': 'application/json',
-            },
-          );
-          if (body == null) continue;
+      // 0. TMDB (only when user-configured; bounded 5s timeout & isolated errors)
+      if (tmdbConfigured)
+        () async {
           try {
-            final decoded = jsonDecode(body);
-            final list = decoded is Map && decoded['data'] is Map
-                ? decoded['data']['result']
-                : null;
-            if (list is! List) continue;
-            for (final item in list.whereType<Map>().take(6)) {
-              final sid =
-                  (item['season_id'] ?? item['media_id'] ?? '').toString().trim();
-              final title = (item['title'] ?? '')
-                  .toString()
-                  .replaceAll(RegExp(r'<[^>]+>'), '')
-                  .trim();
-              if (sid.isEmpty || title.isEmpty) continue;
-              final desc = (item['desc'] ?? '').toString().trim();
-              final styles = (item['styles'] ?? '').toString().trim();
-              final isMc = isMotionComicText(title, extraContext: '$styles $desc');
-              String year = '';
-              if (item['pubtime'] is num && (item['pubtime'] as num).toInt() > 0) {
-                year = DateTime.fromMillisecondsSinceEpoch(
-                  (item['pubtime'] as num).toInt() * 1000,
-                ).year.toString();
-              }
-              final cover = _upgradeCoverUrl((item['cover'] ?? '').toString());
-              final backdrop = _upgradeCoverUrl(
-                (item['horizontal_cover_16_9'] ??
-                        item['horizontal_cover_16_10'] ??
-                        '')
-                    .toString(),
+            final preferTv = filter == 'movie'
+                ? false
+                : (TmdbArtworkService.inferPreferTv(q) ? true : null);
+            final matches = await TmdbArtworkService.instance
+                .searchMatches(
+                  q,
+                  preferTv: preferTv,
+                  maxResults: 10,
+                )
+                .timeout(const Duration(seconds: 5));
+            for (final m in matches) {
+              final isTv = m.mediaType == 'tv';
+              final isMc = isMotionComicText(
+                m.title,
+                extraContext: '${m.originalTitle} ${m.overview}',
               );
-              final eps = item['eps'];
-              biliList.add(
+              tmdbList.add(
                 SeriesScrapeCandidate(
-                  source: 'bilibili',
-                  subjectId: sid,
-                  title: title,
-                  subtitle: [
-                    if (styles.isNotEmpty) styles,
-                    'B站官方',
-                  ].join(' · '),
-                  year: year,
-                  isTv: stype == 'media_bangumi' ||
-                      (eps is List && eps.length > 1),
+                  source: 'tmdb',
+                  subjectId: '${m.mediaType}:${m.tmdbId}',
+                  title: m.title,
+                  subtitle: m.originalTitle,
+                  year: m.year,
+                  isTv: isTv,
                   isMotionComic: isMc,
-                  mediaBadge: isMc
-                      ? '动态漫画'
-                      : (stype == 'media_bangumi' ? '动漫' : '影视'),
-                  posterUrl: cover,
-                  backdropUrl: backdrop,
-                  synopsis: desc,
-                  episodeCount: eps is List ? eps.length : null,
+                  mediaBadge: isTv ? 'TMDB 剧集' : 'TMDB 电影',
+                  posterUrl: m.posterUrl,
+                  backdropUrl: m.backdropUrl,
+                  synopsis: m.overview,
+                  rating: m.voteAverage,
+                  episodeCount: m.episodeCount,
                 ),
               );
             }
           } catch (_) {}
-        }
-      }(),
+        }(),
+
+      if (!inFlutterTest) ...[
+        // 1. Douban Rexxar weixin search
+        () async {
+          final body = await _getText(
+            Uri.https('m.douban.com', '/rexxar/api/v2/search/weixin', {
+              'q': q,
+              'count': '12',
+            }),
+            headers: {
+              'User-Agent': _mobileUa,
+              'Referer': 'https://m.douban.com/',
+              'Cookie': bidCookie,
+              'Accept': 'application/json',
+            },
+          );
+          if (body == null) return;
+          try {
+            final decoded = jsonDecode(body);
+            if (decoded is! Map) return;
+            final subjects = decoded['subjects'];
+            final items = (subjects is Map ? subjects['items'] : null) ??
+                decoded['items'];
+            if (items is! List) return;
+            for (final entry in items.whereType<Map>()) {
+              final target = entry['target'] is Map
+                  ? Map<String, dynamic>.from(entry['target'] as Map)
+                  : Map<String, dynamic>.from(entry);
+              final type = (entry['target_type'] ?? target['type'] ?? '')
+                  .toString()
+                  .toLowerCase();
+              if (type != 'movie' && type != 'tv') continue;
+              final id = (target['id'] ?? '').toString().trim();
+              final title = (target['title'] ?? '').toString().trim();
+              if (id.isEmpty || title.isEmpty) continue;
+              final year = (target['year'] ?? '').toString().trim();
+              final cardSub = (target['card_subtitle'] ?? '').toString().trim();
+              final isMc = isMotionComicText(title, extraContext: cardSub);
+              final isAnime = cardSub.contains('动画') || cardSub.contains('动漫');
+              final badge = isMc
+                  ? '动态漫画'
+                  : (isAnime ? '动漫' : (type == 'tv' ? '剧集' : '电影'));
+              final ratingMap = target['rating'];
+              final rawRating =
+                  ratingMap is Map ? ratingMap['value'] : target['rating'];
+              final rating = rawRating is num
+                  ? rawRating.toDouble()
+                  : double.tryParse('$rawRating');
+              final pic = target['pic'];
+              final rawCover = (target['cover_url'] ??
+                      (pic is Map ? (pic['large'] ?? pic['normal'] ?? '') : ''))
+                  .toString()
+                  .trim();
+              doubanList.add(
+                SeriesScrapeCandidate(
+                  source: 'douban',
+                  subjectId: id,
+                  title: title,
+                  subtitle: cardSub,
+                  year: year,
+                  isTv: type == 'tv',
+                  isMotionComic: isMc,
+                  mediaBadge: badge,
+                  posterUrl: _upgradeCoverUrl(rawCover),
+                  rating: (rating != null && rating >= 2.0 && rating <= 10.0)
+                      ? rating
+                      : null,
+                ),
+              );
+            }
+          } catch (_) {}
+        }(),
+
+        // 2. Bangumi Open API (great for anime & donghua)
+        () async {
+          final body = await _getText(
+            Uri.parse(
+              'https://api.bgm.tv/search/subject/${Uri.encodeComponent(q)}?responseGroup=large',
+            ),
+            headers: {
+              'User-Agent': _desktopUa,
+              'Accept': 'application/json',
+            },
+          );
+          if (body == null) return;
+          try {
+            final decoded = jsonDecode(body);
+            final list = decoded is Map ? decoded['list'] : null;
+            if (list is! List) return;
+            for (final item in list.whereType<Map>().take(10)) {
+              final t = item['type'];
+              if (t != 2 && t != 6) continue;
+              final id = (item['id'] ?? '').toString().trim();
+              final nameCn = (item['name_cn'] ?? '').toString().trim();
+              final name = (item['name'] ?? '').toString().trim();
+              final title = nameCn.isNotEmpty ? nameCn : name;
+              if (id.isEmpty || title.isEmpty) continue;
+              final airDate = (item['air_date'] ?? '').toString().trim();
+              final yMatch = RegExp(r'^((?:19|20)\d{2})').firstMatch(airDate);
+              final year = yMatch?.group(1) ?? '';
+              final summary = (item['summary'] ?? '').toString().trim();
+              final isMc = isMotionComicText(
+                '$nameCn $name',
+                extraContext: summary,
+              );
+              final badge = isMc ? '动态漫画' : (t == 2 ? '动漫' : '剧集');
+              final images = item['images'];
+              final cover = images is Map
+                  ? (images['large'] ?? images['common'] ?? '')
+                      .toString()
+                      .trim()
+                  : '';
+              final eps = (item['eps_count'] ?? item['eps']) as num?;
+              final ratingMap = item['rating'];
+              final rawScore = ratingMap is Map ? ratingMap['score'] : null;
+              final score = rawScore is num ? rawScore.toDouble() : null;
+              bangumiList.add(
+                SeriesScrapeCandidate(
+                  source: 'bangumi',
+                  subjectId: id,
+                  title: title,
+                  subtitle: [
+                    if (name.isNotEmpty && name != title) name,
+                    if (eps != null && eps.toInt() > 0) '共 ${eps.toInt()} 集',
+                    'Bangumi',
+                  ].join(' · '),
+                  year: year,
+                  isTv: true,
+                  isMotionComic: isMc,
+                  mediaBadge: badge,
+                  posterUrl: _upgradeCoverUrl(cover),
+                  synopsis: summary,
+                  rating: (score != null && score >= 2.0 && score <= 10.0)
+                      ? score
+                      : null,
+                  episodeCount: eps?.toInt(),
+                ),
+              );
+            }
+          } catch (_) {}
+        }(),
+
+        // 3. Bilibili PGC (`media_bangumi` + `media_ft`)
+        () async {
+          for (final stype in const ['media_bangumi', 'media_ft']) {
+            final body = await _getText(
+              Uri.parse(
+                'https://api.bilibili.com/x/web-interface/search/type?search_type=$stype&keyword=${Uri.encodeQueryComponent(q)}',
+              ),
+              headers: {
+                'User-Agent': _desktopUa,
+                'Referer': 'https://search.bilibili.com/',
+                'Cookie': _biliCookie,
+                'Accept': 'application/json',
+              },
+            );
+            if (body == null) continue;
+            try {
+              final decoded = jsonDecode(body);
+              final list = decoded is Map && decoded['data'] is Map
+                  ? decoded['data']['result']
+                  : null;
+              if (list is! List) continue;
+              for (final item in list.whereType<Map>().take(6)) {
+                final sid = (item['season_id'] ?? item['media_id'] ?? '')
+                    .toString()
+                    .trim();
+                final title = (item['title'] ?? '')
+                    .toString()
+                    .replaceAll(RegExp(r'<[^>]+>'), '')
+                    .trim();
+                if (sid.isEmpty || title.isEmpty) continue;
+                final desc = (item['desc'] ?? '').toString().trim();
+                final styles = (item['styles'] ?? '').toString().trim();
+                final isMc =
+                    isMotionComicText(title, extraContext: '$styles $desc');
+                String year = '';
+                if (item['pubtime'] is num &&
+                    (item['pubtime'] as num).toInt() > 0) {
+                  year = DateTime.fromMillisecondsSinceEpoch(
+                    (item['pubtime'] as num).toInt() * 1000,
+                  ).year.toString();
+                }
+                final cover =
+                    _upgradeCoverUrl((item['cover'] ?? '').toString());
+                final backdrop = _upgradeCoverUrl(
+                  (item['horizontal_cover_16_9'] ??
+                          item['horizontal_cover_16_10'] ??
+                          '')
+                      .toString(),
+                );
+                final eps = item['eps'];
+                biliList.add(
+                  SeriesScrapeCandidate(
+                    source: 'bilibili',
+                    subjectId: sid,
+                    title: title,
+                    subtitle: [
+                      if (styles.isNotEmpty) styles,
+                      'B站官方',
+                    ].join(' · '),
+                    year: year,
+                    isTv: stype == 'media_bangumi' ||
+                        (eps is List && eps.length > 1),
+                    isMotionComic: isMc,
+                    mediaBadge: isMc
+                        ? '动态漫画'
+                        : (stype == 'media_bangumi' ? '动漫' : '影视'),
+                    posterUrl: cover,
+                    backdropUrl: backdrop,
+                    synopsis: desc,
+                    episodeCount: eps is List ? eps.length : null,
+                  ),
+                );
+              }
+            } catch (_) {}
+          }
+        }(),
+      ],
     ]);
 
     final combined = <SeriesScrapeCandidate>[
+      ...tmdbList,
       ...doubanList,
       ...biliList,
       ...bangumiList,
     ];
 
-    return combined.where((c) {
+    final filtered = combined.where((c) {
       return switch (filter) {
         'motion_comic' => c.isMotionComic,
         'standard' => !c.isMotionComic,
         'movie' => !c.isTv && !c.isMotionComic,
         _ => true,
       };
-    }).toList(growable: false);
+    }).toList();
+
+    if (tmdbList.isNotEmpty && filtered.length > 1) {
+      final targetNorm = normalizeWorkCoreTitle(q);
+      double rankScore(SeriesScrapeCandidate c) {
+        var score = 0.0;
+        final titleNorm = normalizeWorkCoreTitle(c.title);
+        final subNorm = normalizeWorkCoreTitle(c.subtitle);
+        if (targetNorm.isNotEmpty) {
+          if (titleNorm == targetNorm || subNorm == targetNorm) {
+            score += 100.0;
+          } else if (titleNorm.startsWith(targetNorm) ||
+              targetNorm.startsWith(titleNorm) ||
+              titleNorm.contains(targetNorm) ||
+              (subNorm.isNotEmpty && subNorm.contains(targetNorm))) {
+            score += 50.0;
+          }
+        }
+        if (c.posterUrl.isNotEmpty) score += 12.0;
+        if (c.backdropUrl.isNotEmpty) score += 10.0;
+        if (c.rating != null && c.rating! > 0) {
+          score += math.min(5.0, c.rating! / 2.0);
+        }
+        score += switch (c.source) {
+          'tmdb' => 5.0,
+          'douban' => 4.0,
+          'bilibili' => 3.0,
+          'bangumi' => 2.0,
+          _ => 0.0,
+        };
+        return score;
+      }
+
+      final ranked = <({int index, SeriesScrapeCandidate candidate, double score})>[
+        for (int i = 0; i < filtered.length; i++)
+          (index: i, candidate: filtered[i], score: rankScore(filtered[i])),
+      ]..sort((a, b) {
+          final cmp = b.score.compareTo(a.score);
+          if (cmp != 0) return cmp;
+          return a.index.compareTo(b.index);
+        });
+      return List<SeriesScrapeCandidate>.unmodifiable(
+        ranked.map((e) => e.candidate),
+      );
+    }
+
+    return List<SeriesScrapeCandidate>.unmodifiable(filtered);
   }
 
   /// Enriches a user-selected [SeriesScrapeCandidate] with official high-res
@@ -2851,7 +2971,7 @@ class SeriesScraper {
       () async {
         final body = await _getText(
           Uri.parse(
-            'https://m.douban.com/rexxar/api/v2/$kind/${candidate.subjectId}/photos?type=S&start=0&count=8',
+            'https://m.douban.com/rexxar/api/v2/$kind/${candidate.subjectId}/photos?type=S&start=0&count=12',
           ),
           headers: {
             'User-Agent': _mobileUa,
@@ -2866,19 +2986,24 @@ class SeriesScraper {
           final photos = decoded is Map ? decoded['photos'] : null;
           if (photos is! List) return;
           String bestUrl = '';
+          int bestTier = -1;
           int bestArea = 0;
           for (final p in photos.whereType<Map>()) {
             final img = p['image'];
             if (img is! Map) continue;
+            // Always prefer Douban `large` (`/view/photo/l/public/`) because `raw`
+            // (`/view/photo/raw/public/`) returns HTTP 403 without a logged-in cookie.
             final large = img['large'] ?? img['normal'];
             if (large is! Map) continue;
             final w = (large['width'] as num?)?.toInt() ?? 0;
             final h = (large['height'] as num?)?.toInt() ?? 0;
-            final u = _upgradeCoverUrl((large['url'] ?? '').toString());
+            final u = normalizeDoubanStillUrl((large['url'] ?? '').toString());
             if (u.isEmpty) continue;
             if (w > h && w >= 640 && (w / math.max(1, h)) <= 2.65) {
+              final tier = w >= 1200 ? 2 : (w >= 960 ? 1 : 0);
               final area = w * h;
-              if (area > bestArea) {
+              if (tier > bestTier || (tier == bestTier && area > bestArea)) {
+                bestTier = tier;
                 bestArea = area;
                 bestUrl = u;
               }
@@ -2892,5 +3017,386 @@ class SeriesScraper {
     ]);
 
     return enriched;
+  }
+
+  /// Normalizes a Douban still image URL to HTTPS on whitelisted `doubanio.com`
+  /// hosts (rewriting `img9.doubanio.com` -> `img3.doubanio.com`, thumbnail size
+  /// paths `/sqxs/`, `/s/`, `/m/`, `/small/`, `/medium/` and login-gated `/raw/`
+  /// -> `/l/`, and `.webp` -> `.jpg`) while preserving full-resolution stills.
+  static String normalizeDoubanStillUrl(String raw) {
+    var u = raw.trim();
+    if (u.isEmpty) return '';
+    if (u.startsWith('//')) u = 'https:$u';
+    if (u.startsWith('http://') && u.contains('doubanio.com')) {
+      u = u.replaceFirst('http://', 'https://');
+    }
+    if (u.contains('doubanio.com')) {
+      u = u
+          .replaceFirst('img9.doubanio.com', 'img3.doubanio.com')
+          .replaceFirst('/view/photo/raw/', '/view/photo/l/')
+          .replaceFirst('/view/photo/sqxs/', '/view/photo/l/')
+          .replaceFirst('/view/photo/small/', '/view/photo/l/')
+          .replaceFirst('/view/photo/medium/', '/view/photo/l/')
+          .replaceFirst('/view/photo/s/', '/view/photo/l/')
+          .replaceFirst('/view/photo/m/', '/view/photo/l/')
+          .replaceFirst('/view/photo/spic/', '/view/photo/lpic/')
+          .replaceFirst('/view/photo/mpic/', '/view/photo/lpic/')
+          .replaceFirst('/view/subject/s/', '/view/subject/l/')
+          .replaceFirst('/view/subject/m/', '/view/subject/l/');
+      if (u.contains('qnmob3-sign.doubanio.com') &&
+          u.contains('/view/photo/large/public/')) {
+        final match = RegExp(r'/view/photo/large/public/(p\d+\.[a-z]+)')
+            .firstMatch(u);
+        if (match != null) {
+          u = 'https://img3.doubanio.com/view/photo/l/public/${match.group(1)}';
+        }
+      }
+      if (u.endsWith('.webp')) {
+        u = '${u.substring(0, u.length - 5)}.jpg';
+      }
+    }
+    final parsed = Uri.tryParse(u);
+    if (parsed == null ||
+        (parsed.scheme != 'http' && parsed.scheme != 'https') ||
+        parsed.host.isEmpty) {
+      return '';
+    }
+    return u;
+  }
+
+  static Future<String?> _fetchDoubanText(
+    Uri uri, {
+    required Map<String, String> headers,
+    required Duration timeout,
+    http.Client? client,
+  }) async {
+    if (timeout <= Duration.zero) return null;
+    if (client != null) {
+      try {
+        final resp = await client.get(uri, headers: headers).timeout(timeout);
+        if (resp.statusCode >= 200 && resp.statusCode < 300) {
+          return resp.body;
+        }
+      } catch (_) {}
+      return null;
+    }
+    return _getText(uri, headers: headers, timeout: timeout);
+  }
+
+  /// Fetches the cleanest horizontal (widescreen, `width > height * 1.35`)
+  /// official still from Douban (`m.douban.com` Rexxar search / `subject_suggest`
+  /// -> `/rexxar/api/v2/{tv|movie}/{id}/photos?type=S&start=0&count=12`).
+  ///
+  /// Uses ONLY whitelisted Douban hosts (`m.douban.com`, `movie.douban.com`,
+  /// `img1/img2/img3.doubanio.com`, normalizing `img9.doubanio.com` ->
+  /// `img3.doubanio.com`). Never throws; skips real network calls under
+  /// `FLUTTER_TEST` when no [client] or [baseUrlOverride] is injected.
+  static Future<({String url, Map<String, String> headers, String doubanId})?>
+      fetchDoubanCleanBackdrop(
+    String title, {
+    String year = '',
+    bool preferTv = false,
+    http.Client? client,
+    Duration timeout = const Duration(milliseconds: 2200),
+    String? baseUrlOverride,
+  }) async {
+    final overrideBase = (baseUrlOverride ?? '').trim();
+    final hasOverride = overrideBase.isNotEmpty;
+    if (Platform.environment.containsKey('FLUTTER_TEST') &&
+        client == null &&
+        !hasOverride) {
+      return null;
+    }
+
+    final cleanTitle = TmdbArtworkService.cleanSearchTitle(title);
+    final query = cleanTitle.isNotEmpty ? cleanTitle : cleanSearchTitle(title);
+    if (query.isEmpty) return null;
+
+    final targetCore = normalizeWorkCoreTitle(query);
+    final targetYear = TmdbArtworkService.extractYearHint(title, year);
+    final targetIsMotionComic = isMotionComicText(title);
+    final bidCookie = 'bid=${_randomBid()}';
+    final sw = Stopwatch()..start();
+
+    Duration remainingBudget() {
+      final leftMs = timeout.inMilliseconds - sw.elapsedMilliseconds;
+      return leftMs > 0 ? Duration(milliseconds: leftMs) : Duration.zero;
+    }
+
+    Uri buildDoubanUri(
+      String defaultHost,
+      String path, [
+      Map<String, String>? queryParams,
+    ]) {
+      if (hasOverride) {
+        final trimmed = overrideBase.endsWith('/')
+            ? overrideBase.substring(0, overrideBase.length - 1)
+            : overrideBase;
+        final base = Uri.parse('$trimmed$path');
+        return queryParams == null
+            ? base
+            : base.replace(queryParameters: queryParams);
+      }
+      return Uri.https(defaultHost, path, queryParams);
+    }
+
+    double scoreSubject({
+      required String candTitle,
+      required String candYear,
+      required bool candIsTv,
+      required String extraContext,
+    }) {
+      if (!isCompatibleWorkForm(
+        targetIsMotionComic: targetIsMotionComic,
+        candidateTitle: candTitle,
+        candidateContext: extraContext,
+      )) {
+        return -1000.0;
+      }
+      var score = 0.0;
+      final candCore = normalizeWorkCoreTitle(candTitle);
+      if (targetCore.isNotEmpty && candCore.isNotEmpty) {
+        if (candCore == targetCore) {
+          score += 100.0;
+        } else if (candCore.startsWith(targetCore) ||
+            targetCore.startsWith(candCore) ||
+            candCore.contains(targetCore) ||
+            targetCore.contains(candCore)) {
+          score += 55.0;
+        } else {
+          return -500.0;
+        }
+      }
+      final tYear = int.tryParse(targetYear);
+      final cYear = int.tryParse(candYear);
+      if (tYear != null && cYear != null) {
+        final diff = (cYear - tYear).abs();
+        if (diff == 0) {
+          score += 35.0;
+        } else if (diff == 1) {
+          score += 12.0;
+        } else if (diff >= 5) {
+          score -= 15.0;
+        }
+      }
+      if (candIsTv == preferTv) {
+        score += 15.0;
+      }
+      return score;
+    }
+
+    try {
+      String matchedId = '';
+      bool matchedIsTv = preferTv;
+      double bestSubjectScore = double.negativeInfinity;
+
+      // 1. Rexxar weixin search on `m.douban.com`
+      final searchHeaders = <String, String>{
+        'User-Agent': _mobileUa,
+        'Referer': 'https://m.douban.com/',
+        'Cookie': bidCookie,
+        'Accept': 'application/json',
+      };
+      final searchUri = buildDoubanUri(
+        'm.douban.com',
+        '/rexxar/api/v2/search/weixin',
+        <String, String>{'q': query, 'count': '8'},
+      );
+      final searchBody = await _fetchDoubanText(
+        searchUri,
+        headers: searchHeaders,
+        timeout: remainingBudget(),
+        client: client,
+      );
+      if (searchBody != null && searchBody.isNotEmpty) {
+        try {
+          final decoded = jsonDecode(searchBody);
+          if (decoded is Map) {
+            final subjects = decoded['subjects'];
+            final items = (subjects is Map ? subjects['items'] : null) ??
+                decoded['items'];
+            if (items is List) {
+              for (final entry in items.whereType<Map>()) {
+                final target = entry['target'] is Map
+                    ? Map<String, dynamic>.from(entry['target'] as Map)
+                    : Map<String, dynamic>.from(entry);
+                final type = (entry['target_type'] ?? target['type'] ?? '')
+                    .toString()
+                    .toLowerCase();
+                if (type != 'movie' && type != 'tv') continue;
+                final id = (target['id'] ?? '').toString().trim();
+                final candTitle = (target['title'] ?? '').toString().trim();
+                if (id.isEmpty || candTitle.isEmpty) continue;
+                final candYear = (target['year'] ?? '').toString().trim();
+                final cardSub =
+                    (target['card_subtitle'] ?? '').toString().trim();
+                final score = scoreSubject(
+                  candTitle: candTitle,
+                  candYear: candYear,
+                  candIsTv: type == 'tv',
+                  extraContext: cardSub,
+                );
+                if (score > bestSubjectScore) {
+                  bestSubjectScore = score;
+                  matchedId = id;
+                  matchedIsTv = type == 'tv';
+                }
+              }
+            }
+          }
+        } catch (_) {}
+      }
+
+      // 1b. Optional fallback to `movie.douban.com/j/subject_suggest`
+      if ((matchedId.isEmpty || bestSubjectScore < 40.0) &&
+          remainingBudget() > const Duration(milliseconds: 250)) {
+        final suggestUri = buildDoubanUri(
+          'movie.douban.com',
+          '/j/subject_suggest',
+          <String, String>{'q': query},
+        );
+        final suggestBody = await _fetchDoubanText(
+          suggestUri,
+          headers: <String, String>{
+            'User-Agent': _desktopUa,
+            'Referer': 'https://movie.douban.com/',
+            'Cookie': bidCookie,
+            'Accept': 'application/json',
+          },
+          timeout: remainingBudget(),
+          client: client,
+        );
+        if (suggestBody != null && suggestBody.isNotEmpty) {
+          try {
+            final decoded = jsonDecode(suggestBody);
+            if (decoded is List) {
+              for (final raw in decoded.whereType<Map>()) {
+                final type = (raw['type'] ?? '').toString().toLowerCase();
+                if (type != 'movie' && type != 'tv') continue;
+                final id = (raw['id'] ?? '').toString().trim();
+                final candTitle = (raw['title'] ?? '').toString().trim();
+                if (id.isEmpty || candTitle.isEmpty) continue;
+                final candYear = (raw['year'] ?? '').toString().trim();
+                final epRaw = (raw['episode'] ?? '').toString().trim();
+                final epNum = int.tryParse(epRaw) ?? 0;
+                final candIsTv = type == 'tv' || epNum > 1;
+                final score = scoreSubject(
+                  candTitle: candTitle,
+                  candYear: candYear,
+                  candIsTv: candIsTv,
+                  extraContext: (raw['sub_title'] ?? '').toString(),
+                );
+                if (score > bestSubjectScore) {
+                  bestSubjectScore = score;
+                  matchedId = id;
+                  matchedIsTv = candIsTv;
+                }
+              }
+            }
+          } catch (_) {}
+        }
+      }
+
+      if (matchedId.isEmpty || bestSubjectScore < 40.0) {
+        return null;
+      }
+
+      final budgetForPhotos = remainingBudget();
+      if (budgetForPhotos <= Duration.zero) return null;
+
+      // 2. Official widescreen stills gallery (`photos?type=S&start=0&count=16`)
+      final kind = matchedIsTv ? 'tv' : 'movie';
+      final photosUri = buildDoubanUri(
+        'm.douban.com',
+        '/rexxar/api/v2/$kind/$matchedId/photos',
+        const <String, String>{'type': 'S', 'start': '0', 'count': '16'},
+      );
+      final photosBody = await _fetchDoubanText(
+        photosUri,
+        headers: <String, String>{
+          'User-Agent': _mobileUa,
+          'Referer': 'https://m.douban.com/movie/subject/$matchedId/',
+          'Cookie': bidCookie,
+          'Accept': 'application/json',
+        },
+        timeout: budgetForPhotos,
+        client: client,
+      );
+      if (photosBody == null || photosBody.isEmpty) return null;
+
+      final decoded = jsonDecode(photosBody);
+      final photos = decoded is Map ? decoded['photos'] : null;
+      if (photos is! List || photos.isEmpty) return null;
+
+      String bestUrl = '';
+      int bestResTier = -1;
+      bool bestIsLarge = false;
+      bool bestNear16x9 = false;
+      int bestArea = 0;
+
+      for (final p in photos.whereType<Map>()) {
+        final img = p['image'];
+        if (img is! Map) continue;
+        // Prefer Douban `large` (`/view/photo/l/public/`, up to 1619x1080) over
+        // `raw` (`/view/photo/raw/public/`) which returns HTTP 403 without login.
+        final large = img['large'];
+        final normal = img['normal'];
+        final isLarge = large is Map;
+        final targetPhoto =
+            large is Map ? large : (normal is Map ? normal : null);
+        if (targetPhoto == null) continue;
+
+        final w = (targetPhoto['width'] as num?)?.toInt() ?? 0;
+        final h = (targetPhoto['height'] as num?)?.toInt() ?? 0;
+        if (w < 640 || h <= 0 || w <= h * 1.35) continue;
+        final ratio = w / h;
+        if (ratio > 2.65) continue;
+
+        final u = normalizeDoubanStillUrl((targetPhoto['url'] ?? '').toString());
+        if (u.isEmpty) continue;
+
+        final resTier = w >= 1280 ? 2 : (w >= 960 ? 1 : 0);
+        final near16x9 = ratio >= 1.50 && ratio <= 2.10;
+        final area = w * h;
+
+        bool isBetter = bestUrl.isEmpty;
+        if (!isBetter && resTier != bestResTier) {
+          isBetter = resTier > bestResTier;
+        } else if (!isBetter && resTier == bestResTier && isLarge != bestIsLarge) {
+          isBetter = isLarge;
+        } else if (!isBetter &&
+            resTier == bestResTier &&
+            isLarge == bestIsLarge &&
+            near16x9 != bestNear16x9) {
+          isBetter = near16x9;
+        } else if (!isBetter &&
+            resTier == bestResTier &&
+            isLarge == bestIsLarge &&
+            near16x9 == bestNear16x9 &&
+            area > bestArea) {
+          isBetter = true;
+        }
+
+        if (isBetter) {
+          bestUrl = u;
+          bestResTier = resTier;
+          bestIsLarge = isLarge;
+          bestNear16x9 = near16x9;
+          bestArea = area;
+        }
+      }
+
+      if (bestUrl.isEmpty) return null;
+      return (
+        url: bestUrl,
+        headers: const <String, String>{
+          'Referer': 'https://m.douban.com/',
+          'User-Agent': _mobileUa,
+        },
+        doubanId: matchedId,
+      );
+    } catch (_) {
+      return null;
+    }
   }
 }

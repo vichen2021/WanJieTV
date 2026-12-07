@@ -17,10 +17,11 @@ import java.util.Map;
 import java.util.UUID;
 import java.util.concurrent.Callable;
 import java.util.concurrent.ConcurrentHashMap;
-import java.util.concurrent.ExecutorService;
-import java.util.concurrent.Executors;
 import java.util.concurrent.Future;
+import java.util.concurrent.LinkedBlockingQueue;
+import java.util.concurrent.ThreadPoolExecutor;
 import java.util.concurrent.TimeUnit;
+import java.util.concurrent.atomic.AtomicInteger;
 import java.util.zip.ZipEntry;
 import java.util.zip.ZipInputStream;
 import org.json.JSONArray;
@@ -32,12 +33,39 @@ import org.json.JSONObject;
  * roots, pure-Python AES/Crypto, and HTML/XPath/BeautifulSoup spiders.
  */
 public final class NativePythonEngine implements SourceEngine {
-    private static final long DEFAULT_TIMEOUT_MS = 45000L;
+    private static final long INIT_TIMEOUT_MS = 12_000L;
+    private static final long SEARCH_TIMEOUT_MS = 15_000L;
+    private static final long OPERATION_TIMEOUT_MS = 30_000L;
+    private static final int MAX_SHARED_WORKERS = 4;
     private static final ConcurrentHashMap<String, NativePythonEngine> ACTIVE =
             new ConcurrentHashMap<>();
     private static final Object INIT_LOCK = new Object();
+    private static final AtomicInteger WORKER_SEQ = new AtomicInteger();
+    private static final ThreadPoolExecutor SHARED_EXECUTOR = createSharedExecutor();
     private static volatile Boolean nativeAvailable;
     private static volatile boolean runtimeReady;
+
+    private static ThreadPoolExecutor createSharedExecutor() {
+        ThreadPoolExecutor pool =
+                new ThreadPoolExecutor(
+                        MAX_SHARED_WORKERS,
+                        MAX_SHARED_WORKERS,
+                        30L,
+                        TimeUnit.SECONDS,
+                        new LinkedBlockingQueue<Runnable>(),
+                        r -> {
+                            Thread t =
+                                    new Thread(
+                                            null,
+                                            r,
+                                            "movie-native-python-" + WORKER_SEQ.incrementAndGet(),
+                                            2L * 1024L * 1024L);
+                            t.setDaemon(true);
+                            return t;
+                        });
+        pool.allowCoreThreadTimeOut(true);
+        return pool;
+    }
 
     private static native byte[] nativeInit(
             byte[] homeDir,
@@ -75,6 +103,13 @@ public final class NativePythonEngine implements SourceEngine {
         synchronized (INIT_LOCK) {
             if (nativeAvailable == null) {
                 try {
+                    for (String dep :
+                            new String[] {"crypto_python", "ssl_python", "sqlite3_python"}) {
+                        try {
+                            System.loadLibrary(dep);
+                        } catch (Throwable ignored) {
+                        }
+                    }
                     System.loadLibrary("python3.11");
                     System.loadLibrary("marco_python");
                     nativeAvailable = Boolean.TRUE;
@@ -101,13 +136,6 @@ public final class NativePythonEngine implements SourceEngine {
     private final String instanceKey;
     private final String scriptPath;
     private final String extString;
-    private final ExecutorService executor =
-            Executors.newSingleThreadExecutor(
-                    r -> {
-                        Thread t = new Thread(r, "movie-native-python");
-                        t.setDaemon(true);
-                        return t;
-                    });
     private volatile boolean closed;
 
     public NativePythonEngine(Application application, Cms.Config config, Cms.Site selected)
@@ -191,6 +219,7 @@ public final class NativePythonEngine implements SourceEngine {
 
             if (needsRuntimeExtract(
                     currentStamp, expectedStamp, stdlibZip, cacert, runnerPy, dynloadDir)) {
+                makeWritableRecursive(root);
                 deleteRecursive(root);
                 root.mkdirs();
                 copyAssetToFile(app, "python-native/stdlib-pyc.zip", stdlibZip);
@@ -206,6 +235,7 @@ public final class NativePythonEngine implements SourceEngine {
                 }
                 writeBytes(versionFile, expectedStamp.getBytes(StandardCharsets.UTF_8));
             }
+            hardenDynloadPermissions(dynloadDir);
 
             byte[] initResultBytes =
                     nativeInit(
@@ -321,6 +351,12 @@ public final class NativePythonEngine implements SourceEngine {
     }
 
     private String callPython(String method, JSONArray args) throws Exception {
+        long timeoutMs =
+                "init".equals(method)
+                        ? INIT_TIMEOUT_MS
+                        : ("searchContent".equals(method)
+                                ? RequestScope.boundedTimeoutMs((int) SEARCH_TIMEOUT_MS, 2500)
+                                : OPERATION_TIMEOUT_MS);
         return runBounded(
                 () -> {
                     byte[] raw =
@@ -336,14 +372,15 @@ public final class NativePythonEngine implements SourceEngine {
                         throw new IOException("Python 源执行失败：" + env.optString("error", "unknown"));
                     }
                     return env.optString("data", "{}");
-                });
+                },
+                timeoutMs);
     }
 
-    private <T> T runBounded(Callable<T> task) throws Exception {
+    private <T> T runBounded(Callable<T> task, long timeoutMs) throws Exception {
         if (closed) throw new IOException("Python 来源已关闭");
-        Future<T> future = executor.submit(task);
+        Future<T> future = SHARED_EXECUTOR.submit(task);
         try {
-            return future.get(DEFAULT_TIMEOUT_MS, TimeUnit.MILLISECONDS);
+            return future.get(timeoutMs, TimeUnit.MILLISECONDS);
         } catch (Exception e) {
             future.cancel(true);
             if (e.getCause() instanceof Exception) throw (Exception) e.getCause();
@@ -387,7 +424,12 @@ public final class NativePythonEngine implements SourceEngine {
 
     @Override
     public String search(String keyword, int page) throws Exception {
-        JSONArray args = new JSONArray().put(keyword).put(false).put(String.valueOf(page));
+        return search(keyword, page, false);
+    }
+
+    @Override
+    public String search(String keyword, int page, boolean quick) throws Exception {
+        JSONArray args = new JSONArray().put(keyword).put(quick).put(String.valueOf(page));
         return callPython("searchContent", args);
     }
 
@@ -425,12 +467,13 @@ public final class NativePythonEngine implements SourceEngine {
                         }
                     }
                     return new Object[] {code, mime, body, headers};
-                });
+                },
+                OPERATION_TIMEOUT_MS);
     }
 
     @Override
     public boolean requiresExternalRuntime() {
-        return false;
+        return true;
     }
 
     @Override
@@ -443,14 +486,13 @@ public final class NativePythonEngine implements SourceEngine {
         if (closed) return;
         closed = true;
         ACTIVE.remove(proxyKey);
-        executor.execute(
+        SHARED_EXECUTOR.execute(
                 () -> {
                     try {
                         if (runtimeReady) nativeRelease(utf8(instanceKey));
                     } catch (Throwable ignored) {
                     }
                 });
-        executor.shutdown();
     }
 
     private static byte[] utf8(String text) {
@@ -514,11 +556,61 @@ public final class NativePythonEngine implements SourceEngine {
                     throw new IOException("Unsafe zip entry: " + entry.getName());
                 }
                 outFile.getParentFile().mkdirs();
-                try (FileOutputStream fos = new FileOutputStream(outFile)) {
+                if (outFile.exists()) {
+                    outFile.setWritable(true, true);
+                    outFile.delete();
+                }
+                File tmpFile = new File(outFile.getParentFile(), outFile.getName() + ".tmp");
+                try (FileOutputStream fos = new FileOutputStream(tmpFile)) {
                     int n;
                     while ((n = zis.read(buf)) != -1) fos.write(buf, 0, n);
                 }
+                if (!tmpFile.renameTo(outFile)) {
+                    try (FileOutputStream fos = new FileOutputStream(outFile);
+                            InputStream retryIn = new java.io.FileInputStream(tmpFile)) {
+                        int n;
+                        while ((n = retryIn.read(buf)) != -1) fos.write(buf, 0, n);
+                    } finally {
+                        tmpFile.delete();
+                    }
+                }
                 zis.closeEntry();
+            }
+        }
+    }
+
+    /** Marks extracted dynload .so extensions read-only + readable/executable for Android 16 DCL. */
+    static void hardenDynloadPermissions(File dynloadDir) {
+        if (dynloadDir == null || !dynloadDir.isDirectory()) return;
+        File[] files = dynloadDir.listFiles();
+        if (files != null) {
+            for (File f : files) {
+                if (f == null || !f.isFile() || !f.getName().endsWith(".so")) continue;
+                try {
+                    f.setReadable(true, false);
+                    f.setExecutable(true, false);
+                    f.setReadOnly();
+                } catch (Throwable ignored) {
+                }
+            }
+        }
+        try {
+            dynloadDir.setReadable(true, false);
+            dynloadDir.setExecutable(true, false);
+        } catch (Throwable ignored) {
+        }
+    }
+
+    static void makeWritableRecursive(File file) {
+        if (file == null || !file.exists()) return;
+        try {
+            file.setWritable(true, true);
+        } catch (Throwable ignored) {
+        }
+        if (file.isDirectory()) {
+            File[] children = file.listFiles();
+            if (children != null) {
+                for (File child : children) makeWritableRecursive(child);
             }
         }
     }

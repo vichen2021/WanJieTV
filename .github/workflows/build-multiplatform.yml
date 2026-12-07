@@ -18,6 +18,7 @@ on:
           - ios
           - appletv
           - harmonyos
+          - harmonyos-native-preview
   push:
     branches:
       - main
@@ -27,6 +28,7 @@ on:
       - "lite/**"
       - "flutter/**"
       - "macos/**"
+      - "ios/**"
       - "tvos/**"
       - "shared/**"
       - "scripts/**"
@@ -35,7 +37,7 @@ on:
       - "v*"
 
 concurrency:
-  group: ${{ github.workflow }}-${{ github.ref }}
+  group: ${{ github.workflow }}-${{ github.ref }}${{ inputs.target == 'harmonyos-native-preview' && '-native-preview' || '' }}
   cancel-in-progress: true
 
 env:
@@ -43,6 +45,7 @@ env:
 
 jobs:
   verify-and-checks:
+    if: inputs.target != 'harmonyos-native-preview'
     name: Public Guardrails & Offline Java Checks
     runs-on: ubuntu-latest
     steps:
@@ -97,6 +100,8 @@ jobs:
           python android-tv/tests/run_live_checks.py
           python android-tv/tests/run_seek_checks.py
           python android-tv/tests/run_review_fix_checks.py
+          python android-tv/tests/run_tv_v17_review_fix_checks.py
+          python android-tv/tests/run_tv_stability_checks.py
           python android-tv/tests/run_update_checks.py
           python android-tv/tests/run_tv_input_checks.py
           python android-tv/tests/run_local_package_checks.py
@@ -126,6 +131,9 @@ jobs:
       - name: Run tvOS runner regression checks
         if: github.event_name != 'workflow_dispatch' || inputs.target == 'all' || inputs.target == 'appletv'
         run: python -m unittest discover -s tvos -p "test_*.py"
+      - name: Run native iOS runner regression checks
+        if: github.event_name != 'workflow_dispatch' || inputs.target == 'all' || inputs.target == 'ios'
+        run: python -m unittest discover -s ios -p "test_*.py"
       - name: Run standalone macOS runner regression checks
         if: github.event_name != 'workflow_dispatch' || inputs.target == 'all' || inputs.target == 'desktop' || inputs.target == 'macos'
         run: python -m unittest discover -s macos -p "test_*.py"
@@ -157,6 +165,32 @@ jobs:
           python prepare_platform.py
           flutter pub get
           flutter test test/conformance_test.dart test/harmonyos_and_tv_ui_test.dart test/harmonyos_candidate_review_test.dart test/ohos_metadata_stall_review_test.dart test/shared_backup_roundtrip_review_test.dart test/playback_startup_test.dart test/app_update_test.dart
+      - name: Test HarmonyOS sources, device layouts and playback
+        if: github.event_name == 'workflow_dispatch' && inputs.target == 'harmonyos'
+        working-directory: flutter
+        run: |
+          cmake -S packages/quickjs_engine/native -B "$RUNNER_TEMP/marco-quickjs"
+          cmake --build "$RUNNER_TEMP/marco-quickjs" --parallel 2
+          export LIBQUICKJSC_TEST_PATH="$RUNNER_TEMP/marco-quickjs/libquickjs_c_bridge_plugin.so"
+          export MARCO_UI_CAPTURE_DIR="$RUNNER_TEMP/harmony-ui"
+          export MARCO_UI_CAPTURE_FONT="$(fc-match -f '%{file}' ':lang=zh-cn')"
+          flutter test --no-pub test/harmony_gateway_source_test.dart test/harmony_playback_identity_test.dart \
+            test/ohos_brand_gateway_ui_test.dart test/ohos_hero_artwork_test.dart test/harmonyos_screenshots_test.dart \
+            test/spider_extensions_test.dart test/detail_loading_test.dart test/emby_test.dart
+          node --test test_ohos_fold_observer.mjs test_ohos_native_dock_controller.mjs
+          flutter test --no-pub test/ohos_native_dock_test.dart test/ohos_native_dock_shell_test.dart \
+            test/ohos_dock_layout_test.dart test/ohos_fold_geometry_test.dart \
+            test/ohos_material_capability_test.dart test/ohos_mobile_controls_test.dart \
+            test/ohos_player_first_frame_test.dart test/ohos_poster_navigation_test.dart \
+            test/ohos_playback_sheet_test.dart test/ohos_detail_playback_sheet_test.dart \
+            test/ohos_library_panes_test.dart test/ohos_featured_resize_test.dart test/ohos_tv_focus_backdrop_test.dart \
+            test/ohos_immersive_hero_test.dart
+      - uses: actions/upload-artifact@v4
+        if: github.event_name == 'workflow_dispatch' && inputs.target == 'harmonyos'
+        with:
+          name: MarcoMovie-HarmonyOS-Flutter-Screenshots
+          path: ${{ runner.temp }}/harmony-ui/*.png
+          if-no-files-found: error
       - name: Shared script runtime and native patch checks
         run: |
           node scripts/test_js_module_interop.cjs
@@ -551,7 +585,7 @@ jobs:
 
   build-ios:
     if: github.event_name != 'workflow_dispatch' || inputs.target == 'all' || inputs.target == 'ios'
-    name: Build iOS & iPadOS (.ipa unsigned, iOS 15.0+ & Native iOS 26 Liquid Glass SDK)
+    name: Build iOS & iPadOS Native (.ipa unsigned, Xcode 26 / iOS 15.0+ & Liquid Glass SDK)
     needs: [verify-and-checks]
     runs-on: macos-26
     timeout-minutes: 60
@@ -559,6 +593,9 @@ jobs:
       MARCOMOVIE_IOS_MIN_TARGET: "15.0"
     steps:
       - uses: actions/checkout@v4
+      - uses: actions/setup-python@v5
+        with:
+          python-version: "3.12"
       - name: Select newest installed Xcode 26 (iOS 26 Liquid Glass SDK)
         run: |
           BEST_XCODE=""
@@ -576,16 +613,7 @@ jobs:
           fi
           xcodebuild -version
           xcrun --sdk iphoneos --show-sdk-version
-      - uses: actions/setup-node@v4
-        with:
-          node-version: "22.22.3"
-      - uses: subosito/flutter-action@v2
-        with:
-          channel: "stable"
-          # Flutter 3.38.9 keeps classic AppDelegate iPad stability while
-          # Xcode 26 SDK compiles native iOS 26 Liquid Glass UIKit APIs.
-          flutter-version: "3.38.9"
-      - name: Fetch verified iOS runtime inputs
+      - name: Fetch verified iOS native runtime inputs (CPython + CatPaw + libmpv v0.6.0)
         env:
           GH_TOKEN: ${{ github.token }}
         run: |
@@ -607,12 +635,7 @@ jobs:
               if hashlib.sha256(target.read_bytes()).hexdigest() != expected:
                   raise ValueError('Runtime asset SHA-256 mismatch')
           PY
-      - name: Generate iOS platform runner
-        working-directory: flutter
-        run: |
-          python3 prepare_platform.py
-          flutter create --platforms=ios --org com.pilipala --project-name=marco_movie .
-          python3 prepare_platform.py
+          python3 ios/prepare_ios.py --fetch-mpv-dir ios/Stage/mpv-xcframeworks
       - name: Identify iOS Python stage inputs and toolchain
         id: ios-python-cache-key
         run: |
@@ -622,71 +645,94 @@ jobs:
         id: ios-python-cache
         uses: actions/cache/restore@v4
         with:
-          path: flutter/build/python-runtime
+          path: ios/Stage/python-runtime
           key: ${{ steps.ios-python-cache-key.outputs.key }}
       - name: Prepare verified iOS Python stage
-        working-directory: flutter
         env:
           GH_TOKEN: ${{ github.token }}
         run: |
-          python3 ../scripts/ios_runtime_cache.py validate --stage-dir build/python-runtime --target device --arch arm64
-          python3 ../scripts/prepare_ios_python_runtime.py prepare --stage-dir build/python-runtime --frameworks packages/python_source_runtime/ios/Frameworks
+          python3 scripts/ios_runtime_cache.py validate --stage-dir ios/Stage/python-runtime --target device --arch arm64
+          python3 scripts/prepare_ios_python_runtime.py prepare --stage-dir ios/Stage/python-runtime --frameworks ios/Stage/python-frameworks
       - name: Save verified iOS Python stage
         if: steps.ios-python-cache.outputs.cache-hit != 'true'
         uses: actions/cache/save@v4
         with:
-          path: flutter/build/python-runtime
+          path: ios/Stage/python-runtime
           key: ${{ steps.ios-python-cache-key.outputs.key }}
-      - name: Build iOS/iPadOS IPA
-        working-directory: flutter
-        env:
-          GH_TOKEN: ${{ github.token }}
+      - name: Stage CatPaw NodeMobile XCFramework & prepare native iOS Xcode project
         run: |
-          python3 ../scripts/prepare_catpaw_runtime.py --platform ios --destination packages/catpaw_runtime/ios/Frameworks
-          flutter pub get
-          python3 ../scripts/prepare_ios_media_runtime.py --package-config .dart_tool/package_config.json
-          cmake -S packages/quickjs_engine/native -B packages/quickjs_engine/native/build -DCMAKE_BUILD_TYPE=Release
-          cmake --build packages/quickjs_engine/native/build --parallel 4
-          flutter test
-          VERSION=$(python3 -c "import json; print(json.load(open('edition-versions.json'))['ios']['versionName'])")
-          BUILD_NUM=$(python3 -c "import json; print(json.load(open('edition-versions.json'))['ios']['buildNumber'])")
+          python3 scripts/prepare_catpaw_runtime.py --platform ios --destination ios/Stage/catpaw-frameworks
+          python3 ios/prepare_ios.py \
+            --min-ios 15.0 \
+            --sdk iphoneos \
+            --python-stage-dir ios/Stage/python-runtime \
+            --catpaw-frameworks-dir ios/Stage/catpaw-frameworks \
+            --mpv-xcframeworks-dir ios/Stage/mpv-xcframeworks
+      - name: Run MarcoIOSCore Swift unit & conformance tests
+        working-directory: ios
+        run: swift test --verbose
+      - name: Build native iOS Release .app, embed runtimes & pack verified IPA
+        run: |
+          set -euo pipefail
+          VERSION=$(python3 -c "import json; print(json.load(open('ios/edition-versions.json'))['ios']['versionName'])")
+          BUILD_NUM=$(python3 -c "import json; print(json.load(open('ios/edition-versions.json'))['ios']['buildNumber'])")
           xcodebuild -version
           xcrun --sdk iphoneos --show-sdk-version
-          if ! flutter build ios "--dart-define=WJ_CMS_ORIGIN=$WJ_CMS_ORIGIN" --release --no-codesign --build-name="$VERSION" --build-number="$BUILD_NUM" --verbose > build/ios-build.log 2>&1; then
-            tail -n 160 build/ios-build.log
+          if ! xcodebuild \
+            -project ios/RunnerProject/MarcoMovieIOS.xcodeproj \
+            -scheme MarcoMovieIOS \
+            -sdk iphoneos \
+            -configuration Release \
+            -derivedDataPath ios/DerivedData \
+            MARKETING_VERSION="$VERSION" \
+            CURRENT_PROJECT_VERSION="$BUILD_NUM" \
+            CODE_SIGN_IDENTITY="" \
+            CODE_SIGNING_REQUIRED=NO \
+            CODE_SIGNING_ALLOWED=NO \
+            build > ios/build-ios.log 2>&1; then
+            echo "=== xcodebuild Release failed; last 200 lines of ios/build-ios.log ===" >&2
+            tail -n 200 ios/build-ios.log >&2
             exit 1
           fi
-          python3 ../scripts/prepare_ios_python_runtime.py embed --stage-dir build/python-runtime --app build/ios/iphoneos/Runner.app
-          python3 patch_ios_ipa.py --min-ios 15.0 build/ios/iphoneos/Runner.app
+          APP_PATH="ios/DerivedData/Build/Products/Release-iphoneos/MarcoMovieIOS.app"
+          python3 ios/prepare_ios.py \
+            --embed-runtimes \
+            --app "$APP_PATH" \
+            --sdk iphoneos \
+            --python-stage-dir ios/Stage/python-runtime \
+            --catpaw-frameworks-dir ios/Stage/catpaw-frameworks \
+            --mpv-xcframeworks-dir ios/Stage/mpv-xcframeworks
+          mkdir -p ios/dist
           IPA_NAME="MarcoMovie-$VERSION-ios-unsigned.ipa"
-          mkdir -p build/ios/ipa/Payload dist
-          cp -r build/ios/iphoneos/Runner.app build/ios/ipa/Payload/
-          (cd build/ios/ipa && zip -qry "$GITHUB_WORKSPACE/flutter/dist/$IPA_NAME" Payload)
-          (cd dist && shasum -a 256 "$IPA_NAME" > "$IPA_NAME.sha256")
-          python3 ../scripts/platform_package_names.py --folder dist --platform ios --version "$VERSION"
+          python3 ios/patch_ios_ipa.py "$APP_PATH" \
+            --min-ios 15.0 \
+            --expected-version "$VERSION" \
+            --expected-build "$BUILD_NUM" \
+            --ipa "ios/dist/$IPA_NAME"
+          (cd ios/dist && shasum -a 256 "$IPA_NAME" > "$IPA_NAME.sha256")
+          cat "ios/dist/$IPA_NAME.sha256"
       - uses: actions/upload-artifact@v4
         with:
           name: MarcoMovie-iOS-iPadOS-IPA
           path: |
-            flutter/dist/*.ipa
-            flutter/dist/*.sha256
-
+            ios/dist/MarcoMovie-*-ios-unsigned.ipa
+            ios/dist/MarcoMovie-*-ios-unsigned.ipa.sha256
       - name: Retain iOS build diagnostics on failure
         if: failure()
         uses: actions/upload-artifact@v4
         with:
           name: iOS-build-diagnostics
           retention-days: 7
+          if-no-files-found: ignore
           path: |
-            flutter/build/ios-build.log
-            flutter/build/python-runtime/crypto-logs/*.log
-            flutter/build/python-runtime/lxml-logs/*.log
-            flutter/build/python-runtime/lxml-logs/*.json
-            flutter/ios/Pods/Target Support Files/catpaw_runtime/*.xcconfig
+            ios/build-ios.log
+            ios/Stage/python-runtime/crypto-logs/*.log
+            ios/Stage/python-runtime/lxml-logs/*.log
+            ios/Stage/python-runtime/lxml-logs/*.json
 
   build-ios14:
     if: github.event_name != 'workflow_dispatch' || inputs.target == 'all' || inputs.target == 'ios'
-    name: Build iOS 14.0+ Compat (.ipa unsigned, Xcode 16 / iOS 14.0+ Universal)
+    name: Build iOS 14.0+ Native Compat (.ipa unsigned, Xcode 16 / iOS 14.0+ Universal)
     needs: [verify-and-checks]
     runs-on: macos-15
     timeout-minutes: 60
@@ -694,6 +740,9 @@ jobs:
       MARCOMOVIE_IOS_MIN_TARGET: "14.0"
     steps:
       - uses: actions/checkout@v4
+      - uses: actions/setup-python@v5
+        with:
+          python-version: "3.12"
       - name: Select newest installed Xcode 16 (supports real iOS 14.0 deployment target)
         run: |
           BEST_XCODE=""
@@ -711,14 +760,7 @@ jobs:
           fi
           xcodebuild -version
           xcrun --sdk iphoneos --show-sdk-version
-      - uses: actions/setup-node@v4
-        with:
-          node-version: "22.22.3"
-      - uses: subosito/flutter-action@v2
-        with:
-          channel: "stable"
-          flutter-version: "3.38.9"
-      - name: Fetch verified iOS runtime inputs
+      - name: Fetch verified iOS native runtime inputs (CPython + CatPaw + libmpv v0.6.0)
         env:
           GH_TOKEN: ${{ github.token }}
         run: |
@@ -740,12 +782,7 @@ jobs:
               if hashlib.sha256(target.read_bytes()).hexdigest() != expected:
                   raise ValueError('Runtime asset SHA-256 mismatch')
           PY
-      - name: Generate iOS 14 platform runner
-        working-directory: flutter
-        run: |
-          python3 prepare_platform.py
-          flutter create --platforms=ios --org com.pilipala --project-name=marco_movie .
-          python3 prepare_platform.py
+          python3 ios/prepare_ios.py --fetch-mpv-dir ios/Stage/mpv-xcframeworks
       - name: Identify iOS Python stage inputs and toolchain
         id: ios-python-cache-key
         run: |
@@ -755,63 +792,116 @@ jobs:
         id: ios-python-cache
         uses: actions/cache/restore@v4
         with:
-          path: flutter/build/python-runtime
+          path: ios/Stage/python-runtime
           key: ${{ steps.ios-python-cache-key.outputs.key }}
       - name: Prepare verified iOS Python stage
-        working-directory: flutter
         env:
           GH_TOKEN: ${{ github.token }}
         run: |
-          python3 ../scripts/ios_runtime_cache.py validate --stage-dir build/python-runtime --target device --arch arm64
-          python3 ../scripts/prepare_ios_python_runtime.py prepare --stage-dir build/python-runtime --frameworks packages/python_source_runtime/ios/Frameworks
+          python3 scripts/ios_runtime_cache.py validate --stage-dir ios/Stage/python-runtime --target device --arch arm64
+          python3 scripts/prepare_ios_python_runtime.py prepare --stage-dir ios/Stage/python-runtime --frameworks ios/Stage/python-frameworks
       - name: Save verified iOS Python stage
         if: steps.ios-python-cache.outputs.cache-hit != 'true'
         uses: actions/cache/save@v4
         with:
-          path: flutter/build/python-runtime
+          path: ios/Stage/python-runtime
           key: ${{ steps.ios-python-cache-key.outputs.key }}
-      - name: Build iOS 14.0+ Compat IPA
-        working-directory: flutter
-        env:
-          GH_TOKEN: ${{ github.token }}
+      - name: Stage CatPaw NodeMobile XCFramework & prepare native iOS 14.0 Xcode project
         run: |
-          python3 ../scripts/prepare_catpaw_runtime.py --platform ios --destination packages/catpaw_runtime/ios/Frameworks
-          flutter pub get
-          python3 ../scripts/prepare_ios_media_runtime.py --package-config .dart_tool/package_config.json
-          VERSION=$(python3 -c "import json; print(json.load(open('edition-versions.json'))['ios']['versionName'])")
-          BUILD_NUM=$(python3 -c "import json; print(json.load(open('edition-versions.json'))['ios']['buildNumber'])")
+          python3 scripts/prepare_catpaw_runtime.py --platform ios --destination ios/Stage/catpaw-frameworks
+          python3 ios/prepare_ios.py \
+            --min-ios 14.0 \
+            --sdk iphoneos \
+            --python-stage-dir ios/Stage/python-runtime \
+            --catpaw-frameworks-dir ios/Stage/catpaw-frameworks \
+            --mpv-xcframeworks-dir ios/Stage/mpv-xcframeworks
+      - name: Build native iOS 14.0+ Release .app, embed runtimes & pack verified IPA
+        run: |
+          set -euo pipefail
+          VERSION=$(python3 -c "import json; print(json.load(open('ios/edition-versions.json'))['ios']['versionName'])")
+          BUILD_NUM=$(python3 -c "import json; print(json.load(open('ios/edition-versions.json'))['ios']['buildNumber'])")
           xcodebuild -version
           xcrun --sdk iphoneos --show-sdk-version
-          if ! flutter build ios "--dart-define=WJ_CMS_ORIGIN=$WJ_CMS_ORIGIN" --release --no-codesign --build-name="$VERSION" --build-number="$BUILD_NUM" --verbose > build/ios-build.log 2>&1; then
-            tail -n 160 build/ios-build.log
+          if ! xcodebuild \
+            -project ios/RunnerProject/MarcoMovieIOS.xcodeproj \
+            -scheme MarcoMovieIOS \
+            -sdk iphoneos \
+            -configuration Release \
+            -derivedDataPath ios/DerivedData \
+            MARKETING_VERSION="$VERSION" \
+            CURRENT_PROJECT_VERSION="$BUILD_NUM" \
+            CODE_SIGN_IDENTITY="" \
+            CODE_SIGNING_REQUIRED=NO \
+            CODE_SIGNING_ALLOWED=NO \
+            build > ios/build-ios.log 2>&1; then
+            echo "=== xcodebuild Release (iOS 14) failed; last 200 lines of ios/build-ios.log ===" >&2
+            tail -n 200 ios/build-ios.log >&2
             exit 1
           fi
-          python3 ../scripts/prepare_ios_python_runtime.py embed --stage-dir build/python-runtime --app build/ios/iphoneos/Runner.app
-          python3 patch_ios_ipa.py --min-ios 14.0 build/ios/iphoneos/Runner.app
+          APP_PATH="ios/DerivedData/Build/Products/Release-iphoneos/MarcoMovieIOS.app"
+          python3 ios/prepare_ios.py \
+            --embed-runtimes \
+            --app "$APP_PATH" \
+            --sdk iphoneos \
+            --python-stage-dir ios/Stage/python-runtime \
+            --catpaw-frameworks-dir ios/Stage/catpaw-frameworks \
+            --mpv-xcframeworks-dir ios/Stage/mpv-xcframeworks
+          mkdir -p ios/dist
           IPA_NAME="MarcoMovie-$VERSION-ios14-unsigned.ipa"
-          mkdir -p build/ios/ipa/Payload dist
-          cp -r build/ios/iphoneos/Runner.app build/ios/ipa/Payload/
-          (cd build/ios/ipa && zip -qry "$GITHUB_WORKSPACE/flutter/dist/$IPA_NAME" Payload)
-          (cd dist && shasum -a 256 "$IPA_NAME" > "$IPA_NAME.sha256")
+          python3 ios/patch_ios_ipa.py "$APP_PATH" \
+            --min-ios 14.0 \
+            --expected-version "$VERSION" \
+            --expected-build "$BUILD_NUM" \
+            --ipa "ios/dist/$IPA_NAME"
+          (cd ios/dist && shasum -a 256 "$IPA_NAME" > "$IPA_NAME.sha256")
+          cat "ios/dist/$IPA_NAME.sha256"
       - uses: actions/upload-artifact@v4
         with:
           name: MarcoMovie-iOS14-Compat-IPA
           path: |
-            flutter/dist/*ios14*.ipa
-            flutter/dist/*ios14*.sha256
-
+            ios/dist/*ios14*.ipa
+            ios/dist/*ios14*.sha256
       - name: Retain iOS 14 build diagnostics on failure
         if: failure()
         uses: actions/upload-artifact@v4
         with:
           name: iOS14-build-diagnostics
           retention-days: 7
+          if-no-files-found: ignore
           path: |
-            flutter/build/ios-build.log
-            flutter/build/python-runtime/crypto-logs/*.log
-            flutter/build/python-runtime/lxml-logs/*.log
-            flutter/build/python-runtime/lxml-logs/*.json
-            flutter/ios/Pods/Target Support Files/catpaw_runtime/*.xcconfig
+            ios/build-ios.log
+            ios/Stage/python-runtime/crypto-logs/*.log
+            ios/Stage/python-runtime/lxml-logs/*.log
+            ios/Stage/python-runtime/lxml-logs/*.json
+
+  verify-ios-simulator:
+    if: github.event_name != 'workflow_dispatch' || inputs.target == 'all' || inputs.target == 'ios'
+    name: Verify iOS & iPadOS Simulator (iPhone + iPad Portrait/Landscape HD Screenshots)
+    needs: [verify-and-checks]
+    runs-on: macos-15
+    timeout-minutes: 60
+    steps:
+      - uses: actions/checkout@v4
+      - uses: actions/setup-python@v5
+        with:
+          python-version: "3.12"
+      - name: Prepare light-simulator native iOS project
+        run: python3 ios/prepare_ios.py --light-simulator --sdk iphonesimulator --min-ios 15.0
+      - name: Run MarcoIOSCore Swift regression test suite
+        working-directory: ios
+        run: swift test --verbose
+      - name: Run iPhone + iPad Portrait + iPad Landscape Simulator verification & HD screenshots
+        run: python3 ios/run_ios_simulator_verify.py --output-dir ios/sim-evidence
+      - name: Upload iOS/iPadOS Simulator verification evidence
+        if: always()
+        uses: actions/upload-artifact@v4
+        with:
+          name: MarcoMovie-iOS-Simulator-Evidence
+          if-no-files-found: warn
+          path: |
+            ios/sim-evidence/simulator-report.json
+            ios/sim-evidence/*.log
+            ios/sim-evidence/screenshots/*.png
 
   build-appletv:
     if: github.event_name != 'workflow_dispatch' || inputs.target == 'all' || inputs.target == 'appletv'
@@ -857,6 +947,83 @@ jobs:
           path: |
             flutter/dist/*.ipa
             flutter/dist/*.sha256
+
+  harmony-ui-evidence:
+    name: Record HarmonyOS Flutter interaction and artwork evidence
+    if: github.event_name == 'workflow_dispatch' && inputs.target == 'harmonyos'
+    runs-on: ubuntu-latest
+    timeout-minutes: 30
+    steps:
+      - uses: actions/checkout@v4
+      - uses: actions/checkout@v4
+        with:
+          ref: 6dd83b707cd20b105cca9189bdec30e2a5b51718
+          path: baseline-ui
+      - uses: actions/checkout@v4
+        with:
+          ref: 649dc13b778fba4fa19d74206deae45f16dd0b53
+          path: baseline-dock
+      - uses: subosito/flutter-action@v2
+        with:
+          channel: stable
+          flutter-version: "3.38.9"
+      - uses: ErBWs/setup-ohos@v2
+        with:
+          version: "26.0.0.821"
+          cache: true
+      - name: Prepare playback and Dock baselines and render identical device profiles
+        run: |
+          sudo apt-get update -qq
+          sudo apt-get install -y ffmpeg fonts-noto-cjk
+          for project in flutter baseline-ui/flutter baseline-dock/flutter; do
+            (cd "$project" && python3 prepare_platform.py && flutter pub get)
+          done
+          python3 scripts/record_harmony_ui.py --only all --baseline-worktree baseline-ui \
+            --dock-baseline-worktree baseline-dock \
+            --sdk-fonts "$HOS_SDK_HOME/default/hms/previewer/resources/fonts" \
+            --cjk-font /usr/share/fonts/opentype/noto/NotoSansCJK-Regular.ttc
+      - uses: actions/upload-artifact@v4
+        with:
+          name: MarcoMovie-HarmonyOS-UI-Evidence
+          path: dist/harmony7-ui/
+          if-no-files-found: error
+
+  harmony-arkui-dock-preview:
+    name: Capture native ArkUI Dock on the HarmonyOS SDK Previewer
+    if: github.event_name == 'workflow_dispatch' && inputs.target == 'harmonyos-native-preview'
+    runs-on: macos-15-intel
+    timeout-minutes: 25
+    steps:
+      - uses: actions/checkout@v4
+      - uses: actions/setup-python@v5
+        with:
+          python-version: "3.12"
+      - uses: ErBWs/setup-ohos@v2
+        with:
+          version: "26.0.0.821"
+          cache: true
+      - name: Build and drive the production Dock in the official ArkUI renderer
+        run: |
+          python -m pip install 'websockets>=15,<17' 'Pillow>=11,<13'
+          command -v ffmpeg || brew install ffmpeg
+          tools="$(dirname "$HOS_SDK_HOME")"
+          host="$RUNNER_TEMP/marco-arkui-dock"
+          python scripts/build_ohos_dock_preview.py --tools "$tools" --workspace "$host" --component-snapshots
+          python scripts/build_ohos_dock_preview.py --tools "$tools" --workspace "$host-plain" --plain --component-snapshots
+          python scripts/capture_ohos_dock_preview.py --tools "$tools" --workspace "$host" \
+            --plain-workspace "$host-plain" --out dist/harmony-arkui-dock
+      - name: Summarize native compositor and component results
+        if: always()
+        run: |
+          find dist/harmony-arkui-dock -name report.json -exec cat {} \;
+          find dist/harmony-arkui-dock -name native-crash-stack.txt -exec head -35 {} \;
+
+      - uses: actions/upload-artifact@v4
+        if: always()
+        with:
+          name: MarcoMovie-HarmonyOS-Native-ArkUI-Dock
+          path: dist/harmony-arkui-dock/
+          if-no-files-found: warn
 
   build-harmonyos:
     if: github.event_name != 'workflow_dispatch' || inputs.target == 'all' || inputs.target == 'harmonyos'

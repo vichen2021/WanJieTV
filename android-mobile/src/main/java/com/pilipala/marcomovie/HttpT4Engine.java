@@ -65,12 +65,22 @@ public final class HttpT4Engine implements SourceEngine {
         return call("ac", "detail", "t", id, "pg", Integer.toString(page), "ext", encoded);
     }
 
+    public boolean supportsCustomAction() {
+        return false;
+    }
+
+    @Override
     public String detail(String id) throws Exception {
         return call("ac", "detail", "ids", id);
     }
 
     public String search(String keyword, int page) throws Exception {
-        return call("wd", keyword, "quick", "false", "pg", Integer.toString(page));
+        return search(keyword, page, false);
+    }
+
+    @Override
+    public String search(String keyword, int page, boolean quick) throws Exception {
+        return call("wd", keyword, "quick", quick ? "true" : "false", "pg", Integer.toString(page));
     }
 
     public String player(String flag, String id) throws Exception {

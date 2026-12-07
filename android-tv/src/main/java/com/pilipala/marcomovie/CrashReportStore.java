@@ -381,6 +381,35 @@ final class CrashReportStore {
         }
     }
 
+    /** Only Java frame names from the main thread enter a user-reviewable ANR report. */
+    static String mainThreadFrames(java.io.InputStream trace) throws java.io.IOException {
+        if (trace == null) return "";
+        byte[] buffer = new byte[96 * 1024];
+        int total = 0, n;
+        while (total < buffer.length && (n = trace.read(buffer, total, buffer.length - total)) > 0)
+            total += n;
+        StringBuilder frames = new StringBuilder();
+        boolean main = false;
+        int count = 0;
+        for (String raw : new String(buffer, 0, total, "UTF-8").split("\\n")) {
+            String line = raw.trim();
+            if (line.startsWith("\"")) {
+                if (main) break;
+                main = line.startsWith("\"main\"");
+            } else if (main && line.startsWith("at ")) {
+                int end = line.indexOf('(');
+                if (end > 3 && end <= 240) {
+                    String method = line.substring(3, end);
+                    if (method.matches("[\\w.$<>]+")) {
+                        frames.append("\n  at ").append(method);
+                        if (++count == 16) break;
+                    }
+                }
+            }
+        }
+        return frames.toString();
+    }
+
     private static final class Api30ExitReasonHelper {
         static void collect(MainActivity activity) {
             if (Build.VERSION.SDK_INT < 30) return;
@@ -443,6 +472,14 @@ final class CrashReportStore {
                                 + " / RSS(KB): "
                                 + info.getRss()
                                 + (desc.isEmpty() ? "" : ("\nDescription: " + desc));
+                if (reason == ApplicationExitInfo.REASON_ANR) {
+                    try (java.io.InputStream input = info.getTraceInputStream()) {
+                        String frames = mainThreadFrames(input);
+                        if (!frames.isEmpty()) r.stackTrace += "\nMain thread:" + frames;
+                    } catch (Exception unavailable) {
+                        // Some television firmware supplies an exit reason without a trace.
+                    }
+                }
                 r.fingerprint =
                         computeFingerprint(
                                 kind, "reason_" + reason + "_sig_" + info.getStatus(), desc);

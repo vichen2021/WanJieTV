@@ -4,9 +4,20 @@
 #include <pthread.h>
 #include <Python.h>
 
+#define MAX_BRIDGE_INPUT_BYTES (4 * 1024 * 1024)
+#define MAX_BRIDGE_RESPONSE_BYTES (8 * 1024 * 1024)
+
 static pthread_mutex_t g_init_lock = PTHREAD_MUTEX_INITIALIZER;
 static int g_initialized = 0;
 static PyObject *g_runner_mod = NULL;
+
+static int jni_clear_if_exception(JNIEnv *env) {
+    if ((*env)->ExceptionCheck(env)) {
+        (*env)->ExceptionClear(env);
+        return 1;
+    }
+    return 0;
+}
 
 static char *jbytes_to_cstr(JNIEnv *env, jbyteArray arr, jsize *out_len) {
     if (arr == NULL) {
@@ -16,21 +27,41 @@ static char *jbytes_to_cstr(JNIEnv *env, jbyteArray arr, jsize *out_len) {
         return empty;
     }
     jsize len = (*env)->GetArrayLength(env, arr);
+    if (jni_clear_if_exception(env) || len < 0 || len > MAX_BRIDGE_INPUT_BYTES) {
+        return NULL;
+    }
     char *buf = (char *)malloc((size_t)len + 1);
     if (!buf) return NULL;
     if (len > 0) {
         (*env)->GetByteArrayRegion(env, arr, 0, len, (jbyte *)buf);
+        if (jni_clear_if_exception(env)) {
+            free(buf);
+            return NULL;
+        }
     }
     buf[len] = '\0';
     if (out_len) *out_len = len;
     return buf;
 }
 
+static jbyteArray error_json_jbytes(JNIEnv *env, const char *prefix, const char *detail);
+
 static jbyteArray cstr_to_jbytes(JNIEnv *env, const char *data, Py_ssize_t len) {
     if (!data || len < 0) len = 0;
+    if (len > MAX_BRIDGE_RESPONSE_BYTES) {
+        return error_json_jbytes(
+                env, "Python response too large", "exceeded 8MB bridge limit");
+    }
     jbyteArray arr = (*env)->NewByteArray(env, (jsize)len);
-    if (arr && len > 0) {
+    if (jni_clear_if_exception(env) || !arr) {
+        return NULL;
+    }
+    if (len > 0) {
         (*env)->SetByteArrayRegion(env, arr, 0, (jsize)len, (const jbyte *)data);
+        if (jni_clear_if_exception(env)) {
+            (*env)->DeleteLocalRef(env, arr);
+            return NULL;
+        }
     }
     return arr;
 }
@@ -38,25 +69,48 @@ static jbyteArray cstr_to_jbytes(JNIEnv *env, const char *data, Py_ssize_t len) 
 static jbyteArray error_json_jbytes(JNIEnv *env, const char *prefix, const char *detail) {
     const char *p = prefix ? prefix : "Python error";
     const char *d = detail ? detail : "";
-    size_t cap = strlen(p) + strlen(d) * 2 + 64;
+    size_t cap = strlen(p) * 6 + strlen(d) * 6 + 64;
     char *buf = (char *)malloc(cap);
     if (!buf) return NULL;
+    char *limit = buf + cap - 8;
     char *w = buf;
     w += sprintf(w, "{\"ok\":false,\"error\":\"");
-    for (const char *s = p; *s; s++) {
-        if (*s == '"' || *s == '\\') *w++ = '\\';
-        *w++ = (*s == '\n' || *s == '\r') ? ' ' : *s;
+    for (const char *s = p; *s && w < limit; s++) {
+        unsigned char ch = (unsigned char)*s;
+        if (ch == '"' || ch == '\\') {
+            *w++ = '\\';
+            *w++ = (char)ch;
+        } else if (ch < 0x20) {
+            *w++ = ' ';
+        } else {
+            *w++ = (char)ch;
+        }
     }
-    if (*d) {
+    if (*d && w < limit) {
         *w++ = ':';
         *w++ = ' ';
-        for (const char *s = d; *s; s++) {
-            if (*s == '"' || *s == '\\') *w++ = '\\';
-            *w++ = (*s == '\n' || *s == '\r') ? ' ' : *s;
+        for (const char *s = d; *s && w < limit; s++) {
+            unsigned char ch = (unsigned char)*s;
+            if (ch == '"' || ch == '\\') {
+                *w++ = '\\';
+                *w++ = (char)ch;
+            } else if (ch < 0x20) {
+                *w++ = ' ';
+            } else {
+                *w++ = (char)ch;
+            }
         }
     }
     w += sprintf(w, "\"}");
-    jbyteArray out = cstr_to_jbytes(env, buf, (Py_ssize_t)(w - buf));
+    Py_ssize_t out_len = (Py_ssize_t)(w - buf);
+    jbyteArray out = (*env)->NewByteArray(env, (jsize)out_len);
+    if (!jni_clear_if_exception(env) && out && out_len > 0) {
+        (*env)->SetByteArrayRegion(env, out, 0, (jsize)out_len, (const jbyte *)buf);
+        if (jni_clear_if_exception(env)) {
+            (*env)->DeleteLocalRef(env, out);
+            out = NULL;
+        }
+    }
     free(buf);
     return out;
 }
@@ -124,46 +178,57 @@ Java_com_pilipala_marcomovie_NativePythonEngine_nativeInit(
     char *c_runner = jbytes_to_cstr(env, runnerDir, NULL);
     char *c_cacert = jbytes_to_cstr(env, cacertPath, NULL);
 
-    if (c_cacert && c_cacert[0]) {
-        setenv("SSL_CERT_FILE", c_cacert, 1);
-        setenv("REQUESTS_CA_BUNDLE", c_cacert, 1);
-    }
-    if (c_home && c_home[0]) {
-        setenv("HOME", c_home, 1);
-        setenv("TMPDIR", c_home, 1);
-    }
-
-    PyConfig config;
-    PyConfig_InitIsolatedConfig(&config);
-    config.write_bytecode = 0;
-    config.install_signal_handlers = 0;
-    config.parse_argv = 0;
-    config.module_search_paths_set = 1;
-
-    int path_err = 0;
-    path_err |= append_wide_path(&config, c_runner);
-    path_err |= append_wide_path(&config, c_site);
-    path_err |= append_wide_path(&config, c_stdlib);
-    path_err |= append_wide_path(&config, c_dynload);
-
     jbyteArray out = NULL;
-    if (path_err != 0) {
-        PyConfig_Clear(&config);
-        out = error_json_jbytes(env, "PyConfig path setup failed", "");
+    if (!c_home || !c_stdlib || !c_dynload || !c_site || !c_runner || !c_cacert) {
+        out = error_json_jbytes(env, "Native init bridge allocation failed", "");
     } else {
-        PyStatus status = Py_InitializeFromConfig(&config);
-        PyConfig_Clear(&config);
-        if (PyStatus_Exception(status)) {
-            out = error_json_jbytes(env, "Py_InitializeFromConfig failed", status.err_msg);
+        PyConfig config;
+        PyConfig_InitIsolatedConfig(&config);
+        config.write_bytecode = 0;
+        config.install_signal_handlers = 0;
+        config.parse_argv = 0;
+        config.module_search_paths_set = 1;
+
+        int path_err = 0;
+        path_err |= append_wide_path(&config, c_runner);
+        path_err |= append_wide_path(&config, c_site);
+        path_err |= append_wide_path(&config, c_stdlib);
+        path_err |= append_wide_path(&config, c_dynload);
+
+        if (path_err != 0) {
+            PyConfig_Clear(&config);
+            out = error_json_jbytes(env, "PyConfig path setup failed", "");
         } else {
-            g_runner_mod = PyImport_ImportModule("android_runner");
-            if (!g_runner_mod) {
-                out = fetch_py_exception_jbytes(env, "Failed to import android_runner");
-                PyEval_SaveThread();
+            PyStatus status = Py_InitializeFromConfig(&config);
+            PyConfig_Clear(&config);
+            if (PyStatus_Exception(status)) {
+                out = error_json_jbytes(env, "Py_InitializeFromConfig failed", status.err_msg);
             } else {
-                g_initialized = 1;
-                PyEval_SaveThread();
-                out = cstr_to_jbytes(env, "{\"ok\":true}", 11);
+                g_runner_mod = PyImport_ImportModule("android_runner");
+                if (!g_runner_mod) {
+                    out = fetch_py_exception_jbytes(env, "Failed to import android_runner");
+                    PyEval_SaveThread();
+                } else {
+                    PyObject *cfg_fn = PyObject_GetAttrString(g_runner_mod, "configure_runtime");
+                    if (cfg_fn && PyCallable_Check(cfg_fn)) {
+                        PyObject *p_home = PyUnicode_DecodeUTF8(
+                                c_home, (Py_ssize_t)strlen(c_home), "replace");
+                        PyObject *p_cacert = PyUnicode_DecodeUTF8(
+                                c_cacert, (Py_ssize_t)strlen(c_cacert), "replace");
+                        if (p_home && p_cacert) {
+                            PyObject *cfg_ret = PyObject_CallFunctionObjArgs(
+                                    cfg_fn, p_home, p_cacert, NULL);
+                            Py_XDECREF(cfg_ret);
+                        }
+                        Py_XDECREF(p_home);
+                        Py_XDECREF(p_cacert);
+                    }
+                    Py_XDECREF(cfg_fn);
+                    PyErr_Clear();
+                    g_initialized = 1;
+                    PyEval_SaveThread();
+                    out = cstr_to_jbytes(env, "{\"ok\":true}", 11);
+                }
             }
         }
     }

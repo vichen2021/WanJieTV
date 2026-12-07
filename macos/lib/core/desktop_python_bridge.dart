@@ -42,8 +42,12 @@ class DesktopPythonBridge implements PythonSourceChannel {
     String? runnerScript,
     this.maxSessions = 4,
     this.defaultTimeout = const Duration(seconds: 12),
+    Map<String, String>? extraEnv,
   }) : _explicitExecutable = pythonExecutable,
-       _explicitRunner = runnerScript {
+       _explicitRunner = runnerScript,
+       _extraEnv = extraEnv == null
+           ? null
+           : Map<String, String>.unmodifiable(extraEnv) {
     if (maxSessions < 1 || maxSessions > 16) {
       throw ArgumentError.value(maxSessions, 'maxSessions');
     }
@@ -60,8 +64,30 @@ class DesktopPythonBridge implements PythonSourceChannel {
   @visibleForTesting
   static String? runnerOverride;
 
+  static String? _syncedNetdiskConfigJson;
+  static String? _syncedNetdiskConfigPath;
+
+  /// Updates the synchronized netdisk config JSON / on-disk path passed to
+  /// newly spawned desktop Python workers via `MARCOMOVIE_NETDISK_CONFIG`
+  /// (and optional `MARCOMOVIE_NETDISK_CONFIG_PATH`) in the sanitized env.
+  static void updateSyncedNetdiskConfig(
+    String? rawJson, {
+    String? configPath,
+  }) {
+    final trimmed = rawJson?.trim() ?? '';
+    _syncedNetdiskConfigJson = trimmed.isEmpty ? null : trimmed;
+    if (configPath != null) {
+      final trimmedPath = configPath.trim();
+      _syncedNetdiskConfigPath = trimmedPath.isEmpty ? null : trimmedPath;
+    }
+  }
+
+  @visibleForTesting
+  static String? get syncedNetdiskConfigForTesting => _syncedNetdiskConfigJson;
+
   final String? _explicitExecutable;
   final String? _explicitRunner;
+  final Map<String, String>? _extraEnv;
   final int maxSessions;
   final Duration defaultTimeout;
 
@@ -99,14 +125,22 @@ class DesktopPythonBridge implements PythonSourceChannel {
       if (file.existsSync()) return file.path;
     }
     final appDir = File(Platform.resolvedExecutable).parent.path;
+    final sep = Platform.pathSeparator;
     if (Platform.isWindows) {
-      final bundled = File('$appDir${Platform.pathSeparator}data'
-          '${Platform.pathSeparator}python${Platform.pathSeparator}python.exe');
+      final bundled = File('$appDir${sep}data${sep}python${sep}python.exe');
       if (bundled.existsSync()) return bundled.path;
+    } else if (Platform.isMacOS) {
+      final contentsDir = File(appDir).parent.path;
+      final macCandidates = <String>[
+        '$appDir${sep}data${sep}python${sep}bin${sep}python3',
+        '$contentsDir${sep}Frameworks${sep}python${sep}bin${sep}python3',
+        '$contentsDir${sep}Resources${sep}python${sep}bin${sep}python3',
+      ];
+      for (final candidate in macCandidates) {
+        if (File(candidate).existsSync()) return candidate;
+      }
     } else {
-      final bundled = File('$appDir${Platform.pathSeparator}data'
-          '${Platform.pathSeparator}python${Platform.pathSeparator}bin'
-          '${Platform.pathSeparator}python3');
+      final bundled = File('$appDir${sep}data${sep}python${sep}bin${sep}python3');
       if (bundled.existsSync()) return bundled.path;
     }
     return null;
@@ -137,17 +171,19 @@ class DesktopPythonBridge implements PythonSourceChannel {
       if (packaged.existsSync()) return packaged.path;
     }
     final appDir = File(Platform.resolvedExecutable).parent.path;
+    final contentsDir = File(appDir).parent.path;
+    final sep = Platform.pathSeparator;
     final candidates = [
-      '$appDir${Platform.pathSeparator}data${Platform.pathSeparator}python'
-          '${Platform.pathSeparator}marco_host${Platform.pathSeparator}desktop_runner.py',
-      '$appDir${Platform.pathSeparator}data${Platform.pathSeparator}flutter_assets'
-          '${Platform.pathSeparator}assets${Platform.pathSeparator}python-host'
-          '${Platform.pathSeparator}desktop_runner.py',
-      '${Directory.current.path}${Platform.pathSeparator}assets'
-          '${Platform.pathSeparator}python-host${Platform.pathSeparator}desktop_runner.py',
-      '${Directory.current.path}${Platform.pathSeparator}flutter'
-          '${Platform.pathSeparator}assets${Platform.pathSeparator}python-host'
-          '${Platform.pathSeparator}desktop_runner.py',
+      '$appDir${sep}data${sep}python${sep}marco_host${sep}desktop_runner.py',
+      '$appDir${sep}data${sep}flutter_assets${sep}assets${sep}python-host${sep}desktop_runner.py',
+      if (Platform.isMacOS) ...[
+        '$contentsDir${sep}Frameworks${sep}App.framework${sep}Resources${sep}flutter_assets${sep}assets${sep}python-host${sep}desktop_runner.py',
+        '$contentsDir${sep}Resources${sep}flutter_assets${sep}assets${sep}python-host${sep}desktop_runner.py',
+        '$contentsDir${sep}Resources${sep}python-host${sep}desktop_runner.py',
+      ],
+      '${Directory.current.path}${sep}assets${sep}python-host${sep}desktop_runner.py',
+      '${Directory.current.path}${sep}macos${sep}assets${sep}python-host${sep}desktop_runner.py',
+      '${Directory.current.path}${sep}flutter${sep}assets${sep}python-host${sep}desktop_runner.py',
     ];
     for (final path in candidates) {
       final file = File(path);
@@ -175,11 +211,13 @@ class DesktopPythonBridge implements PythonSourceChannel {
   }) {
     final exe = resolvePythonExecutable(explicit: pythonExecutable);
     if (exe == null) {
-      return const PythonRuntimeStatus(
+      return PythonRuntimeStatus(
         ready: false,
         backend: 'unavailable',
         version: '',
-        reason: '未检测到内置 Python 3.11 运行时 (data/python/python.exe)',
+        reason: Platform.isMacOS
+            ? '未检测到 Python 3 运行时（可安装 Homebrew python3 或 Xcode CLT）'
+            : '未检测到内置 Python 3.11 运行时 (data/python/python.exe)',
       );
     }
     final runner = resolveRunnerScript(
@@ -201,7 +239,7 @@ class DesktopPythonBridge implements PythonSourceChannel {
     ).existsSync();
     return PythonRuntimeStatus(
       ready: true,
-      backend: 'cpython-3.11-desktop',
+      backend: Platform.isMacOS ? 'cpython-macos-desktop' : 'cpython-3.11-desktop',
       version: has311Dll ? '3.11' : '3.x',
       executablePath: exe,
       runnerPath: runner,
@@ -267,19 +305,83 @@ class DesktopPythonBridge implements PythonSourceChannel {
     };
   }();
 
-  static Map<String, String> _sanitizedEnvironment(String pythonExe) {
+  static final RegExp _safeEnvKeyPattern = RegExp(r'^[A-Za-z_][A-Za-z0-9_]*$');
+  static final RegExp _forbiddenEnvKeyPattern = RegExp(
+    r'^(?:PYTHON.*|LD_.*|DYLD_.*|PATH|HOME|USERPROFILE|SYSTEMROOT|WINDIR)$',
+    caseSensitive: false,
+  );
+  static final RegExp _envControlChars = RegExp(r'[\r\n\x00]');
+
+  static bool _isSafeEnvValue(String value) =>
+      value.isNotEmpty &&
+      value.length <= 128 * 1024 &&
+      !_envControlChars.hasMatch(value);
+
+  @visibleForTesting
+  static Map<String, String> buildSanitizedEnvironmentForTesting(
+    String pythonExe, {
+    Map<String, String>? extraEnv,
+    bool includeNetdiskConfig = true,
+  }) => _sanitizedEnvironment(
+    pythonExe,
+    extraEnv: extraEnv,
+    includeNetdiskConfig: includeNetdiskConfig,
+  );
+
+  static Map<String, String> _sanitizedEnvironment(
+    String pythonExe, {
+    Map<String, String>? extraEnv,
+    bool includeNetdiskConfig = false,
+  }) {
     final pyDir = File(pythonExe).parent.path;
     final sysRoot = Platform.environment['SystemRoot'];
     final winDir = Platform.environment['WINDIR'];
-    final temp = Platform.environment['TEMP'] ?? Platform.environment['TMP'];
-    return <String, String>{
+    final temp = Platform.environment['TEMP'] ??
+        Platform.environment['TMP'] ??
+        Platform.environment['TMPDIR'];
+    final home = Platform.environment['HOME'];
+    final sslCert = Platform.environment['SSL_CERT_FILE'];
+    final pathValue = Platform.isWindows
+        ? pyDir
+        : '$pyDir:/opt/homebrew/bin:/usr/local/bin:/usr/bin:/bin';
+    final env = <String, String>{
       if (sysRoot != null && sysRoot.isNotEmpty) 'SystemRoot': sysRoot,
       if (winDir != null && winDir.isNotEmpty) 'WINDIR': winDir,
-      if (temp != null && temp.isNotEmpty) ...{'TEMP': temp, 'TMP': temp},
-      'PATH': pyDir,
+      if (home != null && home.isNotEmpty) 'HOME': home,
+      if (sslCert != null && sslCert.isNotEmpty) 'SSL_CERT_FILE': sslCert,
+      if (temp != null && temp.isNotEmpty) ...{
+        'TEMP': temp,
+        'TMP': temp,
+        'TMPDIR': temp,
+      },
+      'PATH': pathValue,
+      'LANG': 'en_US.UTF-8',
+      'LC_ALL': 'en_US.UTF-8',
       'PYTHONUTF8': '1',
       'PYTHONIOENCODING': 'utf-8',
     };
+    if (includeNetdiskConfig) {
+      final netdiskJson = _syncedNetdiskConfigJson;
+      if (netdiskJson != null && _isSafeEnvValue(netdiskJson)) {
+        env['MARCOMOVIE_NETDISK_CONFIG'] = netdiskJson;
+      }
+      final netdiskPath = _syncedNetdiskConfigPath;
+      if (netdiskPath != null && _isSafeEnvValue(netdiskPath)) {
+        env['MARCOMOVIE_NETDISK_CONFIG_PATH'] = netdiskPath;
+      }
+    }
+    if (extraEnv != null) {
+      extraEnv.forEach((key, value) {
+        final k = key.trim();
+        final v = value.trim();
+        if (_safeEnvKeyPattern.hasMatch(k) &&
+            !_forbiddenEnvKeyPattern.hasMatch(k) &&
+            _isSafeEnvValue(v)) {
+          env[k] = v;
+        }
+      });
+    }
+    return env;
   }
 
   @override
@@ -427,7 +529,11 @@ class _DesktopPythonSession implements PythonNativeSession {
       pythonExecutable,
       ['-I', runnerScript],
       workingDirectory: File(pythonExecutable).parent.path,
-      environment: DesktopPythonBridge._sanitizedEnvironment(pythonExecutable),
+      environment: DesktopPythonBridge._sanitizedEnvironment(
+        pythonExecutable,
+        extraEnv: bridge._extraEnv,
+        includeNetdiskConfig: true,
+      ),
       includeParentEnvironment: false,
     );
     _process = process;

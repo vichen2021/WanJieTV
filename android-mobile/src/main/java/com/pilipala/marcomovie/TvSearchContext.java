@@ -8,7 +8,7 @@ final class TvSearchContext {
     private final long epoch = EPOCH.get();
     private final Object config;
     private final boolean privateMode;
-    private final int engineEpoch;
+    final int engineEpoch;
 
     TvSearchContext(Object config, boolean privateMode, int engineEpoch) {
         this.config = config;

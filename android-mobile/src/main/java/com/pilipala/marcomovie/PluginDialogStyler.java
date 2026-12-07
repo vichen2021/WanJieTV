@@ -114,6 +114,7 @@ final class PluginDialogStyler {
         if (text == null || text.trim().isEmpty()) return null;
         String raw = text.trim();
         String upper = raw.toUpperCase(Locale.ROOT);
+        if (BiliPlayback.label(raw)) return "bili";
         if (raw.contains("夸父") || raw.contains("夸克") || upper.contains("QUARK")) return "quark";
         if (raw.contains("优汐") || upper.contains("UC")) return "uc";
         if (raw.contains("嘟嘟") || raw.contains("百度") || upper.contains("BAIDU")) return "baidu";
@@ -123,6 +124,8 @@ final class PluginDialogStyler {
         if (raw.contains("移动") || raw.contains("139")) return "139";
         if (raw.contains("123")) return "123";
         if (raw.contains("迅雷")) return "thunder";
+        if (raw.contains("光鸭") || upper.contains("GUANGYA")) return "guangya";
+        if (upper.contains("PIKPAK")) return "pikpak";
         return null;
     }
 
@@ -142,6 +145,7 @@ final class PluginDialogStyler {
         if (targetDriveKey == null || targetDriveKey.trim().isEmpty()) return false;
         String detected = detectDriveKeyFromLabel(buttonText);
         return targetDriveKey.trim().equalsIgnoreCase(detected)
+                && !("bili".equals(detected) && BiliPlayback.removesAccount(buttonText))
                 && !isDriveStatusToggleLabel(buttonText);
     }
 
@@ -534,7 +538,9 @@ final class PluginDialogStyler {
             final int maxDialogWidth =
                     tv
                             ? resolveDialogWidthPx(winW, a.dp(88), a.dp(660))
-                            : resolveDialogWidthPx(winW, a.dp(24), a.dp(408));
+                            : (a.isPortrait()
+                                    ? resolveDialogWidthPx(winW, a.dp(16), a.dp(540))
+                                    : resolveDialogWidthPx(winW, a.dp(32), a.dp(520)));
 
             decor.setBackground(new ColorDrawable(Color.TRANSPARENT));
             decor.setPadding(0, 0, 0, 0);
@@ -589,30 +595,45 @@ final class PluginDialogStyler {
             ViewGroup.LayoutParams raw = decor.getLayoutParams();
             if (!(raw instanceof WindowManager.LayoutParams)) return;
             WindowManager.LayoutParams wlp = (WindowManager.LayoutParams) raw;
+            boolean tv = a.isTvDevice();
             boolean changed = false;
             if (wlp.width != targetWidth) {
                 wlp.width = targetWidth;
                 changed = true;
             }
-            int maxHeight = Math.round(screenHeight * (a.isTvDevice() ? 0.88f : 0.84f));
-            if (wlp.height > maxHeight) {
+            int maxHeight =
+                    tv
+                            ? Math.round(screenHeight * 0.88f)
+                            : MobileBottomSheet.computeSafeSheetMaxHeightPx(
+                                    screenHeight, a.statusBarHeight(), a.navigationBarHeight());
+            if (maxHeight > 0
+                    && (wlp.height > maxHeight
+                            || (!tv
+                                    && wlp.height == ViewGroup.LayoutParams.WRAP_CONTENT
+                                    && decor.getHeight() > maxHeight))) {
                 wlp.height = maxHeight;
                 changed = true;
             }
-            if (wlp.gravity != Gravity.CENTER
+            int desiredGravity = tv ? Gravity.CENTER : (Gravity.BOTTOM | Gravity.CENTER_HORIZONTAL);
+            int desiredY = tv ? 0 : Math.max(a.dp(10), a.navigationBarHeight() + a.dp(8));
+            if (wlp.gravity != desiredGravity
                     || wlp.x != 0
-                    || wlp.y != 0
+                    || wlp.y != desiredY
                     || wlp.horizontalMargin != 0f) {
-                wlp.gravity = Gravity.CENTER;
+                wlp.gravity = desiredGravity;
                 wlp.x = 0;
-                wlp.y = 0;
+                wlp.y = desiredY;
                 wlp.horizontalMargin = 0f;
                 changed = true;
             }
+            MobileTheme.Palette mp = tv ? null : MobileTheme.of(a);
+            float minDim = tv ? 0.58f : (mp.isDark ? 0.62f : 0.40f);
+            float targetDim = tv ? 0.68f : (mp.isDark ? 0.66f : 0.44f);
             if ((wlp.flags & WindowManager.LayoutParams.FLAG_DIM_BEHIND) == 0
-                    || wlp.dimAmount < 0.58f) {
+                    || Math.abs(wlp.dimAmount - targetDim) > 0.08f
+                    || wlp.dimAmount < minDim) {
                 wlp.flags |= WindowManager.LayoutParams.FLAG_DIM_BEHIND;
-                wlp.dimAmount = 0.68f;
+                wlp.dimAmount = targetDim;
                 changed = true;
             }
             if (changed) {
@@ -654,25 +675,148 @@ final class PluginDialogStyler {
             if (lpDirty) cardRoot.setLayoutParams(cardLp);
         }
 
-        if (STYLED_CARD_ROOTS.add(cardRoot)) {
-            // Match iOS AppleGlassSurface obsidian-slate palette (#242429 -> #16161B)
-            GradientDrawable glassCard =
-                    new GradientDrawable(
-                            GradientDrawable.Orientation.TOP_BOTTOM,
-                            new int[] {0xf524242a, 0xf816161b});
-            glassCard.setCornerRadius(a.dp(24));
-            glassCard.setStroke(Math.max(1, a.dp(0.9f)), 0x34ffffff);
-            cardRoot.setBackground(glassCard);
-            boolean tv = a.isTvDevice();
-            cardRoot.setPadding(
-                    a.dp(tv ? 20 : 16), a.dp(tv ? 16 : 16), a.dp(tv ? 20 : 16), a.dp(tv ? 14 : 14));
-            cardRoot.setMinimumWidth(0);
-            cardRoot.setClipToPadding(true);
+        boolean tv = a.isTvDevice();
+        if (tv) {
+            if (STYLED_CARD_ROOTS.add(cardRoot)) {
+                // Match iOS AppleGlassSurface obsidian-slate palette (#242429 -> #16161B)
+                GradientDrawable glassCard =
+                        new GradientDrawable(
+                                GradientDrawable.Orientation.TOP_BOTTOM,
+                                new int[] {0xf524242a, 0xf816161b});
+                glassCard.setCornerRadius(a.dp(24));
+                glassCard.setStroke(Math.max(1, a.dp(0.9f)), 0x34ffffff);
+                cardRoot.setBackground(glassCard);
+                cardRoot.setPadding(a.dp(20), a.dp(16), a.dp(20), a.dp(14));
+                cardRoot.setMinimumWidth(0);
+                cardRoot.setClipToPadding(true);
+            }
+        } else {
+            MobileTheme.Palette p = MobileTheme.of(a);
+            String cardKey = (p.isDark ? "d:" : "l:") + p.bgSheet;
+            if (STYLED_CARD_ROOTS.add(cardRoot)
+                    || !hasAppliedKey(cardRoot.getBackground(), cardKey)) {
+                StyledSpiderButtonBg sheetBg = new StyledSpiderButtonBg(cardKey);
+                sheetBg.setColor(p.bgSheet);
+                sheetBg.setCornerRadius(a.dp(24));
+                sheetBg.setStroke(MobileTheme.hairlinePx(a), p.hairline);
+                cardRoot.setBackground(sheetBg);
+                cardRoot.setPadding(a.dp(18), a.dp(16), a.dp(18), a.dp(16));
+                cardRoot.setMinimumWidth(0);
+                cardRoot.setClipToPadding(true);
+            }
         }
 
         styleSubtree(a, cardRoot, cardRoot, winH, 0);
         styleAlertButtonBar(a, cardRoot);
+        if (!tv) {
+            ensureMobileDialogScrollable(a, cardRoot, winH);
+        }
         cardRoot.requestLayout();
+    }
+
+    /**
+     * Issue #246: Ensures tall mobile plugin authorization dialogs (custom AlertDialog panels or
+     * direct LinearLayout cards) never clip controls off-screen by wrapping non-scrollable custom
+     * content inside a ScrollView while keeping title and action buttons reachable.
+     */
+    private static void ensureMobileDialogScrollable(MainActivity a, ViewGroup cardRoot, int winH) {
+        if (cardRoot == null) return;
+        int maxDialogH =
+                MobileBottomSheet.computeSafeSheetMaxHeightPx(
+                        winH, a.statusBarHeight(), a.navigationBarHeight());
+        View customHolder = cardRoot.findViewById(android.R.id.custom);
+        if (customHolder instanceof ViewGroup) {
+            ViewGroup custom = (ViewGroup) customHolder;
+            if (custom.getChildCount() == 1) {
+                View only = custom.getChildAt(0);
+                if (only != null
+                        && !"plugin-dialog-auto-scroll".equals(only.getTag())
+                        && !containsVerticalScrollContainer(only)) {
+                    custom.removeView(only);
+                    ScrollView sv = new ScrollView(a);
+                    sv.setTag("plugin-dialog-auto-scroll");
+                    sv.setFillViewport(false);
+                    sv.setOverScrollMode(View.OVER_SCROLL_IF_CONTENT_SCROLLS);
+                    sv.addView(
+                            only,
+                            new FrameLayout.LayoutParams(
+                                    ViewGroup.LayoutParams.MATCH_PARENT,
+                                    ViewGroup.LayoutParams.WRAP_CONTENT));
+                    custom.addView(
+                            sv,
+                            new FrameLayout.LayoutParams(
+                                    ViewGroup.LayoutParams.MATCH_PARENT,
+                                    ViewGroup.LayoutParams.WRAP_CONTENT));
+                }
+            }
+            if (custom.getParent() instanceof ViewGroup) {
+                View customPanel = (View) custom.getParent();
+                ViewGroup.LayoutParams cplp = customPanel.getLayoutParams();
+                if (cplp instanceof LinearLayout.LayoutParams && maxDialogH > 0) {
+                    LinearLayout.LayoutParams llp = (LinearLayout.LayoutParams) cplp;
+                    if (llp.weight <= 0f) {
+                        llp.weight = 1f;
+                        customPanel.setLayoutParams(llp);
+                    }
+                }
+            }
+            return;
+        }
+        if (cardRoot instanceof LinearLayout
+                && ((LinearLayout) cardRoot).getOrientation() == LinearLayout.VERTICAL
+                && cardRoot.getChildCount() >= 2
+                && !containsVerticalScrollContainer(cardRoot)) {
+            View pinnedButtons = null;
+            List<View> scrollChildren = new ArrayList<>();
+            for (int i = 0; i < cardRoot.getChildCount(); i++) {
+                View ch = cardRoot.getChildAt(i);
+                if ("buttonPanel".equals(resourceEntryName(ch))) {
+                    pinnedButtons = ch;
+                } else {
+                    scrollChildren.add(ch);
+                }
+            }
+            if (!scrollChildren.isEmpty()) {
+                cardRoot.removeAllViews();
+                ScrollView sv = new ScrollView(a);
+                sv.setTag("plugin-dialog-auto-scroll");
+                sv.setFillViewport(false);
+                sv.setOverScrollMode(View.OVER_SCROLL_IF_CONTENT_SCROLLS);
+                LinearLayout inner = new LinearLayout(a);
+                inner.setOrientation(LinearLayout.VERTICAL);
+                for (View ch : scrollChildren) {
+                    inner.addView(ch);
+                }
+                sv.addView(
+                        inner,
+                        new FrameLayout.LayoutParams(
+                                ViewGroup.LayoutParams.MATCH_PARENT,
+                                ViewGroup.LayoutParams.WRAP_CONTENT));
+                LinearLayout.LayoutParams svLp =
+                        new LinearLayout.LayoutParams(ViewGroup.LayoutParams.MATCH_PARENT, 0, 1f);
+                cardRoot.addView(sv, svLp);
+                if (pinnedButtons != null) {
+                    cardRoot.addView(pinnedButtons);
+                }
+            }
+        }
+    }
+
+    private static boolean containsVerticalScrollContainer(View v) {
+        if (v == null) return false;
+        if (v instanceof ScrollView
+                || v instanceof ListView
+                || v instanceof android.webkit.WebView
+                || "plugin-dialog-auto-scroll".equals(v.getTag())) {
+            return true;
+        }
+        if (v instanceof ViewGroup) {
+            ViewGroup vg = (ViewGroup) v;
+            for (int i = 0; i < vg.getChildCount(); i++) {
+                if (containsVerticalScrollContainer(vg.getChildAt(i))) return true;
+            }
+        }
+        return false;
     }
 
     private static void clearAncestorsUpToDecor(View start, View stop) {
@@ -1069,28 +1213,44 @@ final class PluginDialogStyler {
         boolean enabled = statusLabel.contains("启用中") || statusLabel.contains("已启用");
 
         boolean firstPass = STYLED_DRIVE_ROWS.add(row);
-        String rowStateKey = "row:" + accountLabel + "|" + statusLabel;
+        boolean tv = a.isTvDevice();
+        MobileTheme.Palette mp = tv ? null : MobileTheme.of(a);
+        String rowStateKey =
+                (tv ? "tv:" : (mp.isDark ? "d:" : "l:"))
+                        + "row:"
+                        + accountLabel
+                        + "|"
+                        + statusLabel;
         Drawable existingRowBg = row.getBackground();
         if (!(existingRowBg instanceof StyledSpiderButtonBg)
                 || !rowStateKey.equals(((StyledSpiderButtonBg) existingRowBg).appliedKey)) {
-            // Match iOS _buildDriveTile obsidian-slate gradient (#2E2E36 -> #1E1E24)
-            StyledSpiderButtonBg rowCard =
-                    new StyledSpiderButtonBg(
-                            rowStateKey,
-                            GradientDrawable.Orientation.TOP_BOTTOM,
-                            new int[] {0xc42e2e36, 0xc41e1e24});
-            rowCard.setCornerRadius(a.dp(16));
-            rowCard.setStroke(
-                    Math.max(1, a.dp(0.8f)),
-                    (loggedIn && enabled) ? 0x7a30d158 : (loggedIn ? 0x4830d158 : 0x24ffffff));
-            row.setBackground(rowCard);
+            if (tv) {
+                // Match iOS _buildDriveTile obsidian-slate gradient (#2E2E36 -> #1E1E24)
+                StyledSpiderButtonBg rowCard =
+                        new StyledSpiderButtonBg(
+                                rowStateKey,
+                                GradientDrawable.Orientation.TOP_BOTTOM,
+                                new int[] {0xc42e2e36, 0xc41e1e24});
+                rowCard.setCornerRadius(a.dp(16));
+                rowCard.setStroke(
+                        Math.max(1, a.dp(0.8f)),
+                        (loggedIn && enabled) ? 0x7a30d158 : (loggedIn ? 0x4830d158 : 0x24ffffff));
+                row.setBackground(rowCard);
+            } else {
+                StyledSpiderButtonBg rowCard = new StyledSpiderButtonBg(rowStateKey);
+                rowCard.setColor(mp.bgSubtle);
+                rowCard.setCornerRadius(a.dp(16));
+                rowCard.setStroke(
+                        MobileTheme.hairlinePx(a),
+                        (loggedIn && enabled) ? 0x7a10b981 : (loggedIn ? 0x4810b981 : mp.hairline));
+                row.setBackground(rowCard);
+            }
         }
 
         if (firstPass) {
             row.setGravity(Gravity.CENTER_VERTICAL);
             row.setMinimumWidth(0);
             row.setWeightSum(-1f);
-            boolean tv = a.isTvDevice();
             row.setPadding(a.dp(12), a.dp(8), a.dp(10), a.dp(8));
 
             ViewGroup.LayoutParams rawLp = row.getLayoutParams();
@@ -1224,7 +1384,9 @@ final class PluginDialogStyler {
 
     private static void applySpiderDriveAccountButton(MainActivity a, Button btn) {
         String label = textOf(btn);
-        String stateKey = "acct:" + label;
+        boolean tv = a.isTvDevice();
+        MobileTheme.Palette mp = tv ? null : MobileTheme.of(a);
+        String stateKey = (tv ? "tv:" : (mp.isDark ? "d:" : "l:")) + "acct:" + label;
         if (hasAppliedKey(btn.getBackground(), stateKey)) {
             return;
         }
@@ -1235,11 +1397,17 @@ final class PluginDialogStyler {
                         a,
                         stateKey,
                         a.dp(11),
-                        loggedIn ? 0x1c30d158 : 0x10ffffff,
-                        loggedIn ? 0x4230d158 : 0x16ffffff,
+                        tv
+                                ? (loggedIn ? 0x1c30d158 : 0x10ffffff)
+                                : (loggedIn ? 0x2210b981 : mp.bgCard),
+                        tv
+                                ? (loggedIn ? 0x4230d158 : 0x16ffffff)
+                                : (loggedIn ? 0x5210b981 : mp.hairline),
                         0.6f,
-                        loggedIn ? 0x4230d158 : 0x36ffffff,
-                        0xffffffff);
+                        tv
+                                ? (loggedIn ? 0x4230d158 : 0x36ffffff)
+                                : (loggedIn ? 0x3810b981 : mp.bgPressed),
+                        tv ? 0xffffffff : mp.accent);
 
         btn.setAllCaps(false);
         btn.setIncludeFontPadding(false);
@@ -1248,7 +1416,7 @@ final class PluginDialogStyler {
         btn.setGravity(Gravity.START | Gravity.CENTER_VERTICAL);
         btn.setTypeface(null, Typeface.BOLD);
         btn.setTextSize(13.5f);
-        btn.setTextColor(loggedIn ? 0xffffffff : 0xe6f5f5f7);
+        btn.setTextColor(tv ? (loggedIn ? 0xffffffff : 0xe6f5f5f7) : mp.textPrimary);
         UiCompat.setDefaultFocusHighlightEnabled(btn, false);
         if (Build.VERSION.SDK_INT >= 21) {
             btn.setStateListAnimator(null);
@@ -1259,7 +1427,9 @@ final class PluginDialogStyler {
 
     private static void applySpiderDriveStatusPill(MainActivity a, Button btn) {
         String label = textOf(btn);
-        String stateKey = "pill:" + label;
+        boolean tv = a.isTvDevice();
+        MobileTheme.Palette mp = tv ? null : MobileTheme.of(a);
+        String stateKey = (tv ? "tv:" : (mp.isDark ? "d:" : "l:")) + "pill:" + label;
         if (hasAppliedKey(btn.getBackground(), stateKey)) {
             return;
         }
@@ -1270,11 +1440,17 @@ final class PluginDialogStyler {
                         a,
                         stateKey,
                         a.dp(999),
-                        enabled ? 0x3330d158 : 0xa63a3a42,
-                        enabled ? 0x7330d158 : 0x24ffffff,
+                        tv
+                                ? (enabled ? 0x3330d158 : 0xa63a3a42)
+                                : (enabled ? 0x2810b981 : mp.bgCard),
+                        tv
+                                ? (enabled ? 0x7330d158 : 0x24ffffff)
+                                : (enabled ? 0x6010b981 : mp.hairline),
                         0.6f,
-                        enabled ? 0x6630d158 : 0xd04f5564,
-                        0xffffffff);
+                        tv
+                                ? (enabled ? 0x6630d158 : 0xd04f5564)
+                                : (enabled ? 0x4010b981 : mp.bgPressed),
+                        tv ? 0xffffffff : mp.accent);
 
         btn.setAllCaps(false);
         btn.setIncludeFontPadding(false);
@@ -1282,8 +1458,11 @@ final class PluginDialogStyler {
         btn.setEllipsize(TextUtils.TruncateAt.END);
         btn.setGravity(Gravity.CENTER);
         btn.setTypeface(null, Typeface.BOLD);
-        btn.setTextSize(a.isTvDevice() ? 12.5f : 11.8f);
-        btn.setTextColor(enabled ? 0xff4ade80 : 0xd9f5f5f7);
+        btn.setTextSize(tv ? 12.5f : 11.8f);
+        btn.setTextColor(
+                tv
+                        ? (enabled ? 0xff4ade80 : 0xd9f5f5f7)
+                        : (enabled ? (mp.isDark ? 0xff4ade80 : 0xff059669) : mp.textSecondary));
         UiCompat.setDefaultFocusHighlightEnabled(btn, false);
         if (Build.VERSION.SDK_INT >= 21) {
             btn.setStateListAnimator(null);
@@ -1295,7 +1474,12 @@ final class PluginDialogStyler {
     private static void applyIosActionCapsuleStyle(
             MainActivity a, Button btn, boolean highlightPrimary) {
         String label = textOf(btn);
-        String stateKey = (highlightPrimary ? "pri:" : "sec:") + label;
+        boolean tv = a.isTvDevice();
+        MobileTheme.Palette mp = tv ? null : MobileTheme.of(a);
+        String stateKey =
+                (tv ? "tv:" : (mp.isDark ? "d:" : "l:"))
+                        + (highlightPrimary ? "pri:" : "sec:")
+                        + label;
         if (hasAppliedKey(btn.getBackground(), stateKey)) {
             return;
         }
@@ -1307,7 +1491,29 @@ final class PluginDialogStyler {
         int stroke;
         int focusFill;
         int textCol;
-        if (highlightPrimary && !cancel) {
+        if (!tv) {
+            if (highlightPrimary && !cancel) {
+                fill = mp.accent;
+                stroke = 0x00000000;
+                focusFill = MobileTheme.withAlpha(mp.accent, 0xD8);
+                textCol = mp.accentOnFill;
+            } else if (positive) {
+                fill = MobileTheme.withAlpha(0xFF10B981, mp.isDark ? 0x33 : 0x1E);
+                stroke = MobileTheme.withAlpha(0xFF10B981, 0x70);
+                focusFill = MobileTheme.withAlpha(0xFF10B981, 0x48);
+                textCol = mp.isDark ? 0xff4ade80 : 0xff059669;
+            } else if (cancel) {
+                fill = mp.bgSubtle;
+                stroke = mp.hairline;
+                focusFill = mp.bgPressed;
+                textCol = mp.textSecondary;
+            } else {
+                fill = MobileTheme.withAlpha(mp.accent, mp.isDark ? 0x26 : 0x18);
+                stroke = MobileTheme.withAlpha(mp.accent, 0x55);
+                focusFill = MobileTheme.withAlpha(mp.accent, 0x40);
+                textCol = mp.accent;
+            }
+        } else if (highlightPrimary && !cancel) {
             fill = 0xfff5f5f7;
             stroke = 0x00000000;
             focusFill = 0xffffffff;
@@ -1338,7 +1544,7 @@ final class PluginDialogStyler {
                         stroke,
                         0.8f,
                         focusFill,
-                        highlightPrimary && !cancel ? 0xff0a84ff : 0xffffffff);
+                        highlightPrimary && !cancel ? (tv ? 0xff0a84ff : mp.accent) : 0xffffffff);
 
         btn.setAllCaps(false);
         btn.setIncludeFontPadding(false);
@@ -1421,27 +1627,39 @@ final class PluginDialogStyler {
         }
         boolean multi = visibleBtns.size() >= 2;
         int gap = a.dp(8);
+        boolean tv = a.isTvDevice();
+        MobileTheme.Palette mp = tv ? null : MobileTheme.of(a);
         for (int i = 0; i < visibleBtns.size(); i++) {
             Button b = visibleBtns.get(i);
             int id = b.getId();
             boolean primary = (id == android.R.id.button1);
+            int fill =
+                    tv ? (primary ? 0xff0a84ff : 0x8c3a3a42) : (primary ? mp.accent : mp.bgSubtle);
+            int stroke = tv ? (primary ? 0 : 0x26ffffff) : (primary ? 0 : mp.hairline);
+            int focusFill =
+                    tv
+                            ? (primary ? 0xff309cff : 0xcc505664)
+                            : (primary ? MobileTheme.withAlpha(mp.accent, 0xD8) : mp.bgPressed);
             Drawable pill =
                     buildStatefulPill(
                             a,
-                            "alert:" + id,
+                            (tv ? "tv:" : (mp.isDark ? "d:" : "l:")) + "alert:" + id,
                             a.dp(999),
-                            primary ? 0xff0a84ff : 0x8c3a3a42,
-                            primary ? 0 : 0x26ffffff,
+                            fill,
+                            stroke,
                             0.8f,
-                            primary ? 0xff309cff : 0xcc505664,
-                            0xffffffff);
+                            focusFill,
+                            tv ? 0xffffffff : mp.accent);
             b.setAllCaps(false);
             b.setIncludeFontPadding(false);
             b.setSingleLine(true);
             b.setEllipsize(TextUtils.TruncateAt.END);
             b.setTypeface(null, Typeface.BOLD);
-            b.setTextSize(13f);
-            b.setTextColor(primary ? Color.WHITE : 0xe6f5f5f7);
+            b.setTextSize(13.5f);
+            b.setTextColor(
+                    tv
+                            ? (primary ? Color.WHITE : 0xe6f5f5f7)
+                            : (primary ? mp.accentOnFill : mp.textPrimary));
             b.setMinHeight(a.dp(38));
             b.setMinimumHeight(a.dp(38));
             b.setMinWidth(0);
@@ -1484,11 +1702,13 @@ final class PluginDialogStyler {
                 tv.setLayoutParams(lp);
             }
         }
+        boolean isTv = a.isTvDevice();
+        MobileTheme.Palette mp = isTv ? null : MobileTheme.of(a);
         boolean isAlertTitle = "alertTitle".equals(resName) || tv.getId() == android.R.id.title;
         if (isAlertTitle) {
-            tv.setTextSize(15f);
+            tv.setTextSize(isTv ? 15f : 16.5f);
             tv.setTypeface(null, Typeface.BOLD);
-            tv.setTextColor(0xfff5f5f7);
+            tv.setTextColor(isTv ? 0xfff5f5f7 : mp.textPrimary);
             tv.setSingleLine(false);
             tv.setMaxLines(2);
             tv.setEllipsize(TextUtils.TruncateAt.END);
@@ -1497,6 +1717,16 @@ final class PluginDialogStyler {
             return;
         }
         int curColor = tv.getCurrentTextColor();
+        if (!isTv) {
+            if (tv.getId() == android.R.id.message) {
+                tv.setTextColor(mp.textSecondary);
+                tv.setTextSize(14f);
+                tv.setLineSpacing(a.dp(3), 1f);
+            } else if (!inHorizontalRow) {
+                tv.setTextColor(mp.textPrimary);
+            }
+            return;
+        }
         if (Color.alpha(curColor) > 80
                 && Color.red(curColor) < 95
                 && Color.green(curColor) < 95
@@ -1517,6 +1747,15 @@ final class PluginDialogStyler {
                 lp.width = ViewGroup.LayoutParams.MATCH_PARENT;
                 input.setLayoutParams(lp);
             }
+        }
+        if (!a.isTvDevice()) {
+            MobileTheme.Palette mp = MobileTheme.of(a);
+            input.setBackground(MobileTheme.subtleBg(a, 12));
+            input.setTextColor(mp.textPrimary);
+            input.setHintTextColor(mp.textTertiary);
+            input.setTextSize(14f);
+            input.setPadding(a.dp(14), a.dp(11), a.dp(14), a.dp(11));
+            return;
         }
         GradientDrawable gd = new GradientDrawable();
         gd.setShape(GradientDrawable.RECTANGLE);
@@ -1551,6 +1790,7 @@ final class PluginDialogStyler {
                                                         - iv.getDrawable().getIntrinsicHeight())
                                         <= 36);
         if (likelyQr) {
+            DriveAppHandoff.bindPluginQr(a, iv);
             boolean tv = a.isTvDevice();
             int maxQr = resolveMaxQrSizePx(winH, a.dp(tv ? 132 : 148), a.dp(tv ? 168 : 196), tv);
             if (lp != null) {
@@ -1558,10 +1798,13 @@ final class PluginDialogStyler {
                 lp.height = maxQr;
                 if (lp instanceof LinearLayout.LayoutParams) {
                     ((LinearLayout.LayoutParams) lp).gravity = Gravity.CENTER_HORIZONTAL;
-                    ((LinearLayout.LayoutParams) lp).topMargin = a.dp(tv ? 6 : 10);
-                    ((LinearLayout.LayoutParams) lp).bottomMargin = a.dp(tv ? 6 : 10);
+                    ((LinearLayout.LayoutParams) lp).topMargin = a.dp(tv ? 8 : 10);
+                    ((LinearLayout.LayoutParams) lp).bottomMargin = a.dp(tv ? 10 : 14);
                 } else if (lp instanceof FrameLayout.LayoutParams) {
-                    ((FrameLayout.LayoutParams) lp).gravity = Gravity.CENTER_HORIZONTAL;
+                    FrameLayout.LayoutParams flp = (FrameLayout.LayoutParams) lp;
+                    flp.gravity = Gravity.TOP | Gravity.CENTER_HORIZONTAL;
+                    flp.topMargin = Math.max(flp.topMargin, a.dp(tv ? 6 : 8));
+                    flp.bottomMargin = Math.max(flp.bottomMargin, a.dp(tv ? 10 : 14));
                 }
                 iv.setLayoutParams(lp);
             }
@@ -1570,18 +1813,47 @@ final class PluginDialogStyler {
             qrPad.setCornerRadius(a.dp(16));
             qrPad.setColor(Color.WHITE);
             iv.setBackground(qrPad);
-            iv.setPadding(a.dp(8), a.dp(8), a.dp(8), a.dp(8));
+            int qPad = a.dp(tv ? 10 : 12);
+            iv.setPadding(qPad, qPad, qPad, qPad);
             iv.setScaleType(ImageView.ScaleType.FIT_CENTER);
+
+            // Issue #224: If a spider places QR + tip TextView directly inside the same
+            // FrameLayout (causing text to overlap the QR scan area), separate the text below QR.
+            if (iv.getParent() instanceof FrameLayout) {
+                FrameLayout parentFl = (FrameLayout) iv.getParent();
+                if (parentFl.getChildCount() >= 2) {
+                    int qrTop =
+                            lp instanceof FrameLayout.LayoutParams
+                                    ? ((FrameLayout.LayoutParams) lp).topMargin
+                                    : 0;
+                    int safeTextTop = qrTop + maxQr + a.dp(14);
+                    for (int i = 0; i < parentFl.getChildCount(); i++) {
+                        View sibling = parentFl.getChildAt(i);
+                        if (sibling == iv || !(sibling instanceof TextView)) continue;
+                        ViewGroup.LayoutParams slp = sibling.getLayoutParams();
+                        if (slp instanceof FrameLayout.LayoutParams) {
+                            FrameLayout.LayoutParams sflp = (FrameLayout.LayoutParams) slp;
+                            sflp.gravity = Gravity.TOP | Gravity.CENTER_HORIZONTAL;
+                            if (sflp.topMargin < safeTextTop) {
+                                sflp.topMargin = safeTextTop;
+                                sibling.setLayoutParams(sflp);
+                            }
+                        }
+                    }
+                }
+            }
         }
     }
 
     private static void styleListView(final MainActivity a, ListView lv) {
+        boolean tv = a.isTvDevice();
+        MobileTheme.Palette mp = tv ? null : MobileTheme.of(a);
         if (STYLED_LIST_VIEWS.add(lv)) {
             lv.setBackgroundColor(Color.TRANSPARENT);
             lv.setCacheColorHint(Color.TRANSPARENT);
-            lv.setDivider(new ColorDrawable(0x18ffffff));
+            lv.setDivider(new ColorDrawable(tv ? 0x18ffffff : mp.hairline));
             lv.setDividerHeight(1);
-            lv.setSelector(new ColorDrawable(0x1cffffff));
+            lv.setSelector(new ColorDrawable(tv ? 0x1cffffff : mp.bgPressed));
         }
         for (int i = 0; i < lv.getChildCount(); i++) {
             styleListItem(a, lv.getChildAt(i));
@@ -1591,15 +1863,17 @@ final class PluginDialogStyler {
     private static void styleListItem(MainActivity a, View child) {
         if (child instanceof TextView) {
             if (!STYLED_LIST_ITEMS.add(child)) return;
+            boolean isTv = a.isTvDevice();
+            MobileTheme.Palette mp = isTv ? null : MobileTheme.of(a);
             TextView tv = (TextView) child;
-            tv.setTextColor(0xfff5f5f7);
-            tv.setTextSize(14.5f);
-            tv.setMinHeight(a.dp(46));
+            tv.setTextColor(isTv ? 0xfff5f5f7 : mp.textPrimary);
+            tv.setTextSize(15f);
+            tv.setMinHeight(a.dp(48));
             tv.setGravity(Gravity.CENTER_VERTICAL);
             tv.setPadding(a.dp(14), a.dp(10), a.dp(14), a.dp(10));
             if (tv instanceof CheckedTextView && Build.VERSION.SDK_INT >= 21) {
                 tv.setCompoundDrawableTintList(
-                        android.content.res.ColorStateList.valueOf(0xff0a84ff));
+                        android.content.res.ColorStateList.valueOf(isTv ? 0xff0a84ff : mp.accent));
             }
         } else if (child instanceof ViewGroup) {
             ViewGroup vg = (ViewGroup) child;

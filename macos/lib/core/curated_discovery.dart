@@ -368,19 +368,28 @@ class CuratedDiscoveryService {
           poster = cover.trim();
         }
       }
-      if (poster.contains('/s_ratio_poster/')) {
-        poster = poster.replaceFirst('/s_ratio_poster/', '/m_ratio_poster/');
+      if (poster.contains('doubanio.com')) {
+        poster = poster
+            .replaceFirst('img9.doubanio.com', 'img3.doubanio.com')
+            .replaceFirst('/s_ratio_poster/', '/l_ratio_poster/')
+            .replaceFirst('/m_ratio_poster/', '/l_ratio_poster/');
+        if (poster.endsWith('.webp')) {
+          poster = '${poster.substring(0, poster.length - 5)}.jpg';
+        }
       }
       String backdrop = '';
       final photos = raw['photos'];
       if (photos is List) {
         for (final entry in photos) {
-          final url = entry is String
+          final rawUrl = entry is String
               ? entry.trim()
               : (entry is Map ? (entry['url'] ?? '').toString().trim() : '');
-          if (url.isNotEmpty) {
-            backdrop = url;
-            break;
+          if (rawUrl.isNotEmpty) {
+            final normalized = SeriesScraper.normalizeDoubanStillUrl(rawUrl);
+            if (normalized.isNotEmpty) {
+              backdrop = normalized;
+              break;
+            }
           }
         }
       }

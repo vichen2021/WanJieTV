@@ -11,6 +11,7 @@ import 'package:flutter/services.dart';
 
 import '../core/cms_client.dart';
 import '../core/cms_parser.dart';
+import '../core/csp_bridge.dart';
 import '../core/emby_library.dart';
 import '../core/media_library_connectors.dart';
 import '../core/models.dart';
@@ -139,6 +140,7 @@ class AddResourceLibraryView extends StatefulWidget {
   final String activeGroup;
   final VoidCallback? onOpenCatPawSettings;
   final VoidCallback onLibraryAdded;
+  final void Function(String title, String message)? onImportNotice;
   final Future<void> Function()? onNeedsPrivacyPassword;
 
   const AddResourceLibraryView({
@@ -153,6 +155,7 @@ class AddResourceLibraryView extends StatefulWidget {
     this.activeGroup = '',
     this.onOpenCatPawSettings,
     required this.onLibraryAdded,
+    this.onImportNotice,
     this.onNeedsPrivacyPassword,
   });
 
@@ -282,38 +285,29 @@ class _AddResourceLibraryViewState extends State<AddResourceLibraryView> {
         await _openPersonalNetdiskPicker(PersonalCloudProvider.ali);
         return;
       case _LibraryTileId.emby:
-        await _openServerForm(
-          title: '连接 Emby 媒体库',
-          accentColor: const Color(0xFF52B54B),
-          addressHint: 'https://emby.example:8096',
-          fields: const [
-            _FormFieldSpec('address', '服务器地址', 'https://emby.example:8096'),
-            _FormFieldSpec('user', '用户名', '填写 Emby 账号'),
-            _FormFieldSpec('pass', '密码', '填写登录密码', obscure: true),
-          ],
-          onConnect: (values, group, isPriv) => EmbyLibrary.login(
-            values['address'] ?? '',
-            values['user'] ?? '',
-            values['pass'] ?? '',
-            group: group,
-            isPrivate: isPriv,
-          ),
+        final added = await showEmbyLibraryFormPage(
+          context: context,
+          storage: widget.storage,
+          initialGroup: widget.initialGroup,
+          initialIsPrivate: widget.initialIsPrivate,
+          backLabel: '添加资源库',
+          onSaved: widget.onLibraryAdded,
+          onNeedsPrivacyPassword: widget.onNeedsPrivacyPassword,
         );
+        if (added && mounted) {
+          Navigator.of(context).pop();
+        }
         return;
       case _LibraryTileId.jellyfin:
-        await _openServerForm(
+        await _openEmbyFamilyForm(
           title: '连接 Jellyfin 媒体库',
           accentColor: const Color(0xFF7B61FF),
-          addressHint: 'https://jellyfin.example:8096',
-          fields: const [
-            _FormFieldSpec('address', '服务器地址', 'https://jellyfin.example:8096'),
-            _FormFieldSpec('user', '用户名', '填写 Jellyfin 账号'),
-            _FormFieldSpec('pass', '密码', '填写登录密码', obscure: true),
-          ],
-          onConnect: (values, group, isPriv) => JellyfinLibrary.login(
-            values['address'] ?? '',
-            values['user'] ?? '',
-            values['pass'] ?? '',
+          defaultPort: '8096',
+          onConnect: (address, user, pass, label, group, isPriv) =>
+              JellyfinLibrary.login(
+            address,
+            user,
+            pass,
             group: group,
             isPrivate: isPriv,
           ),
@@ -539,6 +533,293 @@ class _AddResourceLibraryViewState extends State<AddResourceLibraryView> {
     }
   }
 
+  Future<void> _openEmbyFamilyForm({
+    required String title,
+    required Color accentColor,
+    required String defaultPort,
+    required Future<SubscriptionEntry> Function(
+      String address,
+      String user,
+      String pass,
+      String label,
+      String group,
+      bool isPrivate,
+    )
+    onConnect,
+  }) async {
+    bool useHttps = false;
+    final hostCtrl = TextEditingController();
+    final portCtrl = TextEditingController(text: defaultPort);
+    final pathCtrl = TextEditingController();
+    final nameCtrl = TextEditingController();
+    final userCtrl = TextEditingController();
+    final passCtrl = TextEditingController();
+    final groupCtrl = TextEditingController(text: widget.initialGroup);
+    var isPrivate = widget.initialIsPrivate;
+    var busy = false;
+    String? error;
+    final showPrivacy =
+        widget.initialIsPrivate || !widget.storage.hasPrivacyConfigured;
+
+    await _pushSubForm(
+      title: title,
+      builder: (ctx) => StatefulBuilder(
+        builder: (ctx, setModalState) {
+          final palette = ApplePalette.of(ctx);
+          return SingleChildScrollView(
+            padding: EdgeInsets.fromLTRB(
+              20,
+              18,
+              20,
+              24 + MediaQuery.viewInsetsOf(ctx).bottom,
+            ),
+            child: Column(
+              crossAxisAlignment: CrossAxisAlignment.stretch,
+              children: [
+                _buildGroupSelectorBlock(
+                  ctx: ctx,
+                  groupCtrl: groupCtrl,
+                  onChanged: () => setModalState(() {}),
+                ),
+                const SizedBox(height: 16),
+                Text(
+                  '协议与连接方式',
+                  style: TextStyle(
+                    color: palette.labelSecondary,
+                    fontSize: 13,
+                    fontWeight: FontWeight.w600,
+                  ),
+                ),
+                const SizedBox(height: 6),
+                CupertinoSlidingSegmentedControl<bool>(
+                  groupValue: useHttps,
+                  children: const {
+                    false: Padding(
+                      padding: EdgeInsets.symmetric(horizontal: 10, vertical: 6),
+                      child: Text('HTTP（默认 8096）'),
+                    ),
+                    true: Padding(
+                      padding: EdgeInsets.symmetric(horizontal: 10, vertical: 6),
+                      child: Text('HTTPS（443 / 8920）'),
+                    ),
+                  },
+                  onValueChanged: (v) {
+                    if (v == null) return;
+                    setModalState(() {
+                      useHttps = v;
+                      final p = portCtrl.text.trim();
+                      if (useHttps && p == defaultPort) {
+                        portCtrl.text = '';
+                      } else if (!useHttps && p.isEmpty) {
+                        portCtrl.text = defaultPort;
+                      }
+                    });
+                  },
+                ),
+                const SizedBox(height: 14),
+                Text(
+                  '服务器地址',
+                  style: TextStyle(
+                    color: palette.labelSecondary,
+                    fontSize: 13,
+                    fontWeight: FontWeight.w600,
+                  ),
+                ),
+                const SizedBox(height: 6),
+                _buildStyledInput(
+                  ctx,
+                  controller: hostCtrl,
+                  placeholder: '域名或 IP（如 emby.example），也支持直接粘贴完整网址',
+                  keyboardType: TextInputType.url,
+                ),
+                const SizedBox(height: 14),
+                Row(
+                  children: [
+                    Expanded(
+                      child: Column(
+                        crossAxisAlignment: CrossAxisAlignment.stretch,
+                        children: [
+                          Text(
+                            '端口号（选填）',
+                            style: TextStyle(
+                              color: palette.labelSecondary,
+                              fontSize: 13,
+                              fontWeight: FontWeight.w600,
+                            ),
+                          ),
+                          const SizedBox(height: 6),
+                          _buildStyledInput(
+                            ctx,
+                            controller: portCtrl,
+                            placeholder: useHttps ? '默认 443' : '默认 $defaultPort',
+                            keyboardType: TextInputType.number,
+                          ),
+                        ],
+                      ),
+                    ),
+                    const SizedBox(width: 12),
+                    Expanded(
+                      child: Column(
+                        crossAxisAlignment: CrossAxisAlignment.stretch,
+                        children: [
+                          Text(
+                            '路径（选填）',
+                            style: TextStyle(
+                              color: palette.labelSecondary,
+                              fontSize: 13,
+                              fontWeight: FontWeight.w600,
+                            ),
+                          ),
+                          const SizedBox(height: 6),
+                          _buildStyledInput(
+                            ctx,
+                            controller: pathCtrl,
+                            placeholder: '选填（如 /path）',
+                            keyboardType: TextInputType.url,
+                          ),
+                        ],
+                      ),
+                    ),
+                  ],
+                ),
+                const SizedBox(height: 14),
+                Text(
+                  '名称（选填）',
+                  style: TextStyle(
+                    color: palette.labelSecondary,
+                    fontSize: 13,
+                    fontWeight: FontWeight.w600,
+                  ),
+                ),
+                const SizedBox(height: 6),
+                _buildStyledInput(
+                  ctx,
+                  controller: nameCtrl,
+                  placeholder: '选填，留空自动识别媒体库名称',
+                ),
+                const SizedBox(height: 14),
+                Text(
+                  '用户名',
+                  style: TextStyle(
+                    color: palette.labelSecondary,
+                    fontSize: 13,
+                    fontWeight: FontWeight.w600,
+                  ),
+                ),
+                const SizedBox(height: 6),
+                _buildStyledInput(
+                  ctx,
+                  controller: userCtrl,
+                  placeholder: '填写登录用户名',
+                ),
+                const SizedBox(height: 14),
+                Text(
+                  '密码（可留空）',
+                  style: TextStyle(
+                    color: palette.labelSecondary,
+                    fontSize: 13,
+                    fontWeight: FontWeight.w600,
+                  ),
+                ),
+                const SizedBox(height: 6),
+                _buildStyledInput(
+                  ctx,
+                  controller: passCtrl,
+                  placeholder: '填写登录密码',
+                  obscure: true,
+                ),
+                const SizedBox(height: 14),
+                if (showPrivacy) ...[
+                  _buildPrivacyToggleRow(
+                    ctx,
+                    value: isPrivate,
+                    onChanged: (v) => setModalState(() => isPrivate = v),
+                  ),
+                  const SizedBox(height: 14),
+                ],
+                if (error != null) ...[
+                  _buildErrorBanner(error!),
+                  const SizedBox(height: 14),
+                ],
+                SizedBox(
+                  height: 48,
+                  child: CupertinoButton(
+                    padding: EdgeInsets.zero,
+                    color: accentColor,
+                    disabledColor: accentColor.withValues(
+                      alpha: palette.isDark ? 0.35 : 0.42,
+                    ),
+                    borderRadius: BorderRadius.circular(14),
+                    onPressed: busy
+                        ? null
+                        : () async {
+                            setModalState(() {
+                              busy = true;
+                              error = null;
+                            });
+                            try {
+                              final composed = EmbyLibrary.composeServerAddress(
+                                useHttps: useHttps,
+                                hostOrUrl: hostCtrl.text,
+                                port: portCtrl.text,
+                                path: pathCtrl.text,
+                              );
+                              final group = groupCtrl.text.trim().isEmpty
+                                  ? '默认分组'
+                                  : groupCtrl.text.trim();
+                              final entry = await onConnect(
+                                composed,
+                                userCtrl.text.trim(),
+                                passCtrl.text,
+                                nameCtrl.text.trim(),
+                                group,
+                                isPrivate,
+                              );
+                              if (ctx.mounted) Navigator.of(ctx).pop();
+                              await _commitSubscriptionEntry(
+                                entry,
+                                isPrivate: isPrivate,
+                              );
+                            } catch (e) {
+                              if (ctx.mounted) {
+                                final detail = _cleanErrorText(e);
+                                setModalState(() {
+                                  busy = false;
+                                  error = '连接失败：$detail（已有资源库不受影响，请检查地址或凭据后重试）';
+                                });
+                              }
+                            }
+                          },
+                    child: busy
+                        ? const CupertinoActivityIndicator(
+                            color: Colors.white,
+                            radius: 10,
+                          )
+                        : const Text(
+                            '验证并添加资源库',
+                            style: TextStyle(
+                              color: Colors.white,
+                              fontSize: 15.5,
+                              fontWeight: FontWeight.w700,
+                            ),
+                          ),
+                  ),
+                ),
+              ],
+            ),
+          );
+        },
+      ),
+    );
+    hostCtrl.dispose();
+    portCtrl.dispose();
+    pathCtrl.dispose();
+    nameCtrl.dispose();
+    userCtrl.dispose();
+    passCtrl.dispose();
+    groupCtrl.dispose();
+  }
+
   Future<void> _openServerForm({
     required String title,
     required Color accentColor,
@@ -617,6 +898,9 @@ class _AddResourceLibraryViewState extends State<AddResourceLibraryView> {
                   child: CupertinoButton(
                     padding: EdgeInsets.zero,
                     color: accentColor,
+                    disabledColor: accentColor.withValues(
+                      alpha: palette.isDark ? 0.35 : 0.42,
+                    ),
                     borderRadius: BorderRadius.circular(14),
                     onPressed: busy
                         ? null
@@ -733,12 +1017,21 @@ class _AddResourceLibraryViewState extends State<AddResourceLibraryView> {
                 isPrivate: effectivePrivate,
               );
               await widget.storage.upsertSubscriptions(entries);
+              final limitation = (!kIsWeb && !Platform.isAndroid)
+                  ? CspBridge.buildSubscriptionRuntimeLimitationNotice(entries)
+                  : null;
               if (ctx.mounted) Navigator.of(ctx).pop();
               widget.onLibraryAdded();
               if (effectivePrivate && !widget.storage.hasPrivacyPassword) {
                 await widget.onNeedsPrivacyPassword?.call();
               }
               if (mounted) Navigator.of(context).pop();
+              if (limitation != null) {
+                widget.onImportNotice?.call(
+                  limitation.title,
+                  limitation.message,
+                );
+              }
             } catch (e) {
               if (ctx.mounted) {
                 final detail = _cleanErrorText(e);
@@ -827,6 +1120,9 @@ class _AddResourceLibraryViewState extends State<AddResourceLibraryView> {
                     key: const ValueKey('manual-import-submit-btn'),
                     padding: EdgeInsets.zero,
                     color: AppleColors.systemBlue,
+                    disabledColor: AppleColors.systemBlue.withValues(
+                      alpha: palette.isDark ? 0.35 : 0.42,
+                    ),
                     borderRadius: BorderRadius.circular(14),
                     onPressed: submitting ? null : handleImport,
                     child: submitting
@@ -1050,17 +1346,21 @@ class _AddResourceLibraryViewState extends State<AddResourceLibraryView> {
   }
 
   Widget _buildErrorBanner(String text) {
+    final isDark = ApplePalette.isDarkOf(context);
     return Container(
       padding: const EdgeInsets.all(12),
       decoration: BoxDecoration(
-        color: const Color(0x24FF453A),
+        color: isDark ? const Color(0x2EFF453A) : const Color(0xFFFFECEB),
         borderRadius: BorderRadius.circular(12),
-        border: Border.all(color: const Color(0x66FF453A), width: 0.7),
+        border: Border.all(
+          color: isDark ? const Color(0x66FF453A) : const Color(0xFFE57373),
+          width: 0.7,
+        ),
       ),
       child: Text(
         text,
-        style: const TextStyle(
-          color: AppleColors.systemRed,
+        style: TextStyle(
+          color: isDark ? const Color(0xFFFF8A80) : const Color(0xFFB42318),
           fontSize: 13,
           height: 1.4,
         ),
@@ -2466,4 +2766,773 @@ class _IosLibraryIconPainter extends CustomPainter {
   @override
   bool shouldRepaint(covariant _IosLibraryIconPainter oldDelegate) =>
       oldDelegate.id != id || oldDelegate.isDark != isDark;
+}
+
+/// Opens the structured Emby connection / editing page in native iOS form style.
+/// Returns `true` when an Emby library entry is verified and saved.
+Future<bool> showEmbyLibraryFormPage({
+  required BuildContext context,
+  required StorageService storage,
+  SubscriptionEntry? editingSubscription,
+  String initialGroup = '默认分组',
+  bool initialIsPrivate = false,
+  String backLabel = '添加资源库',
+  VoidCallback? onSaved,
+  Future<void> Function()? onNeedsPrivacyPassword,
+}) async {
+  final isEditing = editingSubscription != null;
+  final title = isEditing ? '编辑 Emby' : '连接 Emby 媒体库';
+  bool? result;
+
+  if (defaultTargetPlatform == TargetPlatform.iOS) {
+    result = await Navigator.of(context).push<bool>(
+      buildApplePageRoute<bool>(
+        builder: (_) => _EmbyLibraryIosPage(
+          title: title,
+          backLabel: backLabel,
+          storage: storage,
+          editingSubscription: editingSubscription,
+          initialGroup: initialGroup,
+          initialIsPrivate: initialIsPrivate,
+          onSaved: onSaved,
+          onNeedsPrivacyPassword: onNeedsPrivacyPassword,
+        ),
+      ),
+    );
+  } else {
+    result = await showIos27LiquidSheet<bool>(
+      context: context,
+      title: title,
+      maxWidth: 520,
+      builder: (_) => _EmbyLibraryFormSheet(
+        storage: storage,
+        editingSubscription: editingSubscription,
+        initialGroup: initialGroup,
+        initialIsPrivate: initialIsPrivate,
+        onSaved: onSaved,
+        onNeedsPrivacyPassword: onNeedsPrivacyPassword,
+      ),
+    );
+  }
+  return result == true;
+}
+
+class _EmbyLibraryIosPage extends StatefulWidget {
+  final String title;
+  final String backLabel;
+  final StorageService storage;
+  final SubscriptionEntry? editingSubscription;
+  final String initialGroup;
+  final bool initialIsPrivate;
+  final VoidCallback? onSaved;
+  final Future<void> Function()? onNeedsPrivacyPassword;
+
+  const _EmbyLibraryIosPage({
+    required this.title,
+    required this.backLabel,
+    required this.storage,
+    this.editingSubscription,
+    required this.initialGroup,
+    required this.initialIsPrivate,
+    this.onSaved,
+    this.onNeedsPrivacyPassword,
+  });
+
+  @override
+  State<_EmbyLibraryIosPage> createState() => _EmbyLibraryIosPageState();
+}
+
+class _EmbyLibraryIosPageState extends State<_EmbyLibraryIosPage> {
+  final ValueNotifier<VoidCallback?> _submitTrigger =
+      ValueNotifier<VoidCallback?>(null);
+  final ValueNotifier<bool> _busyNotifier = ValueNotifier<bool>(false);
+
+  @override
+  void dispose() {
+    _submitTrigger.dispose();
+    _busyNotifier.dispose();
+    super.dispose();
+  }
+
+  @override
+  Widget build(BuildContext context) {
+    return IosSettingsScaffold(
+      title: widget.title,
+      backLabel: widget.backLabel,
+      trailing: ValueListenableBuilder<bool>(
+        valueListenable: _busyNotifier,
+        builder: (_, busy, __) => CupertinoButton(
+          key: const ValueKey('emby-nav-save-btn'),
+          padding: const EdgeInsets.symmetric(horizontal: 6, vertical: 4),
+          minimumSize: const Size(32, 32),
+          onPressed: busy ? null : () => _submitTrigger.value?.call(),
+          child: const Text(
+            '保存',
+            style: TextStyle(fontSize: 16, fontWeight: FontWeight.w600),
+          ),
+        ),
+      ),
+      body: _EmbyLibraryFormSheet(
+        storage: widget.storage,
+        editingSubscription: widget.editingSubscription,
+        initialGroup: widget.initialGroup,
+        initialIsPrivate: widget.initialIsPrivate,
+        submitTrigger: _submitTrigger,
+        busyNotifier: _busyNotifier,
+        onSaved: widget.onSaved,
+        onNeedsPrivacyPassword: widget.onNeedsPrivacyPassword,
+      ),
+    );
+  }
+}
+
+class _EmbyLibraryFormSheet extends StatefulWidget {
+  final StorageService storage;
+  final SubscriptionEntry? editingSubscription;
+  final String initialGroup;
+  final bool initialIsPrivate;
+  final ValueNotifier<VoidCallback?>? submitTrigger;
+  final ValueNotifier<bool>? busyNotifier;
+  final VoidCallback? onSaved;
+  final Future<void> Function()? onNeedsPrivacyPassword;
+
+  const _EmbyLibraryFormSheet({
+    required this.storage,
+    this.editingSubscription,
+    required this.initialGroup,
+    required this.initialIsPrivate,
+    this.submitTrigger,
+    this.busyNotifier,
+    this.onSaved,
+    this.onNeedsPrivacyPassword,
+  });
+
+  @override
+  State<_EmbyLibraryFormSheet> createState() => _EmbyLibraryFormSheetState();
+}
+
+class _EmbyLibraryFormSheetState extends State<_EmbyLibraryFormSheet> {
+  final _nameCtrl = TextEditingController();
+  final _hostCtrl = TextEditingController();
+  final _pathCtrl = TextEditingController();
+  final _portCtrl = TextEditingController(text: '8096');
+  final _userCtrl = TextEditingController();
+  final _passCtrl = TextEditingController();
+  final _groupCtrl = TextEditingController();
+
+  bool _allowCloudSync = true;
+  bool _useHttps = false;
+  bool _allowInvalidCert = false;
+  bool _obscurePass = true;
+  bool _portEditedByUser = false;
+  late bool _isPrivate;
+  bool _busy = false;
+  String? _error;
+
+  @override
+  void initState() {
+    super.initState();
+    final editing = widget.editingSubscription;
+    _groupCtrl.text = editing?.group.trim().isNotEmpty == true
+        ? editing!.group
+        : widget.initialGroup;
+    _isPrivate = editing?.isPrivate ?? widget.initialIsPrivate;
+    if (editing != null) {
+      _nameCtrl.text = editing.name;
+    }
+    widget.submitTrigger?.value = () => unawaited(_submit());
+    if (editing != null) {
+      unawaited(_prefillExisting(editing));
+    }
+  }
+
+  Future<void> _prefillExisting(SubscriptionEntry editing) async {
+    final meta = await EmbyLibrary.loadSavedAccountMeta(editing.id);
+    if (!mounted || meta == null) return;
+    setState(() {
+      if (meta.label.trim().isNotEmpty) {
+        _nameCtrl.text = meta.label;
+      }
+      _allowCloudSync = meta.allowCloudSync;
+      _useHttps = meta.useHttps;
+      _allowInvalidCert = meta.allowInvalidCert;
+      _hostCtrl.text = meta.host;
+      _pathCtrl.text = meta.path;
+      _portCtrl.text =
+          meta.port != null ? '${meta.port}' : (meta.useHttps ? '443' : '8096');
+      _portEditedByUser = meta.port != null;
+      _userCtrl.text = meta.username;
+    });
+  }
+
+  @override
+  void dispose() {
+    _nameCtrl.dispose();
+    _hostCtrl.dispose();
+    _pathCtrl.dispose();
+    _portCtrl.dispose();
+    _userCtrl.dispose();
+    _passCtrl.dispose();
+    _groupCtrl.dispose();
+    super.dispose();
+  }
+
+  void _setBusy(bool value) {
+    _busy = value;
+    widget.busyNotifier?.value = value;
+  }
+
+  void _handleHttpsChanged(bool nextHttps) {
+    setState(() {
+      _useHttps = nextHttps;
+      if (!nextHttps) {
+        _allowInvalidCert = false;
+      }
+      final currentPort = _portCtrl.text.trim();
+      if (!_portEditedByUser ||
+          (nextHttps && (currentPort == '8096' || currentPort == '80')) ||
+          (!nextHttps && (currentPort == '443' || currentPort == '8920'))) {
+        _portCtrl.text = nextHttps ? '443' : '8096';
+        _portEditedByUser = false;
+      }
+    });
+  }
+
+  void _handleHostChanged(String value) {
+    final trimmed = value.trim();
+    if (RegExp(r'^https?://', caseSensitive: false).hasMatch(trimmed)) {
+      final spec = EmbyLibrary.parseAddressToSpec(
+        trimmed,
+        defaultHttps: _useHttps,
+      );
+      setState(() {
+        _useHttps = spec.useHttps;
+        if (!_useHttps) {
+          _allowInvalidCert = false;
+        }
+        final uri = Uri.tryParse(trimmed);
+        if (uri != null && uri.hasPort) {
+          _portCtrl.text = '${uri.port}';
+          _portEditedByUser = true;
+        } else if (!_portEditedByUser) {
+          _portCtrl.text = spec.useHttps ? '443' : '8096';
+        }
+        if (spec.path.isNotEmpty && _pathCtrl.text.trim().isEmpty) {
+          _pathCtrl.text = spec.path;
+        }
+      });
+      return;
+    }
+    setState(() {});
+  }
+
+  String? _buildPreviewUrl() {
+    if (_hostCtrl.text.trim().isEmpty) return null;
+    try {
+      return EmbyLibrary.composeAddress(
+        useHttps: _useHttps,
+        host: _hostCtrl.text,
+        path: _pathCtrl.text,
+        portText: _portCtrl.text,
+      );
+    } catch (_) {
+      return null;
+    }
+  }
+
+  String _cleanError(Object error) {
+    return error
+        .toString()
+        .replaceFirst(
+          RegExp(r'^(?:Exception|FormatException|StateError):\s*'),
+          '',
+        )
+        .trim();
+  }
+
+  Future<void> _submit() async {
+    if (_busy) return;
+    setState(() {
+      _setBusy(true);
+      _error = null;
+    });
+    try {
+      final address = EmbyLibrary.composeAddress(
+        useHttps: _useHttps,
+        host: _hostCtrl.text,
+        path: _pathCtrl.text,
+        portText: _portCtrl.text,
+      );
+      final username = _userCtrl.text.trim();
+      final password = _passCtrl.text;
+      final group =
+          _groupCtrl.text.trim().isEmpty ? '默认分组' : _groupCtrl.text.trim();
+      final label = _nameCtrl.text.trim();
+      final editing = widget.editingSubscription;
+
+      SubscriptionEntry? entry;
+      if (editing != null && password.isEmpty) {
+        try {
+          entry = await EmbyLibrary.updateExistingMetaIfValid(
+            existing: editing,
+            address: address,
+            username: username,
+            label: label,
+            allowCloudSync: _allowCloudSync,
+            allowInvalidCert: _allowInvalidCert,
+            group: group,
+            isPrivate: _isPrivate,
+          );
+        } catch (e) {
+          if (e.toString().contains('拒绝访问')) {
+            throw StateError('Emby 登录凭证已失效，请重新输入密码验证');
+          }
+          rethrow;
+        }
+      }
+
+      entry ??= await EmbyLibrary.login(
+        address,
+        username,
+        password,
+        group: group,
+        isPrivate: _isPrivate,
+        label: label,
+        allowCloudSync: _allowCloudSync,
+        allowInvalidCert: _allowInvalidCert,
+      );
+
+      await widget.storage.upsertSubscriptions([entry]);
+      if (editing != null && editing.id != entry.id) {
+        await widget.storage.removeSubscription(editing.id);
+      }
+      widget.onSaved?.call();
+      if (_isPrivate && !widget.storage.hasPrivacyPassword) {
+        await widget.onNeedsPrivacyPassword?.call();
+      }
+      if (mounted) {
+        Navigator.of(context).pop(true);
+      }
+    } catch (e) {
+      if (mounted) {
+        setState(() {
+          _setBusy(false);
+          _error = '连接失败：${_cleanError(e)}（已有资源库不受影响，请检查地址或凭据后重试）';
+        });
+      }
+    }
+  }
+
+  Widget _buildField({
+    required ValueKey<String> fieldKey,
+    required TextEditingController controller,
+    required String placeholder,
+    bool obscure = false,
+    TextInputType? keyboardType,
+    ValueChanged<String>? onChanged,
+    Widget? suffix,
+  }) {
+    final palette = ApplePalette.of(context);
+    final isDark = palette.isDark;
+    return TextSelectionMouseGuard(
+      child: CupertinoTextField(
+        key: fieldKey,
+        controller: controller,
+        placeholder: placeholder,
+        obscureText: obscure,
+        maxLines: 1,
+        keyboardType: keyboardType,
+        autocorrect: false,
+        enableSuggestions: false,
+        smartQuotesType: SmartQuotesType.disabled,
+        smartDashesType: SmartDashesType.disabled,
+        cursorColor: AppleColors.systemBlue,
+        onChanged: onChanged,
+        suffix: suffix,
+        padding: const EdgeInsets.symmetric(horizontal: 13, vertical: 11),
+        style: TextStyle(
+          color: palette.labelPrimary,
+          fontSize: 14.5,
+          fontWeight: FontWeight.w500,
+        ),
+        placeholderStyle: TextStyle(
+          color: isDark ? const Color(0xFF9A9AA6) : const Color(0xFF6B7280),
+          fontSize: 13.5,
+        ),
+        decoration: BoxDecoration(
+          color: isDark ? const Color(0xFF2C2C2E) : Colors.white,
+          borderRadius: BorderRadius.circular(12),
+          border: Border.all(
+            color: isDark
+                ? Colors.white.withValues(alpha: 0.14)
+                : const Color(0xFFCBD5E1),
+            width: 0.85,
+          ),
+        ),
+      ),
+    );
+  }
+
+  Widget _buildSectionLabel(String text) {
+    final palette = ApplePalette.of(context);
+    return Text(
+      text,
+      style: TextStyle(
+        color: palette.labelSecondary,
+        fontSize: 13,
+        fontWeight: FontWeight.w600,
+      ),
+    );
+  }
+
+  Widget _buildSwitchCard({
+    required Widget child,
+  }) {
+    final palette = ApplePalette.of(context);
+    final isDark = palette.isDark;
+    return Container(
+      padding: const EdgeInsets.symmetric(horizontal: 14, vertical: 8),
+      decoration: BoxDecoration(
+        color: isDark ? const Color(0xFF2C2C2E) : Colors.white,
+        borderRadius: BorderRadius.circular(12),
+        border: Border.all(
+          color: isDark
+              ? Colors.white.withValues(alpha: 0.14)
+              : const Color(0xFFCBD5E1),
+          width: 0.85,
+        ),
+      ),
+      child: child,
+    );
+  }
+
+  @override
+  Widget build(BuildContext context) {
+    final palette = ApplePalette.of(context);
+    final isEditing = widget.editingSubscription != null;
+    final showPrivacy =
+        widget.initialIsPrivate || !widget.storage.hasPrivacyConfigured;
+    final previewUrl = _buildPreviewUrl();
+    const presetGroups = ['默认分组', '主力影视', '超清专线', '电视直播', '动漫番剧'];
+    final isDark = palette.isDark;
+
+    return SingleChildScrollView(
+      padding: EdgeInsets.fromLTRB(
+        20,
+        16,
+        20,
+        28 + MediaQuery.viewInsetsOf(context).bottom,
+      ),
+      child: Column(
+        crossAxisAlignment: CrossAxisAlignment.stretch,
+        children: [
+          _buildSectionLabel('名称'),
+          const SizedBox(height: 6),
+          _buildField(
+            fieldKey: const ValueKey('emby-name-input'),
+            controller: _nameCtrl,
+            placeholder: '选填（如：4K影视库）',
+          ),
+          const SizedBox(height: 14),
+          _buildSectionLabel('同步'),
+          const SizedBox(height: 6),
+          _buildSwitchCard(
+            child: Row(
+              children: [
+                Expanded(
+                  child: Text(
+                    '是否允许云端同步',
+                    style: TextStyle(
+                      color: palette.labelPrimary,
+                      fontSize: 14.5,
+                      fontWeight: FontWeight.w500,
+                    ),
+                  ),
+                ),
+                CupertinoSwitch(
+                  key: const ValueKey('emby-cloud-sync-switch'),
+                  value: _allowCloudSync,
+                  activeTrackColor: AppleColors.systemGreen,
+                  onChanged: (v) => setState(() => _allowCloudSync = v),
+                ),
+              ],
+            ),
+          ),
+          const SizedBox(height: 14),
+          _buildSectionLabel('协议'),
+          const SizedBox(height: 6),
+          _buildSwitchCard(
+            child: Column(
+              children: [
+                Row(
+                  children: [
+                    Expanded(
+                      child: Text(
+                        'HTTPS',
+                        style: TextStyle(
+                          color: palette.labelPrimary,
+                          fontSize: 14.5,
+                          fontWeight: FontWeight.w500,
+                        ),
+                      ),
+                    ),
+                    CupertinoSwitch(
+                      key: const ValueKey('emby-https-switch'),
+                      value: _useHttps,
+                      activeTrackColor: AppleColors.systemGreen,
+                      onChanged: _handleHttpsChanged,
+                    ),
+                  ],
+                ),
+                if (_useHttps) ...[
+                  Padding(
+                    padding: const EdgeInsets.symmetric(vertical: 6),
+                    child: Divider(
+                      height: 0.5,
+                      color: palette.separator,
+                    ),
+                  ),
+                  Row(
+                    children: [
+                      Expanded(
+                        child: Text(
+                          '忽略证书校验（自签名 HTTPS）',
+                          style: TextStyle(
+                            color: palette.labelSecondary,
+                            fontSize: 13.5,
+                            fontWeight: FontWeight.w500,
+                          ),
+                        ),
+                      ),
+                      CupertinoSwitch(
+                        key: const ValueKey('emby-insecure-cert-switch'),
+                        value: _allowInvalidCert,
+                        activeTrackColor: AppleColors.systemOrange,
+                        onChanged: (v) => setState(() => _allowInvalidCert = v),
+                      ),
+                    ],
+                  ),
+                ],
+              ],
+            ),
+          ),
+          const SizedBox(height: 14),
+          _buildSectionLabel('服务器地址'),
+          const SizedBox(height: 6),
+          _buildField(
+            fieldKey: const ValueKey('emby-host-input'),
+            controller: _hostCtrl,
+            placeholder: '域名或 IP（如 emby.example）',
+            keyboardType: TextInputType.url,
+            onChanged: _handleHostChanged,
+          ),
+          const SizedBox(height: 14),
+          _buildSectionLabel('路径'),
+          const SizedBox(height: 6),
+          _buildField(
+            fieldKey: const ValueKey('emby-path-input'),
+            controller: _pathCtrl,
+            placeholder: '选填(/path)',
+            onChanged: (_) => setState(() {}),
+          ),
+          const SizedBox(height: 14),
+          _buildSectionLabel('端口号'),
+          const SizedBox(height: 6),
+          _buildField(
+            fieldKey: const ValueKey('emby-port-input'),
+            controller: _portCtrl,
+            placeholder: _useHttps ? '选填（默认 443）' : '选填（默认 8096）',
+            keyboardType: TextInputType.number,
+            onChanged: (v) {
+              setState(() {
+                _portEditedByUser = v.trim().isNotEmpty;
+              });
+            },
+          ),
+          if (previewUrl != null) ...[
+            const SizedBox(height: 6),
+            Text(
+              '连接地址预览：$previewUrl',
+              key: const ValueKey('emby-url-preview'),
+              style: TextStyle(
+                color: palette.labelSecondary,
+                fontSize: 12,
+              ),
+            ),
+          ],
+          const SizedBox(height: 14),
+          _buildSectionLabel('用户名'),
+          const SizedBox(height: 6),
+          _buildField(
+            fieldKey: const ValueKey('emby-user-input'),
+            controller: _userCtrl,
+            placeholder: '填写 Emby 账号',
+          ),
+          const SizedBox(height: 14),
+          _buildSectionLabel('密码'),
+          const SizedBox(height: 6),
+          _buildField(
+            fieldKey: const ValueKey('emby-pass-input'),
+            controller: _passCtrl,
+            placeholder: isEditing
+                ? '留空仅更新名称与同步选项，或重新输入密码'
+                : '选填（无密码可留空）',
+            obscure: _obscurePass,
+            suffix: CupertinoButton(
+              key: const ValueKey('emby-pass-visibility-btn'),
+              padding: const EdgeInsets.only(right: 10),
+              minimumSize: const Size(32, 32),
+              onPressed: () => setState(() => _obscurePass = !_obscurePass),
+              child: Icon(
+                _obscurePass ? CupertinoIcons.eye : CupertinoIcons.eye_slash,
+                size: 18,
+                color: palette.labelSecondary,
+              ),
+            ),
+          ),
+          const SizedBox(height: 16),
+          _buildSectionLabel('订阅分组'),
+          const SizedBox(height: 8),
+          Wrap(
+            spacing: 8,
+            runSpacing: 8,
+            children: [
+              for (final g in presetGroups)
+                GestureDetector(
+                  key: ValueKey('emby-group-pill-$g'),
+                  onTap: () => setState(() => _groupCtrl.text = g),
+                  child: AnimatedContainer(
+                    duration: const Duration(milliseconds: 180),
+                    padding: const EdgeInsets.symmetric(
+                      horizontal: 14,
+                      vertical: 8,
+                    ),
+                    decoration: BoxDecoration(
+                      color: _groupCtrl.text.trim() == g
+                          ? AppleColors.systemBlue
+                          : (isDark
+                              ? const Color(0xFF2C2C2E)
+                              : Colors.white),
+                      borderRadius: BorderRadius.circular(999),
+                      border: Border.all(
+                        color: _groupCtrl.text.trim() == g
+                            ? AppleColors.systemBlue
+                            : (isDark
+                                ? Colors.white.withValues(alpha: 0.14)
+                                : const Color(0xFFCBD5E1)),
+                        width: 0.9,
+                      ),
+                    ),
+                    child: Text(
+                      g,
+                      style: TextStyle(
+                        color: _groupCtrl.text.trim() == g
+                            ? Colors.white
+                            : palette.labelPrimary,
+                        fontSize: 13.5,
+                        fontWeight: FontWeight.w600,
+                      ),
+                    ),
+                  ),
+                ),
+            ],
+          ),
+          const SizedBox(height: 10),
+          _buildField(
+            fieldKey: const ValueKey('emby-group-input'),
+            controller: _groupCtrl,
+            placeholder: '或输入自定义分组名（如：主力4K）',
+            onChanged: (_) => setState(() {}),
+          ),
+          if (showPrivacy) ...[
+            const SizedBox(height: 14),
+            _buildSwitchCard(
+              child: Row(
+                children: [
+                  const Icon(
+                    CupertinoIcons.lock_shield_fill,
+                    color: AppleColors.systemPurple,
+                    size: 19,
+                  ),
+                  const SizedBox(width: 10),
+                  Expanded(
+                    child: Text(
+                      '设为隐私分组',
+                      style: TextStyle(
+                        color: palette.labelPrimary,
+                        fontSize: 15,
+                        fontWeight: FontWeight.w600,
+                      ),
+                    ),
+                  ),
+                  CupertinoSwitch(
+                    key: const ValueKey('emby-privacy-switch'),
+                    value: _isPrivate,
+                    activeTrackColor: AppleColors.systemPurple,
+                    onChanged: (v) => setState(() => _isPrivate = v),
+                  ),
+                ],
+              ),
+            ),
+          ],
+          if (_error != null) ...[
+            const SizedBox(height: 14),
+            Container(
+              key: const ValueKey('emby-error-banner'),
+              padding: const EdgeInsets.all(12),
+              decoration: BoxDecoration(
+                color: palette.isDark
+                    ? const Color(0x2EFF453A)
+                    : const Color(0xFFFFECEB),
+                borderRadius: BorderRadius.circular(12),
+                border: Border.all(
+                  color: palette.isDark
+                      ? const Color(0x66FF453A)
+                      : const Color(0xFFE57373),
+                  width: 0.7,
+                ),
+              ),
+              child: Text(
+                _error!,
+                style: TextStyle(
+                  color: palette.isDark
+                      ? const Color(0xFFFF8A80)
+                      : const Color(0xFFB42318),
+                  fontSize: 13,
+                  height: 1.4,
+                ),
+              ),
+            ),
+          ],
+          const SizedBox(height: 18),
+          SizedBox(
+            height: 48,
+            child: CupertinoButton(
+              key: const ValueKey('emby-submit-btn'),
+              padding: EdgeInsets.zero,
+              color: palette.accent,
+              disabledColor: palette.accent.withValues(
+                alpha: palette.isDark ? 0.35 : 0.42,
+              ),
+              borderRadius: BorderRadius.circular(14),
+              onPressed: _busy ? null : _submit,
+              child: _busy
+                  ? const CupertinoActivityIndicator(
+                      color: Colors.white,
+                      radius: 10,
+                    )
+                  : Text(
+                      isEditing ? '验证并保存修改' : '验证并添加资源库',
+                      style: const TextStyle(
+                        color: Colors.white,
+                        fontSize: 15.5,
+                        fontWeight: FontWeight.w700,
+                      ),
+                    ),
+            ),
+          ),
+        ],
+      ),
+    );
+  }
 }

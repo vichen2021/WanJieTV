@@ -35,8 +35,33 @@ final class SourcePreferences {
         for (Cms.Site site : a.config.sites) if (a.available(site)) sites.add(site);
         String[] names = new String[sites.size() + 1];
         names[0] = "跟随上次选择";
-        for (int i = 0; i < sites.size(); i++)
-            names[i + 1] = (isPreferred(a, sites.get(i)) ? "★ " : "") + sites.get(i).name;
+        String curPref = a.prefs.getString(Prefs.PREFERRED_SITE, "");
+        int selected = 0;
+        for (int i = 0; i < sites.size(); i++) {
+            boolean pref = isPreferred(a, sites.get(i));
+            if (pref || (!curPref.isEmpty() && curPref.equals(identity(sites.get(i))))) {
+                selected = i + 1;
+            }
+            names[i + 1] = (pref ? "★ " : "") + sites.get(i).name;
+        }
+        if (!a.isTvDevice()) {
+            MobileBottomSheet.showPicker(
+                    a,
+                    "默认偏好源",
+                    "启动或恢复时优先进入指定的偏好片源",
+                    names,
+                    selected,
+                    index -> {
+                        a.prefs
+                                .edit()
+                                .putString(
+                                        Prefs.PREFERRED_SITE,
+                                        index == 0 ? "" : identity(sites.get(index - 1)))
+                                .apply();
+                        a.toast(index == 0 ? "已取消默认偏好源" : "已保存默认偏好源");
+                    });
+            return;
+        }
         new AppDialog.Builder(a)
                 .wrapChoices()
                 .setTitle("默认偏好源")
@@ -56,13 +81,43 @@ final class SourcePreferences {
     }
 
     static int lineIndex(MainActivity a, Cms.Video video) {
-        String preferred = a.prefs.getString(Prefs.PREFERRED_LINE, "");
-        for (int i = 0; i < video.lines.size(); i++) {
-            if (video.lines.get(i).name.equals(preferred) && !video.lines.get(i).episodes.isEmpty())
-                return i;
+        return lineIndex(a, null, video);
+    }
+
+    static int lineIndex(MainActivity a, Cms.Site site, Cms.Video video) {
+        if (video == null || video.lines == null || video.lines.isEmpty()) return 0;
+        org.json.JSONObject siteRule =
+                (a != null && site != null) ? PlaybackLineRules.loadRuleForSite(a, site) : null;
+        String globalPref =
+                (a != null && a.prefs != null) ? a.prefs.getString(Prefs.PREFERRED_LINE, "") : "";
+        return resolveDefaultLineIndex(video.lines, siteRule, globalPref);
+    }
+
+    /**
+     * Pure-JVM default line selector: (1) explicit per-site default set via {@link
+     * PlaybackLineRules#setPreferred} (works even after manual per-site reordering), (2) explicit
+     * global preferred line, (3) first non-empty line (already ordered by per-site manual order and
+     * global {@link NetdiskStore} drive priority).
+     */
+    static int resolveDefaultLineIndex(
+            List<Cms.Line> lines, org.json.JSONObject siteRule, String globalPreferredLine) {
+        if (lines == null || lines.isEmpty()) return 0;
+        int sitePrefIdx = PlaybackLineRules.preferredLineIndex(lines, siteRule);
+        if (sitePrefIdx >= 0) return sitePrefIdx;
+        if (globalPreferredLine != null && !globalPreferredLine.trim().isEmpty()) {
+            for (int i = 0; i < lines.size(); i++) {
+                Cms.Line l = lines.get(i);
+                if (l != null
+                        && !l.episodes.isEmpty()
+                        && PlaybackLineRules.matchesLine(l, globalPreferredLine)) {
+                    return i;
+                }
+            }
         }
-        for (int i = 0; i < video.lines.size(); i++)
-            if (!video.lines.get(i).episodes.isEmpty()) return i;
+        for (int i = 0; i < lines.size(); i++) {
+            Cms.Line l = lines.get(i);
+            if (l != null && !l.episodes.isEmpty()) return i;
+        }
         return 0;
     }
 
@@ -78,8 +133,8 @@ final class SourcePreferences {
         names[0] = "自动选择";
         String preferred = a.prefs.getString(Prefs.PREFERRED_LINE, "");
         for (int i = 0; i < video.lines.size(); i++) {
-            String name = video.lines.get(i).name;
-            names[i + 1] = (name.equals(preferred) ? "★ " : "") + name;
+            Cms.Line line = video.lines.get(i);
+            names[i + 1] = (PlaybackLineRules.matchesLine(line, preferred) ? "★ " : "") + line.name;
         }
         new AppDialog.Builder(a)
                 .wrapChoices()
@@ -91,7 +146,7 @@ final class SourcePreferences {
                                     .edit()
                                     .putString(
                                             Prefs.PREFERRED_LINE,
-                                            index == 0 ? "" : video.lines.get(index - 1).name)
+                                            index == 0 ? "" : video.lines.get(index - 1).rawName())
                                     .apply();
                             a.toast("已保存，下次打开影片时优先选择；观看记录仍优先续播");
                         })

@@ -92,6 +92,12 @@ public final class LoadingProbe extends Instrumentation {
         return a.root.findViewWithTag(name);
     }
 
+    View sourceControl(String name) {
+        if (a.sourceDialog == null || !a.sourceDialog.isShowing()) return null;
+        View control = a.sourceDialog.getWindow().getDecorView().findViewWithTag(name);
+        return control != null && control.isShown() ? control : null;
+    }
+
     View choice(View view, String label) {
         if (view instanceof android.widget.Button
                 && ((android.widget.Button) view).getText().toString().contains(label)) return view;
@@ -103,6 +109,19 @@ public final class LoadingProbe extends Instrumentation {
             }
         }
         return null;
+    }
+
+    void selectSubscriptionAction(String cardTag, String label) throws Exception {
+        check("open_actions_for_" + label, ui(() -> sourceControl(cardTag).performClick()));
+        check(
+                "select_" + label,
+                await(
+                        () -> {
+                            if (a.appDialog == null || !a.appDialog.isShowing()) return false;
+                            View action = choice(a.appDialog.getWindow().getDecorView(), label);
+                            return action != null && action.isShown() && action.performClick();
+                        },
+                        3000));
     }
 
     static String listing(String id) {
@@ -184,6 +203,7 @@ public final class LoadingProbe extends Instrumentation {
                     new Intent(context, MainActivity.class)
                             .addFlags(Intent.FLAG_ACTIVITY_NEW_TASK));
             if (!launched.await(20, TimeUnit.SECONDS)) throw new AssertionError("launch");
+            check("clean_tv_defaults_to_top_navigation", ui(a::useTopDock));
             site = new Cms.Site();
             site.key = "loading-fixture";
             site.name = "加载测试";
@@ -402,15 +422,16 @@ public final class LoadingProbe extends Instrumentation {
                                         new java.io.File(
                                                 a.getCacheDir(),
                                                 "subscription-probe-" + System.nanoTime()));
+                        a.multiSourceStore = new TvMultiSourceStore(a.configStore.directory);
                         a.config = null;
                         a.configOrigin = "";
                     });
-            String firstOrigin = "https://first.fixture.test/config.json";
-            String secondOrigin = "https://second.fixture.test/config.json";
+            String firstOrigin = "http://127.0.0.1:9/first/config.json";
+            String secondOrigin = "http://127.0.0.1:9/second/config.json";
             String firstRaw =
-                    "{\"sites\":[{\"key\":\"duplicate\",\"name\":\"第一个订阅\",\"type\":99,\"api\":\"./api\"}]}";
+                    "{\"sites\":[{\"key\":\"duplicate\",\"name\":\"第一个订阅\",\"type\":1,\"api\":\"./api\"}]}";
             String secondRaw =
-                    "{\"sites\":[{\"key\":\"duplicate\",\"name\":\"第二个订阅\",\"type\":99,\"api\":\"./api\"}]}";
+                    "{\"sites\":[{\"key\":\"duplicate\",\"name\":\"第二个订阅\",\"type\":1,\"api\":\"./api\"}]}";
             saveConfig(Cms.parseConfig(firstRaw, firstOrigin), firstOrigin);
             saveConfig(Cms.parseConfig(secondRaw, secondOrigin), secondOrigin);
             ConfigLibrary library = new ConfigLibrary(a.configStore.directory);
@@ -421,37 +442,60 @@ public final class LoadingProbe extends Instrumentation {
             check("new_subscription_is_active", ui(() -> a.configOrigin.equals(secondOrigin)));
             saveConfig(Cms.parseConfig(secondRaw, secondOrigin), secondOrigin);
             check("reimport_updates_existing_subscription", library.entries().size() == 2);
+            TvMultiSourceStore.State saved = a.multiSourceStore.readState();
+            TvMultiSourceStore.SubscriptionRecord first = saved.findByOrigin(firstOrigin);
+            TvMultiSourceStore.SubscriptionRecord second = saved.findByOrigin(secondOrigin);
+            check(
+                    "replace_preserves_first_and_selects_second",
+                    first != null
+                            && !first.enabled
+                            && second != null
+                            && second.enabled
+                            && second.id.equals(saved.currentSubscriptionId));
+            String firstCard = "sub-card:" + first.id;
+            String secondCard = "sub-card:" + second.id;
             runOnMainSync(() -> SourcePicker.show(a));
             check(
                     "saved_sources_entry_is_available",
-                    ui(
-                            () ->
-                                    a.sourceDialog
-                                                    .findViewById(android.R.id.content)
-                                                    .findViewWithTag("source-library")
-                                            != null));
-            runOnMainSync(
-                    () ->
-                            a.sourceDialog
-                                    .findViewById(android.R.id.content)
-                                    .findViewWithTag("source-library")
-                                    .performClick());
+                    ui(() -> sourceControl("source-library") != null));
+            runOnMainSync(() -> sourceControl("source-library").performClick());
             check(
-                    "saved_sources_dialog_opens",
+                    "saved_subscriptions_tab_shows_both_cards",
                     await(
                             () ->
-                                    a.appDialog != null
-                                            && a.appDialog.isShowing()
-                                            && choice(
-                                                            a.appDialog.getWindow().getDecorView(),
-                                                            "第一个订阅")
-                                                    != null,
-                            2000));
-            runOnMainSync(
-                    () -> choice(a.appDialog.getWindow().getDecorView(), "第一个订阅").performClick());
+                                    sourceControl(firstCard) != null
+                                            && sourceControl(firstCard).isFocusable()
+                                            && sourceControl(secondCard) != null,
+                            3000));
+            selectSubscriptionAction(firstCard, "启用此源");
+            check(
+                    "enabling_saved_subscription_keeps_current_source",
+                    await(
+                            () -> {
+                                View card = sourceControl(firstCard);
+                                TvMultiSourceStore.State state = a.multiSourceStore.readState();
+                                return card != null
+                                        && card.getContentDescription().toString().contains("已启用")
+                                        && state.enabledCount() == 2
+                                        && second.id.equals(state.currentSubscriptionId);
+                            },
+                            4000));
+            selectSubscriptionAction(firstCard, "设为当前浏览");
+            String firstSite = TvMultiSourceStore.stableSiteKey(first.id, "duplicate");
             check(
                     "older_subscription_restored_from_saved_copy",
-                    await(() -> firstOrigin.equals(a.configOrigin), 2000));
+                    await(
+                            () -> {
+                                View card = sourceControl(firstCard);
+                                return card != null
+                                        && card.getContentDescription().toString().contains("当前浏览")
+                                        && first.id.equals(
+                                                a.multiSourceStore.readState()
+                                                        .currentSubscriptionId)
+                                        && firstSite.equals(
+                                                a.prefs.getString(Prefs.SELECTED_SITE, ""));
+                            },
+                            4000));
             check(
                     "switch_preserves_other_saved_source",
                     new ConfigLibrary(a.configStore.directory).entries().size() == 2);

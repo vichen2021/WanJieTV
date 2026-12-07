@@ -16,6 +16,13 @@ public final class LiveCatalog {
 
     public static final class Source {
         public String name = "直播", url = "", origin = "";
+        public String owner = "当前订阅";
+        private String feedKey = "";
+
+        public String selectionKey() {
+            return feedKey.isEmpty() ? url : feedKey;
+        }
+
         public int timeoutMs = 15000;
         public Object inline;
         public Cms.Site plugin;
@@ -32,6 +39,8 @@ public final class LiveCatalog {
             c.name = name;
             c.url = url;
             c.origin = origin;
+            c.owner = owner;
+            c.feedKey = feedKey;
             c.timeoutMs = timeoutMs;
             c.inline = inline;
             c.plugin = plugin;
@@ -102,6 +111,7 @@ public final class LiveCatalog {
         for (LiveQualityPolicy.CustomLiveSource item : customs) {
             if (item.url.isEmpty()) continue;
             Source custom = new Source();
+            custom.owner = "手动导入";
             custom.name = item.name.isEmpty() ? "自定义直播源" : item.name;
             custom.url = item.url;
             custom.origin = item.url;
@@ -115,6 +125,27 @@ public final class LiveCatalog {
             }
         }
         return out;
+    }
+
+    public static void appendSubscriptionFeeds(
+            JSONArray merged, Object lives, String owner, String origin, String spider)
+            throws Exception {
+        if (lives == null || lives == JSONObject.NULL) return;
+        JSONArray entries =
+                lives instanceof JSONArray ? (JSONArray) lives : new JSONArray().put(lives);
+        for (int i = 0; i < entries.length(); i++) {
+            Object raw = entries.opt(i);
+            if (!(raw instanceof JSONObject || raw instanceof String)) continue;
+            JSONObject feed =
+                    raw instanceof JSONObject
+                            ? new JSONObject(raw.toString())
+                            : new JSONObject().put("url", raw).put("name", "直播 " + (i + 1));
+            if (!feed.has("_mmLiveOwner")) feed.put("_mmLiveOwner", owner);
+            if (!feed.has("_mmLiveBase")) feed.put("_mmLiveBase", origin);
+            if (!feed.optString("api").isEmpty() && feed.optString("jar").isEmpty())
+                feed.put("jar", spider == null ? "" : spider);
+            merged.put(feed);
+        }
     }
 
     public static List<Source> sources(String configJson, String origin) throws Exception {
@@ -138,7 +169,16 @@ public final class LiveCatalog {
             } else if (item instanceof JSONObject) {
                 JSONObject j = (JSONObject) item;
                 s.name = j.optString("name", "直播 " + (i + 1));
+                s.origin = j.optString("_mmLiveBase", s.origin);
+                s.owner = j.optString("_mmLiveOwner", s.owner);
+                if (s.owner.trim().isEmpty()) s.owner = "当前订阅";
+                s.feedKey =
+                        "feed:"
+                                + UUID.nameUUIDFromBytes(
+                                        (s.origin + "\n" + j.toString()).getBytes("UTF-8"));
                 s.options.putAll(attributes(j));
+                s.options.remove("_mmLiveOwner");
+                s.options.remove("_mmLiveBase");
                 copyHeaders(s.headers, j.opt("headers"));
                 copyHeaders(s.headers, j.opt("header"));
                 header(s.headers, "User-Agent", j.optString("ua", ""));
@@ -146,7 +186,7 @@ public final class LiveCatalog {
                 header(s.headers, "Origin", j.optString("origin", ""));
                 int seconds = j.optInt("timeout", 15);
                 s.timeoutMs = Math.max(1000, Math.min(30000, seconds * 1000));
-                s.url = resolve(origin, j.optString("url", ""));
+                s.url = resolve(s.origin, j.optString("url", ""));
                 if (!j.optString("api", "").trim().isEmpty()) {
                     // liveContent owns this argument; it may be an opaque ID, not a URL.
                     s.url = j.optString("url", "");
@@ -814,6 +854,8 @@ public final class LiveCatalog {
         Source scoped = new Source();
         scoped.name = object.optString("name", object.optString("group", parent.name));
         scoped.origin = parent.origin;
+        scoped.owner = parent.owner;
+        scoped.feedKey = parent.selectionKey();
         scoped.timeoutMs =
                 object.has("timeout")
                         ? Math.max(1000, Math.min(30000, object.optInt("timeout", 15) * 1000))
@@ -854,6 +896,12 @@ public final class LiveCatalog {
             directory.name = scoped.name;
             directory.url = url;
             directory.origin = scoped.origin;
+            directory.owner = scoped.owner;
+            directory.feedKey =
+                    "dir:"
+                            + UUID.nameUUIDFromBytes(
+                                    (scoped.selectionKey() + "\n" + entry.toString())
+                                            .getBytes("UTF-8"));
             directory.timeoutMs = scoped.timeoutMs;
             directory.headers.putAll(scoped.headers);
             directory.options.putAll(scoped.options);

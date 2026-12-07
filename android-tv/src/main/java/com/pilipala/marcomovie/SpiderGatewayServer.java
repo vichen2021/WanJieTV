@@ -650,7 +650,10 @@ final class SpiderGatewayServer implements Closeable {
                     .append("\r\nContent-Type: ")
                     .append(ctype)
                     .append("\r\nConnection: close\r\n");
-            long len = conn.getContentLengthLong();
+            long len =
+                    android.os.Build.VERSION.SDK_INT >= 24
+                            ? conn.getContentLengthLong()
+                            : conn.getContentLength();
             if (len >= 0) head.append("Content-Length: ").append(len).append("\r\n");
             String cr = conn.getHeaderField("Content-Range");
             if (cr != null && !cr.isEmpty()) {
@@ -967,6 +970,15 @@ final class SpiderGatewayServer implements Closeable {
                 }
                 SourceController.ensureProxy(a, remoteCfg);
                 raw = new CspEngine(a.getApplication(), remoteCfg, remoteSite);
+            } else if (NativePythonEngine.eligible(remoteSite)
+                    && NativePythonEngine.isAvailable()) {
+                SourceController.ensureProxy(a, remoteCfg);
+                try {
+                    raw = new NativePythonEngine(a.getApplication(), remoteCfg, remoteSite);
+                } catch (Throwable nativePyError) {
+                    raw = new JsEngine(a.getApplication(), remoteCfg, remoteSite);
+                    ((JsEngine) raw).activate();
+                }
             } else if (JsEngine.eligible(remoteSite)) {
                 SourceController.ensureProxy(a, remoteCfg);
                 try {
@@ -974,6 +986,13 @@ final class SpiderGatewayServer implements Closeable {
                     ((JsEngine) raw).activate();
                 } catch (JsEngine.DrpyRuleDetected rule) {
                     raw = new DrpyEngine(a, remoteCfg, remoteSite, rule.source);
+                } catch (Throwable jsError) {
+                    if (WebViewJsEngine.shouldFallbackFromJsError(jsError)) {
+                        raw = new WebViewJsEngine(a.getApplication(), remoteCfg, remoteSite);
+                    } else {
+                        if (jsError instanceof Exception) throw (Exception) jsError;
+                        throw new IOException(jsError.getMessage(), jsError);
+                    }
                 }
             } else {
                 throw new IOException("Android 蜘蛛网关暂不支持该站点类型：" + api);

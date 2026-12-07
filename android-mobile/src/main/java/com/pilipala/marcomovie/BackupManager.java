@@ -101,6 +101,24 @@ final class BackupManager {
         a.prefs.edit().putBoolean(Prefs.WALLPAPER_ENABLED, true).apply();
     }
 
+    /**
+     * Sanitizes user data for manual backup export and restore. For {@link Prefs#WATCH_HISTORY},
+     * migrates non-sensitive {@code episodeKey}/{@code driveKey} while stripping legacy {@code
+     * episodeUrl}, temporary download URLs, signed parameters, and local proxy leases.
+     */
+    static String sanitizeBackupUserData(String dataKey, Object rawValue) {
+        if (Prefs.WATCH_HISTORY.equals(dataKey)) {
+            if (rawValue == null) return null;
+            String text =
+                    rawValue instanceof String
+                            ? ((String) rawValue).trim()
+                            : String.valueOf(rawValue).trim();
+            if ("null".equals(text)) return null;
+            return WatchHistory.sanitizeHistoryJson(text);
+        }
+        return Prefs.sanitizeUserData(dataKey, rawValue);
+    }
+
     static JSONObject buildBackupPayload(MainActivity a) throws Exception {
         boolean tv = a.isTvDevice();
         JSONObject backup =
@@ -137,7 +155,7 @@ final class BackupManager {
                     Prefs.GLOBAL_SEARCH_HISTORY
                 }) {
             if (a.prefs.contains(dataKey)) {
-                String clean = Prefs.sanitizeUserData(dataKey, a.prefs.getString(dataKey, ""));
+                String clean = sanitizeBackupUserData(dataKey, a.prefs.getString(dataKey, ""));
                 if (clean != null) settings.put(dataKey, clean);
             }
         }
@@ -229,60 +247,58 @@ final class BackupManager {
                                     sameScope
                                             ? "将恢复片源、直播、历史收藏及当前设备端的界面与播放偏好（本地 API 密钥与网盘授权保持不变）。"
                                             : "检测到跨形态备份文件：仅恢复片源、直播源、收藏与观看历史，不会覆盖本端的界面布局与解码器设置。";
+                            final Runnable doRestore =
+                                    () -> {
+                                        try {
+                                            int oldScale =
+                                                    a.isTvDevice()
+                                                            ? a.prefs.getInt(
+                                                                    Prefs.UI_SCALE_PERCENT, 100)
+                                                            : a.mobilePrefs()
+                                                                    .getInt(
+                                                                            Prefs
+                                                                                    .MOBILE_UI_SCALE_PERCENT,
+                                                                            100);
+                                            restoreSettingsScoped(
+                                                    a, settings, mobileSettings, backupScope);
+                                            if (config != null) a.saveConfig(config, origin);
+                                            else a.refresh();
+                                            if (!a.privateMode) {
+                                                CloudSyncDialog.scheduleAutoPush(a, true);
+                                            }
+                                            int newScale =
+                                                    a.isTvDevice()
+                                                            ? a.prefs.getInt(
+                                                                    Prefs.UI_SCALE_PERCENT, 100)
+                                                            : a.mobilePrefs()
+                                                                    .getInt(
+                                                                            Prefs
+                                                                                    .MOBILE_UI_SCALE_PERCENT,
+                                                                            100);
+                                            if (oldScale != newScale) a.recreate();
+                                        } catch (Exception error) {
+                                            AppLog.w(
+                                                    "BackupManager",
+                                                    "restoreSettings failed",
+                                                    error);
+                                            a.notice("备份无法还原。");
+                                        }
+                                    };
                             a.ui.post(
-                                    () ->
-                                            new AppDialog.Builder(a)
-                                                    .setTitle("还原备份？")
-                                                    .setMessage(scopeHint)
-                                                    .setNegativeButton("取消", null)
-                                                    .setPositiveButton(
-                                                            "还原",
-                                                            (d, i) -> {
-                                                                try {
-                                                                    int oldScale =
-                                                                            a.isTvDevice()
-                                                                                    ? a.prefs
-                                                                                            .getInt(
-                                                                                                    Prefs
-                                                                                                            .UI_SCALE_PERCENT,
-                                                                                                    100)
-                                                                                    : a.mobilePrefs()
-                                                                                            .getInt(
-                                                                                                    Prefs
-                                                                                                            .MOBILE_UI_SCALE_PERCENT,
-                                                                                                    100);
-                                                                    restoreSettingsScoped(
-                                                                            a,
-                                                                            settings,
-                                                                            mobileSettings,
-                                                                            backupScope);
-                                                                    if (config != null)
-                                                                        a.saveConfig(
-                                                                                config, origin);
-                                                                    else a.refresh();
-                                                                    int newScale =
-                                                                            a.isTvDevice()
-                                                                                    ? a.prefs
-                                                                                            .getInt(
-                                                                                                    Prefs
-                                                                                                            .UI_SCALE_PERCENT,
-                                                                                                    100)
-                                                                                    : a.mobilePrefs()
-                                                                                            .getInt(
-                                                                                                    Prefs
-                                                                                                            .MOBILE_UI_SCALE_PERCENT,
-                                                                                                    100);
-                                                                    if (oldScale != newScale)
-                                                                        a.recreate();
-                                                                } catch (Exception error) {
-                                                                    AppLog.w(
-                                                                            "BackupManager",
-                                                                            "restoreSettings failed",
-                                                                            error);
-                                                                    a.notice("备份无法还原。");
-                                                                }
-                                                            })
-                                                    .show());
+                                    () -> {
+                                        if (!a.isTvDevice()) {
+                                            MobileBottomSheet.showConfirm(
+                                                    a, "还原备份？", scopeHint, "立即还原", false,
+                                                    doRestore);
+                                            return;
+                                        }
+                                        new AppDialog.Builder(a)
+                                                .setTitle("还原备份？")
+                                                .setMessage(scopeHint)
+                                                .setNegativeButton("取消", null)
+                                                .setPositiveButton("还原", (d, i) -> doRestore.run())
+                                                .show();
+                                    });
                             return;
                         }
                         a.ui.post(
@@ -337,7 +353,7 @@ final class BackupManager {
                         Prefs.GLOBAL_SEARCH_HISTORY
                     }) {
                 if (settings.has(dataKey)) {
-                    String cleanData = Prefs.sanitizeUserData(dataKey, settings.opt(dataKey));
+                    String cleanData = sanitizeBackupUserData(dataKey, settings.opt(dataKey));
                     if (cleanData != null) edit.putString(dataKey, cleanData);
                 }
             }

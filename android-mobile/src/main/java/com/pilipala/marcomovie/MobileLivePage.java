@@ -34,6 +34,428 @@ import java.util.Locale;
  *   preserving scroll position on channel selection).
  */
 final class MobileLivePage {
+    /**
+     * Pure-JVM snapshot preserving Live TV source, group, search filter, left/right scroll offsets,
+     * AND active preview channel + stream across single or consecutive same-direction
+     * foldable/split-screen relayouts (including consecutive resizes before a slow catalog load
+     * completes).
+     */
+    static final class LiveRelayoutState {
+        final String sourceUrl;
+        final int sourceIndex;
+        final int groupIndex;
+        final String groupName;
+        final String filterQuery;
+        final int groupScrollY;
+        final int channelScrollY;
+        final int previewGroupIndex;
+        final String previewGroupName;
+        final String channelName;
+        final String streamUrl;
+        final int streamIndex;
+
+        LiveRelayoutState(
+                String sourceUrl,
+                int sourceIndex,
+                int groupIndex,
+                String filterQuery,
+                int groupScrollY,
+                int channelScrollY) {
+            this(
+                    sourceUrl,
+                    sourceIndex,
+                    groupIndex,
+                    "",
+                    filterQuery,
+                    groupScrollY,
+                    channelScrollY,
+                    -1,
+                    "",
+                    "",
+                    "",
+                    0);
+        }
+
+        LiveRelayoutState(
+                String sourceUrl,
+                int sourceIndex,
+                int groupIndex,
+                String filterQuery,
+                int groupScrollY,
+                int channelScrollY,
+                String channelName,
+                String streamUrl,
+                int streamIndex) {
+            this(
+                    sourceUrl,
+                    sourceIndex,
+                    groupIndex,
+                    "",
+                    filterQuery,
+                    groupScrollY,
+                    channelScrollY,
+                    groupIndex,
+                    "",
+                    channelName,
+                    streamUrl,
+                    streamIndex);
+        }
+
+        LiveRelayoutState(
+                String sourceUrl,
+                int sourceIndex,
+                int groupIndex,
+                String groupName,
+                String filterQuery,
+                int groupScrollY,
+                int channelScrollY,
+                int previewGroupIndex,
+                String previewGroupName,
+                String channelName,
+                String streamUrl,
+                int streamIndex) {
+            this.sourceUrl = sourceUrl == null ? "" : sourceUrl;
+            this.sourceIndex = Math.max(0, sourceIndex);
+            this.groupIndex = Math.max(0, groupIndex);
+            this.groupName = groupName == null ? "" : groupName;
+            this.filterQuery = filterQuery == null ? "" : filterQuery;
+            this.groupScrollY = Math.max(0, groupScrollY);
+            this.channelScrollY = Math.max(0, channelScrollY);
+            this.previewGroupIndex = previewGroupIndex;
+            this.previewGroupName = previewGroupName == null ? "" : previewGroupName;
+            this.channelName = channelName == null ? "" : channelName;
+            this.streamUrl = streamUrl == null ? "" : streamUrl;
+            this.streamIndex = Math.max(0, streamIndex);
+        }
+    }
+
+    private static LiveRelayoutState pendingRelayoutState;
+    private static Runnable activeCaptureHook;
+
+    static void recordRelayoutState(LiveRelayoutState state) {
+        pendingRelayoutState = state;
+    }
+
+    static void captureForRelayout() {
+        Runnable hook = activeCaptureHook;
+        if (hook != null) {
+            try {
+                hook.run();
+            } catch (Throwable ignored) {
+            }
+        }
+    }
+
+    static LiveRelayoutState consumeRelayoutState() {
+        LiveRelayoutState s = pendingRelayoutState;
+        pendingRelayoutState = null;
+        return s;
+    }
+
+    static void clearRelayoutState() {
+        pendingRelayoutState = null;
+        activeCaptureHook = null;
+    }
+
+    /**
+     * Captures the next relayout snapshot without zeroing scroll offsets or losing the active
+     * preview channel/stream when consecutive split-screen resizes occur before a slow catalog
+     * finishes loading and applying the prior {@code unapplied} snapshot.
+     */
+    static LiveRelayoutState buildConsecutiveRelayoutSnapshot(
+            String sourceUrl,
+            int sourceIndex,
+            int groupIndex,
+            String filterQuery,
+            int liveGroupScrollY,
+            int liveChannelScrollY,
+            boolean scrollRestorePending,
+            LiveRelayoutState unapplied,
+            String activeChannelName,
+            String activeStreamUrl,
+            int activeStreamIndex) {
+        return buildConsecutiveRelayoutSnapshot(
+                sourceUrl,
+                sourceIndex,
+                groupIndex,
+                "",
+                filterQuery,
+                liveGroupScrollY,
+                liveChannelScrollY,
+                scrollRestorePending,
+                unapplied,
+                activeChannelName != null && !activeChannelName.isEmpty() ? groupIndex : -1,
+                "",
+                activeChannelName,
+                activeStreamUrl,
+                activeStreamIndex);
+    }
+
+    static LiveRelayoutState buildConsecutiveRelayoutSnapshot(
+            String sourceUrl,
+            int sourceIndex,
+            int groupIndex,
+            String browseGroupName,
+            String filterQuery,
+            int liveGroupScrollY,
+            int liveChannelScrollY,
+            boolean scrollRestorePending,
+            LiveRelayoutState unapplied,
+            int activePreviewGroupIndex,
+            String activePreviewGroupName,
+            String activeChannelName,
+            String activeStreamUrl,
+            int activeStreamIndex) {
+        int effectiveGroupScrollY =
+                (scrollRestorePending && liveGroupScrollY == 0 && unapplied != null)
+                        ? unapplied.groupScrollY
+                        : Math.max(0, liveGroupScrollY);
+        int effectiveChannelScrollY =
+                (scrollRestorePending && liveChannelScrollY == 0 && unapplied != null)
+                        ? unapplied.channelScrollY
+                        : Math.max(0, liveChannelScrollY);
+        String effBrowseGrpName =
+                browseGroupName != null && !browseGroupName.isEmpty()
+                        ? browseGroupName
+                        : (unapplied != null && groupIndex == unapplied.groupIndex
+                                ? unapplied.groupName
+                                : "");
+        boolean hasLivePreview = activeChannelName != null && !activeChannelName.isEmpty();
+        String effChan =
+                hasLivePreview
+                        ? activeChannelName
+                        : (unapplied != null ? unapplied.channelName : "");
+        String effStreamUrl =
+                hasLivePreview && activeStreamUrl != null && !activeStreamUrl.isEmpty()
+                        ? activeStreamUrl
+                        : (unapplied != null ? unapplied.streamUrl : "");
+        int effStreamIdx =
+                hasLivePreview
+                        ? Math.max(0, activeStreamIndex)
+                        : (unapplied != null ? unapplied.streamIndex : 0);
+        int effPreviewGrpIdx =
+                hasLivePreview
+                        ? activePreviewGroupIndex
+                        : (unapplied != null ? unapplied.previewGroupIndex : -1);
+        String effPreviewGrpName =
+                hasLivePreview
+                                && activePreviewGroupName != null
+                                && !activePreviewGroupName.isEmpty()
+                        ? activePreviewGroupName
+                        : (hasLivePreview
+                                ? ""
+                                : (unapplied != null ? unapplied.previewGroupName : ""));
+        return new LiveRelayoutState(
+                sourceUrl,
+                sourceIndex,
+                groupIndex,
+                effBrowseGrpName,
+                filterQuery,
+                effectiveGroupScrollY,
+                effectiveChannelScrollY,
+                effPreviewGrpIdx,
+                effPreviewGrpName,
+                effChan,
+                effStreamUrl,
+                effStreamIdx);
+    }
+
+    static int resolveRestoredSourceIndex(LiveRelayoutState saved, List<String> sourceUrls) {
+        if (saved == null || sourceUrls == null || sourceUrls.isEmpty()) return 0;
+        if (!saved.sourceUrl.isEmpty()) {
+            for (int i = 0; i < sourceUrls.size(); i++) {
+                if (saved.sourceUrl.equals(sourceUrls.get(i))) return i;
+            }
+        }
+        return Math.min(saved.sourceIndex, sourceUrls.size() - 1);
+    }
+
+    static int resolveRestoredGroupIndex(LiveRelayoutState saved, int groupCount) {
+        if (saved == null || groupCount <= 0) return 0;
+        return Math.min(saved.groupIndex, groupCount - 1);
+    }
+
+    /**
+     * Restores the currently browsed group index, matching {@link LiveRelayoutState#groupName}
+     * first so catalog group reordering does not jump the browse pane to another group.
+     */
+    static int resolveRestoredBrowseGroupIndex(
+            LiveCatalog.Catalog catalog, LiveRelayoutState saved) {
+        if (catalog == null || catalog.groups == null || catalog.groups.isEmpty()) return 0;
+        if (saved == null) return 0;
+        if (!saved.groupName.isEmpty()) {
+            for (int i = 0; i < catalog.groups.size(); i++) {
+                LiveCatalog.Group g = catalog.groups.get(i);
+                if (g != null && saved.groupName.equals(g.name)) {
+                    return i;
+                }
+            }
+        }
+        return Math.min(saved.groupIndex, catalog.groups.size() - 1);
+    }
+
+    /**
+     * Restores the owning group index of the active preview channel independently from the
+     * currently browsed group, matching {@link LiveRelayoutState#previewGroupName} first so
+     * catalog group reordering preserves exact preview channel identity.
+     */
+    static int resolveRestoredPreviewGroupIndex(
+            LiveCatalog.Catalog catalog, int fallbackBrowseGroupIndex, LiveRelayoutState saved) {
+        if (catalog == null || catalog.groups == null || catalog.groups.isEmpty()) return 0;
+        int clampedBrowse =
+                Math.max(0, Math.min(catalog.groups.size() - 1, fallbackBrowseGroupIndex));
+        if (saved == null) return clampedBrowse;
+        if (!saved.previewGroupName.isEmpty()) {
+            for (int i = 0; i < catalog.groups.size(); i++) {
+                LiveCatalog.Group g = catalog.groups.get(i);
+                if (g != null && saved.previewGroupName.equals(g.name)) {
+                    return i;
+                }
+            }
+        }
+        if (saved.previewGroupIndex >= 0) {
+            return Math.min(saved.previewGroupIndex, catalog.groups.size() - 1);
+        }
+        return clampedBrowse;
+    }
+
+    private static boolean channelHasStreamUrl(LiveCatalog.Channel ch, String url) {
+        if (ch == null || ch.streams == null || url == null || url.isEmpty()) return false;
+        for (LiveCatalog.Stream st : ch.streams) {
+            if (st != null && url.equals(st.url)) return true;
+        }
+        return false;
+    }
+
+    private static LiveCatalog.Channel findChannelInGroup(
+            LiveCatalog.Group g, String channelName, String streamUrl) {
+        if (g == null || g.channels == null || g.channels.isEmpty()) return null;
+        boolean hasName = channelName != null && !channelName.isEmpty();
+        boolean hasUrl = streamUrl != null && !streamUrl.isEmpty();
+        if (hasName && hasUrl) {
+            for (LiveCatalog.Channel ch : g.channels) {
+                if (ch != null
+                        && channelName.equals(ch.name)
+                        && channelHasStreamUrl(ch, streamUrl)) {
+                    return ch;
+                }
+            }
+        }
+        if (hasName) {
+            for (LiveCatalog.Channel ch : g.channels) {
+                if (ch != null && channelName.equals(ch.name)) {
+                    return ch;
+                }
+            }
+        }
+        if (hasUrl) {
+            for (LiveCatalog.Channel ch : g.channels) {
+                if (channelHasStreamUrl(ch, streamUrl)) {
+                    return ch;
+                }
+            }
+        }
+        return null;
+    }
+
+    /**
+     * Restores the active preview channel after relayout using the saved preview channel's own
+     * group ({@link #resolveRestoredPreviewGroupIndex}) — NOT the separately browsed group —
+     * matching {@code (channelName + streamUrl)} before {@code channelName} or {@code streamUrl}
+     * inside the preview group, and only then across other groups. Prevents browsing Group B while
+     * playing Group A from jumping the browse group or switching to a shared-URL alias in Group B.
+     */
+    static LiveCatalog.Channel resolveRestoredChannel(
+            LiveCatalog.Catalog catalog, int browseGroupIndex, LiveRelayoutState saved) {
+        if (catalog == null || catalog.groups == null || catalog.groups.isEmpty()) return null;
+        int clampedBrowse = Math.max(0, Math.min(catalog.groups.size() - 1, browseGroupIndex));
+        if (saved != null && (!saved.channelName.isEmpty() || !saved.streamUrl.isEmpty())) {
+            int previewGrpIdx = resolveRestoredPreviewGroupIndex(catalog, clampedBrowse, saved);
+            LiveCatalog.Group previewGroup = catalog.groups.get(previewGrpIdx);
+            LiveCatalog.Channel inPreviewGrp =
+                    findChannelInGroup(previewGroup, saved.channelName, saved.streamUrl);
+            if (inPreviewGrp != null) return inPreviewGrp;
+
+            boolean hasName = !saved.channelName.isEmpty();
+            boolean hasUrl = !saved.streamUrl.isEmpty();
+            if (hasName && hasUrl) {
+                for (LiveCatalog.Group g : catalog.groups) {
+                    if (g == null || g.channels == null) continue;
+                    for (LiveCatalog.Channel ch : g.channels) {
+                        if (ch != null
+                                && saved.channelName.equals(ch.name)
+                                && channelHasStreamUrl(ch, saved.streamUrl)) {
+                            return ch;
+                        }
+                    }
+                }
+            }
+            if (hasName) {
+                for (LiveCatalog.Group g : catalog.groups) {
+                    if (g == null || g.channels == null) continue;
+                    for (LiveCatalog.Channel ch : g.channels) {
+                        if (ch != null && saved.channelName.equals(ch.name)) {
+                            return ch;
+                        }
+                    }
+                }
+            }
+            if (hasUrl) {
+                for (LiveCatalog.Group g : catalog.groups) {
+                    if (g == null || g.channels == null) continue;
+                    for (LiveCatalog.Channel ch : g.channels) {
+                        if (channelHasStreamUrl(ch, saved.streamUrl)) {
+                            return ch;
+                        }
+                    }
+                }
+            }
+        }
+        LiveCatalog.Group browseGroup = catalog.groups.get(clampedBrowse);
+        if (browseGroup != null
+                && browseGroup.channels != null
+                && !browseGroup.channels.isEmpty()) {
+            return browseGroup.channels.get(0);
+        }
+        return null;
+    }
+
+    static int resolveRestoredGroupIndexForChannel(
+            LiveCatalog.Catalog catalog, int fallbackGroupIndex, LiveCatalog.Channel restored) {
+        if (catalog == null || catalog.groups == null || catalog.groups.isEmpty()) return 0;
+        int clamped = Math.max(0, Math.min(catalog.groups.size() - 1, fallbackGroupIndex));
+        if (restored == null) return clamped;
+        LiveCatalog.Group pref = catalog.groups.get(clamped);
+        if (pref != null && pref.channels != null && pref.channels.contains(restored)) {
+            return clamped;
+        }
+        for (int i = 0; i < catalog.groups.size(); i++) {
+            LiveCatalog.Group g = catalog.groups.get(i);
+            if (g != null && g.channels != null && g.channels.contains(restored)) {
+                return i;
+            }
+        }
+        return clamped;
+    }
+
+    static LiveCatalog.Stream resolveRestoredStream(
+            LiveCatalog.Channel ch, LiveRelayoutState saved) {
+        if (ch == null || ch.streams == null || ch.streams.isEmpty()) return null;
+        if (saved != null) {
+            if (!saved.streamUrl.isEmpty()) {
+                for (LiveCatalog.Stream st : ch.streams) {
+                    if (st != null && saved.streamUrl.equals(st.url)) {
+                        return st;
+                    }
+                }
+            }
+            if (saved.streamIndex >= 0 && saved.streamIndex < ch.streams.size()) {
+                return ch.streams.get(saved.streamIndex);
+            }
+        }
+        return ch.streams.get(0);
+    }
+
     private MobileLivePage() {}
 
     private static final class ChannelRowHolder {
@@ -251,6 +673,7 @@ final class MobileLivePage {
         final MoviePlayer[] inlineLivePlayer = {null};
         final Surface[] readySurface = {null};
         final LiveCatalog.Source[] curSource = {null};
+        final LiveCatalog.Group[] curPreviewGroup = {null};
         final LiveCatalog.Channel[] curChannel = {null};
         final LiveCatalog.Stream[] curStream = {null};
         final List<ChannelRowHolder> renderedRows = new ArrayList<>();
@@ -416,11 +839,87 @@ final class MobileLivePage {
         chanSv.addView(chanCol);
         dualPane.addView(chanSv, new LinearLayout.LayoutParams(0, -1, 1f));
 
-        final int[] srcIdx = {0};
-        final int[] grpIdx = {0};
+        final LiveRelayoutState restoredState = consumeRelayoutState();
+        final LiveRelayoutState[] unappliedRelayout = {restoredState};
+        List<String> sourceUrls = new ArrayList<>(sources.size());
+        for (LiveCatalog.Source s : sources) {
+            sourceUrls.add(s != null && s.url != null ? s.url : "");
+        }
+        final int[] srcIdx = {resolveRestoredSourceIndex(restoredState, sourceUrls)};
+        final int[] grpIdx = {restoredState != null ? restoredState.groupIndex : 0};
+        final boolean[] scrollRestorePending = {restoredState != null};
         final LiveCatalog.Catalog[] catHolder = {null};
         final int[] reqSeq = {0};
         final Runnable[] loadCatalog = new Runnable[1];
+        if (restoredState != null && !restoredState.filterQuery.isEmpty()) {
+            filterInput.setText(restoredState.filterQuery);
+            filterInput.setSelection(restoredState.filterQuery.length());
+        }
+        activeCaptureHook =
+                () -> {
+                    String sUrl =
+                            srcIdx[0] >= 0 && srcIdx[0] < sources.size()
+                                    ? sources.get(srcIdx[0]).url
+                                    : "";
+                    LiveCatalog.Catalog curCat = catHolder[0];
+                    String browseGrpName =
+                            (curCat != null
+                                            && curCat.groups != null
+                                            && grpIdx[0] >= 0
+                                            && grpIdx[0] < curCat.groups.size()
+                                            && curCat.groups.get(grpIdx[0]) != null
+                                            && curCat.groups.get(grpIdx[0]).name != null)
+                                    ? curCat.groups.get(grpIdx[0]).name
+                                    : "";
+                    int previewGrpIdx = -1;
+                    String previewGrpName = "";
+                    if (curPreviewGroup[0] != null) {
+                        previewGrpName =
+                                curPreviewGroup[0].name != null ? curPreviewGroup[0].name : "";
+                        if (curCat != null && curCat.groups != null) {
+                            previewGrpIdx = curCat.groups.indexOf(curPreviewGroup[0]);
+                        }
+                    } else if (curChannel[0] != null && curCat != null && curCat.groups != null) {
+                        for (int gi = 0; gi < curCat.groups.size(); gi++) {
+                            LiveCatalog.Group gg = curCat.groups.get(gi);
+                            if (gg != null
+                                    && gg.channels != null
+                                    && gg.channels.contains(curChannel[0])) {
+                                previewGrpIdx = gi;
+                                previewGrpName = gg.name != null ? gg.name : "";
+                                break;
+                            }
+                        }
+                    }
+                    String chName =
+                            curChannel[0] != null && curChannel[0].name != null
+                                    ? curChannel[0].name
+                                    : "";
+                    String stUrl =
+                            curStream[0] != null && curStream[0].url != null
+                                    ? curStream[0].url
+                                    : "";
+                    int stIdx =
+                            curChannel[0] != null && curStream[0] != null
+                                    ? Math.max(0, curChannel[0].streams.indexOf(curStream[0]))
+                                    : 0;
+                    recordRelayoutState(
+                            buildConsecutiveRelayoutSnapshot(
+                                    sUrl,
+                                    srcIdx[0],
+                                    grpIdx[0],
+                                    browseGrpName,
+                                    filterInput.getText().toString(),
+                                    groupSv.getScrollY(),
+                                    chanSv.getScrollY(),
+                                    scrollRestorePending[0],
+                                    unappliedRelayout[0],
+                                    previewGrpIdx,
+                                    previewGrpName,
+                                    chName,
+                                    stUrl,
+                                    stIdx));
+                };
 
         final Runnable syncActiveChannelInPlace =
                 () -> {
@@ -535,6 +1034,7 @@ final class MobileLivePage {
                                         v -> {
                                             if (ch.streams.isEmpty()) return;
                                             curSource[0] = sources.get(srcIdx[0]);
+                                            curPreviewGroup[0] = grp;
                                             curChannel[0] = ch;
                                             curStream[0] = ch.streams.get(0);
                                             startPreview.run();
@@ -603,9 +1103,13 @@ final class MobileLivePage {
                         final int idx = i;
                         boolean active = (i == srcIdx[0]);
                         String rawName = sources.get(i).name == null ? "" : sources.get(i).name;
-                        boolean hasSparkle = rawName.startsWith("✨");
+                        boolean hasSparkle =
+                                LiveQualityPolicy.MERGED_SOURCE_URL.equals(sources.get(i).url)
+                                        || rawName.startsWith("✨");
                         String cleanName =
-                                hasSparkle ? rawName.replaceFirst("^✨\\s*", "").trim() : rawName;
+                                rawName.startsWith("✨")
+                                        ? rawName.replaceFirst("^✨\\s*", "").trim()
+                                        : rawName;
                         View chipView;
                         if (hasSparkle) {
                             LinearLayout chipRow = a.row();
@@ -681,23 +1185,72 @@ final class MobileLivePage {
                                                         || ticket != a.generation
                                                         || myReq != reqSeq[0]) return;
                                                 catHolder[0] = catalog;
+                                                LiveRelayoutState pendingRestore =
+                                                        unappliedRelayout[0];
+                                                grpIdx[0] =
+                                                        pendingRestore != null
+                                                                ? resolveRestoredBrowseGroupIndex(
+                                                                        catalog, pendingRestore)
+                                                                : resolveRestoredGroupIndex(
+                                                                        new LiveRelayoutState(
+                                                                                "", 0, grpIdx[0],
+                                                                                "", 0, 0),
+                                                                        catalog.groups.size());
                                                 a.liveSession = new LiveSession(selSrc, catalog);
                                                 if (curChannel[0] == null
-                                                        && !catalog.groups.isEmpty()
-                                                        && !catalog.groups
-                                                                .get(0)
-                                                                .channels
-                                                                .isEmpty()) {
-                                                    LiveCatalog.Channel first =
-                                                            catalog.groups.get(0).channels.get(0);
-                                                    if (!first.streams.isEmpty()) {
+                                                        && !catalog.groups.isEmpty()) {
+                                                    LiveCatalog.Channel targetCh =
+                                                            resolveRestoredChannel(
+                                                                    catalog,
+                                                                    grpIdx[0],
+                                                                    pendingRestore);
+                                                    LiveCatalog.Stream targetSt =
+                                                            resolveRestoredStream(
+                                                                    targetCh, pendingRestore);
+                                                    if (targetCh != null && targetSt != null) {
+                                                        int previewGrpIdx =
+                                                                resolveRestoredGroupIndexForChannel(
+                                                                        catalog,
+                                                                        resolveRestoredPreviewGroupIndex(
+                                                                                catalog,
+                                                                                grpIdx[0],
+                                                                                pendingRestore),
+                                                                        targetCh);
+                                                        curPreviewGroup[0] =
+                                                                (previewGrpIdx >= 0
+                                                                                && previewGrpIdx
+                                                                                        < catalog
+                                                                                                .groups
+                                                                                                .size())
+                                                                        ? catalog.groups.get(
+                                                                                previewGrpIdx)
+                                                                        : null;
                                                         curSource[0] = selSrc;
-                                                        curChannel[0] = first;
-                                                        curStream[0] = first.streams.get(0);
+                                                        curChannel[0] = targetCh;
+                                                        curStream[0] = targetSt;
                                                         startPreview.run();
                                                     }
                                                 }
                                                 rebuildColumns.run();
+                                                if (scrollRestorePending[0]
+                                                        && pendingRestore != null) {
+                                                    final int gY = pendingRestore.groupScrollY;
+                                                    final int cY = pendingRestore.channelScrollY;
+                                                    groupSv.post(
+                                                            () -> {
+                                                                groupSv.scrollTo(0, gY);
+                                                                scrollRestorePending[0] = false;
+                                                            });
+                                                    chanSv.post(
+                                                            () -> {
+                                                                chanSv.scrollTo(0, cY);
+                                                                scrollRestorePending[0] = false;
+                                                                unappliedRelayout[0] = null;
+                                                            });
+                                                } else {
+                                                    scrollRestorePending[0] = false;
+                                                    unappliedRelayout[0] = null;
+                                                }
                                             });
                                 } catch (Exception e) {
                                     a.ui.post(

@@ -1,12 +1,20 @@
 package com.pilipala.marcomovie;
 
 import android.content.Context;
+import android.graphics.Canvas;
 import android.graphics.Color;
+import android.graphics.ColorFilter;
+import android.graphics.Paint;
+import android.graphics.PixelFormat;
+import android.graphics.Rect;
+import android.graphics.RectF;
 import android.graphics.Typeface;
 import android.graphics.drawable.ColorDrawable;
 import android.graphics.drawable.Drawable;
 import android.graphics.drawable.GradientDrawable;
+import android.graphics.drawable.ShapeDrawable;
 import android.graphics.drawable.StateListDrawable;
+import android.graphics.drawable.shapes.OvalShape;
 import android.os.Build;
 import android.os.Handler;
 import android.os.Looper;
@@ -20,15 +28,20 @@ import android.view.ViewGroup;
 import android.view.ViewTreeObserver;
 import android.view.WindowManager;
 import android.widget.Button;
+import android.widget.Checkable;
 import android.widget.CheckedTextView;
+import android.widget.CompoundButton;
 import android.widget.EditText;
 import android.widget.FrameLayout;
 import android.widget.HorizontalScrollView;
 import android.widget.ImageView;
 import android.widget.LinearLayout;
 import android.widget.ListView;
+import android.widget.RelativeLayout;
 import android.widget.ScrollView;
+import android.widget.Switch;
 import android.widget.TextView;
+
 import java.lang.ref.WeakReference;
 import java.lang.reflect.Field;
 import java.lang.reflect.Method;
@@ -70,6 +83,8 @@ final class PluginDialogStyler {
             Collections.newSetFromMap(new WeakHashMap<View, Boolean>());
     private static final WeakHashMap<View, Long> AUTO_FORWARDED_AT_MS = new WeakHashMap<>();
     private static final Set<View> CAPTURED_QR_DECORS =
+            Collections.newSetFromMap(new WeakHashMap<View, Boolean>());
+    private static final Set<View> COMPACTED_QR_DECORS =
             Collections.newSetFromMap(new WeakHashMap<View, Boolean>());
     private static final Set<View> SCROLL_WRAPPED_CARDS =
             Collections.newSetFromMap(new WeakHashMap<View, Boolean>());
@@ -113,16 +128,70 @@ final class PluginDialogStyler {
         if (text == null || text.trim().isEmpty()) return null;
         String raw = text.trim();
         String upper = raw.toUpperCase(Locale.ROOT);
-        if (raw.contains("夸父") || raw.contains("夸克") || upper.contains("QUARK")) return "quark";
+        if (raw.contains("夸父")
+                || raw.contains("夸夸")
+                || raw.contains("夸克")
+                || upper.contains("QUARK")) return "quark";
         if (raw.contains("优汐") || upper.contains("UC")) return "uc";
-        if (raw.contains("嘟嘟") || raw.contains("百度") || upper.contains("BAIDU")) return "baidu";
+        if (raw.contains("嘟嘟")
+                || raw.contains("摆渡")
+                || raw.contains("百度")
+                || upper.contains("BAIDU")) return "baidu";
+        if (raw.contains("光鸭")
+                || raw.contains("光雅")
+                || raw.contains("派克")
+                || upper.contains("PIKPAK")
+                || upper.contains("GUANGYA")) return "pikpak";
         if (raw.contains("阿狸") || raw.contains("阿里") || upper.contains("ALI")) return "ali";
         if (raw.contains("115")) return "115";
-        if (raw.contains("天翼") || raw.contains("189")) return "189";
-        if (raw.contains("移动") || raw.contains("139")) return "139";
+        if (raw.contains("天翼") || raw.contains("天意") || raw.contains("189")) return "189";
+        if (raw.contains("移动")
+                || raw.contains("和彩")
+                || raw.contains("逸动")
+                || raw.contains("139")
+                || upper.contains("YDYUN")
+                || upper.contains("YUN139")) return "139";
         if (raw.contains("123")) return "123";
-        if (raw.contains("迅雷")) return "thunder";
+        if (raw.contains("迅雷")
+                || raw.contains("迅蕾")
+                || upper.contains("THUNDER")
+                || upper.contains("XUNLEI")) return "thunder";
+        if (raw.contains("哔哩") || raw.contains("B站") || upper.contains("BILI")) return "bili";
         return null;
+    }
+
+    static boolean isPluginToggleClassName(String className) {
+        if (className == null || className.isEmpty()) return false;
+        return className.contains("Switch")
+                || className.contains("Toggle")
+                || className.contains("CheckBox");
+    }
+
+    static boolean isGenericToggleLabel(String text) {
+        if (text == null) return false;
+        String t = text.trim();
+        return "开启".equals(t)
+                || "关闭".equals(t)
+                || "已开启".equals(t)
+                || "已关闭".equals(t)
+                || "启用".equals(t)
+                || "停用".equals(t)
+                || "启用中".equals(t)
+                || "已启用".equals(t)
+                || "未启用".equals(t)
+                || "已停用".equals(t)
+                || "ON".equalsIgnoreCase(t)
+                || "OFF".equalsIgnoreCase(t)
+                || "开".equals(t)
+                || "关".equals(t);
+    }
+
+    static boolean isPluginToggleWidget(View v) {
+        if (v == null) return false;
+        return v instanceof CompoundButton
+                || v instanceof CheckedTextView
+                || v instanceof Checkable
+                || isPluginToggleClassName(v.getClass().getName());
     }
 
     static boolean isDriveStatusToggleLabel(String text) {
@@ -135,6 +204,23 @@ final class PluginDialogStyler {
                 || t.contains("停用")
                 || "开启".equals(t)
                 || "关闭".equals(t);
+    }
+
+    static boolean isDriveLoginBadgeLabel(String text) {
+        if (text == null || text.trim().isEmpty()) return false;
+        String t = text.trim();
+        if (t.length() > 8 || detectDriveKeyFromLabel(t) != null) return false;
+        return "未登录".equals(t)
+                || "已登录".equals(t)
+                || "未配置".equals(t)
+                || "已配置".equals(t)
+                || "未绑定".equals(t)
+                || "已绑定".equals(t)
+                || "点击登录".equals(t)
+                || "去登录".equals(t)
+                || "登录".equals(t)
+                || "注销".equals(t)
+                || "解绑".equals(t);
     }
 
     static boolean isDirectDriveLoginTarget(String targetDriveKey, String buttonText) {
@@ -174,8 +260,14 @@ final class PluginDialogStyler {
                             return;
                         }
                         boolean anyPlugin = scanAndStyleWindows(a);
+                        boolean activeSearch =
+                                a.searchScreen != null
+                                        && (a.searchScreen.coordinator != null
+                                                || a.searchScreen.retryCoordinator != null);
                         if (NetdiskQrBubble.isArmedOrShowing()) {
                             mainHandler().postDelayed(this, 180);
+                        } else if (activeSearch) {
+                            mainHandler().postDelayed(this, 300);
                         } else if (anyPlugin) {
                             mainHandler().postDelayed(this, 420);
                         } else {
@@ -184,6 +276,14 @@ final class PluginDialogStyler {
                     }
                 };
         mainHandler().postDelayed(ticker, 500);
+    }
+
+    static boolean shouldSuppressUnsolicitedSearchPluginDialog(
+            boolean searchScreenOpen,
+            boolean accountDialogShowing,
+            boolean qrBubbleActive,
+            boolean qrInputActive) {
+        return searchScreenOpen && !accountDialogShowing && !qrBubbleActive && !qrInputActive;
     }
 
     static boolean scanAndStyleWindows(final MainActivity a) {
@@ -221,10 +321,15 @@ final class PluginDialogStyler {
                                         || type
                                                 == WindowManager.LayoutParams
                                                         .TYPE_APPLICATION_SUB_PANEL
+                                        || type
+                                                == WindowManager.LayoutParams
+                                                        .TYPE_APPLICATION_ATTACHED_DIALOG
                                         || type == WindowManager.LayoutParams.TYPE_APPLICATION;
                         if (isSubPanel
-                                && (containsQrImageView(a, root) || looksLikeQrDialog(root))) {
-                            content = root;
+                                && (containsQrImageView(a, root)
+                                        || looksLikeQrDialog(root)
+                                        || hasInteractiveOrTextPluginContent(root))) {
+                            content = unwrapPopupContentRoot((ViewGroup) root);
                         } else {
                             continue;
                         }
@@ -244,10 +349,25 @@ final class PluginDialogStyler {
                 }
             }
 
+            boolean suppressForSearch =
+                    shouldSuppressUnsolicitedSearchPluginDialog(
+                            a.searchScreen != null,
+                            a.accountDialog != null && a.accountDialog.isShowing(),
+                            NetdiskQrBubble.isArmedOrShowing(),
+                            TvQrInputHelper.isActive());
+
             long now = SystemClock.uptimeMillis();
             for (int i = 0; i < pluginDecors.size(); i++) {
                 ViewGroup decor = pluginDecors.get(i);
                 ViewGroup content = pluginContents.get(i);
+                if (suppressForSearch) {
+                    clearDirectDriveForward();
+                    decor.setAlpha(0f);
+                    if (decor.isAttachedToWindow()) {
+                        dismissPluginDecor(decor, content);
+                    }
+                    continue;
+                }
                 if (AUTO_FORWARDED_DECORS.contains(decor)) {
                     decor.setAlpha(0f);
                     Long forwardedAt = AUTO_FORWARDED_AT_MS.get(decor);
@@ -264,6 +384,7 @@ final class PluginDialogStyler {
                     clearDirectDriveForward();
                     if (NetdiskQrBubble.tryCapturePluginQrWindow(a, decor, content)) {
                         CAPTURED_QR_DECORS.add(decor);
+                        AccountPanel.setTvOverlaySuspended(a, false, decor);
                         continue;
                     }
                     decor.setAlpha(1f);
@@ -292,6 +413,41 @@ final class PluginDialogStyler {
         }
     }
 
+    static boolean hasVisibleNonQrPluginDialog(MainActivity a) {
+        return hasVisibleNonQrPluginDialog(a, null);
+    }
+
+    static boolean hasVisibleNonQrPluginDialog(MainActivity a, View excludingDecor) {
+        if (a == null || a.isFinishing() || a.isDestroyed()) return false;
+        try {
+            View activityDecor = a.getWindow() != null ? a.getWindow().getDecorView() : null;
+            for (View root : getGlobalWindowViews()) {
+                if (root == null
+                        || root == activityDecor
+                        || root == excludingDecor
+                        || !(root instanceof ViewGroup)) {
+                    continue;
+                }
+                if (!root.isAttachedToWindow()) continue;
+                if (root.getVisibility() != View.VISIBLE || root.getAlpha() <= 0.05f) continue;
+                if (CAPTURED_QR_DECORS.contains(root) || AUTO_FORWARDED_DECORS.contains(root)) {
+                    continue;
+                }
+                if (isAppOwnedWindow(root)) continue;
+                if (!belongsToApp(root.getContext(), a)) continue;
+                ViewGroup.LayoutParams rawLp = root.getLayoutParams();
+                if (rawLp instanceof WindowManager.LayoutParams) {
+                    WindowManager.LayoutParams wlp = (WindowManager.LayoutParams) rawLp;
+                    if (wlp.type == WindowManager.LayoutParams.TYPE_TOAST) continue;
+                    if ((wlp.flags & WindowManager.LayoutParams.FLAG_NOT_TOUCHABLE) != 0) continue;
+                }
+                return true;
+            }
+        } catch (Throwable ignored) {
+        }
+        return false;
+    }
+
     static boolean isLikelyQrDimensions(
             int viewW, int viewH, int intrinsicW, int intrinsicH, int minViewPx) {
         if (viewW >= minViewPx && viewH >= minViewPx) {
@@ -305,8 +461,22 @@ final class PluginDialogStyler {
         return false;
     }
 
+    private static boolean containsListOrInput(View v, int depth) {
+        if (v == null || depth > 10) return false;
+        if (v instanceof ListView || v instanceof EditText) return true;
+        if (v instanceof ViewGroup) {
+            ViewGroup vg = (ViewGroup) v;
+            for (int i = 0; i < vg.getChildCount(); i++) {
+                if (containsListOrInput(vg.getChildAt(i), depth + 1)) return true;
+            }
+        }
+        return false;
+    }
+
     private static boolean looksLikeQrDialog(View v) {
         if (v == null) return false;
+        ImageView firstImg = findFirstContentImageView(v, 0);
+        if (firstImg == null) return false;
         StringBuilder sb = new StringBuilder();
         collectTexts(v, sb, 0);
         String text = sb.toString();
@@ -318,7 +488,12 @@ final class PluginDialogStyler {
                         || text.contains("APP扫")
                         || text.contains("App扫")
                         || text.contains("手机扫");
-        return hasQrHint && findFirstContentImageView(v, 0) != null;
+        if (hasQrHint) return true;
+        Drawable d = firstImg.getDrawable();
+        return d != null
+                && d.getIntrinsicWidth() >= 100
+                && d.getIntrinsicHeight() >= 100
+                && !containsListOrInput(v, 0);
     }
 
     private static void collectTexts(View v, StringBuilder sb, int depth) {
@@ -394,14 +569,30 @@ final class PluginDialogStyler {
         }
         final String targetKey = pendingForwardDriveKey;
         if (targetKey == null) {
-            return false;
+            // Retire raw spider multi-drive LoginShow panel everywhere in favor of unified cards.
+            decor.setAlpha(0f);
+            if (decor.isAttachedToWindow()) {
+                dismissPluginDecor(decor, content);
+            }
+            if (a.accountDialog == null || !a.accountDialog.isShowing()) {
+                mainHandler().post(() -> AccountPanel.show(a, null));
+            }
+            return true;
         }
         final boolean toggleOnly = pendingForwardToggleEnable;
         final View targetBtn = findDriveActionView(driveRows, targetKey, toggleOnly);
         clearDirectDriveForward();
         if (targetBtn == null) {
-            a.toast("当前片源未提供该网盘的快捷扫码入口，请在列表中选择");
-            return false;
+            decor.setAlpha(0f);
+            if (decor.isAttachedToWindow()) {
+                dismissPluginDecor(decor, content);
+            }
+            if (!toggleOnly) {
+                mainHandler().post(() -> NetdiskQrBubble.fallbackActiveToLanCookieBubble(a));
+            } else {
+                a.toast("当前配置源暂无需单独切换该网盘开关，登录即自动全局生效");
+            }
+            return true;
         }
         AUTO_FORWARDED_DECORS.add(decor);
         AUTO_FORWARDED_AT_MS.put(decor, SystemClock.uptimeMillis());
@@ -514,6 +705,43 @@ final class PluginDialogStyler {
         return null;
     }
 
+    private static boolean hasInteractiveOrTextPluginContent(View v) {
+        if (v == null) return false;
+        StringBuilder sb = new StringBuilder();
+        collectTexts(v, sb, 0);
+        if (sb.length() > 0) return true;
+        return containsClickableOrList(v, 0);
+    }
+
+    private static boolean containsClickableOrList(View v, int depth) {
+        if (v == null || depth > 10) return false;
+        if (v instanceof Button || v instanceof ListView || v instanceof EditText) return true;
+        if (v.hasOnClickListeners()) return true;
+        if (v instanceof ViewGroup) {
+            ViewGroup vg = (ViewGroup) v;
+            for (int i = 0; i < vg.getChildCount(); i++) {
+                if (containsClickableOrList(vg.getChildAt(i), depth + 1)) return true;
+            }
+        }
+        return false;
+    }
+
+    private static ViewGroup unwrapPopupContentRoot(ViewGroup root) {
+        ViewGroup cur = root;
+        for (int i = 0; i < 4 && cur != null && cur.getChildCount() == 1; i++) {
+            View only = cur.getChildAt(0);
+            if (!(only instanceof ViewGroup)) break;
+            if (only.getClass().getName().contains("PopupWindow$")) {
+                cur = (ViewGroup) only;
+            } else {
+                break;
+            }
+        }
+        return cur;
+    }
+
+    private static boolean dispatchingDismissBack;
+
     private static void dismissPluginDecor(ViewGroup decor, ViewGroup content) {
         if (decor == null || !decor.isAttachedToWindow()) return;
         try {
@@ -522,17 +750,43 @@ final class PluginDialogStyler {
                 cancel.performClick();
                 return;
             }
+            if (tryDismissEnclosingPopupWindow(decor)) {
+                return;
+            }
             KeyEvent down = new KeyEvent(KeyEvent.ACTION_DOWN, KeyEvent.KEYCODE_BACK);
             KeyEvent up = new KeyEvent(KeyEvent.ACTION_UP, KeyEvent.KEYCODE_BACK);
-            decor.dispatchKeyEvent(down);
-            decor.dispatchKeyEvent(up);
+            if (dispatchingDismissBack) return;
+            dispatchingDismissBack = true;
+            try {
+                decor.dispatchKeyEvent(down);
+                decor.dispatchKeyEvent(up);
+            } finally {
+                dispatchingDismissBack = false;
+            }
         } catch (Throwable ignored) {
         }
     }
 
+    private static boolean tryDismissEnclosingPopupWindow(ViewGroup decor) {
+        if (decor == null || !decor.getClass().getName().contains("PopupWindow$")) {
+            return false;
+        }
+        try {
+            Field outerField = decor.getClass().getDeclaredField("this$0");
+            outerField.setAccessible(true);
+            Object popup = outerField.get(decor);
+            if (popup instanceof android.widget.PopupWindow) {
+                ((android.widget.PopupWindow) popup).dismiss();
+                return true;
+            }
+        } catch (Throwable ignored) {
+        }
+        return false;
+    }
+
     private static View findDismissButton(View v, int depth) {
         if (v == null || depth > 12) return null;
-        if (v instanceof Button && v.getVisibility() == View.VISIBLE) {
+        if (v instanceof Button && v.isEnabled()) {
             int id = v.getId();
             String label = textOf((TextView) v);
             if (id == android.R.id.button2 || isCancelLabel(label)) {
@@ -569,10 +823,14 @@ final class PluginDialogStyler {
     private static boolean isAppOwnedTagValue(Object tag) {
         return "app-dialog".equals(tag)
                 || "source-picker".equals(tag)
+                || "detail-all-source-search-dialog".equals(tag)
+                || "tv-live-channel-drawer".equals(tag)
                 || "player-bubble".equals(tag)
+                || "player-button-tooltip".equals(tag)
                 || "mobile-drawer".equals(tag)
                 || "account-panel".equals(tag)
-                || "netdisk-qr-bubble".equals(tag);
+                || "netdisk-qr-bubble".equals(tag)
+                || TvQrInputHelper.TAG_QR_BUBBLE.equals(tag);
     }
 
     static boolean isInjectedHelperClass(String className, Object tag) {
@@ -689,12 +947,27 @@ final class PluginDialogStyler {
             adjustWindowLayoutParams(a, decor, maxDialogWidth, maxDialogHeight, false);
 
             if (firstPass) {
+                decor.addOnAttachStateChangeListener(
+                        new View.OnAttachStateChangeListener() {
+                            @Override
+                            public void onViewAttachedToWindow(View v) {}
+
+                            @Override
+                            public void onViewDetachedFromWindow(View v) {
+                                AccountPanel.setTvOverlaySuspended(a, false, v);
+                                mainHandler()
+                                        .post(() -> AccountPanel.setTvOverlaySuspended(a, false));
+                            }
+                        });
                 if (Build.VERSION.SDK_INT >= 18) {
                     decor.getViewTreeObserver()
                             .addOnWindowFocusChangeListener(
                                     hasFocus -> {
                                         try {
                                             if (!hasFocus) watch(a);
+                                            else if (COMPACTED_QR_DECORS.contains(decor))
+                                                compactStandaloneQrDialogToSquare(
+                                                        a, decor, content);
                                             else
                                                 styleHierarchyPass(
                                                         a, decor, content, maxDialogWidth, winH);
@@ -706,6 +979,7 @@ final class PluginDialogStyler {
                         .addOnPreDrawListener(
                                 new ViewTreeObserver.OnPreDrawListener() {
                                     private int lastMeasuredH = -1;
+                                    private long lastPassUptimeMs = 0L;
 
                                     @Override
                                     public boolean onPreDraw() {
@@ -719,8 +993,34 @@ final class PluginDialogStyler {
                                                     || decor.getPaddingRight() != 0) {
                                                 decor.setPadding(0, 0, 0, 0);
                                             }
-                                            refreshSpiderButtonStates(a, content);
-                                            recheckAsyncQrImages(a, content, winH);
+                                            long now = android.os.SystemClock.uptimeMillis();
+                                            if (lastPassUptimeMs == 0L
+                                                    || now - lastPassUptimeMs >= 240L) {
+                                                lastPassUptimeMs = now;
+                                                if (!COMPACTED_QR_DECORS.contains(decor)) {
+                                                    refreshSpiderButtonStates(a, content);
+                                                    recheckAsyncQrImages(a, content, winH);
+                                                    if (containsQrImageView(a, content)
+                                                            || looksLikeQrDialog(content)) {
+                                                        if (NetdiskQrBubble
+                                                                .tryCapturePluginQrWindow(
+                                                                        a, decor, content)) {
+                                                            CAPTURED_QR_DECORS.add(decor);
+                                                            AccountPanel.setTvOverlaySuspended(
+                                                                    a, false, decor);
+                                                            return true;
+                                                        }
+                                                        if (tv) {
+                                                            compactStandaloneQrDialogToSquare(
+                                                                    a, decor, content);
+                                                            return true;
+                                                        }
+                                                    }
+                                                }
+                                            }
+                                            if (COMPACTED_QR_DECORS.contains(decor)) {
+                                                return true;
+                                            }
                                             View first = content.getChildAt(0);
                                             int curH = first != null ? first.getHeight() : 0;
                                             if (curH > maxDialogHeight
@@ -742,11 +1042,67 @@ final class PluginDialogStyler {
                                 });
             }
 
-            styleHierarchyPass(a, decor, content, maxDialogWidth, winH);
-            enforceVerticalBounds(a, decor, content, maxDialogWidth, maxDialogHeight);
+            if (tv && isQrDialog) {
+                compactStandaloneQrDialogToSquare(a, decor, content);
+            } else {
+                styleHierarchyPass(a, decor, content, maxDialogWidth, winH);
+                enforceVerticalBounds(a, decor, content, maxDialogWidth, maxDialogHeight);
+            }
+            if (tv
+                    && !CAPTURED_QR_DECORS.contains(decor)
+                    && !AUTO_FORWARDED_DECORS.contains(decor)
+                    && !NetdiskQrBubble.isBubblePopupShowing()) {
+                AccountPanel.setTvOverlaySuspended(a, true);
+            }
+            if (tv) {
+                if (firstPass) {
+                    boolean isPopupDecor =
+                            decor.findViewById(android.R.id.content) == null
+                                    || decor.getClass().getName().contains("PopupWindow$");
+                    if (isPopupDecor) {
+                        decor.setFocusableInTouchMode(true);
+                        decor.setOnKeyListener(
+                                (v, keyCode, event) -> {
+                                    if (!dispatchingDismissBack
+                                            && keyCode == KeyEvent.KEYCODE_BACK
+                                            && event.getAction() == KeyEvent.ACTION_UP) {
+                                        dismissPluginDecor(decor, content);
+                                        return true;
+                                    }
+                                    return false;
+                                });
+                    }
+                }
+                decor.post(
+                        () -> {
+                            try {
+                                if (decor.isAttachedToWindow() && decor.findFocus() == null) {
+                                    ensureInitialTvFocus(content);
+                                }
+                            } catch (Throwable ignored) {
+                            }
+                        });
+            }
         } catch (Throwable t) {
             AppLog.w("PluginDialogStyler", "stylePluginDecor skipped", t);
         }
+    }
+
+    private static boolean ensureInitialTvFocus(View v) {
+        if (v == null || v.getVisibility() != View.VISIBLE) return false;
+        if (v.isFocusable()
+                && v.isEnabled()
+                && !(v instanceof ScrollView)
+                && !(v instanceof ListView)) {
+            if (v.requestFocus()) return true;
+        }
+        if (v instanceof ViewGroup) {
+            ViewGroup vg = (ViewGroup) v;
+            for (int i = 0; i < vg.getChildCount(); i++) {
+                if (ensureInitialTvFocus(vg.getChildAt(i))) return true;
+            }
+        }
+        return false;
     }
 
     private static void adjustWindowLayoutParams(
@@ -760,6 +1116,12 @@ final class PluginDialogStyler {
             if (!(raw instanceof WindowManager.LayoutParams)) return;
             WindowManager.LayoutParams wlp = (WindowManager.LayoutParams) raw;
             boolean changed = false;
+            if (a != null
+                    && a.isTvDevice()
+                    && (wlp.flags & WindowManager.LayoutParams.FLAG_NOT_FOCUSABLE) != 0) {
+                wlp.flags &= ~WindowManager.LayoutParams.FLAG_NOT_FOCUSABLE;
+                changed = true;
+            }
             if (wlp.width != targetWidth) {
                 wlp.width = targetWidth;
                 changed = true;
@@ -791,6 +1153,146 @@ final class PluginDialogStyler {
             }
         } catch (Throwable ignored) {
         }
+    }
+
+    private static boolean isAncestorOrSelf(View ancestor, View target) {
+        if (ancestor == null || target == null) return false;
+        View cur = target;
+        while (cur != null) {
+            if (cur == ancestor) return true;
+            if (!(cur.getParent() instanceof View)) break;
+            cur = (View) cur.getParent();
+        }
+        return false;
+    }
+
+    private static void pruneNonQrSiblingsAndCenter(ViewGroup node, ImageView qrIv, int depth) {
+        if (node == null || qrIv == null || depth > 14) return;
+        node.setBackground(new ColorDrawable(Color.TRANSPARENT));
+        node.setPadding(0, 0, 0, 0);
+        node.setMinimumWidth(0);
+        node.setMinimumHeight(0);
+        if (node instanceof LinearLayout) {
+            ((LinearLayout) node).setGravity(Gravity.CENTER);
+        }
+        for (int i = 0; i < node.getChildCount(); i++) {
+            View child = node.getChildAt(i);
+            if (!isAncestorOrSelf(child, qrIv)) {
+                child.setVisibility(View.GONE);
+                continue;
+            }
+            if (child == qrIv) continue;
+            ViewGroup.LayoutParams clp = child.getLayoutParams();
+            if (clp != null) {
+                clp.width = ViewGroup.LayoutParams.MATCH_PARENT;
+                clp.height = ViewGroup.LayoutParams.MATCH_PARENT;
+                if (clp instanceof ViewGroup.MarginLayoutParams) {
+                    applyHorizontalMargins((ViewGroup.MarginLayoutParams) clp, 0, 0, 0, 0);
+                }
+                if (clp instanceof LinearLayout.LayoutParams) {
+                    ((LinearLayout.LayoutParams) clp).weight = 0f;
+                    ((LinearLayout.LayoutParams) clp).gravity = Gravity.CENTER;
+                } else if (clp instanceof FrameLayout.LayoutParams) {
+                    ((FrameLayout.LayoutParams) clp).gravity = Gravity.CENTER;
+                }
+                child.setLayoutParams(clp);
+            }
+            if (child instanceof ViewGroup) {
+                pruneNonQrSiblingsAndCenter((ViewGroup) child, qrIv, depth + 1);
+            }
+        }
+    }
+
+    private static void compactStandaloneQrDialogToSquare(
+            final MainActivity a, final ViewGroup decor, final ViewGroup content) {
+        if (a == null || decor == null || content == null) return;
+        ImageView qrIv = findFirstContentImageView(content, 0);
+        if (qrIv == null) return;
+        COMPACTED_QR_DECORS.add(decor);
+
+        final int squareSide = a.dp(212);
+        final int pad = a.dp(8);
+        final int qrBox = squareSide - pad * 2;
+
+        clearAncestorsUpToDecor(content, decor);
+        adjustWindowLayoutParams(a, decor, squareSide, squareSide, true);
+
+        View firstChild = content.getChildAt(0);
+        ViewGroup cardRoot = firstChild instanceof ViewGroup ? (ViewGroup) firstChild : content;
+        pruneNonQrSiblingsAndCenter(cardRoot, qrIv, 0);
+
+        ViewGroup.LayoutParams cardLp = cardRoot.getLayoutParams();
+        if (cardLp != null) {
+            cardLp.width = squareSide;
+            cardLp.height = squareSide;
+            if (cardLp instanceof ViewGroup.MarginLayoutParams) {
+                applyHorizontalMargins((ViewGroup.MarginLayoutParams) cardLp, 0, 0, 0, 0);
+            }
+            if (cardLp instanceof FrameLayout.LayoutParams) {
+                ((FrameLayout.LayoutParams) cardLp).gravity = Gravity.CENTER;
+            }
+            cardRoot.setLayoutParams(cardLp);
+        }
+
+        GradientDrawable squareBg = new GradientDrawable();
+        squareBg.setColor(0xf5191d28);
+        squareBg.setCornerRadius(a.dp(16));
+        squareBg.setStroke(Math.max(1, a.dp(1)), 0x46ffffff);
+        cardRoot.setBackground(
+                TvGlassTier.createLiquidPanel(a, a.dp(16), TvGlassTier.currentTier(a)));
+        cardRoot.setPadding(pad, pad, pad, pad);
+        cardRoot.setMinimumWidth(0);
+        cardRoot.setMinimumHeight(0);
+        cardRoot.setClipToPadding(true);
+        cardRoot.setClipChildren(true);
+        if (Build.VERSION.SDK_INT >= 21) {
+            cardRoot.setClipToOutline(true);
+        }
+        cardRoot.setTag("plugin-dialog-card");
+
+        qrIv.setTranslationX(0f);
+        qrIv.setTranslationY(0f);
+        ViewGroup.LayoutParams qlp = qrIv.getLayoutParams();
+        if (qlp == null) {
+            qlp = new FrameLayout.LayoutParams(qrBox, qrBox);
+        }
+        qlp.width = qrBox;
+        qlp.height = qrBox;
+        if (qlp instanceof ViewGroup.MarginLayoutParams) {
+            applyHorizontalMargins((ViewGroup.MarginLayoutParams) qlp, 0, 0, 0, 0);
+        }
+        if (qlp instanceof LinearLayout.LayoutParams) {
+            ((LinearLayout.LayoutParams) qlp).weight = 0f;
+            ((LinearLayout.LayoutParams) qlp).gravity = Gravity.CENTER;
+        } else if (qlp instanceof FrameLayout.LayoutParams) {
+            ((FrameLayout.LayoutParams) qlp).gravity = Gravity.CENTER;
+        }
+        qrIv.setLayoutParams(qlp);
+
+        GradientDrawable qrPad = new GradientDrawable();
+        qrPad.setShape(GradientDrawable.RECTANGLE);
+        qrPad.setCornerRadius(a.dp(11));
+        qrPad.setColor(Color.WHITE);
+        qrIv.setBackground(qrPad);
+        int innerPad = a.dp(5);
+        qrIv.setPadding(innerPad, innerPad, innerPad, innerPad);
+        qrIv.setScaleType(ImageView.ScaleType.FIT_CENTER);
+
+        cardRoot.setFocusable(true);
+        cardRoot.setFocusableInTouchMode(true);
+        cardRoot.setOnKeyListener(
+                (v, keyCode, event) -> {
+                    if (!dispatchingDismissBack
+                            && (keyCode == KeyEvent.KEYCODE_BACK
+                                    || keyCode == KeyEvent.KEYCODE_ESCAPE)
+                            && event.getAction() == KeyEvent.ACTION_UP) {
+                        dismissPluginDecor(decor, content);
+                        return true;
+                    }
+                    return false;
+                });
+        cardRoot.post(cardRoot::requestFocus);
+        cardRoot.requestLayout();
     }
 
     private static void enforceVerticalBounds(
@@ -947,7 +1449,10 @@ final class PluginDialogStyler {
                             new int[] {0xf524242a, 0xf816161b});
             glassCard.setCornerRadius(a.dp(24));
             glassCard.setStroke(Math.max(1, a.dp(0.9f)), 0x34ffffff);
-            cardRoot.setBackground(glassCard);
+            cardRoot.setBackground(
+                    a.isTvDevice()
+                            ? TvGlassTier.createLiquidPanel(a, a.dp(24), TvGlassTier.currentTier(a))
+                            : glassCard);
             boolean tv = a.isTvDevice();
             cardRoot.setPadding(
                     a.dp(tv ? 20 : 16), a.dp(tv ? 16 : 16), a.dp(tv ? 20 : 16), a.dp(tv ? 14 : 14));
@@ -1043,10 +1548,15 @@ final class PluginDialogStyler {
                 v.getParent() instanceof LinearLayout
                         && ((LinearLayout) v.getParent()).getOrientation()
                                 == LinearLayout.HORIZONTAL;
+        boolean inRelativeRow = v.getParent() instanceof RelativeLayout;
 
         // Clamp oversized fixed widths/heights & excessive horizontal margins on ANY view
         if (v != cardRoot && !inHScroll) {
-            clampOversizedBounds(a, v, maxInnerW, winH, inHorizontalRow);
+            suppressDecorativeOvalIfNeeded(a, v);
+            if (v.getVisibility() == View.GONE) {
+                return;
+            }
+            clampOversizedBounds(a, v, maxInnerW, winH, inHorizontalRow || inRelativeRow);
         }
 
         // Detect Pan.java LoginShow row: Horizontal LinearLayout containing account + status toggle
@@ -1082,7 +1592,7 @@ final class PluginDialogStyler {
         // 24dp panel paddings never push child buttons past cardRoot's right edge
         if (v != cardRoot
                 && v instanceof ViewGroup
-                && shouldExpandToMatchParent(inHScroll, inHorizontalRow)) {
+                && shouldExpandToMatchParent(inHScroll, inHorizontalRow || inRelativeRow)) {
             ViewGroup.LayoutParams lp = v.getLayoutParams();
             if (lp != null) {
                 boolean changed = false;
@@ -1131,7 +1641,7 @@ final class PluginDialogStyler {
         }
 
         if (v instanceof ListView) {
-            styleListView(a, (ListView) v);
+            styleListView(a, (ListView) v, maxInnerW);
             return;
         }
 
@@ -1141,32 +1651,190 @@ final class PluginDialogStyler {
         }
 
         if (v instanceof EditText) {
-            styleEditText(a, (EditText) v, inHScroll, inHorizontalRow);
+            styleEditText(a, (EditText) v, inHScroll, inHorizontalRow || inRelativeRow);
+            return;
+        }
+
+        if (isPluginToggleWidget(v)) {
+            styleCompoundToggle(a, v);
             return;
         }
 
         if (v instanceof Button) {
-            styleGenericPluginButton(a, (Button) v, inHScroll, inHorizontalRow);
+            styleGenericPluginButton(a, (Button) v, inHScroll, inHorizontalRow || inRelativeRow);
             ((Button) v).setMaxWidth(maxInnerW);
             return;
         }
 
         if (v instanceof TextView) {
-            stylePluginTextView(a, (TextView) v, resName, inHScroll, inHorizontalRow);
+            stylePluginTextView(
+                    a, (TextView) v, resName, inHScroll, inHorizontalRow || inRelativeRow);
             ((TextView) v).setMaxWidth(maxInnerW);
             return;
         }
 
         if (v instanceof ViewGroup) {
             ViewGroup vg = (ViewGroup) v;
+            if (vg instanceof RelativeLayout && vg.getChildCount() >= 2) {
+                normalizeRelativeOverflowRow(a, (RelativeLayout) vg, maxInnerW);
+            }
             for (int i = 0; i < vg.getChildCount(); i++) {
                 styleSubtree(a, vg.getChildAt(i), cardRoot, maxInnerW, winH, depth + 1);
+            }
+            if (a.isTvDevice()
+                    && vg != cardRoot
+                    && !(vg instanceof ScrollView)
+                    && (vg.hasOnClickListeners()
+                            || (vg.isClickable() && !hasFocusableDescendant(vg)))
+                    && !hasFocusableDescendant(vg)) {
+                vg.setFocusable(true);
+                vg.setFocusableInTouchMode(false);
+                if (!(vg.getBackground() instanceof StyledSpiderStateBg)
+                        && !(vg.getBackground() instanceof StyledSpiderButtonBg)) {
+                    vg.setBackground(
+                            buildStatefulPill(
+                                    a,
+                                    "vg:" + System.identityHashCode(vg),
+                                    a.dp(12),
+                                    0x14ffffff,
+                                    0x20ffffff,
+                                    0.7f,
+                                    0x36ffffff,
+                                    0xffffffff));
+                }
+            }
+        }
+    }
+
+    private static boolean hasFocusableDescendant(ViewGroup vg) {
+        if (vg == null) return false;
+        for (int i = 0; i < vg.getChildCount(); i++) {
+            View c = vg.getChildAt(i);
+            if (c.getVisibility() != View.VISIBLE) continue;
+            if (c.isFocusable() && c.isClickable()) return true;
+            if (c instanceof ViewGroup && hasFocusableDescendant((ViewGroup) c)) return true;
+        }
+        return false;
+    }
+
+    private static void normalizeRelativeOverflowRow(
+            MainActivity a, RelativeLayout row, int maxInnerW) {
+        row.setMinimumWidth(0);
+        row.setClipChildren(true);
+        row.setClipToPadding(true);
+        ViewGroup.LayoutParams rowLp = row.getLayoutParams();
+        if (rowLp != null) {
+            boolean nestedHorizontal =
+                    row.getParent() instanceof HorizontalScrollView
+                            || row.getParent() instanceof RelativeLayout
+                            || (row.getParent() instanceof LinearLayout
+                                    && ((LinearLayout) row.getParent()).getOrientation()
+                                            == LinearLayout.HORIZONTAL);
+            if (!nestedHorizontal && rowLp.width != ViewGroup.LayoutParams.MATCH_PARENT) {
+                rowLp.width = ViewGroup.LayoutParams.MATCH_PARENT;
+                row.setLayoutParams(rowLp);
+            } else if (nestedHorizontal && rowLp.width > maxInnerW) {
+                rowLp.width = maxInnerW;
+                row.setLayoutParams(rowLp);
+            }
+        }
+        if (row.getPaddingLeft() > a.dp(16) || row.getPaddingRight() > a.dp(16)) {
+            row.setPadding(
+                    Math.min(row.getPaddingLeft(), a.dp(12)),
+                    row.getPaddingTop(),
+                    Math.min(row.getPaddingRight(), a.dp(12)),
+                    row.getPaddingBottom());
+        }
+        int capM = a.dp(10);
+        int rightReserved = 0;
+        View rightAnchor = null;
+        int childCount = row.getChildCount();
+        for (int i = 0; i < childCount; i++) {
+            View c = row.getChildAt(i);
+            c.setMinimumWidth(0);
+            if (Math.abs(c.getTranslationX()) > a.dp(4)) c.setTranslationX(0f);
+            if (Math.abs(c.getTranslationY()) > a.dp(4)) c.setTranslationY(0f);
+            if (c.getVisibility() == View.GONE) continue;
+            if (c.getLayoutParams() instanceof RelativeLayout.LayoutParams) {
+                RelativeLayout.LayoutParams rlp = (RelativeLayout.LayoutParams) c.getLayoutParams();
+                int lm = Math.max(0, Math.min(rlp.leftMargin, capM));
+                int rm = Math.max(0, Math.min(rlp.rightMargin, capM));
+                int tm = Math.max(0, rlp.topMargin);
+                int bm = Math.max(0, rlp.bottomMargin);
+                if (lm != rlp.leftMargin
+                        || rm != rlp.rightMargin
+                        || tm != rlp.topMargin
+                        || bm != rlp.bottomMargin) {
+                    applyHorizontalMargins(rlp, lm, tm, rm, bm);
+                    c.setLayoutParams(rlp);
+                }
+                int[] rules = rlp.getRules();
+                boolean alignedRight =
+                        rules[RelativeLayout.ALIGN_PARENT_RIGHT] != 0
+                                || (Build.VERSION.SDK_INT >= 17
+                                        && rules[RelativeLayout.ALIGN_PARENT_END] != 0)
+                                || (childCount == 2
+                                        && i == 1
+                                        && (isPluginToggleWidget(c) || c instanceof Button));
+                if (alignedRight) {
+                    if (rlp.width == ViewGroup.LayoutParams.MATCH_PARENT
+                            || rlp.width > maxInnerW / 2) {
+                        rlp.width = ViewGroup.LayoutParams.WRAP_CONTENT;
+                        c.setLayoutParams(rlp);
+                    }
+                    if (isPluginToggleWidget(c) && rightAnchor == null) {
+                        rightAnchor = c;
+                    } else if (rightAnchor == null) {
+                        rightAnchor = c;
+                    }
+                    int estW = c.getMeasuredWidth() > 0 ? c.getMeasuredWidth() : rlp.width;
+                    if (estW <= 0) estW = isPluginToggleWidget(c) ? a.dp(84) : a.dp(96);
+                    estW = Math.min(estW, maxInnerW / 2);
+                    rightReserved = Math.max(rightReserved, estW + a.dp(10) + rm);
+                }
+            }
+        }
+        int leftBudget = Math.max(a.dp(88), maxInnerW - rightReserved);
+        if (rightAnchor != null && rightAnchor.getId() == View.NO_ID) {
+            rightAnchor.setId(View.generateViewId());
+        }
+        for (int i = 0; i < childCount; i++) {
+            View c = row.getChildAt(i);
+            if (c == rightAnchor || c.getVisibility() == View.GONE) continue;
+            if (c.getLayoutParams() instanceof RelativeLayout.LayoutParams) {
+                RelativeLayout.LayoutParams rlp = (RelativeLayout.LayoutParams) c.getLayoutParams();
+                int[] rules = rlp.getRules();
+                boolean alignedRight =
+                        rules[RelativeLayout.ALIGN_PARENT_RIGHT] != 0
+                                || (Build.VERSION.SDK_INT >= 17
+                                        && rules[RelativeLayout.ALIGN_PARENT_END] != 0);
+                if (!alignedRight) {
+                    if (rightAnchor != null
+                            && rules[RelativeLayout.LEFT_OF] == 0
+                            && (Build.VERSION.SDK_INT < 17
+                                    || rules[RelativeLayout.START_OF] == 0)) {
+                        rlp.addRule(RelativeLayout.LEFT_OF, rightAnchor.getId());
+                    }
+                    if (rlp.width > leftBudget) {
+                        rlp.width = leftBudget;
+                    }
+                    c.setLayoutParams(rlp);
+                }
+            }
+            if (c instanceof TextView) {
+                ((TextView) c).setMaxWidth(leftBudget);
             }
         }
     }
 
     private static void clampOversizedBounds(
             MainActivity a, View v, int maxInnerW, int winH, boolean inHorizontalRow) {
+        if (Math.abs(v.getTranslationX()) > a.dp(4)) {
+            v.setTranslationX(0f);
+        }
+        if (Math.abs(v.getTranslationY()) > a.dp(4)) {
+            v.setTranslationY(0f);
+        }
         ViewGroup.LayoutParams lp = v.getLayoutParams();
         if (lp == null) return;
         boolean changed = false;
@@ -1182,13 +1850,15 @@ final class PluginDialogStyler {
         if (lp instanceof ViewGroup.MarginLayoutParams) {
             ViewGroup.MarginLayoutParams mlp = (ViewGroup.MarginLayoutParams) lp;
             int capM = a.dp(10);
-            if (mlp.leftMargin > capM || mlp.rightMargin > capM) {
-                applyHorizontalMargins(
-                        mlp,
-                        Math.min(mlp.leftMargin, capM),
-                        mlp.topMargin,
-                        Math.min(mlp.rightMargin, capM),
-                        mlp.bottomMargin);
+            int leftM = Math.max(0, Math.min(mlp.leftMargin, capM));
+            int rightM = Math.max(0, Math.min(mlp.rightMargin, capM));
+            int topM = Math.max(0, mlp.topMargin);
+            int botM = Math.max(0, mlp.bottomMargin);
+            if (leftM != mlp.leftMargin
+                    || rightM != mlp.rightMargin
+                    || topM != mlp.topMargin
+                    || botM != mlp.bottomMargin) {
+                applyHorizontalMargins(mlp, leftM, topM, rightM, botM);
                 changed = true;
             }
         }
@@ -1211,20 +1881,26 @@ final class PluginDialogStyler {
     private static boolean isSpiderDriveRow(LinearLayout row) {
         if (row.getOrientation() != LinearLayout.HORIZONTAL) return false;
         int count = row.getChildCount();
-        if (count < 2 || count > 3) return false;
+        if (count < 2 || count > 4) return false;
         boolean hasDriveLabel = false;
         boolean hasStatusOrButton = false;
         for (int i = 0; i < count; i++) {
             View child = row.getChildAt(i);
+            if (isPluginToggleWidget(child)) {
+                return false;
+            }
             if (child instanceof TextView) {
                 String t = textOf((TextView) child);
-                if (detectDriveKeyFromLabel(t) != null || t.contains("登录")) {
+                if (!isDriveLoginBadgeLabel(t)
+                        && (detectDriveKeyFromLabel(t) != null || t.contains("登录"))) {
                     hasDriveLabel = true;
                 }
-                if (isDriveStatusToggleLabel(t) || child instanceof Button) {
+                if (isDriveStatusToggleLabel(t)
+                        || isDriveLoginBadgeLabel(t)
+                        || child instanceof Button) {
                     hasStatusOrButton = true;
                 }
-            } else if (!(child instanceof ImageView)) {
+            } else if (!(child instanceof ImageView) && child.getClass() != View.class) {
                 return false;
             }
         }
@@ -1246,16 +1922,58 @@ final class PluginDialogStyler {
         return false;
     }
 
+    static boolean shouldPreserveRowWidgetWidth(View c, int lpWidthPx, int maxFixedBadgePx) {
+        if (c == null) return false;
+        if (isPluginToggleWidget(c)) return true;
+        if (c instanceof TextView && !(c instanceof EditText)) {
+            String t = textOf((TextView) c);
+            if (isGenericToggleLabel(t)
+                    || isDriveStatusToggleLabel(t)
+                    || isDriveLoginBadgeLabel(t)) {
+                return true;
+            }
+        }
+        boolean isBtnOrInput =
+                (c instanceof Button && !isPluginToggleWidget(c)) || c instanceof EditText;
+        return shouldPreserveFixedRowChildWidth(
+                c instanceof ImageView,
+                isBtnOrInput,
+                c instanceof TextView,
+                c instanceof ViewGroup,
+                lpWidthPx,
+                maxFixedBadgePx);
+    }
+
     private static void normalizeHorizontalOverflowRow(
             MainActivity a, LinearLayout row, int maxInnerW) {
         row.setMinimumWidth(0);
         row.setWeightSum(-1f);
+        row.setClipChildren(true);
+        row.setClipToPadding(true);
+        if (row.getPaddingLeft() > a.dp(14) || row.getPaddingRight() > a.dp(14)) {
+            row.setPadding(
+                    Math.min(row.getPaddingLeft(), a.dp(12)),
+                    row.getPaddingTop(),
+                    Math.min(row.getPaddingRight(), a.dp(12)),
+                    row.getPaddingBottom());
+        }
         ViewGroup.LayoutParams rawLp = row.getLayoutParams();
         if (rawLp != null) {
-            rawLp.width = ViewGroup.LayoutParams.MATCH_PARENT;
+            boolean nestedInConstrainedParent =
+                    row.getParent() instanceof HorizontalScrollView
+                            || row.getParent() instanceof RelativeLayout
+                            || (row.getParent() instanceof LinearLayout
+                                    && ((LinearLayout) row.getParent()).getOrientation()
+                                            == LinearLayout.HORIZONTAL);
+            if (!nestedInConstrainedParent) {
+                rawLp.width = ViewGroup.LayoutParams.MATCH_PARENT;
+            } else if (rawLp.width > maxInnerW) {
+                rawLp.width = maxInnerW;
+            }
             if (rawLp instanceof ViewGroup.MarginLayoutParams) {
                 ViewGroup.MarginLayoutParams mlp = (ViewGroup.MarginLayoutParams) rawLp;
-                applyHorizontalMargins(mlp, 0, mlp.topMargin, 0, mlp.bottomMargin);
+                applyHorizontalMargins(
+                        mlp, 0, Math.max(0, mlp.topMargin), 0, Math.max(0, mlp.bottomMargin));
             }
             row.setLayoutParams(rawLp);
         }
@@ -1270,10 +1988,17 @@ final class PluginDialogStyler {
             only.setMinimumWidth(0);
             if (only.getLayoutParams() instanceof LinearLayout.LayoutParams) {
                 LinearLayout.LayoutParams clp = (LinearLayout.LayoutParams) only.getLayoutParams();
-                if (clp.width > maxInnerW || (only instanceof ViewGroup && clp.width > 0)) {
+                if (isPluginToggleWidget(only)) {
+                    clp.width = ViewGroup.LayoutParams.WRAP_CONTENT;
+                    clp.weight = 0f;
+                    applyHorizontalMargins(
+                            clp, 0, Math.max(0, clp.topMargin), 0, Math.max(0, clp.bottomMargin));
+                    only.setLayoutParams(clp);
+                } else if (clp.width > maxInnerW || (only instanceof ViewGroup && clp.width > 0)) {
                     clp.width = 0;
                     clp.weight = 1f;
-                    applyHorizontalMargins(clp, 0, clp.topMargin, 0, clp.bottomMargin);
+                    applyHorizontalMargins(
+                            clp, 0, Math.max(0, clp.topMargin), 0, Math.max(0, clp.bottomMargin));
                     only.setLayoutParams(clp);
                 }
             }
@@ -1281,34 +2006,93 @@ final class PluginDialogStyler {
         }
         int gap = a.dp(8);
         int maxFixedBadgePx = a.dp(64);
+        boolean isTwoColWithTrailingControl =
+                visible.size() == 2
+                        && (visible.get(0) instanceof TextView
+                                || visible.get(0) instanceof ViewGroup)
+                        && !(visible.get(0) instanceof EditText)
+                        && (isPluginToggleWidget(visible.get(1))
+                                || (visible.get(1) instanceof TextView
+                                        && !(visible.get(1) instanceof EditText)
+                                        && (isGenericToggleLabel(textOf((TextView) visible.get(1)))
+                                                || isDriveStatusToggleLabel(
+                                                        textOf((TextView) visible.get(1)))
+                                                || isDriveLoginBadgeLabel(
+                                                        textOf((TextView) visible.get(1)))
+                                                || (visible.get(1).getLayoutParams() != null
+                                                        && visible.get(1).getLayoutParams().width
+                                                                == ViewGroup.LayoutParams
+                                                                        .WRAP_CONTENT))));
         for (int i = 0; i < visible.size(); i++) {
             View c = visible.get(i);
             c.setMinimumWidth(0);
-            boolean isBtnOrInput = c instanceof Button || c instanceof EditText;
+            if (Math.abs(c.getTranslationX()) > a.dp(4)) c.setTranslationX(0f);
+            if (Math.abs(c.getTranslationY()) > a.dp(4)) c.setTranslationY(0f);
+            boolean isToggle = isPluginToggleWidget(c);
+            boolean isBtnOrInput = (c instanceof Button && !isToggle) || c instanceof EditText;
             boolean isShortLabel =
                     c instanceof TextView
+                            && !isToggle
                             && !isBtnOrInput
                             && textOf((TextView) c).length() <= 6
                             && c.getLayoutParams() != null
                             && c.getLayoutParams().width == ViewGroup.LayoutParams.WRAP_CONTENT;
-            if (c instanceof TextView) {
+            if (c instanceof TextView && !isToggle) {
                 ((TextView) c).setMinWidth(0);
+                if (c.getPaddingLeft() > a.dp(18) || c.getPaddingRight() > a.dp(18)) {
+                    c.setPadding(
+                            Math.min(c.getPaddingLeft(), a.dp(12)),
+                            c.getPaddingTop(),
+                            Math.min(c.getPaddingRight(), a.dp(12)),
+                            c.getPaddingBottom());
+                }
                 if (isBtnOrInput || isShortLabel) {
                     ((TextView) c).setSingleLine(true);
                     ((TextView) c).setEllipsize(TextUtils.TruncateAt.END);
                 }
+                ((TextView) c).setMaxWidth(maxInnerW);
             }
             if (c.getLayoutParams() instanceof LinearLayout.LayoutParams) {
                 LinearLayout.LayoutParams clp = (LinearLayout.LayoutParams) c.getLayoutParams();
+                if (!(c instanceof TextView)
+                        && !isToggle
+                        && !(c instanceof ViewGroup)
+                        && !(c instanceof ImageView)
+                        && c.getBackground() == null
+                        && (clp.width > a.dp(24) || clp.weight > 0f)) {
+                    clp.width = 0;
+                    clp.weight = 1f;
+                    applyHorizontalMargins(
+                            clp,
+                            0,
+                            Math.max(0, clp.topMargin),
+                            i < visible.size() - 1 ? gap : 0,
+                            Math.max(0, clp.bottomMargin));
+                    c.setLayoutParams(clp);
+                    continue;
+                }
+                if (isTwoColWithTrailingControl) {
+                    if (i == 0) {
+                        clp.width = 0;
+                        clp.weight = 1f;
+                    } else {
+                        clp.width = ViewGroup.LayoutParams.WRAP_CONTENT;
+                        clp.weight = 0f;
+                        if (c instanceof TextView) {
+                            ((TextView) c).setMaxWidth(maxInnerW / 2);
+                        }
+                    }
+                    applyHorizontalMargins(
+                            clp,
+                            0,
+                            Math.max(0, clp.topMargin),
+                            i < visible.size() - 1 ? gap : 0,
+                            Math.max(0, clp.bottomMargin));
+                    c.setLayoutParams(clp);
+                    continue;
+                }
                 boolean keepFixed =
-                        isShortLabel
-                                || shouldPreserveFixedRowChildWidth(
-                                        c instanceof ImageView,
-                                        isBtnOrInput,
-                                        c instanceof TextView,
-                                        c instanceof ViewGroup,
-                                        clp.width,
-                                        maxFixedBadgePx);
+                        isShortLabel || shouldPreserveRowWidgetWidth(c, clp.width, maxFixedBadgePx);
                 if (keepFixed) {
                     clp.weight = 0f;
                     if (clp.width > maxInnerW / 2) {
@@ -1319,7 +2103,11 @@ final class PluginDialogStyler {
                     clp.weight = 1f;
                 }
                 applyHorizontalMargins(
-                        clp, 0, clp.topMargin, i < visible.size() - 1 ? gap : 0, clp.bottomMargin);
+                        clp,
+                        0,
+                        Math.max(0, clp.topMargin),
+                        i < visible.size() - 1 ? gap : 0,
+                        Math.max(0, clp.bottomMargin));
                 c.setLayoutParams(clp);
             }
         }
@@ -1338,10 +2126,14 @@ final class PluginDialogStyler {
                     || id == android.R.id.button3) {
                 return false;
             }
+            if (isPluginToggleWidget(c)) {
+                return false;
+            }
             if (c instanceof Button) {
                 btnCount++;
             } else if (c.getVisibility() == View.VISIBLE
-                    && (c instanceof ViewGroup
+                    && (c instanceof TextView
+                            || c instanceof ViewGroup
                             || c instanceof ImageView
                             || c instanceof EditText)) {
                 return false;
@@ -1359,7 +2151,17 @@ final class PluginDialogStyler {
         row.setPadding(0, a.dp(6), 0, a.dp(2));
         ViewGroup.LayoutParams rawLp = row.getLayoutParams();
         if (rawLp != null) {
-            rawLp.width = ViewGroup.LayoutParams.MATCH_PARENT;
+            boolean nestedInConstrainedParent =
+                    row.getParent() instanceof HorizontalScrollView
+                            || row.getParent() instanceof RelativeLayout
+                            || (row.getParent() instanceof LinearLayout
+                                    && ((LinearLayout) row.getParent()).getOrientation()
+                                            == LinearLayout.HORIZONTAL);
+            if (!nestedInConstrainedParent) {
+                rawLp.width = ViewGroup.LayoutParams.MATCH_PARENT;
+            } else if (rawLp.width > maxInnerW) {
+                rawLp.width = maxInnerW;
+            }
             if (rawLp instanceof ViewGroup.MarginLayoutParams) {
                 applyHorizontalMargins((ViewGroup.MarginLayoutParams) rawLp, 0, 0, 0, 0);
             }
@@ -1369,9 +2171,9 @@ final class PluginDialogStyler {
         List<Button> buttons = new ArrayList<>();
         for (int i = 0; i < row.getChildCount(); i++) {
             View c = row.getChildAt(i);
-            if (c instanceof Button && c.getVisibility() != View.GONE) {
+            if (c instanceof Button && !isPluginToggleWidget(c) && c.getVisibility() != View.GONE) {
                 buttons.add((Button) c);
-            } else if (!(c instanceof Button)) {
+            } else if (!isPluginToggleWidget(c) && !(c instanceof Button)) {
                 // Collapse fixed-width spacers that push trailing buttons off screen
                 ViewGroup.LayoutParams slp = c.getLayoutParams();
                 if (slp instanceof LinearLayout.LayoutParams) {
@@ -1461,9 +2263,21 @@ final class PluginDialogStyler {
         TextView statusBtn = null;
         for (int i = 0; i < row.getChildCount(); i++) {
             View child = row.getChildAt(i);
-            if (!(child instanceof TextView)) continue;
+            if (!(child instanceof TextView)) {
+                if (!(child instanceof ImageView)) {
+                    child.setVisibility(View.GONE);
+                    ViewGroup.LayoutParams slp = child.getLayoutParams();
+                    if (slp instanceof LinearLayout.LayoutParams) {
+                        LinearLayout.LayoutParams lslp = (LinearLayout.LayoutParams) slp;
+                        lslp.width = 0;
+                        lslp.weight = 0f;
+                        child.setLayoutParams(lslp);
+                    }
+                }
+                continue;
+            }
             String label = textOf((TextView) child);
-            if (isDriveStatusToggleLabel(label)) {
+            if (isDriveStatusToggleLabel(label) || isDriveLoginBadgeLabel(label)) {
                 if (statusBtn == null) statusBtn = (TextView) child;
             } else if (detectDriveKeyFromLabel(label) != null || accountBtn == null) {
                 accountBtn = (TextView) child;
@@ -1477,25 +2291,46 @@ final class PluginDialogStyler {
         boolean loggedIn =
                 accountLabel.contains("已登录")
                         || accountLabel.contains("已绑定")
-                        || accountLabel.contains("已配置");
+                        || accountLabel.contains("已配置")
+                        || statusLabel.contains("已登录")
+                        || statusLabel.contains("已绑定")
+                        || statusLabel.contains("已配置");
         boolean enabled = statusLabel.contains("启用中") || statusLabel.contains("已启用");
+        boolean rowClickableOnly =
+                a.isTvDevice()
+                        && (row.hasOnClickListeners() || row.isClickable())
+                        && !accountBtn.hasOnClickListeners()
+                        && (statusBtn == null || !statusBtn.hasOnClickListeners());
 
         boolean firstPass = STYLED_DRIVE_ROWS.add(row);
-        String rowStateKey = "row:" + accountLabel + "|" + statusLabel;
+        String rowStateKey =
+                (rowClickableOnly ? "rowfocus:" : "row:") + accountLabel + "|" + statusLabel;
         Drawable existingRowBg = row.getBackground();
-        if (!(existingRowBg instanceof StyledSpiderButtonBg)
-                || !rowStateKey.equals(((StyledSpiderButtonBg) existingRowBg).appliedKey)) {
-            // Match iOS _buildDriveTile obsidian-slate gradient (#2E2E36 -> #1E1E24)
-            StyledSpiderButtonBg rowCard =
-                    new StyledSpiderButtonBg(
-                            rowStateKey,
-                            GradientDrawable.Orientation.TOP_BOTTOM,
-                            new int[] {0xc42e2e36, 0xc41e1e24});
-            rowCard.setCornerRadius(a.dp(16));
-            rowCard.setStroke(
-                    Math.max(1, a.dp(0.8f)),
-                    (loggedIn && enabled) ? 0x7a30d158 : (loggedIn ? 0x4830d158 : 0x24ffffff));
-            row.setBackground(rowCard);
+        if (!hasAppliedKey(existingRowBg, rowStateKey)) {
+            if (rowClickableOnly) {
+                row.setBackground(
+                        buildStatefulPill(
+                                a,
+                                rowStateKey,
+                                a.dp(16),
+                                loggedIn ? 0xcc202d26 : 0xc4262832,
+                                loggedIn ? 0x6030d158 : 0x26ffffff,
+                                0.8f,
+                                loggedIn ? 0xe0283d32 : 0xe0353a4a,
+                                0xffffffff));
+            } else {
+                // Match iOS _buildDriveTile obsidian-slate gradient (#2E2E36 -> #1E1E24)
+                StyledSpiderButtonBg rowCard =
+                        new StyledSpiderButtonBg(
+                                rowStateKey,
+                                GradientDrawable.Orientation.TOP_BOTTOM,
+                                new int[] {0xc42e2e36, 0xc41e1e24});
+                rowCard.setCornerRadius(a.dp(16));
+                rowCard.setStroke(
+                        Math.max(1, a.dp(0.8f)),
+                        (loggedIn && enabled) ? 0x7a30d158 : (loggedIn ? 0x4830d158 : 0x24ffffff));
+                row.setBackground(rowCard);
+            }
         }
 
         if (firstPass) {
@@ -1518,6 +2353,7 @@ final class PluginDialogStyler {
             accountBtn.setMinimumWidth(0);
             accountBtn.setMinHeight(0);
             accountBtn.setMinimumHeight(0);
+            if (Math.abs(accountBtn.getTranslationX()) > a.dp(4)) accountBtn.setTranslationX(0f);
             if (accountBtn.getLayoutParams() instanceof LinearLayout.LayoutParams) {
                 LinearLayout.LayoutParams leftLp =
                         (LinearLayout.LayoutParams) accountBtn.getLayoutParams();
@@ -1534,21 +2370,58 @@ final class PluginDialogStyler {
                 statusBtn.setMinimumWidth(0);
                 statusBtn.setMinHeight(0);
                 statusBtn.setMinimumHeight(0);
+                if (Math.abs(statusBtn.getTranslationX()) > a.dp(4)) statusBtn.setTranslationX(0f);
                 if (statusBtn.getLayoutParams() instanceof LinearLayout.LayoutParams) {
                     LinearLayout.LayoutParams rightLp =
                             (LinearLayout.LayoutParams) statusBtn.getLayoutParams();
-                    rightLp.width = a.dp(tv ? 86 : 72);
+                    rightLp.width = a.dp(tv ? 88 : 74);
                     rightLp.weight = 0f;
-                    rightLp.height = a.dp(tv ? 36 : 32);
+                    rightLp.height = a.dp(tv ? 34 : 32);
                     applyHorizontalMargins(rightLp, 0, 0, 0, 0);
                     statusBtn.setLayoutParams(rightLp);
                 }
                 statusBtn.setPadding(a.dp(8), 0, a.dp(8), 0);
             }
+
+            if (tv) {
+                if (rowClickableOnly) {
+                    row.setFocusable(true);
+                    row.setFocusableInTouchMode(false);
+                    row.setClickable(true);
+                    row.setDescendantFocusability(ViewGroup.FOCUS_BLOCK_DESCENDANTS);
+                } else {
+                    if (accountBtn.hasOnClickListeners()
+                            || accountBtn.isClickable()
+                            || accountBtn instanceof Button) {
+                        accountBtn.setFocusable(true);
+                        accountBtn.setFocusableInTouchMode(false);
+                    }
+                    if (statusBtn != null) {
+                        if (statusBtn.hasOnClickListeners()
+                                || statusBtn.isClickable()
+                                || statusBtn instanceof Button) {
+                            statusBtn.setFocusable(true);
+                            statusBtn.setFocusableInTouchMode(false);
+                            if (!accountBtn.hasOnClickListeners()
+                                    && isDriveLoginBadgeLabel(statusLabel)) {
+                                final TextView targetStatus = statusBtn;
+                                accountBtn.setClickable(true);
+                                accountBtn.setFocusable(true);
+                                accountBtn.setFocusableInTouchMode(false);
+                                accountBtn.setOnClickListener(v -> targetStatus.performClick());
+                            }
+                        }
+                    }
+                }
+            }
         }
 
-        if (accountBtn instanceof Button) applySpiderDriveAccountButton(a, (Button) accountBtn);
-        if (statusBtn instanceof Button) applySpiderDriveStatusPill(a, (Button) statusBtn);
+        if (rowClickableOnly) {
+            applySpiderDriveAccountButton(a, accountBtn, false);
+        } else {
+            applySpiderDriveAccountButton(a, accountBtn, true);
+        }
+        if (statusBtn != null) applySpiderDriveStatusPill(a, statusBtn);
     }
 
     private static void refreshSpiderButtonStates(MainActivity a, ViewGroup root) {
@@ -1562,9 +2435,12 @@ final class PluginDialogStyler {
                 stylePluginHorizontalButtonBar(a, (LinearLayout) child, maxW);
             } else if (child instanceof ListView) {
                 ListView lv = (ListView) child;
+                int maxW = lv.getWidth() > a.dp(160) ? lv.getWidth() : a.dp(620);
                 for (int j = 0; j < lv.getChildCount(); j++) {
-                    styleListItem(a, lv.getChildAt(j));
+                    styleListItem(a, lv.getChildAt(j), maxW);
                 }
+            } else if (isPluginToggleWidget(child)) {
+                styleCompoundToggle(a, child);
             } else if (child instanceof Button) {
                 Button btn = (Button) child;
                 int id = btn.getId();
@@ -1575,6 +2451,372 @@ final class PluginDialogStyler {
                 }
             } else if (child instanceof ViewGroup) {
                 refreshSpiderButtonStates(a, (ViewGroup) child);
+            }
+        }
+    }
+
+    static final class TvToggleCapsuleDrawable extends Drawable {
+        private final MainActivity activity;
+        private final WeakReference<View> ownerRef;
+        private final boolean hasTextLabel;
+        private final Paint fillPaint = new Paint(Paint.ANTI_ALIAS_FLAG);
+        private final Paint strokePaint = new Paint(Paint.ANTI_ALIAS_FLAG);
+        private final Paint thumbPaint = new Paint(Paint.ANTI_ALIAS_FLAG);
+        private final Paint textPaint = new Paint(Paint.ANTI_ALIAS_FLAG);
+        private final RectF rect = new RectF();
+        private final RectF trackRect = new RectF();
+
+        TvToggleCapsuleDrawable(MainActivity a, View owner, boolean hasTextLabel) {
+            this.activity = a;
+            this.ownerRef = new WeakReference<>(owner);
+            this.hasTextLabel = hasTextLabel;
+            strokePaint.setStyle(Paint.Style.STROKE);
+            textPaint.setTypeface(Typeface.DEFAULT_BOLD);
+            textPaint.setTextAlign(Paint.Align.CENTER);
+        }
+
+        private float dpPx(float dp) {
+            if (activity != null) return Math.max(1f, activity.dp(dp));
+            return Math.max(1f, dp);
+        }
+
+        @Override
+        public boolean isStateful() {
+            return true;
+        }
+
+        @Override
+        protected boolean onStateChange(int[] state) {
+            invalidateSelf();
+            return true;
+        }
+
+        boolean isStateChecked() {
+            int[] st = getState();
+            if (st != null) {
+                for (int s : st) {
+                    if (s == android.R.attr.state_checked) return true;
+                }
+            }
+            View v = ownerRef.get();
+            if (v instanceof Checkable) {
+                return ((Checkable) v).isChecked();
+            }
+            if (v instanceof TextView) {
+                String t = textOf((TextView) v);
+                if ("开启".equals(t)
+                        || "已开启".equals(t)
+                        || "启用".equals(t)
+                        || "启用中".equals(t)
+                        || "已启用".equals(t)
+                        || "ON".equalsIgnoreCase(t)
+                        || "开".equals(t)) {
+                    return true;
+                }
+            }
+            return false;
+        }
+
+        boolean isStateFocused() {
+            int[] st = getState();
+            if (st != null) {
+                for (int s : st) {
+                    if (s == android.R.attr.state_focused || s == android.R.attr.state_pressed) {
+                        return true;
+                    }
+                }
+            }
+            View v = ownerRef.get();
+            return v != null && (v.isFocused() || v.isPressed());
+        }
+
+        @Override
+        public void draw(Canvas canvas) {
+            Rect b = getBounds();
+            if (b.width() <= 0 || b.height() <= 0) return;
+            boolean checked = isStateChecked();
+            boolean focused = isStateFocused();
+            float strokeW = dpPx(focused ? 2f : 0.8f);
+
+            if (hasTextLabel) {
+                float outerR = dpPx(12f);
+                rect.set(
+                        b.left + strokeW * 0.5f,
+                        b.top + strokeW * 0.5f,
+                        b.right - strokeW * 0.5f,
+                        b.bottom - strokeW * 0.5f);
+                fillPaint.setColor(focused ? 0x36ffffff : 0x18ffffff);
+                canvas.drawRoundRect(rect, outerR, outerR, fillPaint);
+                strokePaint.setStrokeWidth(strokeW);
+                strokePaint.setColor(focused ? 0xffffffff : 0x28ffffff);
+                canvas.drawRoundRect(rect, outerR, outerR, strokePaint);
+
+                float pillW = Math.min(dpPx(74f), Math.max(dpPx(54f), b.width() * 0.28f));
+                float pillH = Math.min(dpPx(28f), Math.max(dpPx(20f), b.height() - dpPx(12f)));
+                float px = b.right - dpPx(10f) - pillW;
+                float py = b.top + (b.height() - pillH) * 0.5f;
+                trackRect.set(px, py, px + pillW, py + pillH);
+                drawPillTrack(canvas, trackRect, checked, false);
+            } else {
+                rect.set(
+                        b.left + strokeW * 0.5f,
+                        b.top + strokeW * 0.5f,
+                        b.right - strokeW * 0.5f,
+                        b.bottom - strokeW * 0.5f);
+                drawPillTrack(canvas, rect, checked, focused);
+            }
+        }
+
+        private void drawPillTrack(
+                Canvas canvas, RectF box, boolean checked, boolean drawFocusStroke) {
+            float w = box.width();
+            float h = box.height();
+            float r = h * 0.5f;
+            int bg;
+            int strokeCol;
+            if (checked) {
+                bg = drawFocusStroke ? 0xe622c55e : 0x3330d158;
+                strokeCol = drawFocusStroke ? 0xffffffff : 0x7330d158;
+            } else {
+                bg = drawFocusStroke ? 0xd04f5564 : 0xa63a3a42;
+                strokeCol = drawFocusStroke ? 0xffffffff : 0x38ffffff;
+            }
+            fillPaint.setColor(bg);
+            canvas.drawRoundRect(box, r, r, fillPaint);
+
+            strokePaint.setStrokeWidth(dpPx(drawFocusStroke ? 2f : 0.8f));
+            strokePaint.setColor(strokeCol);
+            canvas.drawRoundRect(box, r, r, strokePaint);
+
+            float thumbR = Math.max(dpPx(6f), h * 0.34f);
+            float pad = Math.max(dpPx(4f), (h - thumbR * 2f) * 0.5f);
+            float cx = checked ? (box.right - pad - thumbR) : (box.left + pad + thumbR);
+            float cy = box.centerY();
+            thumbPaint.setColor(0xffffffff);
+            canvas.drawCircle(cx, cy, thumbR, thumbPaint);
+
+            textPaint.setTextSize(Math.max(dpPx(10f), Math.min(dpPx(12.5f), h * 0.40f)));
+            textPaint.setColor(checked ? (drawFocusStroke ? 0xffffffff : 0xff4ade80) : 0xffeef2f7);
+            String label = checked ? "开启" : "关闭";
+            float textCenterX =
+                    checked
+                            ? ((box.left + (cx - thumbR)) * 0.5f)
+                            : (((cx + thumbR) + box.right) * 0.5f);
+            Paint.FontMetrics fm = textPaint.getFontMetrics();
+            float textY = cy - (fm.ascent + fm.descent) * 0.5f;
+            if (w >= dpPx(44f)) {
+                canvas.drawText(label, textCenterX, textY, textPaint);
+            }
+        }
+
+        @Override
+        public void setAlpha(int alpha) {}
+
+        @Override
+        public void setColorFilter(ColorFilter colorFilter) {}
+
+        @Override
+        public int getOpacity() {
+            return PixelFormat.TRANSLUCENT;
+        }
+    }
+
+    static void styleCompoundToggle(MainActivity a, View v) {
+        if (a == null || v == null) return;
+        if (v instanceof CompoundButton) {
+            CompoundButton cb = (CompoundButton) v;
+            String label = textOf(cb);
+            boolean hasLabel = !label.isEmpty() && !isGenericToggleLabel(label);
+            cb.setButtonDrawable(new ColorDrawable(Color.TRANSPARENT));
+            if (cb instanceof Switch) {
+                Switch sw = (Switch) cb;
+                GradientDrawable empty = new GradientDrawable();
+                empty.setColor(Color.TRANSPARENT);
+                empty.setSize(0, 0);
+                sw.setThumbDrawable(empty);
+                sw.setTrackDrawable(empty);
+                sw.setShowText(false);
+            }
+            if (!hasLabel) {
+                int pillW = a.dp(76);
+                int pillH = a.dp(32);
+                cb.setTextColor(Color.TRANSPARENT);
+                cb.setMinWidth(pillW);
+                cb.setMinimumWidth(pillW);
+                cb.setMinHeight(pillH);
+                cb.setMinimumHeight(pillH);
+                cb.setPadding(0, 0, 0, 0);
+                ViewGroup.LayoutParams lp = cb.getLayoutParams();
+                if (lp != null) {
+                    lp.width = ViewGroup.LayoutParams.WRAP_CONTENT;
+                    lp.height = pillH;
+                    if (lp instanceof LinearLayout.LayoutParams) {
+                        ((LinearLayout.LayoutParams) lp).weight = 0f;
+                        ((LinearLayout.LayoutParams) lp).gravity = Gravity.CENTER_VERTICAL;
+                    }
+                    cb.setLayoutParams(lp);
+                }
+            } else {
+                cb.setTextColor(0xfff5f5f7);
+                cb.setTextSize(13.5f);
+                cb.setGravity(Gravity.START | Gravity.CENTER_VERTICAL);
+                cb.setPadding(a.dp(14), a.dp(8), a.dp(92), a.dp(8));
+                cb.setMinHeight(a.dp(42));
+                cb.setMinimumHeight(a.dp(42));
+            }
+            if (!(cb.getBackground() instanceof TvToggleCapsuleDrawable)) {
+                cb.setBackground(new TvToggleCapsuleDrawable(a, cb, hasLabel));
+            }
+            UiCompat.setDefaultFocusHighlightEnabled(cb, false);
+            if (Build.VERSION.SDK_INT >= 21) {
+                cb.setStateListAnimator(null);
+                cb.setElevation(0f);
+            }
+            cb.setFocusable(true);
+            cb.setFocusableInTouchMode(false);
+            return;
+        }
+        if (v instanceof CheckedTextView) {
+            CheckedTextView ctv = (CheckedTextView) v;
+            ctv.setCheckMarkDrawable(new ColorDrawable(Color.TRANSPARENT));
+            ctv.setTextColor(0xfff5f5f7);
+            ctv.setTextSize(13.5f);
+            ctv.setGravity(Gravity.START | Gravity.CENTER_VERTICAL);
+            ctv.setPadding(a.dp(14), a.dp(8), a.dp(92), a.dp(8));
+            ctv.setMinHeight(a.dp(42));
+            ctv.setMinimumHeight(a.dp(42));
+            if (!(ctv.getBackground() instanceof TvToggleCapsuleDrawable)) {
+                ctv.setBackground(new TvToggleCapsuleDrawable(a, ctv, true));
+            }
+            UiCompat.setDefaultFocusHighlightEnabled(ctv, false);
+            ctv.setFocusable(true);
+            ctv.setFocusableInTouchMode(false);
+            return;
+        }
+        if (isPluginToggleClassName(v.getClass().getName())) {
+            boolean hasLabel = false;
+            if (v instanceof TextView) {
+                TextView tv = (TextView) v;
+                String label = textOf(tv);
+                hasLabel = !label.isEmpty() && !isGenericToggleLabel(label);
+                if (!hasLabel) {
+                    int pillW = a.dp(76);
+                    int pillH = a.dp(32);
+                    tv.setTextColor(Color.TRANSPARENT);
+                    tv.setMinWidth(pillW);
+                    tv.setMinimumWidth(pillW);
+                    tv.setMinHeight(pillH);
+                    tv.setMinimumHeight(pillH);
+                    tv.setPadding(0, 0, 0, 0);
+                    ViewGroup.LayoutParams lp = tv.getLayoutParams();
+                    if (lp != null) {
+                        lp.width = ViewGroup.LayoutParams.WRAP_CONTENT;
+                        lp.height = pillH;
+                        if (lp instanceof LinearLayout.LayoutParams) {
+                            ((LinearLayout.LayoutParams) lp).weight = 0f;
+                            ((LinearLayout.LayoutParams) lp).gravity = Gravity.CENTER_VERTICAL;
+                        }
+                        tv.setLayoutParams(lp);
+                    }
+                } else {
+                    tv.setTextColor(0xfff5f5f7);
+                    tv.setTextSize(13.5f);
+                    tv.setGravity(Gravity.START | Gravity.CENTER_VERTICAL);
+                    tv.setPadding(a.dp(14), a.dp(8), a.dp(92), a.dp(8));
+                    tv.setMinHeight(a.dp(42));
+                    tv.setMinimumHeight(a.dp(42));
+                }
+            }
+            if (!(v.getBackground() instanceof TvToggleCapsuleDrawable)) {
+                v.setBackground(new TvToggleCapsuleDrawable(a, v, hasLabel));
+            }
+            UiCompat.setDefaultFocusHighlightEnabled(v, false);
+            if (Build.VERSION.SDK_INT >= 21) {
+                v.setStateListAnimator(null);
+                v.setElevation(0f);
+            }
+            v.setFocusable(true);
+            v.setFocusableInTouchMode(false);
+        }
+    }
+
+    static boolean isOvalDrawable(Drawable d) {
+        if (d == null) return false;
+        if (d instanceof ShapeDrawable) {
+            return ((ShapeDrawable) d).getShape() instanceof OvalShape;
+        }
+        if (d instanceof GradientDrawable) {
+            GradientDrawable gd = (GradientDrawable) d;
+            if (Build.VERSION.SDK_INT >= 24) {
+                try {
+                    return gd.getShape() == GradientDrawable.OVAL;
+                } catch (Throwable ignored) {
+                }
+            }
+            try {
+                Field stateField = GradientDrawable.class.getDeclaredField("mGradientState");
+                stateField.setAccessible(true);
+                Object gs = stateField.get(gd);
+                if (gs != null) {
+                    Field shapeField = gs.getClass().getDeclaredField("mShape");
+                    shapeField.setAccessible(true);
+                    Object shape = shapeField.get(gs);
+                    if (shape instanceof Integer) {
+                        return ((Integer) shape) == GradientDrawable.OVAL;
+                    }
+                }
+            } catch (Throwable ignored) {
+            }
+        }
+        return false;
+    }
+
+    static void suppressDecorativeOvalIfNeeded(MainActivity a, View v) {
+        if (a == null || v == null) return;
+        if (v instanceof Button
+                || v instanceof CompoundButton
+                || v instanceof EditText
+                || v instanceof ViewGroup) {
+            return;
+        }
+        if (v instanceof ImageView && ((ImageView) v).getDrawable() != null) {
+            return;
+        }
+        if (v instanceof TextView && !textOf((TextView) v).isEmpty()) return;
+        if (v.isClickable() || v.hasOnClickListeners() || v.isFocusable()) return;
+        if (!isOvalDrawable(v.getBackground())) return;
+
+        ViewGroup.LayoutParams lp = v.getLayoutParams();
+        int w = lp != null && lp.width > 0 ? lp.width : v.getWidth();
+        int h = lp != null && lp.height > 0 ? lp.height : v.getHeight();
+        boolean largeOval = w >= a.dp(20) || h >= a.dp(20);
+        boolean offsetOval =
+                Math.abs(v.getTranslationX()) > 0.5f || Math.abs(v.getTranslationY()) > 0.5f;
+        boolean negMargin = false;
+        boolean bottomRightGravity = false;
+        if (lp instanceof ViewGroup.MarginLayoutParams) {
+            ViewGroup.MarginLayoutParams mlp = (ViewGroup.MarginLayoutParams) lp;
+            negMargin =
+                    mlp.leftMargin < 0
+                            || mlp.rightMargin < 0
+                            || mlp.topMargin < 0
+                            || mlp.bottomMargin < 0;
+        }
+        if (lp instanceof FrameLayout.LayoutParams) {
+            int g = ((FrameLayout.LayoutParams) lp).gravity;
+            boolean bottom = (g & Gravity.VERTICAL_GRAVITY_MASK) == Gravity.BOTTOM;
+            boolean right =
+                    (g & Gravity.HORIZONTAL_GRAVITY_MASK) == Gravity.RIGHT
+                            || (Build.VERSION.SDK_INT >= 17
+                                    && (g & Gravity.HORIZONTAL_GRAVITY_MASK) == Gravity.END);
+            bottomRightGravity = bottom && right;
+        }
+        if (largeOval || offsetOval || negMargin || bottomRightGravity) {
+            v.setVisibility(View.GONE);
+            if (lp != null) {
+                lp.width = 0;
+                lp.height = 0;
+                v.setLayoutParams(lp);
             }
         }
     }
@@ -1635,24 +2877,14 @@ final class PluginDialogStyler {
                 && stateKey.equals(((StyledSpiderButtonBg) existing).appliedKey);
     }
 
-    private static void applySpiderDriveAccountButton(MainActivity a, Button btn) {
+    private static void applySpiderDriveAccountButton(
+            MainActivity a, TextView btn, boolean statefulBg) {
         String label = textOf(btn);
-        String stateKey = "acct:" + label;
+        String stateKey = (statefulBg ? "acct:" : "acct-plain:") + label;
         if (hasAppliedKey(btn.getBackground(), stateKey)) {
             return;
         }
         boolean loggedIn = label.contains("已登录") || label.contains("已绑定") || label.contains("已配置");
-
-        Drawable bg =
-                buildStatefulPill(
-                        a,
-                        stateKey,
-                        a.dp(11),
-                        loggedIn ? 0x1c30d158 : 0x10ffffff,
-                        loggedIn ? 0x4230d158 : 0x16ffffff,
-                        0.6f,
-                        loggedIn ? 0x4230d158 : 0x36ffffff,
-                        0xffffffff);
 
         btn.setAllCaps(false);
         btn.setIncludeFontPadding(false);
@@ -1667,16 +2899,36 @@ final class PluginDialogStyler {
             btn.setStateListAnimator(null);
             btn.setElevation(0f);
         }
-        btn.setBackground(bg);
+        if (statefulBg) {
+            Drawable bg =
+                    buildStatefulPill(
+                            a,
+                            stateKey,
+                            a.dp(11),
+                            loggedIn ? 0x1c30d158 : 0x10ffffff,
+                            loggedIn ? 0x4230d158 : 0x16ffffff,
+                            0.6f,
+                            loggedIn ? 0x4230d158 : 0x36ffffff,
+                            0xffffffff);
+            btn.setBackground(bg);
+        } else {
+            btn.setBackground(new StyledSpiderButtonBg(stateKey));
+            btn.setBackgroundColor(Color.TRANSPARENT);
+        }
     }
 
-    private static void applySpiderDriveStatusPill(MainActivity a, Button btn) {
+    private static void applySpiderDriveStatusPill(MainActivity a, TextView btn) {
         String label = textOf(btn);
         String stateKey = "pill:" + label;
         if (hasAppliedKey(btn.getBackground(), stateKey)) {
             return;
         }
-        boolean enabled = label.contains("启用中") || label.contains("已启用");
+        boolean enabled =
+                label.contains("启用中")
+                        || label.contains("已启用")
+                        || label.contains("已登录")
+                        || label.contains("已绑定")
+                        || label.contains("已配置");
 
         Drawable bg =
                 buildStatefulPill(
@@ -1706,21 +2958,33 @@ final class PluginDialogStyler {
     }
 
     private static void applyIosActionCapsuleStyle(
-            MainActivity a, Button btn, boolean highlightPrimary) {
+            MainActivity a, TextView btn, boolean highlightPrimary) {
         String label = textOf(btn);
         String stateKey = (highlightPrimary ? "pri:" : "sec:") + label;
         if (hasAppliedKey(btn.getBackground(), stateKey)) {
             return;
         }
 
-        boolean positive = label.contains("已登录") || label.contains("启用中") || label.contains("已启用");
-        boolean cancel = isCancelLabel(label);
+        boolean toggleOn =
+                "开启".equals(label)
+                        || "已开启".equals(label)
+                        || "启用".equals(label)
+                        || "ON".equalsIgnoreCase(label);
+        boolean toggleOff =
+                "已关闭".equals(label)
+                        || "未启用".equals(label)
+                        || "已停用".equals(label)
+                        || "停用".equals(label)
+                        || "OFF".equalsIgnoreCase(label);
+        boolean positive =
+                label.contains("已登录") || label.contains("启用中") || label.contains("已启用") || toggleOn;
+        boolean cancel = isCancelLabel(label) || toggleOff;
 
         int fill;
         int stroke;
         int focusFill;
         int textCol;
-        if (highlightPrimary && !cancel) {
+        if (highlightPrimary && !cancel && !toggleOn) {
             fill = 0xfff5f5f7;
             stroke = 0x00000000;
             focusFill = 0xffffffff;
@@ -1771,6 +3035,10 @@ final class PluginDialogStyler {
 
     private static void styleGenericPluginButton(
             MainActivity a, Button btn, boolean inHScroll, boolean inHorizontalRow) {
+        if (isPluginToggleWidget(btn)) {
+            styleCompoundToggle(a, btn);
+            return;
+        }
         int id = btn.getId();
         if (id == android.R.id.button1
                 || id == android.R.id.button2
@@ -1935,6 +3203,27 @@ final class PluginDialogStyler {
             tv.setTextSize(13.5f);
             tv.setLineSpacing(a.dp(3), 1f);
         }
+        if (a.isTvDevice() && !inHScroll && (tv.hasOnClickListeners() || tv.isClickable())) {
+            String label = textOf(tv);
+            tv.setFocusable(true);
+            tv.setFocusableInTouchMode(false);
+            tv.setClickable(true);
+            tv.setMinHeight(a.dp(38));
+            tv.setMinimumHeight(a.dp(38));
+            tv.setPadding(a.dp(14), a.dp(6), a.dp(14), a.dp(6));
+            if (!inHorizontalRow
+                    && (isCancelLabel(label) || "确定".equals(label) || "完成".equals(label))) {
+                ViewGroup.LayoutParams lp = tv.getLayoutParams();
+                if (lp != null) {
+                    lp.width = a.dp(180);
+                    if (lp instanceof LinearLayout.LayoutParams) {
+                        ((LinearLayout.LayoutParams) lp).gravity = Gravity.CENTER_HORIZONTAL;
+                    }
+                    tv.setLayoutParams(lp);
+                }
+            }
+            applyIosActionCapsuleStyle(a, tv, "确定".equals(label));
+        }
     }
 
     private static void styleEditText(
@@ -1956,7 +3245,7 @@ final class PluginDialogStyler {
         input.setHintTextColor(0x73ebebf5);
         input.setTextSize(14f);
         input.setPadding(a.dp(14), a.dp(11), a.dp(14), a.dp(11));
-        if (a.isTvDevice() && !inHScroll && !inHorizontalRow) {
+        if (a.isTvDevice() && !inHScroll) {
             TvQrInputHelper.attachToExistingPluginEditText(a, input);
         }
     }
@@ -1999,7 +3288,7 @@ final class PluginDialogStyler {
         }
     }
 
-    private static void styleListView(final MainActivity a, ListView lv) {
+    private static void styleListView(final MainActivity a, ListView lv, int maxInnerW) {
         if (STYLED_LIST_VIEWS.add(lv)) {
             lv.setBackgroundColor(Color.TRANSPARENT);
             lv.setCacheColorHint(Color.TRANSPARENT);
@@ -2007,12 +3296,43 @@ final class PluginDialogStyler {
             lv.setDividerHeight(1);
             lv.setSelector(new ColorDrawable(0x1cffffff));
         }
+        int rowMaxW = lv.getWidth() > a.dp(120) ? lv.getWidth() : maxInnerW;
         for (int i = 0; i < lv.getChildCount(); i++) {
-            styleListItem(a, lv.getChildAt(i));
+            styleListItem(a, lv.getChildAt(i), rowMaxW);
         }
     }
 
-    private static void styleListItem(MainActivity a, View child) {
+    private static void styleListItem(MainActivity a, View child, int maxInnerW) {
+        if (child == null) return;
+        boolean inHorizontalRow =
+                (child.getParent() instanceof LinearLayout
+                                && ((LinearLayout) child.getParent()).getOrientation()
+                                        == LinearLayout.HORIZONTAL)
+                        || child.getParent() instanceof RelativeLayout;
+        suppressDecorativeOvalIfNeeded(a, child);
+        if (child.getVisibility() == View.GONE) return;
+        clampOversizedBounds(a, child, maxInnerW, a.windowHeight(), inHorizontalRow);
+        if (child instanceof LinearLayout && isSpiderDriveRow((LinearLayout) child)) {
+            styleSpiderDriveRow(a, (LinearLayout) child);
+            return;
+        }
+        if (child instanceof LinearLayout
+                && ((LinearLayout) child).getOrientation() == LinearLayout.HORIZONTAL
+                && ((LinearLayout) child).getChildCount() >= 1) {
+            normalizeHorizontalOverflowRow(a, (LinearLayout) child, maxInnerW);
+        }
+        if (child instanceof RelativeLayout && ((RelativeLayout) child).getChildCount() >= 2) {
+            normalizeRelativeOverflowRow(a, (RelativeLayout) child, maxInnerW);
+        }
+        if (isPluginToggleWidget(child)) {
+            styleCompoundToggle(a, child);
+            return;
+        }
+        if (child instanceof Button) {
+            styleGenericPluginButton(a, (Button) child, false, inHorizontalRow);
+            ((Button) child).setMaxWidth(maxInnerW);
+            return;
+        }
         if (child instanceof TextView) {
             if (!STYLED_LIST_ITEMS.add(child)) return;
             TextView tv = (TextView) child;
@@ -2021,14 +3341,10 @@ final class PluginDialogStyler {
             tv.setMinHeight(a.dp(46));
             tv.setGravity(Gravity.CENTER_VERTICAL);
             tv.setPadding(a.dp(14), a.dp(10), a.dp(14), a.dp(10));
-            if (tv instanceof CheckedTextView && Build.VERSION.SDK_INT >= 21) {
-                tv.setCompoundDrawableTintList(
-                        android.content.res.ColorStateList.valueOf(0xff0a84ff));
-            }
         } else if (child instanceof ViewGroup) {
             ViewGroup vg = (ViewGroup) child;
             for (int i = 0; i < vg.getChildCount(); i++) {
-                styleListItem(a, vg.getChildAt(i));
+                styleListItem(a, vg.getChildAt(i), maxInnerW);
             }
         }
     }

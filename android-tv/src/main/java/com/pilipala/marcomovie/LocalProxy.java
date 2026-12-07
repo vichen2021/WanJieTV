@@ -1,11 +1,13 @@
 package com.pilipala.marcomovie;
 
 import android.app.Application;
+
+import org.json.JSONObject;
+
 import java.io.*;
 import java.net.*;
 import java.util.*;
 import java.util.concurrent.*;
-import org.json.JSONObject;
 
 /** Independent loopback-only implementation of the observed CSP HTTP response ABI. */
 public final class LocalProxy implements Closeable {
@@ -14,7 +16,7 @@ public final class LocalProxy implements Closeable {
     }
 
     final Application app;
-    final Cms.Config config;
+    volatile Cms.Config config;
     final ServerSocket server;
     final String token = UUID.randomUUID().toString().replace("-", "");
     final ThreadPoolExecutor requests = createRequestExecutor();
@@ -23,7 +25,19 @@ public final class LocalProxy implements Closeable {
     private static ThreadPoolExecutor createRequestExecutor() {
         ThreadPoolExecutor pool =
                 new ThreadPoolExecutor(
-                        16, 64, 45, TimeUnit.SECONDS, new LinkedBlockingQueue<Runnable>(64));
+                        4,
+                        20,
+                        20,
+                        TimeUnit.SECONDS,
+                        new LinkedBlockingQueue<Runnable>(64),
+                        new ThreadFactory() {
+                            @Override
+                            public Thread newThread(Runnable r) {
+                                Thread t = new Thread(r, "local-proxy-req");
+                                t.setDaemon(true);
+                                return t;
+                            }
+                        });
         pool.allowCoreThreadTimeOut(true);
         return pool;
     }
@@ -113,6 +127,12 @@ public final class LocalProxy implements Closeable {
         server = bind();
         ProxyAddress.port = server.getLocalPort();
         ProxyAddress.token = token;
+        try {
+            Class.forName("com.github.catvod.Proxy")
+                    .getMethod("set", int.class)
+                    .invoke(null, ProxyAddress.port);
+        } catch (Throwable ignored) {
+        }
         Thread accept =
                 new Thread(
                         () -> {
@@ -120,6 +140,11 @@ public final class LocalProxy implements Closeable {
                             while (!closed)
                                 try {
                                     Socket socket = server.accept();
+                                    try {
+                                        socket.setTcpNoDelay(true);
+                                        socket.setSendBufferSize(256 * 1024);
+                                    } catch (Throwable ignored) {
+                                    }
                                     consecutiveAcceptErrors = 0;
                                     RequestScope scope = new RequestScope();
                                     activeRequests.put(socket, scope);
@@ -201,7 +226,9 @@ public final class LocalProxy implements Closeable {
         return ProxyAddress.base();
     }
 
-    /** Only the CSP host's reserved /proxy URLs are relocated, never arbitrary loopback services. */
+    /**
+     * Only the CSP host's reserved /proxy URLs are relocated, never arbitrary loopback services.
+     */
     static String rewrite(String value) {
         return ProxyAddress.rewrite(value, ProxyAddress.port, ProxyAddress.token);
     }
@@ -223,7 +250,7 @@ public final class LocalProxy implements Closeable {
         return b.toString("UTF-8");
     }
 
-    private static final class BodyPayload {
+    static final class BodyPayload {
         final InputStream stream;
         final byte[] fixedBytes;
 
@@ -233,7 +260,7 @@ public final class LocalProxy implements Closeable {
         }
     }
 
-    private static BodyPayload extractBody(Object raw) throws UnsupportedEncodingException {
+    static BodyPayload extractBody(Object raw) throws UnsupportedEncodingException {
         if (raw instanceof InputStream) {
             return new BodyPayload((InputStream) raw, null);
         }
@@ -263,7 +290,7 @@ public final class LocalProxy implements Closeable {
         return null;
     }
 
-    private static String reasonPhrase(int code) {
+    static String reasonPhrase(int code) {
         switch (code) {
             case 200:
                 return "OK";
@@ -455,6 +482,137 @@ public final class LocalProxy implements Closeable {
         }
     }
 
+    /** Resolves loopback {@code /file/...} requests strictly inside whitelisted TV roots. */
+    static File resolveSandboxedTvFile(String urlPath, List<File> allowedTvRoots) {
+        if (urlPath == null || !urlPath.startsWith("/file/") || allowedTvRoots == null) {
+            return null;
+        }
+        String rel;
+        try {
+            rel = URLDecoder.decode(urlPath.substring("/file/".length()), "UTF-8");
+        } catch (Throwable ignored) {
+            return null;
+        }
+        rel = rel.trim();
+        while (rel.startsWith("/")) rel = rel.substring(1);
+        if (rel.isEmpty() || rel.indexOf('\0') >= 0 || rel.contains("..") || rel.contains("\\")) {
+            return null;
+        }
+        String lower = rel.toLowerCase(Locale.ROOT);
+        if (lower.startsWith("tv/")) {
+            rel = rel.substring(3);
+            lower = rel.toLowerCase(Locale.ROOT);
+        } else if (lower.startsWith("tvbox/tv/")) {
+            rel = rel.substring(9);
+            lower = rel.toLowerCase(Locale.ROOT);
+        }
+        if (rel.isEmpty()) return null;
+        if (!(lower.endsWith(".txt")
+                || lower.endsWith(".json")
+                || lower.endsWith(".quark")
+                || lower.endsWith(".uc")
+                || lower.endsWith(".ali")
+                || lower.endsWith(".baidu")
+                || lower.endsWith(".115")
+                || lower.endsWith(".189")
+                || lower.endsWith(".139")
+                || lower.endsWith(".123")
+                || lower.endsWith(".thunder")
+                || lower.endsWith(".bili"))) {
+            return null;
+        }
+        int singleSlash = rel.indexOf('/');
+        String bareFileName =
+                (singleSlash > 0 && rel.indexOf('/', singleSlash + 1) < 0)
+                        ? rel.substring(singleSlash + 1)
+                        : null;
+        for (File root : allowedTvRoots) {
+            if (root == null || !root.isDirectory()) continue;
+            try {
+                String rootCanon = root.getCanonicalPath();
+                File candidate = new File(root, rel);
+                String candCanon = candidate.getCanonicalPath();
+                if (candCanon.startsWith(rootCanon + File.separator)
+                        && candidate.isFile()
+                        && candidate.length() <= 512L * 1024L) {
+                    return candidate;
+                }
+                if (bareFileName != null && !bareFileName.isEmpty()) {
+                    File bare = new File(root, bareFileName);
+                    String bareCanon = bare.getCanonicalPath();
+                    if (bareCanon.startsWith(rootCanon + File.separator)
+                            && bare.isFile()
+                            && bare.length() <= 512L * 1024L) {
+                        return bare;
+                    }
+                }
+            } catch (Throwable ignored) {
+            }
+        }
+        return null;
+    }
+
+    private boolean serveLocalTvFile(
+            String path,
+            String method,
+            Map<String, String> headers,
+            String requestToken,
+            OutputStream out)
+            throws IOException {
+        if (!ProxyAddress.isAllowedRequest(
+                headers.get("host"),
+                headers.get("origin"),
+                headers.get("sec-fetch-site"),
+                requestToken,
+                token,
+                false)) {
+            simple(out, 403, "Forbidden");
+            return false;
+        }
+        List<File> roots = new ArrayList<>();
+        if (app != null) {
+            if (app.getFilesDir() != null) roots.add(new File(app.getFilesDir(), "TV"));
+            File extFiles = app.getExternalFilesDir(null);
+            if (extFiles != null) roots.add(new File(extFiles, "TV"));
+            if (app.getCacheDir() != null) roots.add(new File(app.getCacheDir(), "TV"));
+        }
+        try {
+            roots.add(new File(android.os.Environment.getExternalStorageDirectory(), "TV"));
+        } catch (Throwable ignored) {
+        }
+        File target = resolveSandboxedTvFile(path, roots);
+        if (target == null) {
+            simple(out, 404, "Not found");
+            return false;
+        }
+        byte[] data = new byte[(int) target.length()];
+        try (FileInputStream fis = new FileInputStream(target)) {
+            int off = 0;
+            while (off < data.length) {
+                int r = fis.read(data, off, data.length - off);
+                if (r < 0) break;
+                off += r;
+            }
+            if (off < data.length) data = Arrays.copyOf(data, off);
+        }
+        String contentType =
+                target.getName().toLowerCase(Locale.ROOT).endsWith(".json")
+                        ? "application/json; charset=utf-8"
+                        : "text/plain; charset=utf-8";
+        out.write(
+                ("HTTP/1.1 200 OK\r\nContent-Type: "
+                                + contentType
+                                + "\r\nContent-Length: "
+                                + data.length
+                                + "\r\nConnection: close\r\n\r\n")
+                        .getBytes("US-ASCII"));
+        if (!"HEAD".equalsIgnoreCase(method)) {
+            out.write(data);
+        }
+        out.flush();
+        return false;
+    }
+
     private boolean serveSingleRequest(String requestLine, InputStream in, OutputStream out)
             throws Exception {
         String[] request = requestLine.split(" ");
@@ -477,11 +635,14 @@ public final class LocalProxy implements Closeable {
         boolean isLocalContentRoute =
                 path.startsWith("/local-content/")
                         && (method.equals("GET") || method.equals("HEAD"));
+        boolean isLocalTvFileRoute =
+                path.startsWith("/file/") && (method.equals("GET") || method.equals("HEAD"));
         if (!isProxyRoute
                 && !isActionRoute
                 && !isHlsRoute
                 && !isDiskCacheRoute
-                && !isLocalContentRoute) {
+                && !isLocalContentRoute
+                && !isLocalTvFileRoute) {
             AppLog.w("LocalProxy", "404 route method=" + method + " path=" + path, null);
             simple(out, 404, "Not found");
             return false;
@@ -597,6 +758,9 @@ public final class LocalProxy implements Closeable {
                 return false;
             }
             requestToken = queryParams.get("_mm_token");
+        }
+        if (isLocalTvFileRoute) {
+            return serveLocalTvFile(path, method, headers, requestToken, out);
         }
         boolean requireToken = isJs || isHlsRoute || isDiskCacheRoute || isLocalContentRoute;
         if (!ProxyAddress.isAllowedRequest(
@@ -1158,7 +1322,10 @@ public final class LocalProxy implements Closeable {
                                 + status
                                 + " "
                                 + reasonPhrase(status)
-                                + "\r\nContent-Type: text/plain; charset=utf-8\r\nConnection: close\r\nContent-Length: "
+                                + "\r\n"
+                                + "Content-Type: text/plain; charset=utf-8\r\n"
+                                + "Connection: close\r\n"
+                                + "Content-Length: "
                                 + b.length
                                 + "\r\n\r\n")
                         .getBytes("US-ASCII"));

@@ -57,6 +57,7 @@ flutter:
     - assets/catpaw/
     - assets/python-host/
     - assets/logo_mark.png
+    - assets/brand/
     - shaders/GLASSWORK-LICENSE.txt
     - assets/ui-spec/badge-rules.json
     - assets/demo/

@@ -1063,10 +1063,11 @@ final class MobileIosSettings {
                                     COLOR_TEAL,
                                     "弹幕设置",
                                     dmSummary,
-                                    () -> {
-                                        android.app.AlertDialog dlg =
-                                                DanmuSettingsPanel.showDialog(a, false, null);
-                                        dlg.setOnDismissListener(
+                                    () ->
+                                            DanmuSettingsPanel.showAppDialog(
+                                                    a,
+                                                    false,
+                                                    null,
                                                 d -> {
                                                     if (!a.isFinishing()
                                                             && (android.os.Build.VERSION.SDK_INT
@@ -1074,8 +1075,7 @@ final class MobileIosSettings {
                                                                     || !a.isDestroyed())) {
                                                         ctl.rerenderInPlace();
                                                     }
-                                                });
-                                    });
+                                                    }));
 
                             boolean alwaysClock =
                                     a.prefs.getBoolean(Prefs.PLAYER_ALWAYS_SHOW_CLOCK, false);
@@ -1989,13 +1989,6 @@ final class MobileIosSettings {
         LinearLayout.LayoutParams lp = new LinearLayout.LayoutParams(-1, -2);
         lp.bottomMargin = a.dp(16);
         parent.addView(box, lp);
-    }
-
-    private static int matchPresetOrCustom(int[] presets, int val) {
-        for (int i = 0; i < presets.length; i++) {
-            if (presets[i] == val) return i;
-        }
-        return presets.length;
     }
 
     private static int getStatusBarHeight(MainActivity a) {

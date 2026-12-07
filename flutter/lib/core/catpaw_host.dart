@@ -1208,7 +1208,7 @@ class CatPawHost {
     if (!isBundle(code)) throw const FormatException('没有 CatPaw 服务入口');
     if (_useEmbeddedEngine) {
       throw StateError(
-        '当前鸿蒙端暂不支持运行 Node.js CatPaw 服务包，请改用标准 TVBox/DRPY 订阅，或在桌面端/iOS 端使用该订阅',
+        '鸿蒙端暂不支持直接运行 Node.js CatPaw 服务包。请在配对的 Android 设备导入并启用同一服务包，再将含 catpaw:// 站点的配置导入本机',
       );
     }
     final bytes = utf8.encode(code);

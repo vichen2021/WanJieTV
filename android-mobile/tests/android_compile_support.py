@@ -201,6 +201,8 @@ def compile_real_android_sources(
                 "-target",
                 "8",
                 "-Xlint:-options",
+                "-cp",
+                os.pathsep.join((str(classes_dir), compile_cp)),
                 "-d",
                 str(stubs_classes_dir),
                 *(str(p) for p in stub_files),

@@ -21,6 +21,10 @@ LC_BUILD_VERSION = 0x32
 PLATFORM_TVOS = 3
 TVOS_16_0_VERSION = 0x00100000
 DEFAULT_BUNDLE_ID = "com.pilipala.marcoMovie.tv"
+PYTHON_HOST_FILES = (
+    "skulpt.min.js", "skulpt-stdlib.js", "compiled-modules.js", "html.js", "regex.js",
+    "json.js", "io.js", "spider.js", "parser.js", "LICENSE", "parser-LICENSE.txt",
+)
 
 
 def strip_dsym_bundles(app_dir: Path) -> None:
@@ -211,6 +215,11 @@ def pack_ipa(app_dir: Path, ipa_path: Path) -> Path:
             zinfo.external_attr = mode << 16
             zf.writestr(zinfo, item.read_bytes())
 
+    with zipfile.ZipFile(ipa_path, "r") as zf:
+        for name in PYTHON_HOST_FILES:
+            path = f"Payload/{app_dir.name}/js-host/python-host/{name}"
+            if path not in zf.namelist() or not zf.getinfo(path).file_size:
+                raise ValueError(f"Packaged tvOS Python runtime missing {path}")
     return ipa_path
 
 

@@ -65,7 +65,8 @@ let package = Package(
         .executableTarget(
             name: "MarcoMovieTV",
             dependencies: ["MarcoTVCore"],
-            path: "Sources/MarcoMovieTV"
+            path: "Sources/MarcoMovieTV",
+            resources: [.process("Brand.xcassets")]
         ),
         .testTarget(
             name: "MarcoTVCoreTests",

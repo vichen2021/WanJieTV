@@ -1,7 +1,6 @@
 package com.pilipala.marcomovie;
 
 import android.graphics.Bitmap;
-import android.graphics.BitmapFactory;
 import android.graphics.Canvas;
 import android.graphics.Color;
 import android.graphics.LinearGradient;
@@ -242,19 +241,12 @@ final class MobileFavoritePostcard {
                         cal.get(Calendar.MONTH) + 1,
                         cal.get(Calendar.DAY_OF_MONTH));
 
-        Bitmap logoMark = null;
-        try {
-            logoMark = BitmapFactory.decodeResource(a.getResources(), R.drawable.logo_mark);
-        } catch (Throwable ignored) {
-        }
-
         OverlayHost overlay =
                 new OverlayHost(
                         a,
                         title == null ? "" : title.trim(),
                         dateStamp,
                         initialPoster,
-                        logoMark,
                         style,
                         () -> {
                             if (activeOverlay != null
@@ -299,7 +291,6 @@ final class MobileFavoritePostcard {
         private final int style;
         private final boolean reducedMotion;
         private final Runnable onDone;
-        private final Bitmap logoMark;
         private Bitmap posterBitmap;
 
         private final View scrimLayer;
@@ -322,7 +313,6 @@ final class MobileFavoritePostcard {
                 String title,
                 String dateStamp,
                 Bitmap initialPoster,
-                Bitmap logoMark,
                 int style,
                 Runnable onDone) {
             super(a);
@@ -330,7 +320,6 @@ final class MobileFavoritePostcard {
             this.title = title;
             this.dateStamp = dateStamp;
             this.posterBitmap = initialPoster;
-            this.logoMark = logoMark;
             this.style = style;
             this.reducedMotion = MobileMotion.isReduced(a);
             this.onDone = onDone;
@@ -361,7 +350,7 @@ final class MobileFavoritePostcard {
 
             postcardView =
                     new PostcardCanvasView(
-                            a, style, title, dateStamp, initialPoster, logoMark, cardShadowPad);
+                            a, style, title, dateStamp, initialPoster, cardShadowPad);
             postcardView.setVisibility(View.INVISIBLE);
             postcardView.setCameraDistance(a.getResources().getDisplayMetrics().density * 7200f);
             addView(
@@ -563,7 +552,7 @@ final class MobileFavoritePostcard {
         private final int style;
         private final String title;
         private final String dateStamp;
-        private final Bitmap logoMark;
+        private final Drawable brandArtwork;
         private final int shadowPad;
         private Bitmap posterBitmap;
         private float developWash = 0f;
@@ -582,7 +571,6 @@ final class MobileFavoritePostcard {
                 String title,
                 String dateStamp,
                 Bitmap posterBitmap,
-                Bitmap logoMark,
                 int shadowPad) {
             super(a);
             this.a = a;
@@ -590,7 +578,7 @@ final class MobileFavoritePostcard {
             this.title = title.isEmpty() ? "我的收藏" : title;
             this.dateStamp = dateStamp;
             this.posterBitmap = posterBitmap;
-            this.logoMark = logoMark;
+            brandArtwork = a.getDrawable(R.drawable.brand_horizontal_for_dark);
             this.shadowPad = shadowPad;
             shadowPaint.setColor(0xFF141418);
             shadowPaint.setShadowLayer(a.dp(15f), 0f, a.dp(9f), 0x8C000000);
@@ -693,21 +681,18 @@ final class MobileFavoritePostcard {
                 Canvas canvas,
                 float rightX,
                 float topY,
+                float availableWidth,
                 int bgCol,
                 int borderCol,
-                int textCol,
-                String label,
                 float rotateDeg) {
-            textPaint.reset();
-            textPaint.setAntiAlias(true);
-            textPaint.setTypeface(Typeface.DEFAULT_BOLD);
-            textPaint.setTextSize(a.dp(8.5f));
-            textPaint.setColor(textCol);
-            float tw = textPaint.measureText(label);
-            float iconSize = a.dp(12);
-            float padH = a.dp(6.5f);
-            float boxW = padH * 2 + iconSize + a.dp(4) + tw;
-            float boxH = a.dp(20);
+            float boxW = Math.min(a.dp(80), availableWidth);
+            float padH = a.dp(4);
+            float padV = a.dp(2.5f);
+            float artW = boxW - 2 * padH;
+            if (artW <= 0f) return;
+            float artH =
+                    artW * brandArtwork.getIntrinsicHeight() / brandArtwork.getIntrinsicWidth();
+            float boxH = artH + 2 * padV;
             float leftX = rightX - boxW;
             int save = canvas.save();
             canvas.rotate(rotateDeg, leftX + boxW * 0.5f, topY + boxH * 0.5f);
@@ -720,21 +705,12 @@ final class MobileFavoritePostcard {
             paint.setStrokeWidth(Math.max(1f, a.dp(0.85f)));
             paint.setColor(borderCol);
             canvas.drawRoundRect(dstRect, a.dp(5.5f), a.dp(5.5f), paint);
-            if (logoMark != null && !logoMark.isRecycled()) {
-                RectF icRect =
-                        new RectF(
-                                leftX + padH,
-                                topY + (boxH - iconSize) * 0.5f,
-                                leftX + padH + iconSize,
-                                topY + (boxH + iconSize) * 0.5f);
-                paint.reset();
-                paint.setAntiAlias(true);
-                paint.setFilterBitmap(true);
-                canvas.drawBitmap(logoMark, null, icRect, paint);
-            }
-            Paint.FontMetrics fm = textPaint.getFontMetrics();
-            float ty = topY + boxH * 0.5f - (fm.ascent + fm.descent) * 0.5f;
-            canvas.drawText(label, leftX + padH + iconSize + a.dp(4), ty, textPaint);
+            brandArtwork.setBounds(
+                    Math.round(leftX + padH),
+                    Math.round(topY + padV),
+                    Math.round(rightX - padH),
+                    Math.round(topY + padV + artH));
+            brandArtwork.draw(canvas);
             canvas.restoreToCount(save);
         }
 
@@ -802,7 +778,7 @@ final class MobileFavoritePostcard {
 
             float colL = photoBox.right + a.dp(10);
             float colR = w - pad;
-            drawBrandStamp(canvas, colR, pad, 0xFF1A191E, 0xFFD9B468, 0xFFFFEAB8, "MARCO", 3.5f);
+            drawBrandStamp(canvas, colR, pad, colR - colL, 0xFF1A191E, 0xFFD9B468, 3.5f);
 
             // Circular ink postmark + wavy cancellation lines
             paint.reset();
@@ -898,8 +874,7 @@ final class MobileFavoritePostcard {
             float stubL = tearX + a.dp(7);
             float stubR = w - a.dp(11);
             float stubCx = (stubL + stubR) * 0.5f;
-            drawBrandStamp(
-                    canvas, stubR, a.dp(12), 0x28D8B872, 0xAAD8B872, 0xFFFFE5A8, "MARCO", 0f);
+            drawBrandStamp(canvas, stubR, a.dp(12), stubR - stubL, 0x28D8B872, 0xAAD8B872, 0f);
 
             textPaint.reset();
             textPaint.setAntiAlias(true);
@@ -979,10 +954,9 @@ final class MobileFavoritePostcard {
                     canvas,
                     photoBox.right - a.dp(7),
                     photoBox.top + a.dp(6),
+                    photoBox.width() - a.dp(80),
                     0xE8B92B38,
                     0xFFFFD8B0,
-                    Color.WHITE,
-                    "MARCO",
                     -3.5f);
 
             float rowY = h - m - a.dp(12);
@@ -1059,10 +1033,9 @@ final class MobileFavoritePostcard {
                     canvas,
                     photoBox.right - a.dp(7),
                     photoBox.top + a.dp(7),
+                    photoBox.width() - a.dp(14),
                     0xD8111116,
                     0xBBF6C26B,
-                    0xFFF6C26B,
-                    "35MM · MARCO",
                     0f);
 
             textPaint.reset();

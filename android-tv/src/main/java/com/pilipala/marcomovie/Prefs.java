@@ -43,6 +43,10 @@ final class Prefs {
     static final String ASPECT = "aspect";
     static final String BUFFER_SECONDS = "buffer_seconds";
     static final String PLAY_SPEED = "play_speed";
+    static final String TV_PAUSE_SCREENSAVER = "tv_pause_screensaver";
+    static final String TV_PLAYBACK_TITLE_LOGO_ENABLED = "tv_playback_title_logo_enabled";
+    static final String TV_PLAYBACK_TITLE_LOGO_POSITION = "tv_playback_title_logo_position";
+    static final String TV_PLAYBACK_TITLE_LOGO_SIZE = "tv_playback_title_logo_size";
     static final String AUTO_NEXT = "auto_next";
     static final String REPEAT_MODE = "repeat_mode";
     static final String SKIP_INTRO = "skip_intro";
@@ -112,7 +116,17 @@ final class Prefs {
     static final String AUDIO_TRACK_PREFERENCE = "audio_track_preference";
     static final String PLAYER_ALWAYS_SHOW_CLOCK = "player_always_show_clock";
     static final String TV_PLAYER_TOP_RIGHT_HUD = "tv_player_top_right_hud";
+    static final String TV_EPISODE_CARDS = "tv_episode_cards";
+    static final String TV_SEEK_PREVIEW = "tv_seek_preview";
+    static final String TV_EPISODE_METADATA = "tv_episode_metadata";
+    static final String TV_DETAIL_ARTWORK = "tv_detail_artwork";
+    static final String TV_LIVE_TOOLBAR_ORDER = "tv_live_toolbar_order";
+    static final String TV_DISABLED_LIVE_FEEDS = "tv_disabled_live_feeds";
+    static final String TV_MPV_PASSTHROUGH = "tv_mpv_passthrough";
     static final String TV_PLAYER_TOOLBAR_ORDER = "tv_player_toolbar_order";
+    static final String TV_SETTINGS_LAST_CATEGORY = "tv_settings_last_category";
+    static final String TV_GLASS_TIER = "tv_glass_tier";
+    static final String TV_FOCUS_SOUND = "tv_focus_sound";
     static final String CAST_ENABLED = "cast_enabled";
     static final String CAST_DEVICE_UUID = "cast_device_uuid";
     static final String CAST_DEVICE_NAME = "cast_device_name";
@@ -420,7 +434,7 @@ final class Prefs {
         if (SELECTED_SITE.equals(key)) {
             return text.length() <= 256 ? text : null;
         }
-        if (TV_PLAYER_TOOLBAR_ORDER.equals(key)) {
+        if (TV_PLAYER_TOOLBAR_ORDER.equals(key) || TV_LIVE_TOOLBAR_ORDER.equals(key)) {
             return sanitizeTvToolbarOrder(value);
         }
         if (LIVE_UDPXY_URL.equals(key)) {
@@ -477,8 +491,13 @@ final class Prefs {
                                     "subtitles",
                                     "audio-tracks",
                                     "lines",
+                                    "danmaku",
                                     "speed",
+                                    "tracks",
+                                    "aspect",
+                                    "epg",
                                     "decoder",
+                                    "sleep_timer",
                                     "skip-intro-tool",
                                     "skip-outro-tool",
                                     "more")));

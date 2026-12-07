@@ -2,6 +2,7 @@
 package com.pilipala.marcomovie;
 
 import android.app.AlertDialog;
+import android.app.Dialog;
 import android.content.Context;
 import android.content.SharedPreferences;
 import android.graphics.Typeface;
@@ -19,6 +20,7 @@ import android.widget.EditText;
 import android.widget.FrameLayout;
 import android.widget.LinearLayout;
 import android.widget.ScrollView;
+import android.widget.SeekBar;
 import android.widget.TextView;
 import com.pilipala.marcomovie.DanmuProvider.BlockFilter;
 import java.util.ArrayList;
@@ -292,7 +294,8 @@ public final class DanmuSettingsPanel {
             this.opacity = clampOpacity(opacity);
             this.displayArea = snapArea(displayArea);
             this.fontSizeSp = clampFontSize(fontSizeSp, tvProfile);
-            this.speedMultiplier = snapSpeed(speedMultiplier);
+            this.speedMultiplier =
+                    tvProfile ? snapSpeed(speedMultiplier) : clampSpeed(speedMultiplier);
             this.timeOffsetMs = clampTimeOffsetMs(timeOffsetMs);
             this.showScroll = showScroll;
             this.showTop = showTop;
@@ -437,10 +440,10 @@ public final class DanmuSettingsPanel {
     }
 
     public static String formatSpeedShort(float mult) {
-        float snapped = snapSpeed(mult);
-        if (Math.abs(snapped - 1.0f) < 0.01f) return "1.0x";
-        if (Math.abs(snapped - 1.5f) < 0.01f) return "1.5x";
-        return String.format(Locale.US, "%.2fx", snapped);
+        float spd = clampSpeed(mult);
+        if (Math.abs(spd - 1.0f) < 0.005f) return "1.0x";
+        if (Math.abs(spd - 1.5f) < 0.005f) return "1.5x";
+        return String.format(Locale.US, "%.2fx", spd);
     }
 
     public static String formatOffsetShort(long offsetMs) {
@@ -472,8 +475,8 @@ public final class DanmuSettingsPanel {
     }
 
     public static float clampOpacity(float value) {
-        float clamped = Math.max(0.20f, Math.min(1.00f, value));
-        return Math.round(clamped * 20f) / 20f;
+        float clamped = Math.max(0.00f, Math.min(1.00f, Float.isNaN(value) ? 0.85f : value));
+        return Math.round(clamped * 100f) / 100f;
     }
 
     public static float snapArea(float value) {
@@ -490,9 +493,20 @@ public final class DanmuSettingsPanel {
     }
 
     public static float clampFontSize(float sp, boolean isTv) {
-        float min = isTv ? 18f : 14f;
-        float max = isTv ? 36f : 32f;
-        return Math.max(min, Math.min(max, Math.round(sp)));
+        if (isTv) {
+            return Math.max(18f, Math.min(36f, Math.round(sp)));
+        }
+        float clamped =
+                Math.max(10f, Math.min(30f, Float.isNaN(sp) ? DEFAULT_MOBILE_FONT_SIZE : sp));
+        return Math.round(clamped * 10f) / 10f;
+    }
+
+    public static float clampSpeed(float value) {
+        float clamped =
+                Math.max(
+                        0.50f,
+                        Math.min(2.00f, Float.isNaN(value) ? DEFAULT_SPEED_MULTIPLIER : value));
+        return Math.round(clamped * 100f) / 100f;
     }
 
     public static float snapSpeed(float value) {
@@ -514,8 +528,9 @@ public final class DanmuSettingsPanel {
     }
 
     public static int clampMaxRows(int rows, boolean isTv) {
+        int min = isTv ? 2 : 1;
         int cap = isTv ? 8 : 14;
-        return Math.max(2, Math.min(cap, rows));
+        return Math.max(min, Math.min(cap, rows));
     }
 
     public static List<String> sanitizeBlockRules(List<String> rawRules) {
@@ -533,6 +548,8 @@ public final class DanmuSettingsPanel {
         return Collections.unmodifiableList(out);
     }
 
+    private static final String KEY_LEGACY_MOBILE_DANMU_DEFAULT = "danmaku_default";
+
     public static DanmuConfig loadConfig(Context context, boolean isTv) {
         if (context == null) return DanmuConfig.defaults(isTv);
         SharedPreferences prefs = context.getSharedPreferences(PREFS_FILE, Context.MODE_PRIVATE);
@@ -544,9 +561,22 @@ public final class DanmuSettingsPanel {
                 if (!line.trim().isEmpty()) rules.add(line.trim());
             }
         }
+        String unifiedOrigins =
+                DanmuSourceManager.enabledOriginsMultiline(
+                        DanmuSourceManager.loadUnifiedSources(context));
+        if (unifiedOrigins.isEmpty()) {
+            unifiedOrigins = prefs.getString(KEY_SERVER_URLS, def.serverUrls);
+        }
+        boolean effectiveEnabled =
+                DanmuSourceManager.resolveEffectiveDanmuEnabled(
+                        prefs.contains(KEY_ENABLED),
+                        prefs.getBoolean(KEY_ENABLED, def.enabled),
+                        isTv,
+                        unifiedOrigins != null && !unifiedOrigins.trim().isEmpty(),
+                        prefs.getBoolean(KEY_LEGACY_MOBILE_DANMU_DEFAULT, true));
         return new DanmuConfig(
-                prefs.getBoolean(KEY_ENABLED, def.enabled),
-                prefs.getString(KEY_SERVER_URLS, def.serverUrls),
+                effectiveEnabled,
+                unifiedOrigins,
                 prefs.getString(KEY_APP_ID, def.appId),
                 prefs.getString(KEY_APP_SECRET, def.appSecret),
                 prefs.getFloat(KEY_OPACITY, def.opacity),
@@ -586,9 +616,27 @@ public final class DanmuSettingsPanel {
                 .putInt(KEY_MAX_ROWS, config.maxRows)
                 .putString(KEY_BLOCK_RULES, rulesJoined.toString())
                 .apply();
+        if (!config.tvProfile) {
+            int areaIdx =
+                    config.displayArea <= 0.30f
+                            ? 0
+                            : (config.displayArea <= 0.60f
+                                    ? 1
+                                    : (config.displayArea <= 0.85f ? 2 : 3));
+            int opacityPct = Math.max(0, Math.min(100, Math.round(config.opacity * 100f)));
+            int speedIdx =
+                    config.speedMultiplier < 0.90f ? 0 : (config.speedMultiplier > 1.10f ? 2 : 1);
+            context.getSharedPreferences(Prefs.MOBILE_FILE, Context.MODE_PRIVATE)
+                    .edit()
+                    .putInt(Prefs.DANMAKU_AREA, areaIdx)
+                    .putInt(Prefs.DANMAKU_OPACITY, opacityPct)
+                    .putInt(Prefs.DANMAKU_SPEED, speedIdx)
+                    .apply();
+        }
+        DanmuSourceManager.syncFromServerUrlsText(context, config.serverUrls);
     }
 
-    public static AlertDialog showDialog(
+    public static Dialog showDialog(
             Context context, boolean isTv, OnConfigChangedListener listener) {
         DisplayMetrics dm = context.getResources().getDisplayMetrics();
         int winW = dm.widthPixels;
@@ -605,11 +653,30 @@ public final class DanmuSettingsPanel {
                         Math.max(
                                 Math.round((isTv ? 460f : 300f) * d),
                                 winW - Math.round((isTv ? 84f : 28f) * d)));
-        final int maxDialogH =
-                Math.max(Math.round(240f * d), Math.round(winH * (isTv ? 0.90f : 0.86f)));
+        final boolean compactLandscape = !isTv && winW > winH;
+        final boolean useSheet = !isTv && context instanceof MainActivity;
+        final int maxDialogH;
+        if (useSheet) {
+            MainActivity ma = (MainActivity) context;
+            int sheetCap =
+                    MobileBottomSheet.computeSafeSheetMaxHeightPx(
+                            winH, ma.statusBarHeight(), ma.navigationBarHeight());
+            maxDialogH = Math.max(Math.round(200f * d), sheetCap - Math.round(44f * d));
+        } else {
+            maxDialogH =
+                    Math.max(
+                            Math.round(200f * d),
+                            Math.min(
+                                    Math.round(winH * (isTv ? 0.90f : 0.86f)),
+                                    winH - Math.round(24f * d)));
+        }
         final int maxBodyH =
-                Math.max(Math.round(160f * d), maxDialogH - Math.round((isTv ? 80f : 138f) * d));
-        final AlertDialog[] dialogRef = new AlertDialog[1];
+                Math.max(
+                        Math.round(140f * d),
+                        maxDialogH
+                                - Math.round((isTv ? 80f : (compactLandscape ? 92f : 138f)) * d));
+        final Dialog[] dialogRef = new Dialog[1];
+        final MobileBottomSheet.SheetHandle[] sheetRef = new MobileBottomSheet.SheetHandle[1];
         final View[] initialFocusRef = new View[1];
         final View panel =
                 buildPanelView(
@@ -619,7 +686,8 @@ public final class DanmuSettingsPanel {
                         new Runnable() {
                             @Override
                             public void run() {
-                                if (dialogRef[0] != null) dialogRef[0].dismiss();
+                                if (sheetRef[0] != null) sheetRef[0].dismiss();
+                                else if (dialogRef[0] != null) dialogRef[0].dismiss();
                             }
                         },
                         initialFocusRef,
@@ -628,10 +696,8 @@ public final class DanmuSettingsPanel {
                 new FrameLayout(context) {
                     @Override
                     protected void onMeasure(int widthMeasureSpec, int heightMeasureSpec) {
-                        int capped =
-                                View.MeasureSpec.makeMeasureSpec(
-                                        maxDialogH, View.MeasureSpec.AT_MOST);
-                        super.onMeasure(widthMeasureSpec, capped);
+                        super.onMeasure(
+                                widthMeasureSpec, capHeightSpec(heightMeasureSpec, maxDialogH));
                     }
                 };
         bounded.setClipChildren(false);
@@ -640,6 +706,15 @@ public final class DanmuSettingsPanel {
                 panel,
                 new FrameLayout.LayoutParams(
                         ViewGroup.LayoutParams.MATCH_PARENT, ViewGroup.LayoutParams.WRAP_CONTENT));
+
+        if (useSheet) {
+            MobileBottomSheet.SheetHandle handle =
+                    MobileBottomSheet.showHandle(
+                            (MainActivity) context, null, null, null, null, bounded, false);
+            sheetRef[0] = handle;
+            dialogRef[0] = handle.dialog;
+            return handle.dialog;
+        }
 
         AlertDialog dialog =
                 new AlertDialog.Builder(context, R.style.MarcoAlertDialogTheme)
@@ -680,6 +755,15 @@ public final class DanmuSettingsPanel {
     public static View createPanelView(
             final Context context, final boolean isTv, final OnConfigChangedListener listener) {
         return buildPanelView(context, isTv, listener, null, new View[1], 0);
+    }
+
+    private static int capHeightSpec(int parentSpec, int cap) {
+        if (cap <= 0) return parentSpec;
+        int available =
+                View.MeasureSpec.getMode(parentSpec) == View.MeasureSpec.UNSPECIFIED
+                        ? cap
+                        : Math.min(cap, View.MeasureSpec.getSize(parentSpec));
+        return View.MeasureSpec.makeMeasureSpec(available, View.MeasureSpec.AT_MOST);
     }
 
     private static View buildPanelView(
@@ -762,7 +846,9 @@ public final class DanmuSettingsPanel {
                 titleCol,
                 new LinearLayout.LayoutParams(0, ViewGroup.LayoutParams.WRAP_CONTENT, 1f));
 
-        if (isTv) {
+        DisplayMetrics dm = context.getResources().getDisplayMetrics();
+        final boolean inlineHeaderTabs = isTv || dm.widthPixels > dm.heightPixels;
+        if (inlineHeaderTabs) {
             LinearLayout.LayoutParams trackLp =
                     new LinearLayout.LayoutParams(
                             ViewGroup.LayoutParams.WRAP_CONTENT,
@@ -792,7 +878,7 @@ public final class DanmuSettingsPanel {
         }
         shell.addView(headerTop);
 
-        if (!isTv) {
+        if (!inlineHeaderTabs) {
             LinearLayout.LayoutParams mobileTabLp =
                     new LinearLayout.LayoutParams(
                             ViewGroup.LayoutParams.MATCH_PARENT,
@@ -810,22 +896,31 @@ public final class DanmuSettingsPanel {
         hdLp.bottomMargin = dp(d, isTv ? 8 : 10);
         shell.addView(headerDivider, hdLp);
 
-        // ----- Scrollable Body Container -----
+        // ----- Scrollable Body Container (strictly clipped so content never overlaps header) -----
         final ScrollView scroll =
                 new ScrollView(context) {
                     @Override
                     protected void onMeasure(int widthMeasureSpec, int heightMeasureSpec) {
-                        int capped =
-                                maxScrollHeightPx > 0
-                                        ? View.MeasureSpec.makeMeasureSpec(
-                                                maxScrollHeightPx, View.MeasureSpec.AT_MOST)
-                                        : heightMeasureSpec;
-                        super.onMeasure(widthMeasureSpec, capped);
+                        super.onMeasure(
+                                widthMeasureSpec,
+                                capHeightSpec(heightMeasureSpec, maxScrollHeightPx));
+                    }
+
+                    @Override
+                    protected void dispatchDraw(android.graphics.Canvas canvas) {
+                        int save = canvas.save();
+                        canvas.clipRect(
+                                getScrollX(),
+                                getScrollY(),
+                                getScrollX() + getWidth(),
+                                getScrollY() + getHeight());
+                        super.dispatchDraw(canvas);
+                        canvas.restoreToCount(save);
                     }
                 };
         scroll.setVerticalScrollBarEnabled(false);
-        scroll.setClipChildren(false);
-        scroll.setClipToPadding(false);
+        scroll.setClipChildren(true);
+        scroll.setClipToPadding(true);
         scroll.setPadding(dp(d, 2), dp(d, 2), dp(d, 2), dp(d, 2));
         scroll.setOverScrollMode(View.OVER_SCROLL_NEVER);
         shell.addView(
@@ -834,8 +929,8 @@ public final class DanmuSettingsPanel {
                         ViewGroup.LayoutParams.MATCH_PARENT, ViewGroup.LayoutParams.WRAP_CONTENT));
 
         FrameLayout bodyStack = new FrameLayout(context);
-        bodyStack.setClipChildren(false);
-        bodyStack.setClipToPadding(false);
+        bodyStack.setClipChildren(true);
+        bodyStack.setClipToPadding(true);
         scroll.addView(
                 bodyStack,
                 new FrameLayout.LayoutParams(
@@ -874,17 +969,39 @@ public final class DanmuSettingsPanel {
                 masterTextCol,
                 new LinearLayout.LayoutParams(0, ViewGroup.LayoutParams.WRAP_CONTENT, 1f));
 
+        final UiWidgets.IosSwitchView masterIosSwitch =
+                (!isTv && context instanceof MainActivity)
+                        ? new UiWidgets.IosSwitchView((MainActivity) context, state[0].enabled)
+                        : null;
         final TextView masterToggle =
                 makePill(context, "已关闭", d, isTv, reducedMotion, PillStyle.SWITCH, th);
         masterToggle.setMinWidth(dp(d, 86));
         masterToggle.setPadding(dp(d, 14), 0, dp(d, 14), 0);
-        LinearLayout.LayoutParams toggleLp =
-                new LinearLayout.LayoutParams(
-                        ViewGroup.LayoutParams.WRAP_CONTENT, dp(d, isTv ? 30 : 34));
-        toggleLp.leftMargin = dp(d, 10);
-        masterCard.addView(masterToggle, toggleLp);
-        if (initialFocusOut != null && initialFocusOut.length > 0) {
-            initialFocusOut[0] = masterToggle;
+        if (masterIosSwitch != null) {
+            masterIosSwitch.setForceDarkSurface(th.isDark);
+            masterIosSwitch.setTag("danmu-ios-master-switch");
+            LinearLayout.LayoutParams swLp = new LinearLayout.LayoutParams(dp(d, 48), dp(d, 28));
+            swLp.leftMargin = dp(d, 10);
+            masterCard.addView(masterIosSwitch, swLp);
+            masterCard.setClickable(true);
+            masterCard.setOnClickListener(
+                    v -> {
+                        boolean next = !state[0].enabled;
+                        masterIosSwitch.setChecked(next, !reducedMotion);
+                        masterToggle.performClick();
+                    });
+            if (initialFocusOut != null && initialFocusOut.length > 0) {
+                initialFocusOut[0] = masterCard;
+            }
+        } else {
+            LinearLayout.LayoutParams toggleLp =
+                    new LinearLayout.LayoutParams(
+                            ViewGroup.LayoutParams.WRAP_CONTENT, dp(d, isTv ? 30 : 34));
+            toggleLp.leftMargin = dp(d, 10);
+            masterCard.addView(masterToggle, toggleLp);
+            if (initialFocusOut != null && initialFocusOut.length > 0) {
+                initialFocusOut[0] = masterToggle;
+            }
         }
         LinearLayout.LayoutParams masterCardLp =
                 new LinearLayout.LayoutParams(
@@ -908,10 +1025,16 @@ public final class DanmuSettingsPanel {
         final TextView areaBadge = makeValueBadge(context, d, th);
         final TextView offsetBadge = makeValueBadge(context, d, th);
 
-        final TextView[] rowPills = new TextView[rowPresetValues.length];
-        final TextView[] fontPills = new TextView[fontPresetValues.length];
-        final TextView[] speedPills = new TextView[SPEED_OPTIONS.length];
-        final TextView[] opacityPills = new TextView[opacityPresetValues.length];
+        final TextView[] rowPills = isTv ? new TextView[rowPresetValues.length] : new TextView[0];
+        final TextView[] fontPills = isTv ? new TextView[fontPresetValues.length] : new TextView[0];
+        final TextView[] speedPills = isTv ? new TextView[SPEED_OPTIONS.length] : new TextView[0];
+        final TextView[] opacityPills =
+                isTv ? new TextView[opacityPresetValues.length] : new TextView[0];
+        final SeekBar rowsSeekBar = isTv ? null : makeLinearSlider(context, 13, th);
+        final SeekBar fontSeekBar = isTv ? null : makeLinearSlider(context, 200, th);
+        final SeekBar speedSeekBar = isTv ? null : makeLinearSlider(context, 150, th);
+        final SeekBar opacitySeekBar = isTv ? null : makeLinearSlider(context, 100, th);
+        final boolean[] syncingSliders = {false};
         final TextView[] areaPills = new TextView[AREA_OPTIONS.length];
         final TextView scrollChip =
                 makePill(context, "滚动", d, isTv, reducedMotion, PillStyle.CHIP, th);
@@ -926,52 +1049,85 @@ public final class DanmuSettingsPanel {
         final TextView offsetPlus =
                 makePill(context, "+0.5s", d, isTv, reducedMotion, PillStyle.SEGMENT, th);
 
-        // 1. 显示行数 (maxRows)
-        LinearLayout rowTrack = makeSegmentTrack(context, d, th);
-        for (int i = 0; i < rowPresetValues.length; i++) {
-            final int rows = rowPresetValues[i];
-            TextView pill =
-                    makePill(context, rows + "行", d, isTv, reducedMotion, PillStyle.SEGMENT, th);
-            rowPills[i] = pill;
-            addSegmentPill(rowTrack, pill, d, isTv);
+        // 1. 显示行数 (maxRows: mobile 1..14 linear slider, TV discrete presets)
+        if (isTv) {
+            LinearLayout rowTrack = makeSegmentTrack(context, d, th);
+            for (int i = 0; i < rowPresetValues.length; i++) {
+                final int rows = rowPresetValues[i];
+                TextView pill =
+                        makePill(
+                                context, rows + "行", d, true, reducedMotion, PillStyle.SEGMENT, th);
+                rowPills[i] = pill;
+                addSegmentPill(rowTrack, pill, d, true);
+            }
+            addControlRow(controlsCard, context, "显示行数", rowsBadge, rowTrack, d, true, false, th);
+        } else {
+            addControlRow(
+                    controlsCard, context, "显示行数", rowsBadge, rowsSeekBar, d, false, false, th);
         }
-        addControlRow(controlsCard, context, "显示行数", rowsBadge, rowTrack, d, isTv, false, th);
 
-        // 2. 字体大小 (fontSizeSp)
-        LinearLayout fontTrack = makeSegmentTrack(context, d, th);
-        for (int i = 0; i < fontPresetValues.length; i++) {
-            String label =
-                    i < FONT_PRESET_LABELS.length
-                            ? FONT_PRESET_LABELS[i]
-                            : Math.round(fontPresetValues[i]) + "sp";
-            TextView pill = makePill(context, label, d, isTv, reducedMotion, PillStyle.SEGMENT, th);
-            fontPills[i] = pill;
-            addSegmentPill(fontTrack, pill, d, isTv);
+        // 2. 字体大小 (fontSizeSp: mobile 10sp..30sp linear slider, TV discrete presets)
+        if (isTv) {
+            LinearLayout fontTrack = makeSegmentTrack(context, d, th);
+            for (int i = 0; i < fontPresetValues.length; i++) {
+                String label =
+                        i < FONT_PRESET_LABELS.length
+                                ? FONT_PRESET_LABELS[i]
+                                : Math.round(fontPresetValues[i]) + "sp";
+                TextView pill =
+                        makePill(context, label, d, true, reducedMotion, PillStyle.SEGMENT, th);
+                fontPills[i] = pill;
+                addSegmentPill(fontTrack, pill, d, true);
+            }
+            addControlRow(controlsCard, context, "字体大小", fontBadge, fontTrack, d, true, true, th);
+        } else {
+            addControlRow(
+                    controlsCard, context, "字体大小", fontBadge, fontSeekBar, d, false, true, th);
         }
-        addControlRow(controlsCard, context, "字体大小", fontBadge, fontTrack, d, isTv, true, th);
 
-        // 3. 移动速度 (speedMultiplier)
-        LinearLayout speedTrack = makeSegmentTrack(context, d, th);
-        for (int i = 0; i < SPEED_OPTIONS.length; i++) {
-            String label =
-                    i < SPEED_PRESET_LABELS.length
-                            ? SPEED_PRESET_LABELS[i]
-                            : formatSpeedShort(SPEED_OPTIONS[i]);
-            TextView pill = makePill(context, label, d, isTv, reducedMotion, PillStyle.SEGMENT, th);
-            speedPills[i] = pill;
-            addSegmentPill(speedTrack, pill, d, isTv);
+        // 3. 移动速度 (speedMultiplier: mobile 0.50x..2.00x linear slider, TV discrete presets)
+        if (isTv) {
+            LinearLayout speedTrack = makeSegmentTrack(context, d, th);
+            for (int i = 0; i < SPEED_OPTIONS.length; i++) {
+                String label =
+                        i < SPEED_PRESET_LABELS.length
+                                ? SPEED_PRESET_LABELS[i]
+                                : formatSpeedShort(SPEED_OPTIONS[i]);
+                TextView pill =
+                        makePill(context, label, d, true, reducedMotion, PillStyle.SEGMENT, th);
+                speedPills[i] = pill;
+                addSegmentPill(speedTrack, pill, d, true);
+            }
+            addControlRow(controlsCard, context, "移动速度", speedBadge, speedTrack, d, true, true, th);
+        } else {
+            addControlRow(
+                    controlsCard, context, "移动速度", speedBadge, speedSeekBar, d, false, true, th);
         }
-        addControlRow(controlsCard, context, "移动速度", speedBadge, speedTrack, d, isTv, true, th);
 
-        // 4. 不透明度 (opacity)
-        LinearLayout opacityTrack = makeSegmentTrack(context, d, th);
-        for (int i = 0; i < opacityPresetValues.length; i++) {
-            String label = Math.round(opacityPresetValues[i] * 100f) + "%";
-            TextView pill = makePill(context, label, d, isTv, reducedMotion, PillStyle.SEGMENT, th);
-            opacityPills[i] = pill;
-            addSegmentPill(opacityTrack, pill, d, isTv);
+        // 4. 不透明度 (opacity: mobile 0%..100% linear slider, TV discrete presets)
+        if (isTv) {
+            LinearLayout opacityTrack = makeSegmentTrack(context, d, th);
+            for (int i = 0; i < opacityPresetValues.length; i++) {
+                String label = Math.round(opacityPresetValues[i] * 100f) + "%";
+                TextView pill =
+                        makePill(context, label, d, true, reducedMotion, PillStyle.SEGMENT, th);
+                opacityPills[i] = pill;
+                addSegmentPill(opacityTrack, pill, d, true);
+            }
+            addControlRow(
+                    controlsCard, context, "不透明度", opacityBadge, opacityTrack, d, true, true, th);
+        } else {
+            addControlRow(
+                    controlsCard,
+                    context,
+                    "不透明度",
+                    opacityBadge,
+                    opacitySeekBar,
+                    d,
+                    false,
+                    true,
+                    th);
         }
-        addControlRow(controlsCard, context, "不透明度", opacityBadge, opacityTrack, d, isTv, true, th);
 
         // 5. 显示区域 (displayArea)
         LinearLayout areaTrack = makeSegmentTrack(context, d, th);
@@ -1113,6 +1269,18 @@ public final class DanmuSettingsPanel {
         serverFooter.addView(
                 saveServerBtn,
                 new LinearLayout.LayoutParams(ViewGroup.LayoutParams.WRAP_CONTENT, dp(d, 34)));
+        final TextView discoverServerBtn =
+                (!isTv && hostActivity != null)
+                        ? makePill(
+                                context, "搜索并添加新源", d, false, reducedMotion, PillStyle.SUBTLE, th)
+                        : null;
+        if (discoverServerBtn != null) {
+            discoverServerBtn.setPadding(dp(d, 12), 0, dp(d, 12), 0);
+            LinearLayout.LayoutParams dLp =
+                    new LinearLayout.LayoutParams(ViewGroup.LayoutParams.WRAP_CONTENT, dp(d, 34));
+            dLp.leftMargin = dp(d, 8);
+            serverFooter.addView(discoverServerBtn, dLp);
+        }
         final TextView serverFeedback = new TextView(context);
         serverFeedback.setTextSize(TypedValue.COMPLEX_UNIT_SP, 12f);
         serverFeedback.setTextColor(th.green);
@@ -1225,62 +1393,99 @@ public final class DanmuSettingsPanel {
                         masterToggle.setText(cfg.enabled ? "● 已开启" : "已关闭");
                         stylePill(
                                 masterToggle, masterToggle.hasFocus(), d, isTv, reducedMotion, th);
+                        if (masterIosSwitch != null && masterIosSwitch.isChecked() != cfg.enabled) {
+                            masterIosSwitch.setChecked(cfg.enabled, !reducedMotion);
+                        }
                         controlsCard.setAlpha(cfg.enabled ? 1.0f : 0.72f);
 
-                        // Badges
+                        // Badges & live slider sync
                         rowsBadge.setText(cfg.maxRows + "行");
-                        fontBadge.setText(Math.round(cfg.fontSizeSp) + "sp");
+                        if (Math.abs(cfg.fontSizeSp - Math.round(cfg.fontSizeSp)) < 0.05f) {
+                            fontBadge.setText(Math.round(cfg.fontSizeSp) + "sp");
+                        } else {
+                            fontBadge.setText(String.format(Locale.US, "%.1fsp", cfg.fontSizeSp));
+                        }
                         speedBadge.setText(formatSpeedShort(cfg.speedMultiplier));
                         opacityBadge.setText(Math.round(cfg.opacity * 100f) + "%");
                         areaBadge.setText(formatAreaShort(cfg.displayArea));
                         offsetBadge.setText(formatOffsetShort(cfg.timeOffsetMs));
 
-                        // Row presets
-                        for (int i = 0; i < rowPresetValues.length; i++) {
-                            rowPills[i].setSelected(cfg.maxRows == rowPresetValues[i]);
-                            stylePill(
-                                    rowPills[i],
-                                    rowPills[i].hasFocus(),
-                                    d,
-                                    isTv,
-                                    reducedMotion,
-                                    th);
-                        }
-                        // Font presets
-                        for (int i = 0; i < fontPresetValues.length; i++) {
-                            fontPills[i].setSelected(
-                                    Math.abs(cfg.fontSizeSp - fontPresetValues[i]) < 0.5f);
-                            stylePill(
-                                    fontPills[i],
-                                    fontPills[i].hasFocus(),
-                                    d,
-                                    isTv,
-                                    reducedMotion,
-                                    th);
-                        }
-                        // Speed presets
-                        for (int i = 0; i < SPEED_OPTIONS.length; i++) {
-                            speedPills[i].setSelected(
-                                    Math.abs(cfg.speedMultiplier - SPEED_OPTIONS[i]) < 0.01f);
-                            stylePill(
-                                    speedPills[i],
-                                    speedPills[i].hasFocus(),
-                                    d,
-                                    isTv,
-                                    reducedMotion,
-                                    th);
-                        }
-                        // Opacity presets
-                        for (int i = 0; i < opacityPresetValues.length; i++) {
-                            opacityPills[i].setSelected(
-                                    Math.abs(cfg.opacity - opacityPresetValues[i]) < 0.01f);
-                            stylePill(
-                                    opacityPills[i],
-                                    opacityPills[i].hasFocus(),
-                                    d,
-                                    isTv,
-                                    reducedMotion,
-                                    th);
+                        if (isTv) {
+                            // Row presets
+                            for (int i = 0; i < rowPresetValues.length; i++) {
+                                rowPills[i].setSelected(cfg.maxRows == rowPresetValues[i]);
+                                stylePill(
+                                        rowPills[i],
+                                        rowPills[i].hasFocus(),
+                                        d,
+                                        true,
+                                        reducedMotion,
+                                        th);
+                            }
+                            // Font presets
+                            for (int i = 0; i < fontPresetValues.length; i++) {
+                                fontPills[i].setSelected(
+                                        Math.abs(cfg.fontSizeSp - fontPresetValues[i]) < 0.5f);
+                                stylePill(
+                                        fontPills[i],
+                                        fontPills[i].hasFocus(),
+                                        d,
+                                        true,
+                                        reducedMotion,
+                                        th);
+                            }
+                            // Speed presets
+                            for (int i = 0; i < SPEED_OPTIONS.length; i++) {
+                                speedPills[i].setSelected(
+                                        Math.abs(cfg.speedMultiplier - SPEED_OPTIONS[i]) < 0.01f);
+                                stylePill(
+                                        speedPills[i],
+                                        speedPills[i].hasFocus(),
+                                        d,
+                                        true,
+                                        reducedMotion,
+                                        th);
+                            }
+                            // Opacity presets
+                            for (int i = 0; i < opacityPresetValues.length; i++) {
+                                opacityPills[i].setSelected(
+                                        Math.abs(cfg.opacity - opacityPresetValues[i]) < 0.01f);
+                                stylePill(
+                                        opacityPills[i],
+                                        opacityPills[i].hasFocus(),
+                                        d,
+                                        true,
+                                        reducedMotion,
+                                        th);
+                            }
+                        } else {
+                            syncingSliders[0] = true;
+                            if (rowsSeekBar != null) {
+                                rowsSeekBar.setProgress(Math.max(0, Math.min(13, cfg.maxRows - 1)));
+                            }
+                            if (fontSeekBar != null) {
+                                fontSeekBar.setProgress(
+                                        Math.max(
+                                                0,
+                                                Math.min(
+                                                        200,
+                                                        Math.round((cfg.fontSizeSp - 10f) * 10f))));
+                            }
+                            if (speedSeekBar != null) {
+                                speedSeekBar.setProgress(
+                                        Math.max(
+                                                0,
+                                                Math.min(
+                                                        150,
+                                                        Math.round(
+                                                                (cfg.speedMultiplier - 0.50f)
+                                                                        * 100f))));
+                            }
+                            if (opacitySeekBar != null) {
+                                opacitySeekBar.setProgress(
+                                        Math.max(0, Math.min(100, Math.round(cfg.opacity * 100f))));
+                            }
+                            syncingSliders[0] = false;
                         }
                         // Area presets
                         for (int i = 0; i < AREA_OPTIONS.length; i++) {
@@ -1366,67 +1571,163 @@ public final class DanmuSettingsPanel {
                     }
                 });
 
-        // Row presets
-        for (int i = 0; i < rowPresetValues.length; i++) {
-            final int rows = rowPresetValues[i];
-            rowPills[i].setOnClickListener(
-                    new View.OnClickListener() {
-                        @Override
-                        public void onClick(View v) {
-                            DanmuConfig.Builder b = state[0].toBuilder();
-                            b.maxRows = rows;
-                            state[0] = b.build();
-                            persistAndNotify(context, state[0], listener);
-                            refreshAll.run();
-                        }
-                    });
-        }
+        if (isTv) {
+            // Row presets
+            for (int i = 0; i < rowPresetValues.length; i++) {
+                final int rows = rowPresetValues[i];
+                rowPills[i].setOnClickListener(
+                        new View.OnClickListener() {
+                            @Override
+                            public void onClick(View v) {
+                                DanmuConfig.Builder b = state[0].toBuilder();
+                                b.maxRows = rows;
+                                state[0] = b.build();
+                                persistAndNotify(context, state[0], listener);
+                                refreshAll.run();
+                            }
+                        });
+            }
 
-        // Font presets
-        for (int i = 0; i < fontPresetValues.length; i++) {
-            final float fontSp = fontPresetValues[i];
-            fontPills[i].setOnClickListener(
-                    new View.OnClickListener() {
-                        @Override
-                        public void onClick(View v) {
-                            DanmuConfig.Builder b = state[0].toBuilder();
-                            b.fontSizeSp = fontSp;
-                            state[0] = b.build();
-                            persistAndNotify(context, state[0], listener);
-                            refreshAll.run();
-                        }
-                    });
-        }
+            // Font presets
+            for (int i = 0; i < fontPresetValues.length; i++) {
+                final float fontSp = fontPresetValues[i];
+                fontPills[i].setOnClickListener(
+                        new View.OnClickListener() {
+                            @Override
+                            public void onClick(View v) {
+                                DanmuConfig.Builder b = state[0].toBuilder();
+                                b.fontSizeSp = fontSp;
+                                state[0] = b.build();
+                                persistAndNotify(context, state[0], listener);
+                                refreshAll.run();
+                            }
+                        });
+            }
 
-        // Speed presets
-        for (int i = 0; i < SPEED_OPTIONS.length; i++) {
-            final float speed = SPEED_OPTIONS[i];
-            speedPills[i].setOnClickListener(
-                    new View.OnClickListener() {
-                        @Override
-                        public void onClick(View v) {
-                            DanmuConfig.Builder b = state[0].toBuilder();
-                            b.speedMultiplier = speed;
-                            state[0] = b.build();
-                            persistAndNotify(context, state[0], listener);
-                            refreshAll.run();
-                        }
-                    });
-        }
+            // Speed presets
+            for (int i = 0; i < SPEED_OPTIONS.length; i++) {
+                final float speed = SPEED_OPTIONS[i];
+                speedPills[i].setOnClickListener(
+                        new View.OnClickListener() {
+                            @Override
+                            public void onClick(View v) {
+                                DanmuConfig.Builder b = state[0].toBuilder();
+                                b.speedMultiplier = speed;
+                                state[0] = b.build();
+                                persistAndNotify(context, state[0], listener);
+                                refreshAll.run();
+                            }
+                        });
+            }
 
-        // Opacity presets
-        for (int i = 0; i < opacityPresetValues.length; i++) {
-            final float opacity = opacityPresetValues[i];
-            opacityPills[i].setOnClickListener(
-                    new View.OnClickListener() {
+            // Opacity presets
+            for (int i = 0; i < opacityPresetValues.length; i++) {
+                final float opacity = opacityPresetValues[i];
+                opacityPills[i].setOnClickListener(
+                        new View.OnClickListener() {
+                            @Override
+                            public void onClick(View v) {
+                                DanmuConfig.Builder b = state[0].toBuilder();
+                                b.opacity = opacity;
+                                state[0] = b.build();
+                                persistAndNotify(context, state[0], listener);
+                                refreshAll.run();
+                            }
+                        });
+            }
+        } else {
+            final Runnable refreshSliderTextOnly =
+                    new Runnable() {
                         @Override
-                        public void onClick(View v) {
+                        public void run() {
+                            DanmuConfig cfg = state[0];
+                            summaryLine.setText(formatConfigSummary(cfg));
+                            rowsBadge.setText(cfg.maxRows + "行");
+                            if (Math.abs(cfg.fontSizeSp - Math.round(cfg.fontSizeSp)) < 0.05f) {
+                                fontBadge.setText(Math.round(cfg.fontSizeSp) + "sp");
+                            } else {
+                                fontBadge.setText(
+                                        String.format(Locale.US, "%.1fsp", cfg.fontSizeSp));
+                            }
+                            speedBadge.setText(formatSpeedShort(cfg.speedMultiplier));
+                            opacityBadge.setText(Math.round(cfg.opacity * 100f) + "%");
+                        }
+                    };
+            rowsSeekBar.setOnSeekBarChangeListener(
+                    new SeekBar.OnSeekBarChangeListener() {
+                        @Override
+                        public void onProgressChanged(
+                                SeekBar seekBar, int progress, boolean fromUser) {
+                            if (!fromUser || syncingSliders[0]) return;
                             DanmuConfig.Builder b = state[0].toBuilder();
-                            b.opacity = opacity;
+                            b.maxRows = 1 + progress;
                             state[0] = b.build();
                             persistAndNotify(context, state[0], listener);
-                            refreshAll.run();
+                            refreshSliderTextOnly.run();
                         }
+
+                        @Override
+                        public void onStartTrackingTouch(SeekBar seekBar) {}
+
+                        @Override
+                        public void onStopTrackingTouch(SeekBar seekBar) {}
+                    });
+            fontSeekBar.setOnSeekBarChangeListener(
+                    new SeekBar.OnSeekBarChangeListener() {
+                        @Override
+                        public void onProgressChanged(
+                                SeekBar seekBar, int progress, boolean fromUser) {
+                            if (!fromUser || syncingSliders[0]) return;
+                            DanmuConfig.Builder b = state[0].toBuilder();
+                            b.fontSizeSp = 10f + progress / 10f;
+                            state[0] = b.build();
+                            persistAndNotify(context, state[0], listener);
+                            refreshSliderTextOnly.run();
+                        }
+
+                        @Override
+                        public void onStartTrackingTouch(SeekBar seekBar) {}
+
+                        @Override
+                        public void onStopTrackingTouch(SeekBar seekBar) {}
+                    });
+            speedSeekBar.setOnSeekBarChangeListener(
+                    new SeekBar.OnSeekBarChangeListener() {
+                        @Override
+                        public void onProgressChanged(
+                                SeekBar seekBar, int progress, boolean fromUser) {
+                            if (!fromUser || syncingSliders[0]) return;
+                            DanmuConfig.Builder b = state[0].toBuilder();
+                            b.speedMultiplier = 0.50f + progress / 100f;
+                            state[0] = b.build();
+                            persistAndNotify(context, state[0], listener);
+                            refreshSliderTextOnly.run();
+                        }
+
+                        @Override
+                        public void onStartTrackingTouch(SeekBar seekBar) {}
+
+                        @Override
+                        public void onStopTrackingTouch(SeekBar seekBar) {}
+                    });
+            opacitySeekBar.setOnSeekBarChangeListener(
+                    new SeekBar.OnSeekBarChangeListener() {
+                        @Override
+                        public void onProgressChanged(
+                                SeekBar seekBar, int progress, boolean fromUser) {
+                            if (!fromUser || syncingSliders[0]) return;
+                            DanmuConfig.Builder b = state[0].toBuilder();
+                            b.opacity = progress / 100f;
+                            state[0] = b.build();
+                            persistAndNotify(context, state[0], listener);
+                            refreshSliderTextOnly.run();
+                        }
+
+                        @Override
+                        public void onStartTrackingTouch(SeekBar seekBar) {}
+
+                        @Override
+                        public void onStopTrackingTouch(SeekBar seekBar) {}
                     });
         }
 
@@ -1517,6 +1818,28 @@ public final class DanmuSettingsPanel {
                 });
 
         // Save server config
+        if (discoverServerBtn != null && hostActivity != null) {
+            discoverServerBtn.setOnClickListener(
+                    new View.OnClickListener() {
+                        @Override
+                        public void onClick(View v) {
+                            DanmuSourceManager.showDiscoverAndAddServiceSheet(
+                                    hostActivity,
+                                    new Runnable() {
+                                        @Override
+                                        public void run() {
+                                            DanmuConfig reloaded = loadConfig(context, isTv);
+                                            state[0] = reloaded;
+                                            serverUrlsInput.setText(reloaded.serverUrls);
+                                            if (listener != null) {
+                                                listener.onDanmuConfigChanged(reloaded);
+                                            }
+                                            refreshAll.run();
+                                        }
+                                    });
+                        }
+                    });
+        }
         saveServerBtn.setOnClickListener(
                 new View.OnClickListener() {
                     @Override
@@ -1750,6 +2073,13 @@ public final class DanmuSettingsPanel {
         }
 
         parent.addView(row);
+    }
+
+    private static SeekBar makeLinearSlider(Context context, int maxProgress, PanelTheme th) {
+        SeekBar bar = new SeekBar(context);
+        bar.setMax(maxProgress);
+        UiCompat.tintSeekBar(bar, th.accent, 0xFFFFFFFF);
+        return bar;
     }
 
     private static LinearLayout makeCardHeader(

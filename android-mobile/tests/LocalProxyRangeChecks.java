@@ -64,6 +64,7 @@ public final class LocalProxyRangeChecks {
     }
 
     public static void main(String[] args) throws Exception {
+        testWoggAccountReaders();
         testMediaOptionsKeepsProxyPrimaryForMkv();
         testKnownContainerDetection();
         testChunkedProxyEndToEndAndKeepAlive();
@@ -73,6 +74,68 @@ public final class LocalProxyRangeChecks {
         testClanUriAndApi23TlsSupport();
         testChunkedProxyTransientTruncationRecovery();
         System.out.println("ALL " + passed + " LocalProxy + ChunkedProxyDataSource checks passed.");
+    }
+
+    private static void testWoggAccountReaders() throws Exception {
+        Map<String, String> vault = new java.util.concurrent.ConcurrentHashMap<>();
+        String cookie = "__pus=test_cookie; __puus=test_session";
+        String scope = "wogg-fixture";
+        vault.put("quark", cookie);
+        try (LocalProxy proxy =
+                new LocalProxy(
+                        null,
+                        null,
+                        params -> null,
+                        (app, cfg, params) -> null,
+                        source -> scope.equals(source) ? vault : Collections.emptyMap())) {
+            JSONObject ext =
+                    new JSONObject()
+                            .put("cookie", "http://127.0.0.1:9978/file/TVBox/quark.txt")
+                            .put("Cloud-drive", "tvfan/Cloud-drive.txt");
+            JSONObject runtime =
+                    (JSONObject)
+                            NetdiskCookieSync.rewriteSiteExtForRuntime(
+                                    ext,
+                                    "玩偶哥哥｜4K弹幕",
+                                    "csp_WoGGGuard",
+                                    vault,
+                                    proxy.server.getLocalPort(),
+                                    scope);
+            String file = runtime.getString("cookie");
+            try (InputStream stream = new java.net.URL(file).openStream()) {
+                check(
+                        cookie.equals(new String(stream.readAllBytes(), StandardCharsets.UTF_8)),
+                        "WoGG TVBox slot reads the exact Quark cookie over loopback");
+            }
+            try (InputStream stream =
+                    new java.net.URL(runtime.getString("Cloud-drive")).openStream()) {
+                JSONObject result =
+                        new JSONObject(new String(stream.readAllBytes(), StandardCharsets.UTF_8));
+                check(
+                        result.length() == 1 && cookie.equals(result.getString("quarkCookie")),
+                        "WoGG Guard reads the authorized Cloud-drive JSON over loopback");
+            }
+            for (String denied :
+                    new String[] {file.split("\\?")[0], file.replace("/quark?", "/uc?")}) {
+                java.net.HttpURLConnection conn =
+                        (java.net.HttpURLConnection) new java.net.URL(denied).openConnection();
+                try {
+                    check(
+                            conn.getResponseCode() == 403,
+                            "account file requires its matching grant");
+                } finally {
+                    conn.disconnect();
+                }
+            }
+            vault.clear();
+            java.net.HttpURLConnection revoked =
+                    (java.net.HttpURLConnection) new java.net.URL(file).openConnection();
+            try {
+                check(revoked.getResponseCode() == 403, "sign-out revokes the existing WoGG URL");
+            } finally {
+                revoked.disconnect();
+            }
+        }
     }
 
     private static void testMediaOptionsKeepsProxyPrimaryForMkv() throws Exception {

@@ -26,12 +26,72 @@ public final class TvPlaybackAndRatingsChecks {
     }
 
     public static void main(String[] args) {
+        MoviePlayer.VideoDecoderInitFailure failure = new MoviePlayer.VideoDecoderInitFailure();
+        failure.record(
+                "OMX.amlogic.hevc.decoder.awesome", "android.media.MediaCodec.error_neg_12", null);
+        check(
+                "OMX.amlogic.hevc.decoder.awesome".equals(failure.name)
+                        && "android.media.MediaCodec.error_neg_12".equals(failure.code),
+                "Internal diagnostics keep the named failed decoder and the Android numeric code");
+        failure.record(
+                "https://example.invalid/stream?token=x",
+                "token=secret",
+                new IllegalStateException("private-source-url"));
+        check(
+                "unknown".equals(failure.name) && "invalid_state".equals(failure.code),
+                "Untrusted codes, decoder strings and exception messages stay out of diagnostics");
+        failure.clear();
+        check(
+                failure.name.isEmpty() && failure.code.isEmpty(),
+                "A new movie does not inherit a previous decoder failure");
+        MoviePlayer.DecoderStartupStall stall = new MoviePlayer.DecoderStartupStall();
+        check(
+                !stall.observe(0, true, false, 5000)
+                        && !stall.observe(100000, true, true, 5000)
+                        && !stall.observe(150000, true, false, 1500)
+                        && !stall.observe(200000, false, false, 5000),
+                "Network loading, insufficient data or invalid video output breaks the stall interval");
+        check(
+                !stall.observe(210000, true, false, 5000)
+                        && !stall.observe(224999, true, false, 5000)
+                        && stall.observe(225000, true, false, 5000)
+                        && !stall.observe(325000, true, false, 5000),
+                "15s of continuous buffered decoder stall exposes recovery actions once");
+        stall.reset();
+        check(
+                !stall.observe(400000, true, false, 5000)
+                        && stall.observe(415000, true, false, 5000),
+                "Each new preparation gets an independent decoder stall window");
+        check(
+                PlaybackController.useAutomaticDecoderFallback(0, true)
+                        && !PlaybackController.useAutomaticDecoderFallback(0, false)
+                        && !PlaybackController.useAutomaticDecoderFallback(1, true)
+                        && !PlaybackController.useAutomaticDecoderFallback(2, true),
+                "Explicit decoder settings override an earlier automatic retry on the same episode");
+        testLegacyTvVideoOutput();
         testDolbyVisionProfile5Protection();
         testDolbyVisionBaseLayerAndColorInfoNormalization();
         testHardwareDecoderPrioritization();
         testRatingsExtractionAndStrictVerification();
         testTvHudAndModernControlInvariants();
+        testBluRayContainerDetectionAndSystemFallback();
         System.out.println("ALL PASS (" + checks + " TV playback & ratings checks)");
+    }
+
+    private static void testLegacyTvVideoOutput() {
+        check(
+                !VideoOutput.shouldUseTextureView(23, true, false),
+                "Android 6 TV fidelity mode selects a separate SurfaceView");
+        check(
+                VideoOutput.shouldUseTextureView(23, true, true),
+                "Android 6 TV compatibility mode still selects a TextureView");
+        check(
+                VideoOutput.shouldUseTextureView(23, false, false),
+                "Legacy non-TV context keeps its compatibility output");
+        check(
+                !VideoOutput.shouldUseTextureView(24, true, false)
+                        && VideoOutput.shouldUseTextureView(24, true, true),
+                "Newer TV output still follows fidelity and compatibility choices");
     }
 
     private static void testDolbyVisionProfile5Protection() {
@@ -160,6 +220,13 @@ public final class TvPlaybackAndRatingsChecks {
         check(
                 ordered.size() == 2 && ordered.get(0) == hwVendor && ordered.get(1) == swGoogle,
                 "prioritizeHardwareDecoders places hardware HEVC decoder ahead of c2.android.hevc.decoder");
+        check(
+                Math.abs(DecoderRenderersFactory.resolveTvCodecOperatingRate(1.0f, 60f) - 60f)
+                                < 0.001f
+                        && DecoderRenderersFactory.resolveTvCodecOperatingRate(1.5f, 90f) == -1.0f
+                        && DecoderRenderersFactory.resolveTvCodecOperatingRate(2.0f, 120f) == -1.0f
+                        && DecoderRenderersFactory.resolveTvCodecOperatingRate(0.5f, 30f) == -1.0f,
+                "resolveTvCodecOperatingRate disables dynamic operating rate hints during variable-speed TV playback");
     }
 
     private static void testRatingsExtractionAndStrictVerification() {
@@ -357,5 +424,46 @@ public final class TvPlaybackAndRatingsChecks {
                         && "".equals(PlayerChrome.formatTvHudProgress("", "45:20").toString())
                         && "12:34".equals(PlayerChrome.formatTvHudProgress("12:34", "").toString()),
                 "PlayerChrome.formatTvHudProgress formats elapsed/total cleanly");
+    }
+
+    private static void testBluRayContainerDetectionAndSystemFallback() {
+        check(
+                Cms.isDirectStreamUrl("https://example.invalid/video.ISO?token=1")
+                        && !Cms.isDirectStreamUrl("https://example.invalid/page?file=movie.iso")
+                        && WebResolver.isMedia("https://example.invalid/video.iso#start")
+                        && !WebResolver.isMedia(
+                                "https://example.invalid/player.php?filename=movie.iso")
+                        && LocalDriveScanner.isVideoFileName("电影.ISO")
+                        && MagnetStream.videoName("电影.ISO")
+                        && "application/octet-stream".equals(MagnetStream.mime("电影.ISO")),
+                "ISO-suffixed media reaches the player from direct, web, disk and magnet sources");
+        int badManifest =
+                androidx.media3.common.PlaybackException.ERROR_CODE_PARSING_MANIFEST_MALFORMED;
+        check(
+                MoviePlayer.retryUnverifiedManifest(true, false, badManifest)
+                        && !MoviePlayer.retryUnverifiedManifest(true, true, badManifest)
+                        && !MoviePlayer.retryUnverifiedManifest(false, false, badManifest)
+                        && !MoviePlayer.retryUnverifiedManifest(
+                                true,
+                                false,
+                                androidx.media3.common.PlaybackException
+                                        .ERROR_CODE_IO_BAD_HTTP_STATUS),
+                "an inconclusive ISO probe retries invalid manifest hints without masking HTTP errors");
+        check(
+                MoviePlayer.isSystemPlayerUnsupportedContainer(
+                                "http://127.0.0.1:9978/proxy?do=quark&name=movie.iso",
+                                "movie.iso",
+                                "")
+                        && MoviePlayer.isSystemPlayerUnsupportedContainer(
+                                "https://nas.example/Avatar/BDMV/index.bdmv", "第1集", "")
+                        && MoviePlayer.isSystemPlayerUnsupportedContainer(
+                                "https://nas.example/00001.m2ts?token=1", "原盘", "")
+                        && MoviePlayer.isSystemPlayerUnsupportedContainer(
+                                "https://nas.example/stream", "正片", "application/x-iso9660-image"),
+                "MoviePlayer.isSystemPlayerUnsupportedContainer flags .iso/.bdmv/.m2ts Blu-ray containers");
+        check(
+                !MoviePlayer.isSystemPlayerUnsupportedContainer(
+                        "https://cdn.example/video.mkv", "第1集 4K HDR", "video/x-matroska"),
+                "Normal MKV/MP4 containers are not flagged as Blu-ray disc containers");
     }
 }

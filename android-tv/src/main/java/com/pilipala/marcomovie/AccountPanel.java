@@ -13,8 +13,10 @@ import android.os.Build;
 import android.os.Environment;
 import android.text.TextUtils;
 import android.view.Gravity;
+import android.view.KeyEvent;
 import android.view.MotionEvent;
 import android.view.View;
+import android.view.ViewGroup;
 import android.view.Window;
 import android.view.WindowManager;
 import android.view.animation.DecelerateInterpolator;
@@ -22,7 +24,9 @@ import android.widget.FrameLayout;
 import android.widget.LinearLayout;
 import android.widget.ScrollView;
 import android.widget.TextView;
+
 import java.io.File;
+import java.lang.ref.WeakReference;
 import java.util.Locale;
 
 /**
@@ -41,16 +45,160 @@ final class AccountPanel {
     private static final int ICON_SORT = 6;
     private static final int ICON_CATPAW = 7;
 
-    private static final String PREF_LOGIN_PREFIX = "netdisk_obs_login_";
-    private static final String PREF_ENABLED_PREFIX = "netdisk_obs_enabled_";
+    private static final String PREF_LOGIN_PREFIX = "netdisk_obs_login_v2_";
+    private static final String PREF_ENABLED_PREFIX = "netdisk_obs_enabled_v2_";
 
     private static Runnable activePageRefresh;
+    private static WeakReference<View> savedTvFocusRef;
+    private static boolean tvOverlaySuspended;
+
+    static boolean shouldArmQrBubbleForEmbedItem(Cms.Video item, String detectedDrive) {
+        if (item == null || "folder".equalsIgnoreCase(item.tag)) return false;
+        String title = item.title == null ? "" : item.title.trim();
+        String remarks = item.remarks == null ? "" : item.remarks.trim();
+        String act = item.action == null ? "" : item.action.trim();
+        String id = item.id == null ? "" : item.id.trim();
+        String combined = (title + " " + remarks + " " + act + " " + id).toLowerCase(Locale.ROOT);
+        if (combined.contains("开关")
+                || combined.contains("启用")
+                || combined.contains("停用")
+                || combined.contains("切换")
+                || combined.contains("排序")
+                || combined.contains("顺序")
+                || combined.contains("清除")
+                || combined.contains("清空")
+                || combined.contains("删除")
+                || combined.contains("注销")
+                || combined.contains("kaiguan")
+                || combined.contains("switch")
+                || combined.contains("toggle")
+                || combined.contains("sort")
+                || combined.contains("order")
+                || combined.contains("paixu")
+                || combined.contains("clear")
+                || combined.contains("delete")
+                || combined.contains("pushck")) {
+            return false;
+        }
+        boolean explicitQr =
+                combined.contains("扫码")
+                        || combined.contains("二维码")
+                        || combined.contains("扫一扫")
+                        || combined.contains("qrcode")
+                        || combined.contains("qr");
+        if (explicitQr) return true;
+        if (combined.contains("线路")
+                || combined.contains("设置")
+                || combined.contains("画质")
+                || combined.contains("cookie")) {
+            return false;
+        }
+        if (detectedDrive != null && !detectedDrive.trim().isEmpty()) {
+            return combined.contains("登录")
+                    || combined.contains("登入")
+                    || combined.contains("授权")
+                    || combined.contains("绑定")
+                    || combined.contains("login");
+        }
+        return false;
+    }
+
+    static int computeTvMaxBodyHeight(
+            int visibleH, int headH, int footerH, int verticalGapsPx, int outerMarginYPx) {
+        int budget = Math.max(0, visibleH - Math.max(0, outerMarginYPx));
+        int avail =
+                budget - Math.max(0, headH) - Math.max(0, footerH) - Math.max(0, verticalGapsPx);
+        return Math.max(0, avail);
+    }
+
+    static void setTvOverlaySuspended(MainActivity a, boolean suspended) {
+        setTvOverlaySuspended(a, suspended, null);
+    }
+
+    static void setTvOverlaySuspended(MainActivity a, boolean suspended, View excludingDecor) {
+        if (a == null || a.accountDialog == null || !a.accountDialog.isShowing()) {
+            tvOverlaySuspended = false;
+            return;
+        }
+        Window win = a.accountDialog.getWindow();
+        if (win == null) return;
+        View decor = win.getDecorView();
+        if (decor == null) return;
+        if (suspended) {
+            if (NetdiskQrBubble.isBubblePopupShowing()) return;
+            View curFocus = decor.findFocus();
+            if (curFocus != null) {
+                savedTvFocusRef = new WeakReference<>(curFocus);
+            }
+            tvOverlaySuspended = true;
+            decor.setVisibility(View.INVISIBLE);
+            decor.setAlpha(0f);
+            WindowManager.LayoutParams lp = win.getAttributes();
+            if (lp != null) {
+                lp.flags =
+                        (lp.flags
+                                        | WindowManager.LayoutParams.FLAG_NOT_FOCUSABLE
+                                        | WindowManager.LayoutParams.FLAG_NOT_TOUCHABLE)
+                                & ~WindowManager.LayoutParams.FLAG_DIM_BEHIND;
+                lp.dimAmount = 0f;
+                win.setAttributes(lp);
+            }
+        } else {
+            if (!tvOverlaySuspended) return;
+            if (a.appDialog != null && a.appDialog.isShowing()) return;
+            if (PluginDialogStyler.hasVisibleNonQrPluginDialog(a, excludingDecor)) return;
+            tvOverlaySuspended = false;
+            decor.setVisibility(View.VISIBLE);
+            decor.setAlpha(1f);
+            WindowManager.LayoutParams lp = win.getAttributes();
+            if (lp != null) {
+                lp.flags =
+                        (lp.flags | WindowManager.LayoutParams.FLAG_DIM_BEHIND)
+                                & ~(WindowManager.LayoutParams.FLAG_NOT_FOCUSABLE
+                                        | WindowManager.LayoutParams.FLAG_NOT_TOUCHABLE);
+                lp.dimAmount = .58f;
+                win.setAttributes(lp);
+            }
+            final View restoreTarget = savedTvFocusRef != null ? savedTvFocusRef.get() : null;
+            final View fallback = decor.findViewWithTag("account-drive:quark");
+            decor.post(
+                    () -> {
+                        if (a.accountDialog == null
+                                || !a.accountDialog.isShowing()
+                                || tvOverlaySuspended) {
+                            return;
+                        }
+                        if (restoreTarget != null && restoreTarget.isAttachedToWindow()) {
+                            restoreTarget.requestFocus();
+                        } else if (fallback != null && fallback.isAttachedToWindow()) {
+                            fallback.requestFocus();
+                        }
+                    });
+        }
+    }
+
+    private static View buildTvSectionHeader(MainActivity a, String title, String subtitle) {
+        LinearLayout row = a.row();
+        row.setGravity(Gravity.CENTER_VERTICAL);
+        row.setPadding(a.dp(2), a.dp(4), a.dp(2), a.dp(6));
+        TextView t = a.text(title, 12.5f, 0xffd8e4f8);
+        t.setTypeface(null, Typeface.BOLD);
+        t.setSingleLine(true);
+        row.addView(t);
+        if (subtitle != null && !subtitle.isEmpty()) {
+            TextView sub = a.text("  ·  " + subtitle, 11f, MainActivity.MUTED);
+            sub.setSingleLine(true);
+            sub.setEllipsize(TextUtils.TruncateAt.END);
+            row.addView(sub, new LinearLayout.LayoutParams(0, -2, 1f));
+        }
+        return row;
+    }
 
     private interface EmbedCategoryLoader {
         void load(String catId, String folderTitle);
     }
 
-    private static final class DriveSpec {
+    static final class DriveSpec {
         final String key;
         final String tvAlias;
         final String providerName;
@@ -74,19 +222,17 @@ final class AccountPanel {
         }
     }
 
-    private static final DriveSpec[] DRIVES = {
-        new DriveSpec("quark", "我的夸父", "夸克网盘", "对应线路：夸父智1 / 夸克4K", "quark", "quarkcookie"),
-        new DriveSpec("uc", "我的优汐", "UC网盘", "对应线路：优汐智1 / UC4K", "uccookie", "ucpancookie"),
-        new DriveSpec("baidu", "我的嘟嘟", "百度网盘", "对应线路：嘟嘟无限2 / 百度原画", "baidu", "baidupanlogin"),
-        new DriveSpec("ali", "我的阿狸", "阿里云盘", "对应线路：阿狸原画 / 阿里4K", "LoginShow", "aliyuntoken")
-    };
-
-    private static final DriveSpec[] EXTENDED_DRIVES = {
-        new DriveSpec("115", "115网盘", "115网盘", "115 扫码 / Cookie 登录", "pan115", "115pancookie"),
-        new DriveSpec("189", "天翼云盘", "天翼189", "天翼云盘扫码 / 账号登录", "pan189", "tianyilogin"),
-        new DriveSpec("139", "移动云盘", "移动139", "移动云盘扫码 / Cookie 登录", "pan139", "ydyuncookie"),
-        new DriveSpec("123", "123云盘", "123网盘", "123云盘账号 / 凭据登录", "pan123manual", "pan123login"),
-        new DriveSpec("thunder", "迅雷云盘", "迅雷网盘", "迅雷云盘扫码 / 账号登录", "thunder", "panxunleiuser")
+    static final DriveSpec[] DRIVES = {
+        new DriveSpec("quark", "我的夸父", "夸克网盘", "对应线路：夸父 / 夸克4K", "quark", "quarkcookie"),
+        new DriveSpec("uc", "我的优汐", "UC网盘", "对应线路：优汐 / UC4K", "uccookie", "ucpancookie"),
+        new DriveSpec("baidu", "我的嘟嘟", "百度网盘", "对应线路：嘟嘟 / 百度原画", "baidu", "baidupanlogin"),
+        new DriveSpec("ali", "我的阿狸", "阿里云盘", "对应线路：阿狸 / 阿里原画", "LoginShow", "aliyuntoken"),
+        new DriveSpec("115", "115网盘", "115网盘", "对应线路：115原画 / 115盘", "pan115", "115pancookie"),
+        new DriveSpec("pikpak", "光鸭网盘", "PikPak", "对应线路：光鸭 / PikPak磁力", "guangya", "pikpak"),
+        new DriveSpec("thunder", "迅雷云盘", "迅雷网盘", "对应线路：迅雷云盘 / 4K", "thunder", "panxunleiuser"),
+        new DriveSpec("189", "天翼云盘", "天翼189", "对应线路：天翼189 / 原画", "pan189", "tianyilogin"),
+        new DriveSpec("139", "移动云盘", "移动139", "对应线路：移动云盘 / 和彩云", "pan139", "ydyuncookie"),
+        new DriveSpec("123", "123云盘", "123网盘", "对应线路：123云盘 / 直链", "pan123manual", "pan123login")
     };
 
     private AccountPanel() {}
@@ -198,6 +344,21 @@ final class AccountPanel {
         return Integer.toHexString(raw.hashCode()) + "_";
     }
 
+    static java.util.List<String> scopedPanLogins(MainActivity a, Cms.Site site) {
+        java.util.List<String> drives = new java.util.ArrayList<>();
+        if (site == null || a.prefs == null || findConfigCenterSite(a) != site) return drives;
+        String scope = configScopePrefix(a);
+        for (String drive : new String[] {"quark", "uc", "baidu"}) {
+            if (a.prefs.getInt(PREF_LOGIN_PREFIX + scope + drive, 0) == 1) drives.add(drive);
+        }
+        return drives;
+    }
+
+    static boolean isVerifiedPanEngine(SourceEngine engine) {
+        if (engine instanceof QueuedSourceEngine) engine = ((QueuedSourceEngine) engine).delegate;
+        return engine instanceof CspEngine && ((CspEngine) engine).verifiedPanAccountStore;
+    }
+
     static boolean isAvailable(MainActivity a) {
         return findConfigCenterSite(a) != null || CatPawSettings.available(a);
     }
@@ -209,8 +370,33 @@ final class AccountPanel {
         NetdiskQrBubble.onPluginConfigRefreshed();
         final MainActivity a = MainActivity.activeActivity;
         final Runnable refresh = activePageRefresh;
+        if (a != null && !a.isFinishing()) {
+            if (refresh != null) {
+                a.ui.post(refresh);
+            }
+        }
+    }
+
+    static void notifyLiveRefreshIfShowing() {
+        final MainActivity a = MainActivity.activeActivity;
+        final Runnable refresh = activePageRefresh;
         if (a != null && !a.isFinishing() && refresh != null) {
             a.ui.post(refresh);
+        }
+    }
+
+    static void promoteGlobalVaultLogin(MainActivity a, String driveKey) {
+        if (a == null || driveKey == null || driveKey.trim().isEmpty()) return;
+        String key = driveKey.trim().toLowerCase(Locale.ROOT);
+        String scope = configScopePrefix(a);
+        LIVE_SPIDER_DRIVE_STATUS.put(scope + key, 1);
+        LIVE_SPIDER_DRIVE_STATUS.put("global_" + key, 1);
+        if (a.prefs != null) {
+            a.prefs
+                    .edit()
+                    .putInt(PREF_LOGIN_PREFIX + "global_" + key, 1)
+                    .putInt(PREF_LOGIN_PREFIX + scope + key, 1)
+                    .apply();
         }
     }
 
@@ -227,11 +413,14 @@ final class AccountPanel {
         String key = driveKey.trim().toLowerCase(Locale.ROOT);
         String scope = configScopePrefix(a);
         LIVE_SPIDER_DRIVE_STATUS.put(scope + key, loggedIn ? 1 : 0);
+        LIVE_SPIDER_DRIVE_STATUS.put("global_" + key, loggedIn ? 1 : 0);
         if (a.prefs != null) {
             SharedPreferences.Editor ed = a.prefs.edit();
             ed.putInt(PREF_LOGIN_PREFIX + scope + key, loggedIn ? 1 : 0);
+            ed.putInt(PREF_LOGIN_PREFIX + "global_" + key, loggedIn ? 1 : 0);
             if (loggedIn) {
                 ed.putInt(PREF_ENABLED_PREFIX + scope + key, 1);
+                ed.putInt(PREF_ENABLED_PREFIX + "global_" + key, 1);
             }
             ed.apply();
         }
@@ -251,22 +440,12 @@ final class AccountPanel {
                     (v.title == null ? "" : v.title) + " " + (v.remarks == null ? "" : v.remarks);
             String key = PluginDialogStyler.detectDriveKeyFromLabel(combined);
             if (key == null) continue;
-            boolean loggedIn =
-                    combined.contains("已登录")
-                            || combined.contains("已绑定")
-                            || combined.contains("已授权")
-                            || combined.contains("已配置")
-                            || combined.contains("VIP")
-                            || combined.contains("会员");
-            boolean explicitlyOut = combined.contains("未登录") || combined.contains("未绑定");
-            if (loggedIn) {
-                Integer prev = LIVE_SPIDER_DRIVE_STATUS.put(scope + key, 1);
-                if (prev == null || prev != 1) changed = true;
-                if (a.prefs != null) {
-                    a.prefs.edit().putInt(PREF_LOGIN_PREFIX + scope + key, 1).apply();
-                }
-            } else if (explicitlyOut && !hasNonEmptyCookieFile(a, key)) {
-                LIVE_SPIDER_DRIVE_STATUS.put(scope + key, 0);
+            int status = sourceLoginStatus(combined);
+            if (status < 0) continue;
+            Integer prev = LIVE_SPIDER_DRIVE_STATUS.put(scope + key, status);
+            if (prev == null || prev != status) changed = true;
+            if (a.prefs != null && a.prefs.getInt(PREF_LOGIN_PREFIX + scope + key, -1) != status) {
+                a.prefs.edit().putInt(PREF_LOGIN_PREFIX + scope + key, status).apply();
             }
         }
         if (changed) {
@@ -275,28 +454,33 @@ final class AccountPanel {
         }
     }
 
+    private static int sourceLoginStatus(String text) {
+        if (text.contains("未登录")
+                || text.contains("未绑定")
+                || text.contains("未授权")
+                || text.contains("已退出")
+                || text.contains("已注销")
+                || text.contains("已解绑")
+                || text.contains("登录已过期")) return 0;
+        if (text.contains("已登录")
+                || text.contains("已绑定")
+                || text.contains("已配置")
+                || text.contains("已授权")) return 1;
+        return -1;
+    }
+
     static void recordObservedSpiderRow(MainActivity a, String accountLabel, String statusLabel) {
         if (a == null || a.prefs == null || accountLabel == null) return;
         String key = PluginDialogStyler.detectDriveKeyFromLabel(accountLabel);
         if (key == null) return;
 
-        boolean loggedIn =
-                accountLabel.contains("已登录")
-                        || accountLabel.contains("已绑定")
-                        || accountLabel.contains("已配置")
-                        || accountLabel.contains("已授权");
-        boolean explicitlyLoggedOut = accountLabel.contains("未登录") || accountLabel.contains("未绑定");
-        if (!loggedIn && !explicitlyLoggedOut) return;
-
-        // Never overwrite verified real credentials with a stale "未登录" snapshot!
-        if (!loggedIn && hasNonEmptyCookieFile(a, key)) {
-            loggedIn = true;
-        }
+        int nextLogin =
+                sourceLoginStatus(accountLabel + " " + (statusLabel == null ? "" : statusLabel));
+        if (nextLogin < 0) return;
 
         boolean enabled =
                 statusLabel != null && (statusLabel.contains("启用中") || statusLabel.contains("已启用"));
 
-        int nextLogin = loggedIn ? 1 : 0;
         int nextEnabled = enabled ? 1 : 0;
         String scope = configScopePrefix(a);
         String scopedLoginKey = PREF_LOGIN_PREFIX + scope + key;
@@ -320,21 +504,26 @@ final class AccountPanel {
         if (a == null || driveKey == null) return false;
         String key = driveKey.trim().toLowerCase(Locale.ROOT);
         String scope = configScopePrefix(a);
-        boolean hasFile = hasNonEmptyCookieFile(a, key);
-        int obs = a.prefs != null ? a.prefs.getInt(PREF_LOGIN_PREFIX + scope + key, -1) : -1;
+        int scopedObs = a.prefs != null ? a.prefs.getInt(PREF_LOGIN_PREFIX + scope + key, -1) : -1;
+        if (scopedObs == 0) return false;
+        boolean hasFile =
+                hasNonEmptyCookieFile(a, key) || NetdiskCookieSync.hasVaultCredential(a, key);
+        int globalObs =
+                a.prefs != null ? a.prefs.getInt(PREF_LOGIN_PREFIX + "global_" + key, -1) : -1;
+        int obs = scopedObs != -1 ? scopedObs : globalObs;
+        if (globalObs == 1) obs = 1;
         Integer liveObj = LIVE_SPIDER_DRIVE_STATUS.get(scope + key);
+        if (liveObj == null) liveObj = LIVE_SPIDER_DRIVE_STATUS.get("global_" + key);
         int live = liveObj == null ? -1 : liveObj;
-        boolean effective = resolveEffectiveLoginState(obs, hasFile, live);
-        if (hasFile && obs != 1 && a.prefs != null) {
-            // Auto-promote stale cached 0 once real credential evidence is present
-            a.prefs.edit().putInt(PREF_LOGIN_PREFIX + scope + key, 1).apply();
-        }
-        return effective;
+        return resolveEffectiveLoginState(obs, hasFile, live);
     }
 
     static boolean isDriveEnabled(MainActivity a, String driveKey) {
         if (a == null || a.prefs == null || driveKey == null) return false;
-        return a.prefs.getInt(PREF_ENABLED_PREFIX + configScopePrefix(a) + driveKey, 0) == 1;
+        String key = driveKey.trim().toLowerCase(Locale.ROOT);
+        String scope = configScopePrefix(a);
+        return a.prefs.getInt(PREF_ENABLED_PREFIX + scope + key, 0) == 1
+                || a.prefs.getInt(PREF_ENABLED_PREFIX + "global_" + key, 0) == 1;
     }
 
     static int loggedDriveCount(MainActivity a) {
@@ -387,7 +576,18 @@ final class AccountPanel {
                     "alitoken.txt"
                 };
             case "115":
-                return new String[] {"115.txt", "115_cookie.txt", "pan115.txt", "cookie115.txt"};
+                return new String[] {
+                    "115.txt", ".115", "115_cookie.txt", "pan115.txt", "cookie115.txt"
+                };
+            case "pikpak":
+                return new String[] {
+                    "pikpak.txt",
+                    ".pikpak",
+                    "pikpak_cookie.txt",
+                    "pikpak_token.txt",
+                    "guangya.txt",
+                    "guangya_cookie.txt"
+                };
             case "189":
                 return new String[] {
                     "189.txt", "tianyi.txt", "cloud189.txt", "189_cookie.txt", "ty.txt"
@@ -411,23 +611,35 @@ final class AccountPanel {
         if (driveKey == null) return new String[0];
         switch (driveKey.toLowerCase(Locale.ROOT)) {
             case "quark":
-                return new String[] {"quark", "kuake", "夸克", "夸父"};
+                return new String[] {"quark_cookie", "quarkcookie", "\"quark\"", "kuake"};
             case "uc":
-                return new String[] {"uc_cookie", "uccookie", "ucpan", "uc_token", "\"uc\"", "优汐"};
+                return new String[] {"uc_cookie", "uccookie", "ucpan", "uc_token", "\"uc\""};
             case "baidu":
-                return new String[] {"baidu", "bd_cookie", "bduss", "百度", "嘟嘟"};
+                return new String[] {
+                    "baidu_cookie", "baiducookie", "bd_cookie", "bduss", "\"baidu\""
+                };
             case "ali":
-                return new String[] {"alipan", "aliyun", "ali_token", "alitoken", "阿里", "阿狸"};
+                return new String[] {
+                    "ali_token", "alitoken", "alipan", "aliyun", "refresh_token", "\"ali\""
+                };
             case "115":
-                return new String[] {"115", "pan115"};
+                return new String[] {"115_cookie", "cookie_115", "pan115", "115pan", "\"115\""};
+            case "pikpak":
+                return new String[] {"pikpak_cookie", "pikpak_token", "pikpak", "guangya"};
             case "189":
-                return new String[] {"189", "tianyi", "cloud189"};
+                return new String[] {
+                    "189_cookie", "tianyi_cookie", "ty_auth", "cloud189", "tianyilogin", "\"189\""
+                };
             case "139":
-                return new String[] {"139", "yun139", "ydyun"};
+                return new String[] {
+                    "139_cookie", "ydyun_cookie", "yd_auth", "yun139", "ydyun", "\"139\""
+                };
             case "123":
-                return new String[] {"123", "pan123"};
+                return new String[] {"123_cookie", "pan123_cookie", "pan123", "\"123\""};
             case "thunder":
-                return new String[] {"thunder", "xunlei", "迅雷"};
+                return new String[] {
+                    "thunder_cookie", "xunlei_cookie", "panxunlei", "\"thunder\"", "\"xunlei\""
+                };
             default:
                 return new String[0];
         }
@@ -475,7 +687,10 @@ final class AccountPanel {
             for (File dir : dirs) {
                 for (String name : names) {
                     File f = new File(dir, name);
-                    if (f.isFile() && f.length() > 8) return true;
+                    if (f.isFile() && f.length() >= 8 && f.length() < 128 * 1024) {
+                        String raw = readSmallTextFile(f, 64 * 1024);
+                        if (isPlausibleCredentialString(raw)) return true;
+                    }
                 }
                 for (String jName : unifiedJsonNames) {
                     File jf = new File(dir, jName);
@@ -538,7 +753,7 @@ final class AccountPanel {
                     int lt = gt > 0 ? text.indexOf("</string>", gt) : -1;
                     if (gt > 0 && lt > gt) {
                         String val = text.substring(gt + 1, lt).trim();
-                        if (val.length() >= 8 && !"null".equalsIgnoreCase(val)) return true;
+                        if (isPlausibleCredentialString(val)) return true;
                     }
                     idx = lower.indexOf(kw.toLowerCase(Locale.ROOT), idx + kw.length());
                 }
@@ -548,83 +763,101 @@ final class AccountPanel {
         return false;
     }
 
+    private static String readSmallTextFile(File file, int maxBytes) {
+        try (java.io.FileInputStream in = new java.io.FileInputStream(file)) {
+            byte[] buf = new byte[(int) Math.min(file.length(), maxBytes)];
+            int read = in.read(buf);
+            if (read <= 0) return "";
+            return new String(buf, 0, read, java.nio.charset.StandardCharsets.UTF_8);
+        } catch (Throwable ignored) {
+            return "";
+        }
+    }
+
+    private static boolean isPlausibleCredentialString(String raw) {
+        if (raw == null) return false;
+        String val = raw.trim();
+        if (val.length() < 8) return false;
+        String lower = val.toLowerCase(Locale.ROOT);
+        if ("null".equals(lower)
+                || "undefined".equals(lower)
+                || "{}".equals(val)
+                || "[]".equals(val)
+                || "none".equals(lower)
+                || "<none>".equals(lower)) {
+            return false;
+        }
+        if (lower.startsWith("http://") || lower.startsWith("https://")) return false;
+        if (lower.contains("<html")
+                || lower.contains("<!doctype")
+                || lower.contains("404 not found")
+                || lower.contains("502 bad gateway")
+                || lower.contains("nginx/")
+                || lower.startsWith("basic <html")) {
+            return false;
+        }
+        if (val.startsWith("./") || val.startsWith("/")) return false;
+        if (val.contains("未登录") || val.contains("未绑定") || val.contains("请扫码")) return false;
+        return true;
+    }
+
     static boolean textHasDriveCredentialValue(String raw, String[] keywords) {
         if (raw == null || raw.isEmpty() || keywords == null) return false;
         String lower = raw.toLowerCase(Locale.ROOT);
         for (String kw : keywords) {
             if (kw == null || kw.isEmpty()) continue;
-            int idx = lower.indexOf(kw.toLowerCase(Locale.ROOT));
+            String kwLower = kw.toLowerCase(Locale.ROOT);
+            int idx = lower.indexOf(kwLower);
             while (idx >= 0) {
-                int colon = raw.indexOf(':', idx);
-                if (colon > idx && colon - idx < 48) {
+                char prev = idx > 0 ? raw.charAt(idx - 1) : '{';
+                boolean boundaryOk =
+                        idx == 0
+                                || kwLower.charAt(0) == '"'
+                                || prev == '"'
+                                || prev == '\''
+                                || prev == '_'
+                                || prev == ','
+                                || prev == '{'
+                                || Character.isWhitespace(prev);
+                int colon = boundaryOk ? raw.indexOf(':', idx) : -1;
+                if (boundaryOk && colon > idx && colon - idx < 36) {
+                    boolean cleanKeySpan = true;
+                    int closingQuotes = 0;
+                    for (int p = idx + kwLower.length(); p < colon; p++) {
+                        char c = raw.charAt(p);
+                        if (c == '"') {
+                            closingQuotes++;
+                            if (closingQuotes > 1) {
+                                cleanKeySpan = false;
+                                break;
+                            }
+                        } else if (c == ',' || c == '{' || c == '}' || c == '[' || c == ']'
+                                || c == ';' || c == '=' || c == ':') {
+                            cleanKeySpan = false;
+                            break;
+                        }
+                    }
+                    if (cleanKeySpan) {
                     int q1 = raw.indexOf('"', colon + 1);
-                    int q2 = q1 > colon ? raw.indexOf('"', q1 + 1) : -1;
-                    if (q1 > colon && q2 > q1) {
+                        int nextComma = raw.indexOf(',', colon + 1);
+                        int nextBrace = raw.indexOf('}', colon + 1);
+                        if (q1 > colon
+                                && (nextComma < 0 || q1 < nextComma)
+                                && (nextBrace < 0 || q1 < nextBrace)) {
+                            int q2 = raw.indexOf('"', q1 + 1);
+                            if (q2 > q1) {
                         String val = raw.substring(q1 + 1, q2).trim();
-                        if (val.length() >= 8
-                                && !"null".equalsIgnoreCase(val)
-                                && !val.startsWith("http://127.0.0.1")) {
+                                if (isPlausibleCredentialString(val)) {
                             return true;
                         }
                     }
                 }
-                idx = lower.indexOf(kw.toLowerCase(Locale.ROOT), idx + kw.length());
+                    }
+                }
+                idx = lower.indexOf(kwLower, idx + kwLower.length());
             }
         }
         return false;
-    }
-
-    /**
-     * Captures a fast snapshot fingerprint of spider credential storage (files, shared_prefs, and
-     * databases) so {@link NetdiskQrBubble} detects the exact moment ANY spider persists a QR login
-     * token/cookie.
-     */
-    static String captureCredentialFingerprint(MainActivity a, String driveKey) {
-        if (a == null) return "";
-        try {
-            long hash = hasNonEmptyCookieFile(a, driveKey) ? 17L : 3L;
-            int fileCount = 0;
-            long maxMtime = 0L;
-            long totalLen = 0L;
-            for (File dir : credentialSearchDirs(a)) {
-                File[] list = dir.listFiles();
-                if (list == null) continue;
-                for (File f : list) {
-                    if (f == null || !f.isFile()) continue;
-                    long len = f.length();
-                    if (len <= 4 || len > 4 * 1024 * 1024) continue;
-                    fileCount++;
-                    totalLen += len;
-                    long mt = f.lastModified();
-                    if (mt > maxMtime) maxMtime = mt;
-                }
-            }
-            File dataDir = a.getFilesDir() != null ? a.getFilesDir().getParentFile() : null;
-            if (dataDir != null) {
-                for (String sub : new String[] {"shared_prefs", "databases"}) {
-                    File d = new File(dataDir, sub);
-                    File[] list = d.isDirectory() ? d.listFiles() : null;
-                    if (list == null) continue;
-                    for (File f : list) {
-                        if (f == null || !f.isFile()) continue;
-                        String n = f.getName();
-                        if (n.contains("marcomovie")
-                                || n.contains("tv_nav_custom")
-                                || n.contains("series_scrape")
-                                || n.contains("marco_player_hud")) {
-                            continue;
-                        }
-                        fileCount++;
-                        totalLen += f.length();
-                        long mt = f.lastModified();
-                        if (mt > maxMtime) maxMtime = mt;
-                    }
-                }
-            }
-            return hash + ":" + fileCount + ":" + totalLen + ":" + maxMtime;
-        } catch (Throwable ignored) {
-            return "";
-        }
     }
 
     /** Builds the iOS-matched top-bar Liquid Glass netdisk pill for {@link MobileShell}. */
@@ -696,35 +929,61 @@ final class AccountPanel {
     }
 
     private static void showTvDialog(final MainActivity a, final View anchor) {
-        final Dialog dialog = new Dialog(a);
+        final Dialog dialog = new TvRemoteDialog(a);
         a.accountDialog = dialog;
         dialog.requestWindowFeature(Window.FEATURE_NO_TITLE);
         if (dialog.getWindow() != null) {
             dialog.getWindow().getDecorView().setTag("app-dialog");
         }
+        a.worker.execute(
+                () -> {
+                    try {
+                        a.ensureProxy(a.config);
+                        TvLanConfigBridge.arm(
+                                a.getApplication(),
+                                a.config,
+                                CspEngine::proxy,
+                                ProxyAddress.port,
+                                TvLanConfigBridge.DEFAULT_ARM_MS);
+                    } catch (Throwable ignored) {
+                    }
+                });
         final java.util.List<Cms.Site> allConfigCenters = findAllConfigCenterSites(a);
         final Cms.Site[] activeSiteRef =
                 new Cms.Site[] {allConfigCenters.isEmpty() ? null : allConfigCenters.get(0)};
 
+        int panelW =
+                Math.min(a.dp(1080), a.windowWidth() - Math.min(a.dp(72), a.windowWidth() / 10));
+        int panelH = a.windowHeight() - Math.min(a.dp(48), a.windowHeight() / 10);
+        int gridColumns = Math.max(1, Math.min(3, (panelW - a.dp(48)) / a.dp(208)));
         LinearLayout panel = a.vertical();
         panel.setTag("account-panel");
-        panel.setPadding(a.dp(24), a.dp(18), a.dp(24), a.dp(14));
-        panel.setClipChildren(true);
-        panel.setClipToPadding(true);
+        int padH = a.dp(22);
+        int padTop = a.dp(16);
+        int padBottom = a.dp(14);
+        panel.setPadding(padH, padTop, padH, padBottom);
+        panel.setClipChildren(false);
+        panel.setClipToPadding(false);
         GradientDrawable cardBg =
                 new GradientDrawable(
                         GradientDrawable.Orientation.TOP_BOTTOM,
                         new int[] {0xf724242b, 0xfa15161b});
         cardBg.setCornerRadius(a.dp(24));
         cardBg.setStroke(Math.max(1, a.dp(0.9f)), 0x34ffffff);
-        panel.setBackground(cardBg);
+        panel.setBackground(
+                a.isTvDevice()
+                        ? TvGlassTier.createLiquidPanel(a, a.dp(24), TvGlassTier.currentTier(a))
+                        : cardBg);
 
         // Header row: title + storage permission pill
         LinearLayout headRow = a.row();
         a.addTvBackButton(headRow, dialog::dismiss);
         headRow.setGravity(Gravity.CENTER_VERTICAL);
+        headRow.setClipChildren(false);
+        headRow.setClipToPadding(false);
+        headRow.setPadding(a.dp(4), a.dp(4), a.dp(4), a.dp(4));
         LinearLayout titleCol = a.vertical();
-        TextView heading = a.text("网盘与配置中心", 21, MainActivity.WHITE);
+        TextView heading = a.text("网盘与配置中心", 20f, MainActivity.WHITE);
         heading.setTypeface(null, Typeface.BOLD);
         titleCol.addView(heading);
         final TextView note = a.text("", 12f, MainActivity.MUTED);
@@ -773,25 +1032,34 @@ final class AccountPanel {
         permLp.leftMargin = a.dp(12);
         headRow.addView(permBtn, permLp);
         panel.addView(headRow, new LinearLayout.LayoutParams(-1, -2));
-        a.gap(panel, 12);
+        a.gap(panel, 8);
 
         // Scrollable content body wrapped in a clip-guarded viewport
         LinearLayout body = a.vertical();
         body.setClipChildren(false);
         body.setClipToPadding(false);
-        body.setPadding(a.dp(2), a.dp(2), a.dp(2), a.dp(2));
+        body.setPadding(a.dp(8), a.dp(6), a.dp(8), a.dp(10));
 
         final java.util.Map<String, android.widget.Button> driveButtons =
                 new java.util.LinkedHashMap<>();
         final Runnable[] refreshDriveStatesRef = new Runnable[1];
         final Runnable[] reloadEmbeddedConfigRef = new Runnable[1];
 
-        // 2x2 Quick Drive Cards Grid (stay open on click -> anchored QR bubble extends from
-        // button!)
-        for (int rowIdx = 0; rowIdx < DRIVES.length; rowIdx += 2) {
+        body.addView(
+                buildTvSectionHeader(a, "核心网盘账号区", "支持跨源自动同步 · 按菜单键/长按可填 Cookie"),
+                new LinearLayout.LayoutParams(-1, -2));
+        final LinearLayout multiSubMergeSlot = a.vertical();
+        multiSubMergeSlot.setClipChildren(false);
+        multiSubMergeSlot.setClipToPadding(false);
+        body.addView(multiSubMergeSlot, new LinearLayout.LayoutParams(-1, -2));
+
+        // Keep provider actions and status together as the available TV viewport changes.
+        for (int rowIdx = 0; rowIdx < DRIVES.length; rowIdx += gridColumns) {
             LinearLayout gridRow = a.row();
+            gridRow.setWeightSum(gridColumns);
             gridRow.setClipChildren(false);
-            for (int col = 0; col < 2; col++) {
+            gridRow.setClipToPadding(false);
+            for (int col = 0; col < gridColumns; col++) {
                 int idx = rowIdx + col;
                 if (idx >= DRIVES.length) break;
                 final DriveSpec drive = DRIVES[idx];
@@ -801,11 +1069,13 @@ final class AccountPanel {
                         v ->
                                 a.ensureStoragePermissionForNetdisk(
                                         () -> {
+                                            savedTvFocusRef = new WeakReference<>(driveCard);
                                             NetdiskQrBubble.arm(
                                                     a,
                                                     driveCard,
                                                     drive.key,
                                                     drive.providerName,
+                                                    activeSiteRef[0],
                                                     () -> {
                                                         if (refreshDriveStatesRef[0] != null) {
                                                             refreshDriveStatesRef[0].run();
@@ -819,25 +1089,46 @@ final class AccountPanel {
                                         }));
                 driveCard.setOnLongClickListener(
                         v -> {
-                            a.ensureStoragePermissionForNetdisk(
-                                    () ->
-                                            dispatchDriveLoginAction(
-                                                    a, activeSiteRef[0], drive, true));
+                            savedTvFocusRef = new WeakReference<>(driveCard);
+                            showDriveCardMenu(
+                                    a,
+                                    driveCard,
+                                    drive,
+                                    activeSiteRef[0],
+                                    refreshDriveStatesRef[0],
+                                    reloadEmbeddedConfigRef[0]);
                             return true;
+                        });
+                driveCard.setOnKeyListener(
+                        (v, keyCode, event) -> {
+                            if (event.getAction() == KeyEvent.ACTION_UP
+                                    && keyCode == KeyEvent.KEYCODE_MENU) {
+                                savedTvFocusRef = new WeakReference<>(driveCard);
+                                showDriveCardMenu(
+                                        a,
+                                        driveCard,
+                                        drive,
+                                        activeSiteRef[0],
+                                        refreshDriveStatesRef[0],
+                                        reloadEmbeddedConfigRef[0]);
+                                return true;
+                            }
+                            return false;
                         });
                 UiCompat.setDefaultFocusHighlightEnabled(driveCard, false);
                 driveCard.setSingleLine(false);
                 driveCard.setMaxLines(2);
                 driveCard.setGravity(Gravity.START | Gravity.CENTER_VERTICAL);
-                driveCard.setTextSize(13f);
-                driveCard.setLineSpacing(a.dp(3), 1f);
-                driveCard.setPadding(a.dp(14), a.dp(10), a.dp(14), a.dp(10));
-                driveCard.setMinHeight(a.dp(62));
-                driveCard.setMinimumHeight(a.dp(62));
+                driveCard.setTextSize(15f);
+                TvPageSurface.button(a, driveCard, 15);
+                driveCard.setLineSpacing(a.dp(2), 1f);
+                driveCard.setPadding(a.dp(14), a.dp(7), a.dp(14), a.dp(7));
+                driveCard.setMinHeight(a.dp(64));
+                driveCard.setMinimumHeight(a.dp(64));
                 driveButtons.put(drive.key, driveCard);
                 LinearLayout.LayoutParams dLp = new LinearLayout.LayoutParams(0, -2, 1f);
-                if (col == 0) dLp.rightMargin = a.dp(10);
-                dLp.bottomMargin = a.dp(10);
+                if (col + 1 < gridColumns) dLp.rightMargin = a.dp(10);
+                dLp.bottomMargin = a.dp(7);
                 gridRow.addView(driveCard, dLp);
             }
             body.addView(gridRow, new LinearLayout.LayoutParams(-1, -2));
@@ -848,81 +1139,75 @@ final class AccountPanel {
                     Cms.Site cs = activeSiteRef[0];
                     note.setText(
                             cs != null
-                                    ? ("已自动兼容配置中心：["
+                                    ? ("同步全部源需先确认 · 配置中心 ["
                                             + SourcePicker.siteGroup(cs)
                                             + "] "
                                             + cs.name
-                                            + " · 点击按钮直接弹出扫码气泡，长按切换启用")
-                                    : "当前订阅未内置配置中心 · 可在下方挂载 AList 或切换到含配置中心的订阅源");
+                                            + " · 按菜单键/长按可填 Cookie 或清除凭据")
+                                    : "点击网盘扫码，登录后可选择同步全部源，按菜单键/长按可填 Cookie 或清除凭据");
                     for (DriveSpec drive : DRIVES) {
                         android.widget.Button btn = driveButtons.get(drive.key);
                         if (btn == null) continue;
                         boolean loggedIn = isDriveLoggedIn(a, drive.key);
-                        boolean enabled = isDriveEnabled(a, drive.key);
-                        String stateBadge =
-                                loggedIn
-                                        ? (enabled ? "✓ 已登录 · 启用中 · 点击重新扫码" : "✓ 已登录 · 点击扫码")
-                                        : "未登录 · 点击弹出扫码气泡";
-                        btn.setText(
-                                drive.tvAlias + "  (" + drive.providerName + ")\n" + stateBadge);
-                        final int cardNormal = loggedIn ? 0x2a30d158 : 0x18ffffff;
-                        final int cardFg = loggedIn ? 0xffe8fff0 : MainActivity.WHITE;
-                        boolean focused = btn.hasFocus();
-                        FocusMotion.style(
-                                a,
-                                btn,
-                                focused,
-                                cardNormal,
-                                MainActivity.WHITE,
-                                16,
-                                cardFg,
-                                MainActivity.DARK,
-                                false,
-                                1.015f);
-                        btn.setOnFocusChangeListener(
-                                (v, f) ->
-                                        FocusMotion.style(
-                                                a,
-                                                btn,
-                                                f,
-                                                cardNormal,
-                                                MainActivity.WHITE,
-                                                16,
-                                                cardFg,
-                                                MainActivity.DARK,
-                                                false,
-                                                1.015f));
+                        String titleLine =
+                                drive.providerName.equals(drive.tvAlias)
+                                        ? drive.providerName
+                                        : (drive.providerName + " · " + drive.tvAlias);
+                        String stateBadge = loggedIn ? "已配置 · 点击重新扫码" : "未登录 · 点击扫码登录";
+                        android.text.SpannableString label =
+                                new android.text.SpannableString(titleLine + "\n" + stateBadge);
+                        label.setSpan(
+                                new android.text.style.StyleSpan(Typeface.BOLD),
+                                0,
+                                titleLine.length(),
+                                android.text.Spanned.SPAN_EXCLUSIVE_EXCLUSIVE);
+                        label.setSpan(
+                                new android.text.style.RelativeSizeSpan(.76f),
+                                titleLine.length() + 1,
+                                label.length(),
+                                android.text.Spanned.SPAN_EXCLUSIVE_EXCLUSIVE);
+                        btn.setText(label);
+                        btn.setSelected(loggedIn);
                     }
                 };
         refreshDriveStatesRef[0].run();
 
-        // Utility Action Row (keeps AccountPanel open!)
-        String[] labels = {"Cookie 凭据", "网盘优先顺序", "网盘搜索顺序"};
-        String[] actions = {"pushCkShow", "panSortShow", "panSourceSortShow"};
+        // Section 2: Utility Action Row (keeps AccountPanel open!)
+        body.addView(
+                buildTvSectionHeader(a, "全局顺序与同步工具区", "多源凭据同步与网盘优先级排序"),
+                new LinearLayout.LayoutParams(-1, -2));
+        String[] labels = {"同步到全部源", "Cookie 凭据", "网盘优先顺序", "网盘搜索顺序"};
+        String[] actions = {"syncAllSources", "pushCkShow", "panSortShow", "panSourceSortShow"};
         LinearLayout actRow = a.row();
         actRow.setClipChildren(false);
-        actRow.setWeightSum(labels.length);
+        actRow.setClipToPadding(false);
+        int actionColumns = gridColumns == 1 ? 2 : labels.length;
+        actRow.setWeightSum(actionColumns);
         for (int c = 0; c < labels.length; c++) {
             final String action = actions[c];
             final android.widget.Button item =
-                    a.button(
-                            labels[c],
-                            "account-action:" + action,
-                            () ->
+                    a.button(labels[c], "account-action:" + action, () -> {});
+            item.setOnClickListener(
+                    v -> {
+                        savedTvFocusRef = new WeakReference<>(item);
                                     a.ensureStoragePermissionForNetdisk(
                                             () -> {
+                                    if ("syncAllSources".equals(action)) {
+                                        NetdiskCookieSync.confirmSyncAllSources(a);
+                                        return;
+                                    }
                                                 PluginDialogStyler.clearDirectDriveForward();
                                                 PluginDialogStyler.watch(a);
-                                                new SettingsScreen(a)
-                                                        .accountAction(action, activeSiteRef[0]);
-                                            }));
+                                    new SettingsScreen(a).accountAction(action, activeSiteRef[0]);
+                                });
+                    });
             UiCompat.setDefaultFocusHighlightEnabled(item, false);
             item.setMinWidth(0);
             item.setMinimumWidth(0);
             item.setSingleLine(true);
             item.setEllipsize(TextUtils.TruncateAt.END);
-            item.setTextSize(13f);
-            item.setPadding(a.dp(10), 0, a.dp(10), 0);
+            item.setTextSize(12.5f);
+            item.setPadding(a.dp(8), 0, a.dp(8), 0);
             item.setBackground(a.bg(0x1effffff, 14));
             item.setOnFocusChangeListener(
                     (v, f) ->
@@ -937,14 +1222,24 @@ final class AccountPanel {
                                     MainActivity.DARK,
                                     false,
                                     1.015f));
-            LinearLayout.LayoutParams aLp = new LinearLayout.LayoutParams(0, a.dp(40), 1f);
-            if (c + 1 < labels.length) aLp.rightMargin = a.dp(10);
+            LinearLayout.LayoutParams aLp = new LinearLayout.LayoutParams(0, a.dp(42), 1f);
+            if ((c + 1) % actionColumns != 0) aLp.rightMargin = a.dp(10);
             aLp.bottomMargin = a.dp(8);
             actRow.addView(item, aLp);
-        }
+            if ((c + 1) % actionColumns == 0 || c + 1 == labels.length) {
         body.addView(actRow, new LinearLayout.LayoutParams(-1, -2));
+                if (c + 1 < labels.length) {
+                    actRow = a.row();
+                    actRow.setClipChildren(false);
+                    actRow.setWeightSum(actionColumns);
+                }
+            }
+        }
 
-        // Embedded Auto-Compatible Subscription Source Config Center Section (Item 7)
+        // Section 3: Embedded Auto-Compatible Subscription Source Config Center & Extensions
+        body.addView(
+                buildTvSectionHeader(a, "订阅源配置扩展区", "源内扩展菜单、AList 挂载与本机配置"),
+                new LinearLayout.LayoutParams(-1, -2));
         final LinearLayout configEmbedBox = a.vertical();
         configEmbedBox.setTag("account-config-center-embed");
         configEmbedBox.setClipChildren(false);
@@ -969,9 +1264,6 @@ final class AccountPanel {
         embedCatsRow.setClipChildren(false);
         final LinearLayout embedGridHost = a.vertical();
         embedGridHost.setClipChildren(false);
-        final LinearLayout multiSubMergeSlot = a.vertical();
-        multiSubMergeSlot.setClipChildren(false);
-        body.addView(multiSubMergeSlot, 0, new LinearLayout.LayoutParams(-1, -2));
 
         final EmbedCategoryLoader loadEmbedCategory =
                 (catId, folderTitle) -> {
@@ -1053,16 +1345,18 @@ final class AccountPanel {
                                                                 : "";
                                             }
                                             currentEmbedVideos.clear();
-                                            currentEmbedVideos.addAll(vids);
+                                            for (Cms.Video item : vids) {
+                                                if (!isRedundantEmbeddedNetdiskCard(item)) {
+                                                    currentEmbedVideos.add(item);
+                                                }
+                                            }
+                                            if (findConfigCenterSite(a) == cs)
                                             harvestConfigCenterVideos(a, vids);
                                             if (refreshDriveStatesRef[0] != null) {
                                                 refreshDriveStatesRef[0].run();
                                             }
                                             if (!finalErr.isEmpty() && vids.isEmpty()) {
                                                 embedStatusTv.setText("配置中心加载失败：" + finalErr);
-                                                embedStatusTv.setVisibility(View.VISIBLE);
-                                            } else if (vids.isEmpty()) {
-                                                embedStatusTv.setText("该分类暂无配置项");
                                                 embedStatusTv.setVisibility(View.VISIBLE);
                                             } else {
                                                 embedStatusTv.setVisibility(View.GONE);
@@ -1189,14 +1483,31 @@ final class AccountPanel {
                                             loadEmbedCategory.load(item.id, item.title);
                                             return;
                                         }
+                                        if ((item.action == null || item.action.trim().isEmpty())
+                                                && !SourceController.isConfigOrNetdiskActionCard(
+                                                        cs, item)
+                                                && (!folderStack.isEmpty()
+                                                        || SourceController
+                                                                .looksLikePersonalNetdiskMediaFile(
+                                                                        item.title,
+                                                                        item.remarks,
+                                                                        item.id))) {
+                                            NetdiskQrBubble.dismissActive(false);
+                                            dialog.dismiss();
+                                            a.openListing(cs, item);
+                                            return;
+                                        }
                                         a.ensureStoragePermissionForNetdisk(
                                                 () -> {
+                                                    savedTvFocusRef = new WeakReference<>(actBtn);
                                                     String detectedDrive =
                                                             PluginDialogStyler
                                                                     .detectDriveKeyFromLabel(
                                                                             item.title
                                                                                     + " "
                                                                                     + item.remarks);
+                                                    if (shouldArmQrBubbleForEmbedItem(
+                                                            item, detectedDrive)) {
                                                     NetdiskQrBubble.arm(
                                                             a,
                                                             actBtn,
@@ -1204,10 +1515,12 @@ final class AccountPanel {
                                                                     ? ""
                                                                     : detectedDrive,
                                                             item.title,
+                                                                cs,
                                                             () -> {
                                                                 if (refreshDriveStatesRef[0]
                                                                         != null) {
-                                                                    refreshDriveStatesRef[0].run();
+                                                                        refreshDriveStatesRef[0]
+                                                                                .run();
                                                                 }
                                                                 if (reloadEmbeddedConfigRef[0]
                                                                         != null) {
@@ -1215,6 +1528,9 @@ final class AccountPanel {
                                                                             .run();
                                                                 }
                                                             });
+                                                    } else {
+                                                        NetdiskQrBubble.dismissActive(false);
+                                                    }
                                                     String actCode =
                                                             item.action != null
                                                                             && !item.action
@@ -1262,6 +1578,13 @@ final class AccountPanel {
                         }
                         embedGridHost.addView(row, new LinearLayout.LayoutParams(-1, -2));
                     }
+                    boolean showEmbedSection =
+                            !currentEmbedVideos.isEmpty()
+                                    || !cachedCategories.isEmpty()
+                                    || !folderStack.isEmpty()
+                                    || allConfigCenters.size() > 1
+                                    || embedStatusTv.getVisibility() == View.VISIBLE;
+                    configEmbedBox.setVisibility(showEmbedSection ? View.VISIBLE : View.GONE);
                 };
 
         renderCenterTabsRef[0] =
@@ -1370,21 +1693,6 @@ final class AccountPanel {
             configEmbedBox.addView(embedStatusTv, new LinearLayout.LayoutParams(-1, -2));
             configEmbedBox.addView(embedGridHost, new LinearLayout.LayoutParams(-1, -2));
 
-            // Keep quick extended drives shortcut right under embedded Config Center
-            LinearLayout compatRow = a.row();
-            compatRow.setClipChildren(false);
-            compatRow.setWeightSum(2);
-            final android.widget.Button moreDrivesBtn =
-                    a.button(
-                            "更多网盘快捷入口 (115/天翼…)",
-                            "account-action:more-drives",
-                            () -> showExtendedDrivesPicker(a, activeSiteRef[0], anchor));
-            styleTvCompatPill(a, moreDrivesBtn, 0x1effffff, MainActivity.WHITE);
-            LinearLayout.LayoutParams mdLp = new LinearLayout.LayoutParams(0, a.dp(38), 1f);
-            mdLp.rightMargin = a.dp(10);
-            mdLp.bottomMargin = a.dp(8);
-            compatRow.addView(moreDrivesBtn, mdLp);
-
             final android.widget.Button refreshEmbedBtn =
                     a.button(
                             "刷新配置中心状态",
@@ -1395,10 +1703,9 @@ final class AccountPanel {
                                 a.toast("正在刷新配置中心与登录状态…");
                             });
             styleTvCompatPill(a, refreshEmbedBtn, 0x1effffff, MainActivity.WHITE);
-            LinearLayout.LayoutParams ocLp = new LinearLayout.LayoutParams(0, a.dp(38), 1f);
+            LinearLayout.LayoutParams ocLp = new LinearLayout.LayoutParams(-1, a.dp(36));
             ocLp.bottomMargin = a.dp(8);
-            compatRow.addView(refreshEmbedBtn, ocLp);
-            configEmbedBox.addView(compatRow, new LinearLayout.LayoutParams(-1, -2));
+            configEmbedBox.addView(refreshEmbedBtn, ocLp);
         }
 
         final android.widget.Button alistBtn =
@@ -1461,18 +1768,66 @@ final class AccountPanel {
             body.addView(catItem, size);
         }
 
-        FrameLayout scrollViewport = new FrameLayout(a);
+        final FrameLayout scrollViewport = new FrameLayout(a);
         scrollViewport.setTag("scroll-viewport-clip");
         scrollViewport.setClipChildren(true);
         scrollViewport.setClipToPadding(true);
         ScrollView scroller = new TvScrollView(a);
+        scroller.setClipChildren(false);
+        scroller.setClipToPadding(false);
         scroller.setVerticalScrollBarEnabled(false);
         scroller.addView(body, new ScrollView.LayoutParams(-1, -2));
         scrollViewport.addView(scroller, new FrameLayout.LayoutParams(-1, -1));
 
-        int panelW = Math.min(a.dp(740), a.windowWidth() - a.dp(64));
-        int maxBodyH = Math.max(a.dp(220), a.windowHeight() - a.dp(178));
+        LinearLayout footer = a.row();
+        footer.setGravity(Gravity.RIGHT);
+        footer.setClipChildren(false);
+        footer.setClipToPadding(false);
+        footer.setPadding(a.dp(4), a.dp(4), a.dp(4), a.dp(4));
+        android.widget.Button close = a.navButton("完成", "account-close", dialog::dismiss);
+        footer.addView(close, new LinearLayout.LayoutParams(a.dp(120), a.dp(40)));
+
+        android.graphics.Rect visibleRect = new android.graphics.Rect();
+        if (a.getWindow() != null && a.getWindow().getDecorView() != null) {
+            a.getWindow().getDecorView().getWindowVisibleDisplayFrame(visibleRect);
+        }
+        int visibleW =
+                visibleRect.width() > 0
+                        ? Math.min(a.windowWidth(), visibleRect.width())
+                        : a.windowWidth();
+        int visibleH =
+                visibleRect.height() > 0
+                        ? Math.min(a.windowHeight(), visibleRect.height())
+                        : a.windowHeight();
+        panelW = Math.max(a.dp(320), Math.min(panelW, visibleW - a.dp(48)));
+        int innerW = Math.max(a.dp(240), panelW - padH * 2);
+        headRow.measure(
+                View.MeasureSpec.makeMeasureSpec(innerW, View.MeasureSpec.EXACTLY),
+                View.MeasureSpec.makeMeasureSpec(0, View.MeasureSpec.UNSPECIFIED));
+        footer.measure(
+                View.MeasureSpec.makeMeasureSpec(innerW, View.MeasureSpec.EXACTLY),
+                View.MeasureSpec.makeMeasureSpec(0, View.MeasureSpec.UNSPECIFIED));
+        final int maxBodyH =
+                computeTvMaxBodyHeight(
+                        visibleH,
+                        headRow.getMeasuredHeight(),
+                        footer.getMeasuredHeight(),
+                        padTop + padBottom + a.dp(16),
+                        a.dp(36));
+
         panel.addView(scrollViewport, new LinearLayout.LayoutParams(-1, maxBodyH));
+        body.addOnLayoutChangeListener(
+                (v, l, t, r, b, ol, ot, orr, ob) -> {
+                    int desired = Math.min(maxBodyH, Math.max(a.dp(140), b - t));
+                    ViewGroup.LayoutParams svLp = scrollViewport.getLayoutParams();
+                    if (svLp != null && svLp.height != desired) {
+                        svLp.height = desired;
+                        scrollViewport.setLayoutParams(svLp);
+                    }
+                });
+
+        a.gap(panel, 8);
+        panel.addView(footer, new LinearLayout.LayoutParams(-1, -2));
 
         final Runnable tvLiveRefresh =
                 () -> {
@@ -1481,13 +1836,17 @@ final class AccountPanel {
                 };
         activePageRefresh = tvLiveRefresh;
 
+        final TvDialogFocusCoordinator.Token focusToken =
+                TvDialogFocusCoordinator.captureAndRegister(a, dialog, anchor, null);
         dialog.setContentView(panel);
         dialog.setOnDismissListener(
                 d -> {
                     if (activePageRefresh == tvLiveRefresh) activePageRefresh = null;
+                    tvOverlaySuspended = false;
+                    savedTvFocusRef = null;
                     NetdiskQrBubble.dismissActive(false);
                     a.accountDialog = null;
-                    if (anchor != null && anchor.isAttachedToWindow()) anchor.requestFocus();
+                    TvDialogFocusCoordinator.onDismiss(a, dialog, focusToken, false);
                 });
         dialog.show();
         final Window window = dialog.getWindow();
@@ -1495,7 +1854,7 @@ final class AccountPanel {
             window.getDecorView().setTag("app-dialog");
             window.getDecorView().setMinimumWidth(0);
             window.setBackgroundDrawableResource(android.R.color.transparent);
-            window.setLayout(panelW, WindowManager.LayoutParams.WRAP_CONTENT);
+            window.setLayout(panelW, panelH);
             window.setGravity(Gravity.CENTER);
             WindowManager.LayoutParams lp = window.getAttributes();
             lp.dimAmount = .58f;
@@ -1561,7 +1920,8 @@ final class AccountPanel {
                                                                 a.button(
                                                                         "⚡ 检测到 "
                                                                                 + mergeable.size()
-                                                                                + " 个已添加订阅源 · 点击合并显示全部线路与配置中心",
+                                                                                + " 个已添加订阅源 ·"
+                                                                                + " 点击合并显示全部线路与配置中心",
                                                                         "account-merge-all-subscriptions",
                                                                         () -> {
                                                                             dialog.dismiss();
@@ -1615,33 +1975,144 @@ final class AccountPanel {
                                 1.015f));
     }
 
-    private static void showExtendedDrivesPicker(
-            final MainActivity a, final Cms.Site configSite, final View anchor) {
-        String[] labels = new String[EXTENDED_DRIVES.length + 1];
-        for (int i = 0; i < EXTENDED_DRIVES.length; i++) {
-            DriveSpec d = EXTENDED_DRIVES[i];
-            boolean logged = isDriveLoggedIn(a, d.key);
-            labels[i] = d.tvAlias + " · " + (logged ? "已检测凭据" : d.lineSubtitle);
+    private static void showDriveCardMenu(
+            final MainActivity a,
+            final android.widget.Button driveCard,
+            final DriveSpec drive,
+            final Cms.Site activeSite,
+            final Runnable refreshDriveStates,
+            final Runnable reloadEmbeddedConfig) {
+        if (driveCard != null) {
+            savedTvFocusRef = new WeakReference<>(driveCard);
         }
-        labels[EXTENDED_DRIVES.length] = "打开完整配置中心 (" + configSite.name + ")";
+        final boolean logged = isDriveLoggedIn(a, drive.key);
+        final String[] options =
+                logged
+                        ? new String[] {"扫码登录 / 获取二维码", "手机扫码粘贴 Cookie / Token", "清除该网盘登录凭据"}
+                        : new String[] {"扫码登录 / 获取二维码", "手机扫码粘贴 Cookie / Token"};
+        Runnable afterChange =
+                () -> {
+                    if (refreshDriveStates != null) refreshDriveStates.run();
+                    if (reloadEmbeddedConfig != null) reloadEmbeddedConfig.run();
+                };
         new AppDialog.Builder(a)
                 .wrapChoices()
-                .setTitle("更多网盘 · " + configSite.name)
+                .setTitle(drive.providerName + " · 操作选项")
                 .setItems(
-                        labels,
+                        options,
                         (d, idx) -> {
-                            if (idx == EXTENDED_DRIVES.length) {
-                                new SettingsScreen(a).openConfigSiteHome(configSite);
-                            } else if (idx >= 0 && idx < EXTENDED_DRIVES.length) {
-                                final DriveSpec chosen = EXTENDED_DRIVES[idx];
+                            d.dismiss();
+                            if (idx == 0) {
+                                a.ensureStoragePermissionForNetdisk(
+                                        () -> {
+                                            NetdiskQrBubble.arm(
+                                                    a,
+                                                    driveCard,
+                                                    drive.key,
+                                                    drive.providerName,
+                                                    activeSite,
+                                                    afterChange);
+                                            dispatchDriveLoginAction(a, activeSite, drive, false);
+                                        });
+                            } else if (idx == 1) {
                                 a.ensureStoragePermissionForNetdisk(
                                         () ->
-                                                dispatchDriveLoginAction(
-                                                        a, configSite, chosen, false));
+                                                NetdiskQrBubble.showLanCookieBubble(
+                                                        a,
+                                                        driveCard,
+                                                        drive.key,
+                                                        drive.providerName,
+                                                        afterChange));
+                            } else if (idx == 2 && logged) {
+                                NetdiskCookieSync.purgeDriveCredentialsEverywhere(
+                                        a, drive.key, afterChange);
                             }
                         })
-                .setNegativeButton("返回", (d, w) -> show(a, anchor))
+                .setNegativeButton("取消", null)
                 .show();
+    }
+
+    static boolean isRedundantEmbeddedNetdiskCard(Cms.Video item) {
+        if (item == null) return true;
+        String title = item.title == null ? "" : item.title.trim();
+        String act = item.action == null ? "" : item.action.trim();
+        String id = item.id == null ? "" : item.id.trim();
+        String code = !act.isEmpty() ? act : id;
+        String lowerCode = code.toLowerCase(Locale.ROOT);
+        if ("folder".equalsIgnoreCase(item.tag)) {
+            return "网盘登录".equals(title) || "云盘登录".equals(title);
+        }
+        if ("LoginShow".equalsIgnoreCase(code)
+                || title.contains("登入自己网盘")
+                || title.contains("登录自己网盘")
+                || title.contains("全部网盘登录")
+                || title.contains("全部云盘授权")) {
+            return true;
+        }
+        boolean isClearAction =
+                title.contains("清除")
+                        || title.contains("清空")
+                        || title.contains("删除")
+                        || title.contains("注销");
+        if (isClearAction
+                && (title.contains("Cookie")
+                        || title.contains("cookie")
+                        || title.contains("token")
+                        || title.contains("Token")
+                        || PluginDialogStyler.detectDriveKeyFromLabel(title) != null)) {
+            return true;
+        }
+        if ("panSortShow".equalsIgnoreCase(code)
+                || "panSourceSortShow".equalsIgnoreCase(code)
+                || "pushCkShow".equalsIgnoreCase(code)
+                || title.contains("网盘线路前后顺序")) {
+            return true;
+        }
+        if (PluginDialogStyler.detectDriveKeyFromLabel(title + " " + code) != null) {
+            if (title.contains("扫码")
+                    || title.contains("登录")
+                    || title.contains("登入")
+                    || title.contains("授权")
+                    || title.contains("绑定")
+                    || title.contains("Cookie")
+                    || title.contains("Token")
+                    || lowerCode.matches(
+                            "^(quark|uccookie|uctoken|baidu|pan115|pan189|pan139|guangya|thunder|pan123.*|quarkcookie|ucpancookie|baidupanlogin|aliyuntoken|115pancookie|pikpak|tianyilogin|ydyuncookie|panxunleiuser)$")) {
+                return true;
+            }
+        }
+        return false;
+    }
+
+    static boolean isMyDriveSupportedKey(String driveKey) {
+        if (driveKey == null) return false;
+        String k = driveKey.trim().toLowerCase(Locale.ROOT);
+        return "quark".equals(k) || "uc".equals(k) || "baidu".equals(k) || "ali".equals(k);
+    }
+
+    static Cms.Site selectBestConfigSiteForDrive(
+            java.util.List<Cms.Site> allCenters, Cms.Site activeSite, String driveKey) {
+        if (activeSite != null) {
+            String activeRoute = resolveDirectDriveRoute(activeSite, driveKey);
+            if (!activeRoute.startsWith("unsupported:") && !activeRoute.startsWith("lan:")) {
+                return activeSite;
+            }
+        }
+        if (allCenters == null || allCenters.isEmpty()) return null;
+        Cms.Site dynamicFallback = null;
+        for (Cms.Site candidate : allCenters) {
+            if (candidate == null) continue;
+            String route = resolveDirectDriveRoute(candidate, driveKey);
+            if (route.startsWith("direct:")) {
+                return candidate;
+            }
+            if (dynamicFallback == null
+                    && !route.startsWith("unsupported:")
+                    && !route.startsWith("lan:")) {
+                dynamicFallback = candidate;
+            }
+        }
+        return dynamicFallback;
     }
 
     private static void showConfigCenterSwitcher(
@@ -1665,6 +2136,7 @@ final class AccountPanel {
                         (d, idx) -> {
                             d.dismiss();
                             Cms.Site picked = centers.get(idx);
+                            NetdiskQrBubble.dismissActive(false);
                             if (a.prefs != null) {
                                 a.prefs
                                         .edit()
@@ -1707,17 +2179,9 @@ final class AccountPanel {
                     break;
                 }
             }
-            if (matched == null) {
-                for (DriveSpec d : EXTENDED_DRIVES) {
-                    if (d.key.equalsIgnoreCase(clean)) {
-                        matched = d;
-                        break;
                     }
-                }
-            }
-        }
-        if (matched == null) return "forward:LoginShow";
-        if (configSite == null) return "forward:LoginShow";
+        if (matched == null) return "lan:cookie";
+        if (configSite == null) return "lan:cookie";
         String api = configSite.api == null ? "" : configSite.api.toLowerCase(Locale.ROOT);
         String key = configSite.key == null ? "" : configSite.key.toLowerCase(Locale.ROOT);
         if (api.contains("panconfig") || key.contains("panconfig")) {
@@ -1733,7 +2197,7 @@ final class AccountPanel {
             return "direct:" + matched.wexConfigCode;
         }
         if (api.contains("mydrive") || key.contains("mydrive")) {
-            return "forward:LoginShow";
+            return isMyDriveSupportedKey(matched.key) ? "forward:LoginShow" : "unsupported:mydrive";
         }
         return "dynamic:" + matched.key;
     }
@@ -1745,16 +2209,30 @@ final class AccountPanel {
 
     private static void dispatchDriveLoginAction(
             final MainActivity a,
-            final Cms.Site configSite,
+            final Cms.Site preferredSite,
             final DriveSpec drive,
             final boolean toggleEnableOnly) {
         a.ensureStoragePermissionForNetdisk(
                 () -> {
                     try {
                         CspEngine.syncAllPluginActivities(a);
+                        Cms.Site configSite =
+                                selectBestConfigSiteForDrive(
+                                        findAllConfigCenterSites(a), preferredSite, drive.key);
+                        if (!toggleEnableOnly) NetdiskQrBubble.bindSource(a, configSite);
                         String route = resolveDirectDriveRoute(configSite, drive.key);
+                        if (configSite == null
+                                || route.startsWith("unsupported:")
+                                || route.startsWith("lan:")) {
+                            PluginDialogStyler.clearDirectDriveForward();
+                            if (!toggleEnableOnly
+                                    && NetdiskQrBubble.fallbackActiveToLanCookieBubble(a)) {
+                                return;
+                            }
+                            a.toast("请点击该网盘卡片扫码填写 Cookie / Token，再手动同步到片源");
+                            return;
+                        }
                         if (toggleEnableOnly
-                                && configSite != null
                                 && route.startsWith("direct:")
                                 && (configSite.api != null
                                                 && (configSite
@@ -1775,15 +2253,13 @@ final class AccountPanel {
                             a.sourceAction(configSite, "pankaiguan");
                             return;
                         }
-                        if (!toggleEnableOnly
-                                && configSite != null
-                                && route.startsWith("direct:")) {
+                        if (!toggleEnableOnly && route.startsWith("direct:")) {
                             PluginDialogStyler.clearDirectDriveForward();
                             PluginDialogStyler.watch(a);
                             a.sourceAction(configSite, route.substring("direct:".length()));
                             return;
                         }
-                        if (configSite != null && route.startsWith("dynamic:")) {
+                        if (route.startsWith("dynamic:")) {
                             PluginDialogStyler.watch(a);
                             new SettingsScreen(a)
                                     .openDirectDriveConfigAction(
@@ -1793,15 +2269,15 @@ final class AccountPanel {
                         // MyDrive / LoginShow spiders: transparently auto-forward past the
                         // intermediate multi-drive dialog straight to this drive's QR login dialog.
                         PluginDialogStyler.armDirectDriveForward(a, drive.key, toggleEnableOnly);
-                        if (configSite != null) {
                             a.sourceAction(configSite, "LoginShow");
-                        } else {
-                            new SettingsScreen(a).accountAction("LoginShow");
-                        }
                     } catch (Throwable t) {
                         PluginDialogStyler.clearDirectDriveForward();
                         AppLog.w(
                                 "AccountPanel", "dispatchDriveLoginAction failed: " + drive.key, t);
+                        if (!toggleEnableOnly
+                                && NetdiskQrBubble.fallbackActiveToLanCookieBubble(a)) {
+                            return;
+                        }
                         a.notice(a.message(t));
                     }
                 });
@@ -1841,7 +2317,7 @@ final class AccountPanel {
                         new int[] {0xff121217, 0xff050507, 0xff000000});
         pageRoot.setBackground(pageBg);
         a.root = pageRoot;
-        a.setContentView(pageRoot);
+        a.presentRoot(pageRoot, false);
 
         activePageRefresh =
                 () -> {
@@ -2045,7 +2521,7 @@ final class AccountPanel {
         infoCol.addView(lineTv);
         topRow.addView(infoCol, new LinearLayout.LayoutParams(0, -2, 1f));
 
-        String badgeText = loggedIn ? (enabled ? "已登录 · 启用" : "已登录") : "未登录";
+        String badgeText = loggedIn ? (enabled ? "已配置 · 启用" : "已配置") : "未登录";
         TextView statusPill = a.text(badgeText, 11f, loggedIn ? 0xff30d158 : 0x99ebebf5);
         statusPill.setTypeface(null, Typeface.BOLD);
         statusPill.setSingleLine(true);
@@ -2173,16 +2649,6 @@ final class AccountPanel {
                             "自定义多网盘聚合检索时的画质与网盘展示先后",
                             () -> runSafeAccountAction(a, "panSourceSortShow")));
             addedAny = true;
-
-            card.addView(buildGroupedDivider(a));
-            card.addView(
-                    buildGroupedRow(
-                            a,
-                            ICON_CLOUD,
-                            0xff0a84ff,
-                            "全部云盘授权开关面板",
-                            "打开扩展原生配置面板（支持 115 / 天翼 / 移动 / 123 等扩展盘）",
-                            () -> runSafeAccountAction(a, "LoginShow")));
         }
 
         if (hasCatPaw) {

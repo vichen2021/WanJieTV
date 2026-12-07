@@ -5,6 +5,7 @@ import java.nio.charset.StandardCharsets;
 import java.nio.file.Files;
 import java.nio.file.Path;
 import java.nio.file.Paths;
+import java.util.ArrayList;
 import java.util.Arrays;
 import java.util.Collections;
 import java.util.HashSet;
@@ -1183,11 +1184,23 @@ public final class MobileUiRedesignChecks {
         check(
                 homeSrc.contains("HomeScreen.Snapshot initialSnap = a.homeData.get(site.key);")
                         && homeSrc.contains("categories.addAll(initialSnap.categories)")
-                        && homeSrc.contains("R.drawable.logo_mark")
+                        && homeSrc.contains("R.drawable.brand_horizontal_for_dark")
+                        && homeSrc.contains("R.drawable.brand_horizontal_for_light")
                         && homeSrc.contains("\"home-brand\"")
                         && homeSrc.contains("\"Marco Movie\"")
                         && homeSrc.contains("buildImmersiveHeroBillboard("),
-                "Pillar 8 device guard: MobileHomePage renders iOS-style Marco Movie wordmark, immersive Hero billboard, and cached categories");
+                "MobileHomePage uses the brand kit lockup on both backgrounds and keeps the immersive hero and cached categories");
+        for (String background : new String[] {"dark", "light"}) {
+            Path master = root.resolve("docs/images/brand-horizontal-" + background + ".png");
+            Path resource =
+                    root.resolve(
+                            "android-mobile/src/main/res/drawable-xxxhdpi/brand_horizontal_for_"
+                                    + background
+                                    + ".png");
+            check(
+                    Arrays.equals(Files.readAllBytes(master), Files.readAllBytes(resource)),
+                    "Android brand artwork matches the " + background + " brand kit master");
+        }
         check(
                 MobileHomePage.computeImmersiveHeroHeightPx(3200, 1500, 1950) == 1792
                         && MobileHomePage.computeImmersiveHeroHeightPx(1600, 1200, 1950) == 1200
@@ -1293,9 +1306,10 @@ public final class MobileUiRedesignChecks {
                 detailSrc.contains("MobileFavoritePostcard.show(")
                         && detailSrc.contains("MobileFavoritePostcard.dismissActive()")
                         && detailSrc.contains("MobileCuratedDiscovery.isCuratedSite(")
-                        && !detailSrc.contains("TmdbService.enrichDetailAsync(")
+                        && detailSrc.contains("if (TmdbService.isConfigured(a))")
+                        && detailSrc.contains("TmdbService.enrichDetailAsync(")
                         && !detailSrc.contains("IMDb %.1f"),
-                "Pillar 8 device guard: MobileDetailScreen launches collectible postcard, resolves curated items from user sources, and removes TMDB/IMDb badges");
+                "Pillar 8 device guard: MobileDetailScreen launches collectible postcard, resolves curated items from user sources, and shows opt-in TMDB metadata");
 
         // Verify iOS-style zero-config Curated Discovery parser, fuzzy matching & TMDB/IMDb removal
         String sampleDouban =
@@ -1338,15 +1352,15 @@ public final class MobileUiRedesignChecks {
                         && !shellSrc.contains("最近热门推荐首页")
                         && MobileCuratedDiscovery.MODULES.size() == 8
                         && detailSrc.contains("暂无数据 · 请添加订阅资源")
-                        && !settingsSrc.contains("showTmdbConfigDialog")
-                        && !settingsSrc.contains("ms-tmdb-cfg")
+                        && settingsSrc.contains("ms-tmdb-key")
+                        && settingsSrc.contains("ms-tmdb-enabled")
                         && !settingsSrc.contains("ms-mdblist-cfg")
                         && !settingsSrc.contains("ms-home-mode")
-                        && !settingsIdxSrc.contains("ms-tmdb-cfg")
+                        && settingsIdxSrc.contains("ms-tmdb-key")
                         && !settingsIdxSrc.contains("ms-mdblist-cfg")
                         && !settingsIdxSrc.contains("ms-home-mode")
                         && !aiEnableBlock.contains("reloadPreservingScroll"),
-                "Pillar 8 device guard: 8 curated modules fixed on Home (removed from source switcher/settings), no-source prompt clear, TMDB/IMDb removed, and ms-ai-enable zero-flash");
+                "Pillar 8 device guard: 8 curated modules fixed on Home (removed from source switcher/settings), no-source prompt clear, optional TMDB settings are discoverable, and ms-ai-enable zero-flash");
 
         String liveSrc = readUtf8(root, javaBase + "MobileLivePage.java");
         check(
@@ -1548,6 +1562,26 @@ public final class MobileUiRedesignChecks {
                 "Pillar 8 craft guard: Episode sort is strictly per-show (zero global EPISODES_DESCENDING persistence)");
 
         // Dock long-press & long-press-slide quick actions across all 5 tabs
+        for (int hidden : new int[] {-1, 0, 1, 2, 3, 4, 99}) {
+            for (boolean withSearch : new boolean[] {false, true}) {
+                int[] tabs = MobileRootShell.dockTabs(hidden, withSearch);
+                List<Integer> expected = new ArrayList<>();
+                for (int tab = MobileRootShell.TAB_HOME;
+                        tab <= MobileRootShell.TAB_SETTINGS;
+                        tab++) {
+                    if (tab != hidden) expected.add(tab);
+                }
+                if (withSearch) expected.add(MobileRootShell.TAB_SEARCH);
+                List<Integer> actual = new ArrayList<>();
+                for (int tab : tabs) actual.add(tab);
+                check(
+                        actual.equals(expected),
+                        "Dock order and retained search: hidden="
+                                + hidden
+                                + ", unified="
+                                + withSearch);
+            }
+        }
         boolean allDockTabsHaveActions = true;
         for (int tab = 0; tab <= 4; tab++) {
             List<MobileRootShell.DockQuickAction> acts = MobileRootShell.quickActionsForTab(tab);
@@ -1632,9 +1666,10 @@ public final class MobileUiRedesignChecks {
                 PlaybackLoading.shouldSuppressCenterOverlay(true)
                         && !PlaybackLoading.shouldSuppressCenterOverlay(false)
                         && playbackLoadingSrc.contains("shouldSuppressCenterOverlay(")
+                        && playbackCtrlSrc.contains("boolean showOverlay = a.isTvDevice()")
                         && playbackCtrlSrc.contains(
-                                "a.inlinePlayer != null && !a.inlinePlayer.isClosed()"),
-                "Pillar 8 polish guard: Center PlaybackLoading overlay is suppressed when top inline player is active");
+                                "if (showOverlay) {\n            a.root.addView(a.playbackLoading"),
+                "Pillar 8 polish guard: mobile playback never attaches the center loading overlay");
 
         // 2. CrashReportStore ignores background cached LMK reclaims & ImageLoader bounds Native
         // Heap
@@ -1909,13 +1944,17 @@ public final class MobileUiRedesignChecks {
                         && "marcotv.wlj9919.top".equals(MobileAuthorNotice.OFFICIAL_SITE_DISPLAY)
                         && "https://marcotv.wlj9919.top"
                                 .equals(MobileAuthorNotice.OFFICIAL_SITE_URL)
-                        && "https://marcotv.wlj9919.top/movie/#group"
-                                .equals(MobileAuthorNotice.OFFICIAL_GROUP_URL)
-                        && MobileAuthorNotice.OFFICIAL_DOWNLOAD_WARNING.contains("下载软件请认准官网地址")
+                        && "https://marcotv.wlj9919.top/movie/#donate"
+                                .equals(MobileAuthorNotice.OFFICIAL_DONATE_URL)
+                        && "https://pd.qq.com/s/N45e3aaawv?b=9"
+                                .equals(MobileAuthorNotice.OFFICIAL_CHANNEL_URL)
+                        && MobileAuthorNotice.OFFICIAL_DOWNLOAD_WARNING.contains("唯一")
+                        && MobileAuthorNotice.OFFICIAL_DOWNLOAD_WARNING.contains("免费")
+                        && MobileAuthorNotice.OFFICIAL_DOWNLOAD_WARNING.contains("谨防受骗")
                         && MobileAuthorNotice.OFFICIAL_DOWNLOAD_WARNING.contains("病毒"),
-                "Pillar 9 author notice: canonical social handle, 5 platforms, official site/group URLs, and anti-malware warning match spec");
+                "Pillar 9 author notice: canonical social handle, 5 platforms, official site/donate/channel URLs, and anti-scam warning match spec");
 
-        // 2. Pure-JVM first-launch one-time Controller state machine
+        // 2. Pure-JVM per-install & per-update Controller state machine
         final java.util.Map<String, Integer> mem = new java.util.HashMap<>();
         MobileAuthorNotice.Store store =
                 new MobileAuthorNotice.Store() {
@@ -1930,9 +1969,10 @@ public final class MobileUiRedesignChecks {
                         mem.put(key, value);
                     }
                 };
-        MobileAuthorNotice.Controller c1 = new MobileAuthorNotice.Controller(store);
+        MobileAuthorNotice.Controller c1 = new MobileAuthorNotice.Controller(store, 103);
         check(
                 c1.shouldShow(false, false)
+                        && !c1.isUpgradeNotice()
                         && !c1.shouldShow(true, false)
                         && !c1.shouldShow(false, true),
                 "Pillar 9 author notice: shows on fresh normal launch, suppressed in Privacy Space or when another blocking overlay is active");
@@ -1941,8 +1981,18 @@ public final class MobileUiRedesignChecks {
                 !c1.shouldShow(false, false)
                         && store.getInt(MobileAuthorNotice.KEY_SEEN_VERSION, 0)
                                 == MobileAuthorNotice.CURRENT_VERSION
-                        && !new MobileAuthorNotice.Controller(store).shouldShow(false, false),
-                "Pillar 9 author notice: markShown persists device-local version and suppresses subsequent cold launches");
+                        && store.getInt(MobileAuthorNotice.KEY_SEEN_APP_VERSION_CODE, 0) == 103
+                        && !new MobileAuthorNotice.Controller(store, 103).shouldShow(false, false),
+                "Pillar 9 author notice: markShown persists versionCode and suppresses subsequent cold launches on same version");
+        MobileAuthorNotice.Controller cUpgrade = new MobileAuthorNotice.Controller(store, 104);
+        check(
+                cUpgrade.shouldShow(false, false) && cUpgrade.isUpgradeNotice(),
+                "Pillar 9 author notice: automatically re-shows once after every app versionCode upgrade");
+        cUpgrade.markShown();
+        check(
+                !new MobileAuthorNotice.Controller(store, 104).shouldShow(false, false)
+                        && store.getInt(MobileAuthorNotice.KEY_SEEN_APP_VERSION_CODE, 0) == 104,
+                "Pillar 9 author notice: upgraded versionCode suppresses repeated launches until next update");
 
         // 3. Single-shot dismiss continuation guard
         final int[] count = {0};
@@ -1958,16 +2008,19 @@ public final class MobileUiRedesignChecks {
         check(
                 MobileAuthorNotice.isTrustedOfficialUrl("https://marcotv.wlj9919.top")
                         && MobileAuthorNotice.isTrustedOfficialUrl(
-                                "https://marcotv.wlj9919.top/movie/#group")
+                                "https://marcotv.wlj9919.top/movie/#donate")
+                        && MobileAuthorNotice.isTrustedOfficialUrl(
+                                "https://pd.qq.com/s/N45e3aaawv?b=9")
+                        && !MobileAuthorNotice.isTrustedOfficialUrl("https://pd.qq.com/s/other")
                         && !MobileAuthorNotice.isTrustedOfficialUrl("http://marcotv.wlj9919.top")
                         && !MobileAuthorNotice.isTrustedOfficialUrl(
                                 "https://marcotv.wlj9919.top.evil.test/")
                         && !MobileAuthorNotice.isTrustedOfficialUrl("https://evil.example/")
                         && !MobileAuthorNotice.isTrustedOfficialUrl(null)
                         && !MobileAuthorNotice.isTrustedOfficialUrl(""),
-                "Pillar 9 author notice: isTrustedOfficialUrl permits only HTTPS marcotv.wlj9919.top paths");
+                "Pillar 9 author notice: isTrustedOfficialUrl permits only HTTPS marcotv.wlj9919.top paths and exact official Tencent channel");
 
-        // 5. Settings search index coverage for all social platforms & official group/site
+        // 5. Settings search index coverage for all social platforms, channel, donate & site
         String[] socialQueries = {"PILIPALA来信", "小红书", "B站", "抖音", "公众号", "视频号", "反馈"};
         boolean allSocialHits = true;
         for (String q : socialQueries) {
@@ -1981,15 +2034,23 @@ public final class MobileUiRedesignChecks {
         check(
                 allSocialHits
                         && hasHit(
-                                MobileSettingsIndex.search("交流群"),
+                                MobileSettingsIndex.search("交流频道"),
                                 MobileSettingsIndex.SUB_STORAGE,
-                                "ms-official-group")
+                                "ms-official-channel")
+                        && hasHit(
+                                MobileSettingsIndex.search("Marco交流区"),
+                                MobileSettingsIndex.SUB_STORAGE,
+                                "ms-official-channel")
+                        && hasHit(
+                                MobileSettingsIndex.search("捐赠"),
+                                MobileSettingsIndex.SUB_STORAGE,
+                                "ms-official-donate")
                         && hasHit(
                                 MobileSettingsIndex.search("marcotv.wlj9919.top"),
                                 MobileSettingsIndex.SUB_STORAGE,
                                 "ms-official-site")
                         && Prefs.KEYS.length == 46,
-                "Pillar 9 settings contact: search index resolves social handles, official group, and website while preserving Prefs.KEYS=46");
+                "Pillar 9 settings contact: search index resolves social handles, official channel, donation, and website while preserving Prefs.KEYS=46");
 
         // 6. Source wiring checks across MainActivity, CrashReportDialog, and MobileSettingsScreen
         String javaBase = "android-mobile/src/main/java/com/pilipala/marcomovie/";
@@ -2003,10 +2064,500 @@ public final class MobileUiRedesignChecks {
                         && crashSrc.contains("MobileAuthorNotice.isShowing()")
                         && settingsSrc.contains("\"ms-grp-contact\"")
                         && settingsSrc.contains("\"ms-author-social\"")
-                        && settingsSrc.contains("\"ms-official-group\"")
+                        && settingsSrc.contains("\"ms-official-channel\"")
+                        && settingsSrc.contains("\"ms-official-donate\"")
                         && settingsSrc.contains("\"ms-official-site\"")
                         && settingsSrc.contains("MobileAuthorNotice.showContactSheet("),
-                "Pillar 9 wiring: MainActivity first-launch/destroy, CrashReportDialog guard, and MobileSettingsScreen contact entries are all connected");
+                "Pillar 9 wiring: MainActivity first-launch/destroy, CrashReportDialog guard, and MobileSettingsScreen contact/channel/donate entries are all connected");
+    }
+
+    private static void test10_TabletAndFoldableDockPositions(Path root) throws Exception {
+        // 1. Pure-JVM tablet & foldable device classification
+        // Configuration.SCREENLAYOUT_SIZE_NORMAL = 2, SCREENLAYOUT_SIZE_LARGE = 3, XLARGE = 4
+        check(
+                !MobileRootShell.isTabletOrFoldableDevice(360, 2, 360f, 800f, false)
+                        && !MobileRootShell.isTabletOrFoldableDevice(393, 2, 852f, 393f, false),
+                "Pillar 10 dock: ordinary bar phones stay false in both portrait and landscape");
+        check(
+                MobileRootShell.isTabletOrFoldableDevice(600, 3, 600f, 960f, false)
+                        && MobileRootShell.isTabletOrFoldableDevice(768, 4, 1200f, 768f, false),
+                "Pillar 10 dock: 8-inch and 11-inch Android tablets detected as large-screen");
+        check(
+                MobileRootShell.isTabletOrFoldableDevice(360, 2, 360f, 800f, true)
+                        && MobileRootShell.isTabletOrFoldableDevice(670, 3, 670f, 780f, false),
+                "Pillar 10 dock: foldables detected via hinge_angle sensor (even folded) and unfolded inner geometry");
+
+        // 2. Pure-JVM 4-edge resolution (Auto / Top / Bottom / Left / Right)
+        check(
+                MobileRootShell.resolveDockPosition(
+                                        MobileRootShell.DOCK_POS_AUTO, true, 900f, false)
+                                == MobileRootShell.DOCK_POS_LEFT
+                        && MobileRootShell.resolveDockPosition(
+                                        MobileRootShell.DOCK_POS_AUTO, true, 600f, true)
+                                == MobileRootShell.DOCK_POS_BOTTOM,
+                "Pillar 10 dock: AUTO resolves to LEFT on landscape wide screens and BOTTOM in portrait");
+        check(
+                MobileRootShell.resolveDockPosition(MobileRootShell.DOCK_POS_TOP, true, 900f, false)
+                                == MobileRootShell.DOCK_POS_TOP
+                        && MobileRootShell.resolveDockPosition(
+                                        MobileRootShell.DOCK_POS_BOTTOM, true, 900f, false)
+                                == MobileRootShell.DOCK_POS_BOTTOM
+                        && MobileRootShell.resolveDockPosition(
+                                        MobileRootShell.DOCK_POS_LEFT, true, 600f, true)
+                                == MobileRootShell.DOCK_POS_LEFT
+                        && MobileRootShell.resolveDockPosition(
+                                        MobileRootShell.DOCK_POS_RIGHT, true, 600f, true)
+                                == MobileRootShell.DOCK_POS_RIGHT,
+                "Pillar 10 dock: tablets/foldables honor explicit TOP, BOTTOM, LEFT, and RIGHT in both orientations");
+        check(
+                MobileRootShell.resolveDockPosition(MobileRootShell.DOCK_POS_TOP, false, 360f, true)
+                                == MobileRootShell.DOCK_POS_BOTTOM
+                        && MobileRootShell.resolveDockPosition(
+                                        MobileRootShell.DOCK_POS_RIGHT, false, 360f, true)
+                                == MobileRootShell.DOCK_POS_BOTTOM,
+                "Pillar 10 dock: ordinary phones safely ignore synced tablet custom edge overrides");
+
+        // 3. Prefs sanitization & invariant
+        check(
+                Integer.valueOf(0)
+                                .equals(Prefs.sanitizeMobileSetting(Prefs.TABLET_DOCK_POSITION, 0))
+                        && Integer.valueOf(4)
+                                .equals(Prefs.sanitizeMobileSetting(Prefs.TABLET_DOCK_POSITION, 4))
+                        && Prefs.sanitizeMobileSetting(Prefs.TABLET_DOCK_POSITION, -1) == null
+                        && Prefs.sanitizeMobileSetting(Prefs.TABLET_DOCK_POSITION, 5) == null
+                        && Arrays.asList(Prefs.MOBILE_KEYS).contains(Prefs.TABLET_DOCK_POSITION)
+                        && Prefs.KEYS.length == 46,
+                "Pillar 10 dock: TABLET_DOCK_POSITION accepts 0..4, rejects out-of-range, and preserves Prefs.KEYS=46");
+
+        // 4. Settings index & static wiring (P2-2: straight phone hides tablet dock,
+        // foldable/tablet
+        //    rebuilds on same-orientation width change, quick menu clamps to real viewport, rail
+        //    scrolls, insets cover all 4 edges)
+        check(
+                hasHit(
+                                MobileSettingsIndex.search("dock", true, true),
+                                MobileSettingsIndex.SUB_APPEARANCE,
+                                "ms-tablet-dock-pos")
+                        && hasHit(
+                                MobileSettingsIndex.search("折叠屏", true, true),
+                                MobileSettingsIndex.SUB_APPEARANCE,
+                                "ms-tablet-dock-pos")
+                        && !hasHit(
+                                MobileSettingsIndex.search("dock", true, false),
+                                MobileSettingsIndex.SUB_APPEARANCE,
+                                "ms-tablet-dock-pos"),
+                "Pillar 10 dock (P2-2): MobileSettingsIndex shows dock setting on tablets/foldables and hides it on ordinary bar phones");
+
+        check(
+                MobileRootShell.shouldRelayoutForResize(
+                                true,
+                                1080,
+                                MobileRootShell.DOCK_POS_BOTTOM,
+                                1800,
+                                2200,
+                                MobileRootShell.DOCK_POS_BOTTOM,
+                                120)
+                        && !MobileRootShell.shouldRelayoutForResize(
+                                true,
+                                1080,
+                                MobileRootShell.DOCK_POS_BOTTOM,
+                                1090,
+                                2200,
+                                MobileRootShell.DOCK_POS_BOTTOM,
+                                120),
+                "Pillar 10 dock (P2-2): same-orientation foldable width change triggers shell & Hero carousel relayout");
+
+        int[] qmShort =
+                MobileRootShell.computeQuickMenuOrigin(
+                        MobileRootShell.DOCK_POS_LEFT,
+                        1200,
+                        420,
+                        40,
+                        32,
+                        40,
+                        28,
+                        40,
+                        350,
+                        80,
+                        60,
+                        200,
+                        260,
+                        12,
+                        12);
+        check(
+                qmShort[0] >= 52
+                        && qmShort[0] + 200 <= 1200 - 40 - 12
+                        && qmShort[1] >= 44
+                        && qmShort[1] + 260 <= 420 - 28 - 12,
+                "Pillar 10 dock (P2-2): quick-action menu clamps strictly inside compact viewport & insets");
+
+        MobileRootShell.QuickMenuLayout compactQm =
+                MobileRootShell.computeQuickMenuLayout(
+                        MobileRootShell.DOCK_POS_BOTTOM,
+                        1080,
+                        260,
+                        0,
+                        24,
+                        0,
+                        24,
+                        400,
+                        200,
+                        120,
+                        60,
+                        200,
+                        420,
+                        12,
+                        12);
+        MobileRootShell.QuickMenuLayout spaciousQm =
+                MobileRootShell.computeQuickMenuLayout(
+                        MobileRootShell.DOCK_POS_BOTTOM,
+                        1080,
+                        900,
+                        0,
+                        24,
+                        0,
+                        24,
+                        400,
+                        820,
+                        120,
+                        60,
+                        200,
+                        220,
+                        12,
+                        12);
+        check(
+                compactQm.scrollable
+                        && compactQm.height == 260 - 24 - 24 - 24
+                        && compactQm.top >= 36
+                        && compactQm.top + compactQm.height <= 260 - 24 - 12
+                        && !spaciousQm.scrollable
+                        && spaciousQm.height == 220,
+                "Pillar 10 dock (P2-3): low-height split-screen quick menu clamps height and enables scrolling to last item");
+
+        MobileRootShell.clearPendingRelayoutScrollState();
+        MobileRootShell.recordRelayoutScrollState(MobileRootShell.TAB_LIBRARY, 640);
+        check(
+                MobileRootShell.peekPendingRelayoutTab() == MobileRootShell.TAB_LIBRARY
+                        && MobileRootShell.consumeRelayoutScrollForTab(MobileRootShell.TAB_HOME)
+                                == -1
+                        && MobileRootShell.consumeRelayoutScrollForTab(MobileRootShell.TAB_LIBRARY)
+                                == 640
+                        && MobileRootShell.consumeRelayoutScrollForTab(MobileRootShell.TAB_LIBRARY)
+                                == -1,
+                "Pillar 10 dock (P2-3): same-orientation fold relayout preserves active tab and scroll position");
+
+        // Round-4 P2-2a + Round-5 P2-2: Same-orientation fold (including TWO consecutive width
+        // changes before slow catalog load returns!) preserves Live TV source, group, filter query,
+        // left/right scroll offsets, AND non-first preview channel + stream!
+        MobileLivePage.clearRelayoutState();
+        MobileLivePage.recordRelayoutState(
+                new MobileLivePage.LiveRelayoutState(
+                        "https://live.example/backup.m3u",
+                        1,
+                        3,
+                        "CCTV",
+                        180,
+                        920,
+                        "CCTV-5+",
+                        "https://live.example/cctv5p_hd.m3u8",
+                        1));
+        MobileLivePage.LiveRelayoutState liveRestored1 = MobileLivePage.consumeRelayoutState();
+        // Second consecutive split-screen resize happens BEFORE slow catalog returns (live views
+        // still report scrollY = 0 and curChannel == null): must preserve unapplied 180/920 &
+        // CCTV-5+ stream 1!
+        MobileLivePage.LiveRelayoutState liveAfterSecondResize =
+                MobileLivePage.buildConsecutiveRelayoutSnapshot(
+                        "https://live.example/backup.m3u",
+                        2,
+                        3,
+                        "CCTV",
+                        0,
+                        0,
+                        true,
+                        liveRestored1,
+                        "",
+                        "",
+                        0);
+        MobileLivePage.recordRelayoutState(liveAfterSecondResize);
+        MobileLivePage.LiveRelayoutState liveRestored2 = MobileLivePage.consumeRelayoutState();
+
+        LiveCatalog.Catalog mockLiveCat = new LiveCatalog.Catalog();
+        LiveCatalog.Group mockGroup = new LiveCatalog.Group();
+        mockGroup.name = "体育";
+        LiveCatalog.Channel chFirst = new LiveCatalog.Channel();
+        chFirst.name = "CCTV-1";
+        LiveCatalog.Stream stFirst = new LiveCatalog.Stream();
+        stFirst.url = "https://live.example/cctv1.m3u8";
+        chFirst.streams.add(stFirst);
+        LiveCatalog.Channel chNonFirst = new LiveCatalog.Channel();
+        chNonFirst.name = "CCTV-5+";
+        LiveCatalog.Stream st5a = new LiveCatalog.Stream();
+        st5a.url = "https://live.example/cctv5p_sd.m3u8";
+        LiveCatalog.Stream st5b = new LiveCatalog.Stream();
+        st5b.url = "https://live.example/cctv5p_hd.m3u8";
+        chNonFirst.streams.add(st5a);
+        chNonFirst.streams.add(st5b);
+        mockGroup.channels.add(chFirst);
+        mockGroup.channels.add(chNonFirst);
+        mockLiveCat.groups.add(mockGroup);
+
+        LiveCatalog.Channel restoredCh =
+                MobileLivePage.resolveRestoredChannel(mockLiveCat, 0, liveRestored2);
+        LiveCatalog.Stream restoredSt =
+                MobileLivePage.resolveRestoredStream(restoredCh, liveRestored2);
+        List<String> liveUrls =
+                Arrays.asList(
+                        "https://live.example/main.m3u",
+                        "https://live.example/extra.m3u",
+                        "https://live.example/backup.m3u");
+        check(
+                liveRestored2 != null
+                        && MobileLivePage.resolveRestoredSourceIndex(liveRestored2, liveUrls) == 2
+                        && MobileLivePage.resolveRestoredGroupIndex(liveRestored2, 5) == 3
+                        && "CCTV".equals(liveRestored2.filterQuery)
+                        && liveRestored2.groupScrollY == 180
+                        && liveRestored2.channelScrollY == 920
+                        && restoredCh == chNonFirst
+                        && restoredSt == st5b
+                        && MobileLivePage.consumeRelayoutState() == null,
+                "R5 P2-2: two consecutive resizes before slow catalog returns preserve both column scroll offsets and non-first preview channel/stream");
+
+        // Round-6 P2-2: Two different channels in DIFFERENT groups sharing the EXACT same stream
+        // URL + two consecutive reconstructions before slow catalog returns MUST restore the
+        // original group, original channel name (row highlight & fullscreen target), and stream!
+        LiveCatalog.Catalog sharedUrlCat = new LiveCatalog.Catalog();
+        LiveCatalog.Group grp0 = new LiveCatalog.Group();
+        grp0.name = "央视";
+        LiveCatalog.Channel g0Ch0 = new LiveCatalog.Channel();
+        g0Ch0.name = "央视一套";
+        LiveCatalog.Stream g0St0 = new LiveCatalog.Stream();
+        g0St0.url = "https://live.example/cctv1.m3u8";
+        g0Ch0.streams.add(g0St0);
+        LiveCatalog.Channel g0Shared = new LiveCatalog.Channel();
+        g0Shared.name = "央视综合";
+        LiveCatalog.Stream g0SharedSt = new LiveCatalog.Stream();
+        g0SharedSt.url = "https://live.example/shared_hd.m3u8";
+        g0Shared.streams.add(g0SharedSt);
+        grp0.channels.add(g0Ch0);
+        grp0.channels.add(g0Shared);
+
+        LiveCatalog.Group grp1 = new LiveCatalog.Group();
+        grp1.name = "高清专区";
+        LiveCatalog.Channel g1First = new LiveCatalog.Channel();
+        g1First.name = "高清新闻";
+        LiveCatalog.Stream g1FirstSt = new LiveCatalog.Stream();
+        g1FirstSt.url = "https://live.example/hd_news.m3u8";
+        g1First.streams.add(g1FirstSt);
+        LiveCatalog.Channel g1Shared = new LiveCatalog.Channel();
+        g1Shared.name = "高清综合";
+        LiveCatalog.Stream g1AltSt = new LiveCatalog.Stream();
+        g1AltSt.url = "https://live.example/shared_sd.m3u8";
+        LiveCatalog.Stream g1SharedSt = new LiveCatalog.Stream();
+        g1SharedSt.url = "https://live.example/shared_hd.m3u8";
+        g1Shared.streams.add(g1AltSt);
+        g1Shared.streams.add(g1SharedSt);
+        grp1.channels.add(g1First);
+        grp1.channels.add(g1Shared);
+        sharedUrlCat.groups.add(grp0);
+        sharedUrlCat.groups.add(grp1);
+
+        // First resize captures Group 1, non-first channel "高清综合", stream #1 (shared_hd.m3u8)
+        MobileLivePage.LiveRelayoutState r6Snap1 =
+                new MobileLivePage.LiveRelayoutState(
+                        "https://live.example/main.m3u",
+                        0,
+                        1,
+                        "",
+                        120,
+                        640,
+                        "高清综合",
+                        "https://live.example/shared_hd.m3u8",
+                        1);
+        // Second consecutive resize BEFORE slow catalog loads (curChannel=null, scrolls=0)
+        MobileLivePage.LiveRelayoutState r6Snap2 =
+                MobileLivePage.buildConsecutiveRelayoutSnapshot(
+                        "https://live.example/main.m3u", 0, 1, "", 0, 0, true, r6Snap1, "", "", 0);
+        int r6RestoredGrp =
+                MobileLivePage.resolveRestoredGroupIndex(r6Snap2, sharedUrlCat.groups.size());
+        LiveCatalog.Channel r6RestoredCh =
+                MobileLivePage.resolveRestoredChannel(sharedUrlCat, r6RestoredGrp, r6Snap2);
+        LiveCatalog.Stream r6RestoredSt =
+                MobileLivePage.resolveRestoredStream(r6RestoredCh, r6Snap2);
+        int r6AlignedGrp =
+                MobileLivePage.resolveRestoredGroupIndexForChannel(
+                        sharedUrlCat, r6RestoredGrp, r6RestoredCh);
+        check(
+                r6RestoredGrp == 1
+                        && r6AlignedGrp == 1
+                        && r6RestoredCh == g1Shared
+                        && "高清综合".equals(r6RestoredCh.name)
+                        && r6RestoredSt == g1SharedSt
+                        && r6Snap2.groupScrollY == 120
+                        && r6Snap2.channelScrollY == 640,
+                "R6 P2-2: cross-group shared stream URL restores original group 1, non-first channel 高清综合 (not group 0 央视综合), exact stream, and scrolls across 2 consecutive rebuilds");
+
+        // Round-7 P2-2: Playing Group A ("央视" -> "央视综合", shared_hd.m3u8) while browsing Group B
+        // ("高清专区", which ALSO has alias "高清综合" sharing shared_hd.m3u8!), followed by TWO
+        // consecutive rebuilds AND catalog group reordering MUST keep browse group on Group B,
+        // keep preview & fullscreen on Group A's "央视综合" + exact stream, and preserve scrolls!
+        MobileLivePage.LiveRelayoutState r7BrowseBPlayASnap1 =
+                new MobileLivePage.LiveRelayoutState(
+                        "https://live.example/main.m3u",
+                        0,
+                        1,
+                        "高清专区",
+                        "",
+                        150,
+                        480,
+                        0,
+                        "央视",
+                        "央视综合",
+                        "https://live.example/shared_hd.m3u8",
+                        0);
+        // Second consecutive rebuild BEFORE slow catalog returns (catHolder=null, curChannel=null,
+        // scrolls=0)
+        MobileLivePage.LiveRelayoutState r7BrowseBPlayASnap2 =
+                MobileLivePage.buildConsecutiveRelayoutSnapshot(
+                        "https://live.example/main.m3u",
+                        0,
+                        1,
+                        "",
+                        "",
+                        0,
+                        0,
+                        true,
+                        r7BrowseBPlayASnap1,
+                        -1,
+                        "",
+                        "",
+                        "",
+                        0);
+        // Catalog returns with REORDERED groups: [新插入体育组, 高清专区(1), 央视(2)]!
+        LiveCatalog.Catalog reorderedCat = new LiveCatalog.Catalog();
+        LiveCatalog.Group grpExtra = new LiveCatalog.Group();
+        grpExtra.name = "体育专区";
+        LiveCatalog.Channel gExCh = new LiveCatalog.Channel();
+        gExCh.name = "体育一台";
+        LiveCatalog.Stream gExSt = new LiveCatalog.Stream();
+        gExSt.url = "https://live.example/sports1.m3u8";
+        gExCh.streams.add(gExSt);
+        grpExtra.channels.add(gExCh);
+        reorderedCat.groups.add(grpExtra);
+        reorderedCat.groups.add(grp1); // "高清专区" now at index 1
+        reorderedCat.groups.add(grp0); // "央视" moved from index 0 -> index 2!
+
+        int r7BrowseIdx =
+                MobileLivePage.resolveRestoredBrowseGroupIndex(reorderedCat, r7BrowseBPlayASnap2);
+        int r7PreviewGrpIdx =
+                MobileLivePage.resolveRestoredPreviewGroupIndex(
+                        reorderedCat, r7BrowseIdx, r7BrowseBPlayASnap2);
+        LiveCatalog.Channel r7PreviewCh =
+                MobileLivePage.resolveRestoredChannel(
+                        reorderedCat, r7BrowseIdx, r7BrowseBPlayASnap2);
+        LiveCatalog.Stream r7PreviewSt =
+                MobileLivePage.resolveRestoredStream(r7PreviewCh, r7BrowseBPlayASnap2);
+        check(
+                r7BrowseIdx == 1
+                        && "高清专区".equals(reorderedCat.groups.get(r7BrowseIdx).name)
+                        && r7PreviewGrpIdx == 2
+                        && "央视".equals(reorderedCat.groups.get(r7PreviewGrpIdx).name)
+                        && r7PreviewCh == g0Shared
+                        && "央视综合".equals(r7PreviewCh.name)
+                        && r7PreviewSt == g0SharedSt
+                        && r7BrowseBPlayASnap2.groupScrollY == 150
+                        && r7BrowseBPlayASnap2.channelScrollY == 480,
+                "R7 P2-2: playing Group A while browsing Group B across 2 consecutive rebuilds & group reordering preserves browse Group B, preview/fullscreen Group A 央视综合 (not Group B alias 高清综合), stream & scrolls");
+
+        // Round-4 P2-2b: Short scrollable Dock quick menu rejects finger release outside viewport
+        // OR over rows scrolled outside the visible viewport!
+        float[] qTops = {100f, 150f, 200f, 250f};
+        float[] qBottoms = {150f, 200f, 250f, 300f};
+        int hitVisibleRow0 =
+                MobileRootShell.hitTestQuickAction(
+                        300f, 120f, 200f, 420f, 100f, 190f, qTops, qBottoms, 4f);
+        int hitVisibleRow1 =
+                MobileRootShell.hitTestQuickAction(
+                        300f, 170f, 200f, 420f, 100f, 190f, qTops, qBottoms, 4f);
+        int hitOutsideBottomInvisibleRow2 =
+                MobileRootShell.hitTestQuickAction(
+                        300f, 220f, 200f, 420f, 100f, 190f, qTops, qBottoms, 4f);
+        int hitOutsideLeft =
+                MobileRootShell.hitTestQuickAction(
+                        150f, 120f, 200f, 420f, 100f, 190f, qTops, qBottoms, 4f);
+        int hitOutsideRight =
+                MobileRootShell.hitTestQuickAction(
+                        460f, 120f, 200f, 420f, 100f, 190f, qTops, qBottoms, 4f);
+        check(
+                hitVisibleRow0 == 0
+                        && hitVisibleRow1 == 1
+                        && hitOutsideBottomInvisibleRow2 == -1
+                        && hitOutsideLeft == -1
+                        && hitOutsideRight == -1,
+                "R4 P2-2: releasing outside short Dock menu viewport or over clipped invisible row never executes action");
+
+        String livePageSrc =
+                readUtf8(
+                        root,
+                        "android-mobile/src/main/java/com/pilipala/marcomovie/MobileLivePage.java");
+        String settingsSrc =
+                readUtf8(
+                        root,
+                        "android-mobile/src/main/java/com/pilipala/marcomovie/MobileSettingsScreen.java");
+        String shellSrc =
+                readUtf8(
+                        root,
+                        "android-mobile/src/main/java/com/pilipala/marcomovie/MobileRootShell.java");
+        String homeSrc =
+                readUtf8(
+                        root,
+                        "android-mobile/src/main/java/com/pilipala/marcomovie/MobileHomePage.java");
+        String sourceCtrlSrc =
+                readUtf8(
+                        root,
+                        "android-mobile/src/main/java/com/pilipala/marcomovie/SourceController.java");
+        String dlnaSrc =
+                readUtf8(
+                        root,
+                        "android-mobile/src/main/java/com/pilipala/marcomovie/DlnaCastClient.java");
+        String liveCtrlSrc =
+                readUtf8(
+                        root,
+                        "android-mobile/src/main/java/com/pilipala/marcomovie/LiveController.java");
+        String sourcePickerSrc =
+                readUtf8(
+                        root,
+                        "android-mobile/src/main/java/com/pilipala/marcomovie/SourcePicker.java");
+        String liveQualitySrc =
+                readUtf8(
+                        root,
+                        "android-mobile/src/main/java/com/pilipala/marcomovie/LiveQualityPolicy.java");
+        check(
+                settingsSrc.contains("MobileRootShell.isTabletOrFoldable(a)")
+                        && settingsSrc.contains("\"ms-tablet-dock-pos\"")
+                        && shellSrc.contains("DOCK_POS_TOP")
+                        && shellSrc.contains("DOCK_POS_BOTTOM")
+                        && shellSrc.contains("DOCK_POS_LEFT")
+                        && shellSrc.contains("DOCK_POS_RIGHT")
+                        && shellSrc.contains("mobile-side-rail-scroll")
+                        && shellSrc.contains("dock-quick-menu-scroll")
+                        && shellSrc.contains("recordRelayoutScrollState(activeTab, curScroll)")
+                        && shellSrc.contains("MobileLivePage.captureForRelayout()")
+                        && livePageSrc.contains("consumeRelayoutState()")
+                        && shellSrc.contains("dlp.leftMargin = lastInsetLeft")
+                        && shellSrc.contains("int cPadL = rightRail ? lastInsetLeft : 0;")
+                        && homeSrc.contains("void updatePageWidth(int newWidthPx)"),
+                "Pillar 10 dock (P2-2/P2-3): Settings, 4-edge insets, scrollable side rail & quick menu, Live/fold scroll preservation, and HeroPagerView width sync verified");
+        check(
+                !sourceCtrlSrc.contains("\uD83D\uDCCB")
+                        && !sourceCtrlSrc.contains("\uD83D\uDCC2")
+                        && !sourceCtrlSrc.contains("\uD83C\uDF10")
+                        && !sourceCtrlSrc.contains("\uD83D\uDCC5")
+                        && !dlnaSrc.contains("\uD83D\uDCFA")
+                        && !liveCtrlSrc.contains("\uD83D\uDD34")
+                        && !liveCtrlSrc.contains("\u23EA")
+                        && !sourcePickerSrc.contains("\u26A1")
+                        && !liveQualitySrc.contains("\u2728"),
+                "Pillar 10 icons (P2-4): live import, DLNA cast, mobile EPG, live merged source & multi-warehouse switcher have zero UI emojis");
     }
 
     public static void main(String[] args) throws Exception {
@@ -2020,6 +2571,793 @@ public final class MobileUiRedesignChecks {
         test7_UxFirstPrinciplesStateLogic();
         test8_StaticUxHygieneAndReviewerGuards(root);
         test9_AuthorFirstLaunchNoticeAndContact(root);
+        test10_TabletAndFoldableDockPositions(root);
+        test11_CornerHudPositionAndHudButtonCustomization(root);
+        test12_TenPointMobileUxOverhaul(root);
+        test13_NativeCrashFixAndTombstoneProto(root);
+        test14_ShortDramaCookieSyncAndPopupOverhaul(root);
         System.out.println("MobileUiRedesignChecks OK (" + passed + " checks passed)");
+    }
+
+    private static void test11_CornerHudPositionAndHudButtonCustomization(Path root)
+            throws Exception {
+        // 1. Corner HUD anchor, offsets, safe clamping, and visibility policy
+        check(
+                MobilePlayerOverlay.clampAnchor(-3) == MobilePlayerOverlay.ANCHOR_TOP_RIGHT
+                        && MobilePlayerOverlay.clampAnchor(99)
+                                == MobilePlayerOverlay.ANCHOR_BOTTOM_LEFT
+                        && MobilePlayerOverlay.clampOffsetXDp(-1500) == -1000
+                        && MobilePlayerOverlay.clampOffsetXDp(1500) == 1000
+                        && MobilePlayerOverlay.clampOffsetYDp(-1500) == -1000
+                        && MobilePlayerOverlay.clampOffsetYDp(1500) == 1000,
+                "Pillar 11: Corner HUD anchor and offset clamping boundaries verified");
+        check(
+                !MobilePlayerOverlay.hasCustomCornerHudPosition(0, 0, 0)
+                        && MobilePlayerOverlay.hasCustomCornerHudPosition(1, 0, 0)
+                        && MobilePlayerOverlay.hasCustomCornerHudPosition(0, -10, 0)
+                        && MobilePlayerOverlay.hasCustomCornerHudPosition(0, 0, 12),
+                "Pillar 11: hasCustomCornerHudPosition distinguishes default vs customized placement");
+        check(
+                !MobilePlayerOverlay.shouldShowCornerHud(true, 7, false, false, false)
+                        && MobilePlayerOverlay.shouldShowCornerHud(false, 7, false, false, false)
+                        && MobilePlayerOverlay.shouldShowCornerHud(true, 7, false, true, false)
+                        && !MobilePlayerOverlay.shouldShowCornerHud(false, 7, true, true, false)
+                        && MobilePlayerOverlay.shouldShowCornerHud(true, 0, false, false, true),
+                "Pillar 11: shouldShowCornerHud handles default idle-only, custom persistent, locked, and drag-adjust modes");
+
+        MobilePlayerOverlay.CornerPlacement tr =
+                MobilePlayerOverlay.computeCornerPlacement(
+                        1080,
+                        720,
+                        180,
+                        36,
+                        20,
+                        16,
+                        24,
+                        16,
+                        MobilePlayerOverlay.ANCHOR_TOP_RIGHT,
+                        0,
+                        0,
+                        12,
+                        10);
+        MobilePlayerOverlay.CornerPlacement tl =
+                MobilePlayerOverlay.computeCornerPlacement(
+                        1080,
+                        720,
+                        180,
+                        36,
+                        20,
+                        16,
+                        24,
+                        16,
+                        MobilePlayerOverlay.ANCHOR_TOP_LEFT,
+                        0,
+                        0,
+                        12,
+                        10);
+        MobilePlayerOverlay.CornerPlacement tc =
+                MobilePlayerOverlay.computeCornerPlacement(
+                        1080,
+                        720,
+                        180,
+                        36,
+                        20,
+                        16,
+                        24,
+                        16,
+                        MobilePlayerOverlay.ANCHOR_TOP_CENTER,
+                        0,
+                        0,
+                        12,
+                        10);
+        MobilePlayerOverlay.CornerPlacement br =
+                MobilePlayerOverlay.computeCornerPlacement(
+                        1080,
+                        720,
+                        180,
+                        36,
+                        20,
+                        16,
+                        24,
+                        16,
+                        MobilePlayerOverlay.ANCHOR_BOTTOM_RIGHT,
+                        0,
+                        0,
+                        12,
+                        10);
+        MobilePlayerOverlay.CornerPlacement bl =
+                MobilePlayerOverlay.computeCornerPlacement(
+                        1080,
+                        720,
+                        180,
+                        36,
+                        20,
+                        16,
+                        24,
+                        16,
+                        MobilePlayerOverlay.ANCHOR_BOTTOM_LEFT,
+                        0,
+                        0,
+                        12,
+                        10);
+        MobilePlayerOverlay.CornerPlacement clampedOut =
+                MobilePlayerOverlay.computeCornerPlacement(
+                        1080,
+                        720,
+                        180,
+                        36,
+                        20,
+                        16,
+                        24,
+                        16,
+                        MobilePlayerOverlay.ANCHOR_TOP_RIGHT,
+                        9999,
+                        -9999,
+                        12,
+                        10);
+        check(
+                tr.leftPx == 1080 - 24 - 12 - 180
+                        && tr.topPx == 16 + 10
+                        && tl.leftPx == 20 + 12
+                        && tl.topPx == 16 + 10
+                        && tc.leftPx == (1080 - 180) / 2
+                        && br.topPx == 720 - 16 - 10 - 36
+                        && bl.leftPx == 20 + 12
+                        && clampedOut.leftPx <= 1080 - 180
+                        && clampedOut.topPx == 0,
+                "Pillar 11: computeCornerPlacement handles all 5 anchors and full-screen edge clamping");
+
+        check(
+                Integer.valueOf(2)
+                                .equals(
+                                        Prefs.sanitizeMobileSetting(
+                                                Prefs.PLAYER_CORNER_HUD_ANCHOR, 2))
+                        && Prefs.sanitizeMobileSetting(Prefs.PLAYER_CORNER_HUD_ANCHOR, 9) == null
+                        && Integer.valueOf(-500)
+                                .equals(
+                                        Prefs.sanitizeMobileSetting(
+                                                Prefs.PLAYER_CORNER_HUD_OFFSET_X, -500))
+                        && Prefs.sanitizeMobileSetting(Prefs.PLAYER_CORNER_HUD_OFFSET_X, 1500)
+                                == null
+                        && Integer.valueOf(999)
+                                .equals(
+                                        Prefs.sanitizeMobileSetting(
+                                                Prefs.PLAYER_CORNER_HUD_OFFSET_Y, 999))
+                        && Prefs.sanitizeMobileSetting(Prefs.PLAYER_CORNER_HUD_OFFSET_Y, -1500)
+                                == null,
+                "Pillar 11: Prefs.sanitizeMobileSetting validates corner HUD anchor and widened offsets");
+        int[] snappedDrag =
+                MobilePlayerOverlay.resolveDraggedAnchorAndOffsets(
+                        1680, 780, 180, 36, 20, 16, 20, 16, 40, 700, 12, 10, 2.0f);
+        check(
+                snappedDrag[0] == MobilePlayerOverlay.ANCHOR_BOTTOM_LEFT
+                        && Math.abs(snappedDrag[1]) <= 20
+                        && Math.abs(snappedDrag[2]) <= 20,
+                "Pillar 11: resolveDraggedAnchorAndOffsets snaps fullscreen drag to nearest corner");
+
+        // 2. Mobile HUD button add/remove/reorder catalog & Prefs sanitization
+        List<String> fallbackVod =
+                MobilePlayerHudButtons.resolveActiveButtons(
+                        "", "decoder,speed,episodes", false, false, false);
+        check(
+                Arrays.asList("decoder", "speed", "episodes", "lines", "subtitles")
+                        .equals(fallbackVod),
+                "Pillar 11: empty MOBILE_HUD_BUTTONS inherits legacy PLAYER_BUTTON_ORDER");
+
+        List<String> editable =
+                MobilePlayerHudButtons.resolveEditableButtons(
+                        "", Prefs.DEFAULT_PLAYER_BUTTON_ORDER);
+        check(
+                MobilePlayerHudButtons.add(editable, "quality")
+                        && MobilePlayerHudButtons.add(editable, "cast-tool")
+                        && MobilePlayerHudButtons.remove(editable, "speed")
+                        && MobilePlayerHudButtons.move(editable, editable.size() - 1, -1),
+                "Pillar 11: MobilePlayerHudButtons add, remove, and move work cleanly");
+
+        String encoded = MobilePlayerHudButtons.encode(editable);
+        List<String> vodActive =
+                MobilePlayerHudButtons.resolveActiveButtons(
+                        encoded, Prefs.DEFAULT_PLAYER_BUTTON_ORDER, false, false, false);
+        List<String> liveActive =
+                MobilePlayerHudButtons.resolveActiveButtons(
+                        encoded, Prefs.DEFAULT_PLAYER_BUTTON_ORDER, true, true, false);
+        check(
+                vodActive.contains("quality")
+                        && vodActive.contains("cast-tool")
+                        && !vodActive.contains("speed")
+                        && !liveActive.contains("cast-tool"),
+                "Pillar 11: custom HUD buttons honor add/remove and filter cast-tool in privateMode");
+
+        List<String> emptyList = Collections.emptyList();
+        String emptyEncoded = MobilePlayerHudButtons.encode(emptyList);
+        check(
+                MobilePlayerHudButtons.SENTINEL_EMPTY.equals(emptyEncoded)
+                        && MobilePlayerHudButtons.resolveActiveButtons(
+                                        emptyEncoded,
+                                        Prefs.DEFAULT_PLAYER_BUTTON_ORDER,
+                                        false,
+                                        false,
+                                        false)
+                                .isEmpty(),
+                "Pillar 11: removing all bottom HUD pills persists __none__ cleanly");
+
+        check(
+                "episodes,quality"
+                                .equals(
+                                        Prefs.sanitizeMobileSetting(
+                                                Prefs.MOBILE_HUD_BUTTONS,
+                                                "episodes,unknown,quality,episodes"))
+                        && "__none__"
+                                .equals(
+                                        Prefs.sanitizeMobileSetting(
+                                                Prefs.MOBILE_HUD_BUTTONS, "__none__"))
+                        && Integer.valueOf(21)
+                                .equals(Prefs.sanitizeMobileSetting(Prefs.MOBILE_HUD_TOGGLES, 21))
+                        && Prefs.sanitizeMobileSetting(Prefs.MOBILE_HUD_TOGGLES, 99) == null,
+                "Pillar 11: Prefs.sanitizeMobileSetting validates MOBILE_HUD_BUTTONS and MOBILE_HUD_TOGGLES");
+
+        // 3. Foldable half-folded tabletop split HUD & video stage controller
+        check(
+                !FoldableTabletopController.shouldEnterByHingeAngle(false, 45f)
+                        && !FoldableTabletopController.shouldEnterByHingeAngle(false, 175f)
+                        && FoldableTabletopController.shouldEnterByHingeAngle(false, 90f)
+                        && FoldableTabletopController.shouldEnterByHingeAngle(false, 138f)
+                        && FoldableTabletopController.shouldEnterByHingeAngle(true, 150f)
+                        && !FoldableTabletopController.shouldEnterByHingeAngle(true, 160f)
+                        && !FoldableTabletopController.shouldEnterByHingeAngle(true, 50f),
+                "Pillar 12: FoldableTabletopController hinge angle hysteresis [68..142] enter / [55..155] hold");
+
+        FoldableTabletopController.SplitBounds horiz =
+                FoldableTabletopController.computeSplitBounds(
+                        2200, 1800, true, 0, 888, 2200, 912, false, 10);
+        check(
+                horiz.active
+                        && !horiz.needsOrientationFlipForHorizontalHinge
+                        && horiz.upperBottomPx == 888
+                        && horiz.lowerTopPx == 912,
+                "Pillar 12: computeSplitBounds activates horizontal crease upper/lower split");
+
+        FoldableTabletopController.SplitBounds vert =
+                FoldableTabletopController.computeSplitBounds(
+                        2200, 1800, true, 1088, 0, 1112, 1800, false, 10);
+        check(
+                !vert.active && vert.needsOrientationFlipForHorizontalHinge,
+                "Pillar 12: computeSplitBounds requests orientation flip on vertical half-fold crease");
+
+        FoldableTabletopController.SplitBounds sensorFallback =
+                FoldableTabletopController.computeSplitBounds(
+                        2200, 1800, false, 0, 0, 0, 0, true, 12);
+        check(
+                sensorFallback.active
+                        && sensorFallback.upperBottomPx == 888
+                        && sensorFallback.lowerTopPx == 912,
+                "Pillar 12: computeSplitBounds falls back cleanly to centered sensor split");
+
+        FoldableTabletopController.SplitBounds flat =
+                FoldableTabletopController.computeSplitBounds(
+                        2200, 1800, false, 0, 0, 0, 0, false, 12);
+        check(
+                !flat.active && !flat.needsOrientationFlipForHorizontalHinge,
+                "Pillar 12: computeSplitBounds stays inactive when phone is flat");
+
+        check(
+                !java.util.Arrays.asList(Prefs.KEYS).contains(Prefs.FOLDABLE_TABLETOP_SPLIT_HUD)
+                        && !MobileSettingsIndex.search("折叠", false, false).isEmpty(),
+                "Pillar 12: FOLDABLE_TABLETOP_SPLIT_HUD stays outside Prefs.KEYS and is searchable");
+
+        // Regression checks for tablet no-hero header scroll translation & TV-series HD poster
+        // guards
+        check(
+                MobileHomePage.computeFloatingHeaderTranslationY(0, false, 900, 120) == 0f
+                        && MobileHomePage.computeFloatingHeaderTranslationY(60, false, 900, 120)
+                                == -60f
+                        && MobileHomePage.computeFloatingHeaderTranslationY(240, false, 900, 120)
+                                == -120f
+                        && MobileHomePage.computeFloatingHeaderTranslationY(240, true, 900, 120)
+                                == -240f,
+                "Tablet home without immersive Hero scrolls floating header off-screen cleanly with scrollY");
+        check(
+                MobileDetailScreen.shouldAcceptPosterBitmap(0, 0, 240, 360, false)
+                        && MobileDetailScreen.shouldAcceptPosterBitmap(240, 360, 720, 1080, true)
+                        && !MobileDetailScreen.shouldAcceptPosterBitmap(720, 1080, 240, 360, false)
+                        && !MobileDetailScreen.shouldAcceptPosterBitmap(720, 1080, 720, 1080, false)
+                        && MobileDetailScreen.shouldAcceptPosterBitmap(720, 1080, 720, 1080, true),
+                "MobileDetailScreen.shouldAcceptPosterBitmap blocks low-res overwrite of HD posters");
+        check(
+                "庆余年".equals(SeasonParser.stripSeriesEditionSuffix("庆余年 第二季"))
+                        && "繁花".equals(SeasonParser.stripSeriesEditionSuffix("繁花 沪语版"))
+                        && "庆余年".equals(SeasonParser.stripSeriesEditionSuffix("庆余年（未删减版）"))
+                        && readUtf8(
+                                        root,
+                                        "android-mobile/src/main/java/com/pilipala/marcomovie/ImmersivePoster.java")
+                                .contains("stripSeriesEditionSuffix("),
+                "SeasonParser.stripSeriesEditionSuffix + ImmersivePoster normalizes TV series season/edition suffixes");
+        check(
+                "https://puui.qpic.cn/vcover_vt_pic/0/abc123/0"
+                                .equals(
+                                        ImageLoader.upgradePosterUrl(
+                                                "https://puui.qpic.cn/vcover_vt_pic/0/abc123/332",
+                                                true))
+                        && "https://pic1.iqiyipic.com/image/a.jpg"
+                                .equals(
+                                        ImageLoader.upgradePosterUrl(
+                                                "https://pic1.iqiyipic.com/image/a_260_360.jpg",
+                                                true))
+                        && "https://1img.hitv.com/poster/a.jpg"
+                                .equals(
+                                        ImageLoader.upgradePosterUrl(
+                                                "https://1img.hitv.com/poster/a.jpg_220x308.jpg",
+                                                true)),
+                "ImageLoader.upgradePosterUrl promotes Tencent/iQIYI/MangoTV CDN detail posters to full resolution");
+    }
+
+    private static void test12_TenPointMobileUxOverhaul(Path root) throws Exception {
+        String javaBase = "android-mobile/src/main/java/com/pilipala/marcomovie/";
+
+        // Item 1: Safe sheet height & compact subtitle HUD adjuster width
+        check(
+                MobileBottomSheet.computeSafeSheetMaxHeightPx(1080, 120, 60)
+                                == Math.round(1080 * 0.76f)
+                        && MobileBottomSheet.computeSafeSheetMaxHeightPx(384, 80, 48) <= 244
+                        && PlaybackControls.computeSubtitleAdjusterCardWidthPx(1080, 72, 36, 1140)
+                                == 936
+                        && PlaybackControls.computeSubtitleAdjusterCardWidthPx(2376, 72, 36, 1140)
+                                == 1140,
+                "Pillar 12 (Item 1): MobileBottomSheet safe height and subtitle adjuster card width prevent overflow");
+        String controlsSrc = readUtf8(root, javaBase + "PlaybackControls.java");
+        check(
+                controlsSrc.contains("\"mobile-subtitle-adjuster-card\"")
+                        && controlsSrc.contains("computeSubtitleAdjusterCardWidthPx("),
+                "Pillar 12 (Item 1): PlaybackControls renders compact centered mobile subtitle HUD card");
+
+        // Item 2: Free screen edge movement for corner HUD (all the way to topPx == 0)
+        MobilePlayerOverlay.CornerPlacement edgeTopLeft =
+                MobilePlayerOverlay.computeCornerPlacement(
+                        2376,
+                        1152,
+                        220,
+                        44,
+                        120,
+                        0,
+                        0,
+                        48,
+                        MobilePlayerOverlay.ANCHOR_TOP_RIGHT,
+                        -3000,
+                        -2000,
+                        24,
+                        20);
+        check(
+                edgeTopLeft.leftPx == 0 && edgeTopLeft.topPx == 0,
+                "Pillar 12 (Item 2): computeCornerPlacement allows reaching exact (0, 0) top-left screen boundary");
+
+        // Item 3: Danmu linear slider bounds (1..14 rows, 10..30sp, 0.50x..2.00x, 0..100%) + clip
+        DanmuSettingsPanel.DanmuConfig linearCfg =
+                new DanmuSettingsPanel.DanmuConfig(
+                        true,
+                        "",
+                        "",
+                        "",
+                        0.00f,
+                        0.50f,
+                        13.7f,
+                        1.42f,
+                        0L,
+                        true,
+                        true,
+                        true,
+                        1,
+                        Collections.<String>emptyList(),
+                        false);
+        check(
+                DanmuSettingsPanel.clampMaxRows(1, false) == 1
+                        && DanmuSettingsPanel.clampMaxRows(14, false) == 14
+                        && DanmuSettingsPanel.clampMaxRows(1, true) == 2
+                        && DanmuSettingsPanel.clampMaxRows(14, true) == 8
+                        && Math.abs(DanmuSettingsPanel.clampFontSize(10f, false) - 10f) < 0.01f
+                        && Math.abs(DanmuSettingsPanel.clampFontSize(30f, false) - 30f) < 0.01f
+                        && Math.abs(DanmuSettingsPanel.clampFontSize(13.74f, false) - 13.7f) < 0.01f
+                        && Math.abs(DanmuSettingsPanel.clampOpacity(0f)) < 0.01f
+                        && Math.abs(DanmuSettingsPanel.clampOpacity(1f) - 1f) < 0.01f
+                        && Math.abs(DanmuSettingsPanel.clampSpeed(0.50f) - 0.50f) < 0.01f
+                        && Math.abs(DanmuSettingsPanel.clampSpeed(2.00f) - 2.00f) < 0.01f
+                        && linearCfg.maxRows == 1
+                        && Math.abs(linearCfg.fontSizeSp - 13.7f) < 0.05f
+                        && Math.abs(linearCfg.speedMultiplier - 1.42f) < 0.01f
+                        && Math.abs(linearCfg.opacity) < 0.01f
+                        && DanmuSegmentCache.LayoutEngine.MIN_ROWS == 1,
+                "Pillar 12 (Item 3): Danmu linear ranges support 1..14 rows, 10..30sp, 0.50x..2.00x, and 0..100%");
+        String danmuSrc = readUtf8(root, javaBase + "DanmuSettingsPanel.java");
+        check(
+                danmuSrc.contains("canvas.clipRect(")
+                        && danmuSrc.contains("scroll.setClipChildren(true)")
+                        && danmuSrc.contains("makeLinearSlider("),
+                "Pillar 12 (Item 3): DanmuSettingsPanel clips scroll viewport cleanly below header and uses SeekBar sliders");
+
+        // Items 4 & 5: Multi-depot sync search + One-Tap Search All + default split 2+ column grid
+        String searchSrc = readUtf8(root, javaBase + "MobileSearchPage.java");
+        check(
+                MobileSearchPage.DEFAULT_SEARCH_SIDEBAR
+                        && MobileSearchPage.resolveSearchGridColumns(260f) == 2
+                        && MobileSearchPage.resolveSearchGridColumns(400f) == 3
+                        && MobileSearchPage.resolveSearchGridColumns(600f) == 4
+                        && searchSrc.contains("\"search-multi-source-btn\"")
+                        && searchSrc.contains("\"search-all-depots-btn\"")
+                        && searchSrc.contains("ownerConfig"),
+                "Pillar 12 (Items 4-5): MobileSearchPage defaults to left-right split grid with multi-depot search & one-tap search all");
+
+        // Item 6: Bounded source name width on Home header
+        check(
+                MobileHomePage.computeMaxSourceLabelWidthPx(1080, 420, 180, 186, 444) <= 294
+                        && MobileHomePage.computeMaxSourceLabelWidthPx(2000, 400, 0, 180, 444)
+                                == 444,
+                "Pillar 12 (Item 6): MobileHomePage caps top source label width inside available header row");
+
+        // Item 7: Capsule drag reorder & slot hit-test
+        java.util.List<String> capsuleSlots =
+                new java.util.ArrayList<>(
+                        java.util.Arrays.asList(
+                                MobileHomeSections.ID_WIDESCREEN_RADAR,
+                                MobileHomeSections.ID_EDITORIAL_PICKS,
+                                MobileHomeSections.ID_HOT_STREAM));
+        check(
+                MobileHomeSections.reorderCuratedSlot(capsuleSlots, 0, 2)
+                        && MobileHomeSections.ID_WIDESCREEN_RADAR.equals(capsuleSlots.get(2))
+                        && MobileHomeSections.hitTestCapsuleSlot(
+                                        120f,
+                                        60f,
+                                        new int[] {0, 100},
+                                        new int[] {0, 0},
+                                        new int[] {90, 200},
+                                        new int[] {80, 80})
+                                == 1,
+                "Pillar 12 (Item 7): MobileHomeSections capsule reorder and touch slot hit-testing work accurately");
+
+        // Item 8: Decluttered settings sub-pages preserve all searchable ms-* keys
+        String settingsSrc = readUtf8(root, javaBase + "MobileSettingsScreen.java");
+        boolean allKeysPresent = true;
+        String missingKey = "";
+        for (MobileSettingsIndex.Entry entry : MobileSettingsIndex.all()) {
+            if (!settingsSrc.contains("\"" + entry.key + "\"")) {
+                allKeysPresent = false;
+                missingKey = entry.key;
+                break;
+            }
+        }
+        check(
+                allKeysPresent && settingsSrc.contains("addCollapsibleAdvancedSection("),
+                "Pillar 12 (Item 8): decluttered MobileSettingsScreen preserves all MobileSettingsIndex keys (missing="
+                        + missingKey
+                        + ")");
+
+        // Items 9 & 10: Depot small-card grid, anchored ... bubble, resident parent sheet & zero
+        // legacy glass leak
+        int[] belowPos =
+                SourcePickerLayout.computeAnchoredBubblePosition(
+                        1080, 2376, 0, 120, 0, 48, 920, 400, 96, 96, 672, 600, 36);
+        int[] flipUpPos =
+                SourcePickerLayout.computeAnchoredBubblePosition(
+                        1080, 2376, 0, 120, 0, 48, 920, 1950, 96, 96, 672, 600, 36);
+        String pickerSrc = readUtf8(root, javaBase + "SourcePicker.java");
+        String shellSrc = readUtf8(root, javaBase + "MobileRootShell.java");
+        check(
+                belowPos[0] >= 36
+                        && belowPos[0] + 672 <= 1080 - 36
+                        && belowPos[1] >= 496
+                        && flipUpPos[1] + 600 <= 1950
+                        && pickerSrc.contains("showMobileDepotCardsSheet(")
+                        && pickerSrc.contains("showAnchoredSiteBubble(")
+                        && pickerSrc.contains("showMobileFullSourceSheet(")
+                        && pickerSrc.contains("showMobileBatchManageSheet(")
+                        && shellSrc.contains("SourcePicker.showAnchoredSiteBubble(")
+                        && shellSrc.contains("rebuildCards[0]"),
+                "Pillar 12 (Items 9-10): SourcePicker small-card depots, anchored bubble geometry, and resident sheet flows verified");
+    }
+
+    private static void writePbVarint(java.io.ByteArrayOutputStream out, long v) {
+        while ((v & ~0x7fL) != 0L) {
+            out.write((int) ((v & 0x7fL) | 0x80L));
+            v >>>= 7;
+        }
+        out.write((int) v);
+    }
+
+    private static void writePbTag(java.io.ByteArrayOutputStream out, int field, int wire) {
+        writePbVarint(out, ((long) field << 3) | (wire & 7L));
+    }
+
+    private static void writePbBytes(java.io.ByteArrayOutputStream out, int field, byte[] payload) {
+        writePbTag(out, field, 2);
+        writePbVarint(out, payload.length);
+        out.write(payload, 0, payload.length);
+    }
+
+    private static void writePbString(java.io.ByteArrayOutputStream out, int field, String s)
+            throws Exception {
+        writePbBytes(out, field, s.getBytes(java.nio.charset.StandardCharsets.UTF_8));
+    }
+
+    private static byte[] buildProtoBacktraceFrame(
+            long relPc, String file, String func, long offset, String buildId) throws Exception {
+        java.io.ByteArrayOutputStream frame = new java.io.ByteArrayOutputStream();
+        writePbTag(frame, 1, 0);
+        writePbVarint(frame, relPc);
+        if (func != null && !func.isEmpty()) {
+            writePbString(frame, 4, func);
+        }
+        if (offset > 0L) {
+            writePbTag(frame, 5, 0);
+            writePbVarint(frame, offset);
+        }
+        if (file != null && !file.isEmpty()) {
+            writePbString(frame, 6, file);
+        }
+        if (buildId != null && !buildId.isEmpty()) {
+            writePbString(frame, 8, buildId);
+        }
+        return frame.toByteArray();
+    }
+
+    private static byte[] buildProtoThreadMapEntry(int tid, String name, byte[][] frames)
+            throws Exception {
+        java.io.ByteArrayOutputStream thr = new java.io.ByteArrayOutputStream();
+        writePbTag(thr, 1, 0);
+        writePbVarint(thr, tid);
+        writePbString(thr, 2, name);
+        for (byte[] f : frames) {
+            writePbBytes(thr, 4, f);
+        }
+        java.io.ByteArrayOutputStream entry = new java.io.ByteArrayOutputStream();
+        writePbTag(entry, 1, 0);
+        writePbVarint(entry, tid);
+        writePbBytes(entry, 2, thr.toByteArray());
+        return entry.toByteArray();
+    }
+
+    private static void test13_NativeCrashFixAndTombstoneProto(Path root) throws Exception {
+        // 1. Real AOSP Tombstone protobuf with 15 preceding idle threads + >240-char abort_message
+        java.io.ByteArrayOutputStream tomb = new java.io.ByteArrayOutputStream();
+        writePbTag(tomb, 6, 0);
+        writePbVarint(tomb, 2048); // crashing tid
+
+        java.io.ByteArrayOutputStream sig = new java.io.ByteArrayOutputStream();
+        writePbTag(sig, 1, 0);
+        writePbVarint(sig, 6);
+        writePbString(sig, 2, "SIGABRT");
+        writePbString(sig, 4, "SI_TKILL");
+        writePbBytes(tomb, 10, sig.toByteArray());
+
+        String longAbort =
+                "JNI DETECTED ERROR IN APPLICATION: jni GetArrayLength failed on URL https://secret.example/key?token=xyz123 "
+                        + "with extended diagnostics padding to exceed the legacy 240-character extractor threshold "
+                        + "padding-padding-padding-padding-padding-padding-padding-padding-padding-padding-end";
+        writePbString(tomb, 14, longAbort);
+
+        java.io.ByteArrayOutputStream cause = new java.io.ByteArrayOutputStream();
+        writePbString(cause, 1, "Abort caused by Python bridge OOM check");
+        writePbBytes(tomb, 15, cause.toByteArray());
+
+        for (int i = 0; i < 15; i++) {
+            byte[] idleFrame =
+                    buildProtoBacktraceFrame(
+                            0x1234L + i, "/system/lib64/libc.so", "__epoll_pwait", 12L, "abcd" + i);
+            writePbBytes(
+                    tomb,
+                    16,
+                    buildProtoThreadMapEntry(2000 + i, "Binder:" + i, new byte[][] {idleFrame}));
+        }
+        byte[] crashFrame0 =
+                buildProtoBacktraceFrame(
+                        0x4a20L,
+                        "/data/app/~~abc/com.pilipala.marcomovie--1/lib/arm64/libmarco_python.so",
+                        "Java_com_pilipala_marcomovie_NativePythonEngine_nativeCall",
+                        24L,
+                        "deadbeef1234");
+        byte[] crashFrame1 =
+                buildProtoBacktraceFrame(
+                        0x8b10L,
+                        "/data/app/~~abc/com.pilipala.marcomovie--1/lib/arm64/libpython3.11.so",
+                        "PyObject_Vectorcall",
+                        8L,
+                        "23d76ada");
+        writePbBytes(
+                tomb,
+                16,
+                buildProtoThreadMapEntry(
+                        2048, "movie-native-python", new byte[][] {crashFrame0, crashFrame1}));
+
+        String decoded = CrashReportStore.extractSanitizedNativeTrace(tomb.toByteArray());
+        check(
+                decoded.contains("Signal: SIGABRT (SI_TKILL)")
+                        && decoded.contains("AbortMessage:")
+                        && !decoded.contains("xyz123")
+                        && decoded.contains("CrashingThread: tid=2048 (movie-native-python)")
+                        && decoded.contains("libmarco_python.so")
+                        && decoded.contains("libpython3.11.so"),
+                "Pillar 13: extractSanitizedNativeTrace decodes AOSP Tombstone protobuf crashing thread, long abort_message, and redacts secrets");
+
+        String fpPy =
+                CrashReportStore.computeFingerprint(
+                        CrashReportStore.KIND_NATIVE,
+                        "reason_5_sig_6",
+                        "ProcessExitReason: 5\n" + decoded);
+        String fpMpv =
+                CrashReportStore.computeFingerprint(
+                        CrashReportStore.KIND_NATIVE,
+                        "reason_5_sig_6",
+                        "ProcessExitReason: 5\nCrashingThread: tid=3001 (mpv)\n  #00 pc 0x999 /lib/arm64/libmpv.so (mpv_render+4)");
+        check(
+                !"a27b5903af2c".equals(fpPy) && !fpPy.equals(fpMpv),
+                "Pillar 13: native crash computeFingerprint hashes distinct crashing frames cleanly");
+
+        // 2. NativePythonEngine dynload read-only hardening + cleanup
+        java.nio.file.Path pyDir = Files.createTempDirectory("mm-dynload-perm-");
+        java.io.File soFile = pyDir.resolve("_ssl.cpython-311.so").toFile();
+        try {
+            Files.write(soFile.toPath(), new byte[] {1, 2, 3, 4});
+            NativePythonEngine.hardenDynloadPermissions(pyDir.toFile());
+            boolean readableAfter = soFile.canRead();
+            NativePythonEngine.makeWritableRecursive(pyDir.toFile());
+            boolean writableAfter = soFile.canWrite();
+            check(
+                    readableAfter && writableAfter,
+                    "Pillar 13: NativePythonEngine.hardenDynloadPermissions + makeWritableRecursive maintain clean lifecycle");
+        } finally {
+            try {
+                NativePythonEngine.makeWritableRecursive(pyDir.toFile());
+                soFile.delete();
+                Files.deleteIfExists(pyDir);
+            } catch (Exception ignored) {
+            }
+        }
+
+        // 3. Cross-depot foreign spider.jar isolation
+        Cms.Config primary = new Cms.Config();
+        primary.spider = "https://a.example/spider.jar";
+        Cms.Config secondary = new Cms.Config();
+        secondary.spider = "https://b.example/other.jar";
+
+        Cms.Site crossCspForeign = new Cms.Site();
+        crossCspForeign.type = 3;
+        crossCspForeign.api = "csp_AppYsV2";
+        crossCspForeign.ownerConfig = secondary;
+
+        Cms.Site crossCspSameJar = new Cms.Site();
+        crossCspSameJar.type = 3;
+        crossCspSameJar.api = "csp_AppYsV2";
+        crossCspSameJar.jar = "https://a.example/spider.jar";
+        crossCspSameJar.ownerConfig = secondary;
+
+        Cms.Site crossPy = new Cms.Site();
+        crossPy.type = 3;
+        crossPy.api = "https://b.example/spider.py";
+        crossPy.ownerConfig = secondary;
+
+        check(
+                !SourceController.isSafeCrossDepotSite(primary, crossCspForeign)
+                        && SourceController.isSafeCrossDepotSite(primary, crossCspSameJar)
+                        && SourceController.isSafeCrossDepotSite(primary, crossPy),
+                "Pillar 13: SourceController.isSafeCrossDepotSite isolates foreign cross-depot JAR runtimes while keeping same-JAR and script/CMS sites");
+
+        // 4. Native C & CPython runner hardening guards
+        String bridgeSrc = readUtf8(root, "android-mobile/src/main/cpp/python_bridge.c");
+        String runnerSrc =
+                readUtf8(root, "android-mobile/src/main/assets/python-native/android_runner.py");
+        check(
+                !bridgeSrc.contains("setenv(")
+                        && bridgeSrc.contains("configure_runtime")
+                        && runnerSrc.contains("def configure_runtime(")
+                        && runnerSrc.contains("_DEFAULT_SOCKET_TIMEOUT"),
+                "Pillar 13: python_bridge.c removes C setenv() race and android_runner.py enforces socket/requests timeouts");
+    }
+
+    private static void test14_ShortDramaCookieSyncAndPopupOverhaul(Path root) throws Exception {
+        // 1. Short Drama mode icons & portrait player HUD wiring
+        check(
+                MobileIcons.IC_SHORT_DRAMA == 57 && MobileIcons.IC_EPISODES == 58,
+                "Pillar 14: MobileIcons exposes IC_SHORT_DRAMA=57 and IC_EPISODES=58");
+        String inlineSrc =
+                readUtf8(
+                        root,
+                        "android-mobile/src/main/java/com/pilipala/marcomovie/MobileInlinePlayer.java");
+        String ctrlSrc =
+                readUtf8(
+                        root,
+                        "android-mobile/src/main/java/com/pilipala/marcomovie/PlaybackController.java");
+        String chromeSrc =
+                readUtf8(
+                        root,
+                        "android-mobile/src/main/java/com/pilipala/marcomovie/PlayerChrome.java");
+        String gestureSrc =
+                readUtf8(
+                        root,
+                        "android-mobile/src/main/java/com/pilipala/marcomovie/TouchPlayerGesture.java");
+        check(
+                inlineSrc.contains("\"inline-short-drama\"")
+                        && ctrlSrc.contains("setShortDramaMode(")
+                        && ctrlSrc.contains("isShortDramaMode(")
+                        && chromeSrc.contains("mobile-portrait-rail")
+                        && chromeSrc.contains("player-short-drama-badge")
+                        && gestureSrc.contains("portraitSideRail"),
+                "Pillar 14: Short drama portrait toggle, controller state, portrait HUD rail & touch pass-through wired cleanly");
+
+        // 2. 11-drive multi-depot netdisk cookie sync & LocalProxy /file/ sandboxing
+        check(
+                NetdiskCookieSync.SUPPORTED_DRIVES.length == 12,
+                "Pillar 14: NetdiskCookieSync keeps 12 provider identities distinct");
+        java.nio.file.Path tvSandbox = Files.createTempDirectory("mm-tv-sandbox-");
+        try {
+            java.io.File tvDir = tvSandbox.resolve("TV").toFile();
+            tvDir.mkdirs();
+            java.io.File tokenFile = new java.io.File(tvDir, "tokenm.json");
+            Files.write(tokenFile.toPath(), "{}".getBytes(StandardCharsets.UTF_8));
+            java.util.Map<String, String> dummy = Collections.singletonMap("quark", "test-session");
+            java.net.URI link =
+                    java.net.URI.create(
+                            String.valueOf(
+                                    NetdiskCookieSync.rewriteSiteExtForRuntime(
+                                            "tokenm.json", "", "", dummy, 9980, "fixture")));
+            String grant = link.getQuery().substring("grant=".length());
+            check(
+                    NetdiskCookieSync.hasFileGrant(link.getPath(), grant)
+                            && !NetdiskCookieSync.hasFileGrant(link.getPath(), "")
+                            && !NetdiskCookieSync.hasFileGrant("/file/TV/bili.txt", grant),
+                    "A synchronized local account link grants access only to its named file");
+            Cms.Config first = new Cms.Config();
+            first.origin = "fixture-one";
+            Cms.Config second = new Cms.Config();
+            second.origin = "fixture-two";
+            Cms.Site member = new Cms.Site();
+            member.key = "site";
+            member.api = "api-one";
+            String scope = NetdiskCookieSync.siteScope(first, member);
+            check(
+                    !scope.isEmpty() && !scope.equals(NetdiskCookieSync.siteScope(second, member)),
+                    "Account sharing does not follow reused source keys across subscriptions");
+            member.api = "api-two";
+            check(
+                    !scope.equals(NetdiskCookieSync.siteScope(first, member)),
+                    "Changed source adapter requires another explicit sync");
+            List<java.io.File> roots = Collections.singletonList(tvDir);
+            check(
+                    LocalProxy.resolveSandboxedTvFile("/file/TV/tokenm.json", roots) != null
+                            && LocalProxy.resolveSandboxedTvFile("/file/../secrets.xml", roots)
+                                    == null
+                            && LocalProxy.resolveSandboxedTvFile(
+                                            "/file/tv/../../outside.txt", roots)
+                                    == null
+                            && LocalProxy.resolveSandboxedTvFile("/file/TV/config.json", roots)
+                                    == null,
+                    "Pillar 14: LocalProxy.resolveSandboxedTvFile allows TV token files while blocking traversal & sensitive files");
+        } finally {
+            try {
+                java.io.File tvDir = tvSandbox.resolve("TV").toFile();
+                new java.io.File(tvDir, "tokenm.json").delete();
+                tvDir.delete();
+                Files.deleteIfExists(tvSandbox);
+            } catch (Exception ignored) {
+            }
+        }
+
+        // 3. Legacy TV popup overhaul & decluttered mobile Settings verification
+        String accountSrc =
+                readUtf8(
+                        root,
+                        "android-mobile/src/main/java/com/pilipala/marcomovie/AccountPanel.java");
+        String settingsSrc =
+                readUtf8(
+                        root,
+                        "android-mobile/src/main/java/com/pilipala/marcomovie/MobileSettingsScreen.java");
+        check(
+                accountSrc.contains("\"netdisk-sync-all-sources\"")
+                        && !accountSrc.contains("LoginShow.show(")
+                        && PluginDialogStyler.isExemptTagForTest("mobile-drawer"),
+                "Pillar 14: AccountPanel replaces LoginShow with mobile bottom sheet & wires netdisk-sync-all-sources");
+        check(
+                settingsSrc.contains("CloudSyncDialog.compactSettingsBadge(a)")
+                        && settingsSrc.contains("showPlaybackAvSheet(")
+                        && settingsSrc.contains("showPlaybackExtraSheet(")
+                        && settingsSrc.contains("buildCompactContactGridCard(")
+                        && settingsSrc.contains("\"ms-netdisk-sync-all\""),
+                "Pillar 14: MobileSettingsScreen uses compact status badge, focused playback sheets, 2x2 contact grid & cookie sync row");
     }
 }

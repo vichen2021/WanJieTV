@@ -10,10 +10,10 @@ ALLOWED_HOSTS={'nodejs.org','api.github.com','release-assets.githubusercontent.c
  'perfectionkills.com','www.engr.mun.ca','android.git.kernel.org','fsf.org','www.gnu.org',
  'gnu.org','www.fsf.org','barcode4j.sourceforge.net','maven.aliyun.com','10.0.2.2','127.0.0.1','localhost','…','x',
  'm.douban.com','movie.douban.com','www.douban.com','img1.doubanio.com','img2.doubanio.com','img3.doubanio.com','cn.bing.com','tse1-mm.cn.bing.net','tse2-mm.cn.bing.net','tse3-mm.cn.bing.net','tse4-mm.cn.bing.net','www.tuxiaobei.com','m.youlai.cn','www.huya.com','mp.huya.com','m.douyu.com','api.bilibili.com','www.bilibili.com','search.bilibili.com','i0.hdslb.com','i1.hdslb.com','i2.hdslb.com',
- 'pub.dev','www.6huo.com','api.bgm.tv','bgm.tv','lain.bgm.tv','baike.baidu.com','baike.so.com','v.qq.com','weibo.com',
+ 'pub.dev','www.6huo.com','api.bgm.tv','bgm.tv','lain.bgm.tv','baike.baidu.com','baike.so.com','v.qq.com','pd.qq.com','weibo.com',
  'cj.ffzyapi.com','tyyszy.com','bfzyapi.com','caiji.dyttzyapi.com','cj.lziapi.com','suoniapi.com','cj.rycjapi.com','hhzyapi.com','jszyapi.com','ikunzyapi.com','subocaiji.com','api.xinlangapi.com','www.hongniuzy2.com','caiji.moduapi.cc','360zy.com','zuidazy.me',
  'uop.quark.cn','pan.quark.cn','drive.quark.cn','drive-pc.quark.cn','drive-social-api.quark.cn','su.quark.cn','www.wogg.net','api.open.uc.cn','drive.uc.cn','su.uc.cn','passport.baidu.com','pan.baidu.com','wappass.baidu.com','passport.aliyundrive.com','www.aliyundrive.com','www.alipan.com','api.qrserver.com','www.mdzypic.com','dav.jianguoyun.com',
- 'api.themoviedb.org','image.tmdb.org','api.theintrodb.org','api.trakt.tv','api.mdblist.com','api.assrt.net','api.opensubtitles.com','api.dandanplay.net','api.deepseek.com','dashscope.aliyuncs.com','api.siliconflow.cn','api.moonshot.cn','open.bigmodel.cn'}
+ 'api.themoviedb.org','image.tmdb.org','api.theintrodb.org','api.trakt.tv','api.mdblist.com','api.assrt.net','api.opensubtitles.com','api.dandanplay.net','api.deepseek.com','dashscope.aliyuncs.com','api.siliconflow.cn','api.moonshot.cn','open.bigmodel.cn','api.openai.com','auth.openai.com','api.anthropic.com','generativelanguage.googleapis.com','openrouter.ai','auth.kimi.com','api.kimi.com','api.githubcopilot.com'}
 
 # Permit documentation/example URLs only in the pinned upstream text files. A changed
 # file goes through normal host review again. Private-value scanning remains active.
@@ -26,9 +26,14 @@ TEST_AUTHORITIES = {
     'android-tv/tests/CmsAccountChecks.java': {'example.org'},
     'flutter/lib/core/cms_origin.dart': {'(?:$_dnsLabel(?:'},
     'flutter/test/app_notices_test.dart': {'user:pass@cms.wanjie.test', '.', 'bad..host', '${', '[::1]:8443'},
+    # Placeholder in the Lite source engine's multi-quality array example.
+    'lite/src/main/java/com/pilipala/marcomovie/lite/LiteSourceEngine.java': {'...'},
+    'flutter/test/fixtures/harmony_art/README.md': {'mango.blender.org'},
     'android-tv/tests/DrpyChecks.java': {'new:login@127.0.0.1:', 'user:p%2Bss@', 'user:pass@', 'user:p%2Bss@source.test', 'user:pass@source.test'},
     'android-tv/tests/GuardChecks.java': {'user:pass@media.test'},
+    'android-mobile/tests/MobileIos077ParityChecks.java': {'115.com', 'account.bilibili.com', 'yun.123pan.cn', 'evil.invalid@yun.123pan.cn'},
     'android-mobile/tests/DrpyChecks.java': {'new:login@127.0.0.1:', 'user:p%2Bss@', 'user:pass@', 'user:p%2Bss@source.test', 'user:pass@source.test'},
+    'android-mobile/tests/MobileUiRedesignChecks.java': {'puui.qpic.cn', 'pic1.iqiyipic.com', '1img.hitv.com'},
     'android-mobile/tests/GuardChecks.java': {'user:pass@media.test'},
     'flutter/test/drpy_cancellation_test.dart': {'user:pass@fixture.invalid'},
     'flutter/test/drpy_host_test.dart': {'user:secret@fixture.invalid'},
@@ -80,6 +85,7 @@ TEST_AUTHORITIES = {
     'macos/test/app_log_test.dart': {'user:super_secret_pw@dav.jianguoyun.com', 'user:[REDACTED]@dav.jianguoyun.com'},
     'android-tv/tests/LaneEChecks.java': {'user:secret@127.0.0.1:'},
     'android-tv/tests/LiveNetworkChecks.java': {'127.0.0.2', '127.0.0.2:'},
+    'android-tv/tests/TvPlaybackMultiSourceChecks.java': {'api.example.com', 'cdn.example.com', 'valid-', 'big-', '...'},
     'android-mobile/tests/LaneEChecks.java': {'user:secret@127.0.0.1:'},
     'android-mobile/tests/LiveNetworkChecks.java': {'127.0.0.2', '127.0.0.2:'},
     'flutter/test/security_hardening_test.dart': {'192.168.1.10:5005'},
@@ -96,6 +102,7 @@ TEST_AUTHORITIES = {
     'shared/conformance/case_05_hex2423/expected.json': {'2423.example.com'},
     'shared/conformance/case_06_base64/meta.json': {'example.com'},
     'shared/conformance/case_06_base64/expected.json': {'base64.example.com'},
+    'ios/Tests/MarcoIOSCoreTests/EcosystemAndPrivacyTests.swift': {'10.0.2.15:18652'},
 }
 
 # Exact SHA-256 hashes of reviewed binary/text conformance inputs under shared/conformance/.
@@ -135,6 +142,10 @@ LAN_IP_TEST_FILES = {
 # Pinned interpreter dependencies and their primary documentation are reviewed
 # only for the isolated native experiment, never for imported source defaults.
 EXPERIMENT_HOSTS = {
+    # Sources and redistribution notices for Apple TV's licensed UI-test film stills.
+    '.github/scripts/appletv-film-presskit.py': {'mango.blender.org'},
+    'tvos/Tests/DiscoverShowcaseAssets/README.md': {'mango.blender.org', 'download.blender.org', 'studio.blender.org', 'creativecommons.org'},
+    'tvos/Tests/DiscoverShowcaseAssets/TEARS-OF-STEEL.md': {'mango.blender.org', 'download.blender.org', 'creativecommons.org'},
     'scripts/ios_cpython/run_cpython_probe.py': {'files.pythonhosted.org'},
     'scripts/ios_cpython/pure-dependencies.lock.json': {'files.pythonhosted.org', 'pypi.org'},
     'scripts/prepare_ios_python_runtime.py': {'files.pythonhosted.org'},
@@ -154,11 +165,33 @@ EXPERIMENT_HOSTS = {
 # and account. Keep review scoped to the adapter rather than permitting these
 # hosts in arbitrary public files. Synthetic media URLs stay test-scoped above.
 CLOUD_SHARE_HOSTS = {
+    # Android TV's optional public episode metadata, official image host and attribution.
+    'android-tv/src/main/java/com/pilipala/marcomovie/TvEpisodeMaze.java': {'api.tvmaze.com', 'static.tvmaze.com'},
+    'android-tv/src/main/java/com/pilipala/marcomovie/SettingsScreen.java': {'www.tvmaze.com'},
+    'android-tv/tests/TvEpisodeMetadataChecks.java': {'api.tvmaze.com', 'static.tvmaze.com'},
+    # Public Bilibili login, watch and short links selected in the mobile player.
+    'android-mobile/src/main/java/com/pilipala/marcomovie/BiliPlayback.java': {'b23.tv', 'passport.bilibili.com', 'player.bilibili.com'},
     'android-tv/src/main/java/com/github/catvod/crawler/Spider.java': {'223.5.5.5', '1.12.12.12'},
+    'lite/src/main/java/com/github/catvod/crawler/Spider.java': {'223.5.5.5', '1.12.12.12'},
     'android-tv/src/main/java/com/pilipala/marcomovie/Cms.java': {'223.5.5.5', '1.12.12.12'},
     'android-mobile/src/main/java/com/github/catvod/crawler/Spider.java': {'223.5.5.5', '1.12.12.12'},
     'android-mobile/src/main/java/com/pilipala/marcomovie/Cms.java': {'223.5.5.5', '1.12.12.12'},
+    'android-mobile/src/main/java/com/pilipala/marcomovie/NetdiskAuthService.java': {'auth.aliyundrive.com', 'login.123pan.com', 'passport.bilibili.com', 'qrcodeapi.115.com'},
+    'android-mobile/src/main/java/com/pilipala/marcomovie/ExtendedQrLogin.java': {'www.123pan.com'},
+    'android-mobile/src/main/java/com/pilipala/marcomovie/PersonalNetdiskLibrary.java': {'pc-api.uc.cn', 'd.pcs.baidu.com', 'api.aliyundrive.com', 'auth.aliyundrive.com', 'bj29.api.aliyunpds.com'},
     'flutter/lib/core/ali_share.dart': {'api.aliyundrive.com', 'auth.aliyundrive.com', 'bj29.api.aliyunpds.com'},
+    'flutter/lib/core/ai_service.dart': {
+        'auth.openai.com',
+        'chatgpt.com',
+        'api.openai.com',
+        'api.anthropic.com',
+        'generativelanguage.googleapis.com',
+    },
+    'flutter/lib/ui/ios_ai_settings_page.dart': {
+        'api.openai.com',
+        'api.anthropic.com',
+        'generativelanguage.googleapis.com',
+    },
     'flutter/lib/core/personal_netdisk_library.dart': {'api.aliyundrive.com', 'auth.aliyundrive.com', 'bj29.api.aliyunpds.com'},
     'flutter/lib/core/netdisk_service.dart': {'auth.aliyundrive.com'},
     'flutter/lib/core/cloud_share.dart': {'fast.uc.cn'},
@@ -168,6 +201,31 @@ CLOUD_SHARE_HOSTS = {
     'macos/lib/core/netdisk_service.dart': {'auth.aliyundrive.com'},
     'macos/lib/core/cloud_share.dart': {'fast.uc.cn'},
     'macos/lib/core/doh_resolver.dart': {'dns.alidns.com', 'cloudflare-dns.com', 'dns.google'},
+    'ios/Sources/MarcoIOSCore/Network/DohResolver.swift': {'dns.alidns.com', 'cloudflare-dns.com', 'dns.google'},
+    'ios/Sources/MarcoIOSCore/Network/AliShareClient.swift': {'api.aliyundrive.com', 'auth.aliyundrive.com', 'bj29.api.aliyunpds.com'},
+    'ios/Sources/MarcoIOSCore/Network/CloudShareClient.swift': {
+        'pc-api.uc.cn', 'fast.uc.cn', 'mbd.baidu.com', '115.com', 'webapi.115.com',
+        'pan.xunlei.com', 'api-pan.xunlei.com', 'pan.guangyapan.com', 'cloud.189.cn',
+        'caiyun.139.com', 'share-kd-njs.yun.139.com', 'www.123pan.com',
+        'mypikpak.com', 'api-drive.mypikpak.com', 'user.mypikpak.com',
+    },
+    'ios/Sources/MarcoIOSCore/Network/NetdiskService.swift': {
+        '115.com', 'passportapi.115.com', 'qrcodeapi.115.com', 'auth.aliyundrive.com',
+        'pan.xunlei.com', 'pan.guangyapan.com', 'cloud.189.cn', 'caiyun.139.com',
+        'www.123pan.com', 'mypikpak.com',
+    },
+    'ios/Sources/MarcoIOSCore/Network/NetdiskShareResolver.swift': {'115.com', 'webapi.115.com', 'pc-api.uc.cn', 'fast.uc.cn', 'mbd.baidu.com', 'api.aliyundrive.com', 'auth.aliyundrive.com', 'bj29.api.aliyunpds.com'},
+    'ios/Sources/MarcoIOSCore/Network/PersonalNetdiskLibrary.swift': {
+        '115.com', 'api.aliyundrive.com', 'auth.aliyundrive.com', 'bj29.api.aliyunpds.com',
+        'pc-api.uc.cn', 'd.pcs.baidu.com', 'webapi.115.com',
+        'pan.xunlei.com', 'api-pan.xunlei.com', 'pan.guangyapan.com', 'cloud.189.cn',
+        'caiyun.139.com', 'personal-kd-njs.yun.139.com', 'www.123pan.com',
+        'mypikpak.com', 'api-drive.mypikpak.com', 'user.mypikpak.com',
+    },
+    'ios/Sources/MarcoMovieIOS/NativeServices/NetdiskWebAuthViewController.swift': {
+        'pan.xunlei.com', 'pan.guangyapan.com', 'cloud.189.cn', 'yun.139.com',
+        'www.123pan.com', 'mypikpak.com',
+    },
     'shared/catpaw/drpy-http.cjs': {'223.5.5.5', '1.12.12.12', 'dns.alidns.com', 'cloudflare-dns.com'},
 }
 
@@ -199,6 +257,11 @@ for p in files:
         continue
     if relative.as_posix() in CONFORMANCE_INPUT_SHA256:
         if hashlib.sha256(p.read_bytes()).hexdigest()!=CONFORMANCE_INPUT_SHA256[relative.as_posix()]:issues.append(f'{relative}: unreviewed conformance fixture')
+        continue
+    # Original 4K Tears of Steel press photograph verified against the Apple TV fixture.
+    if relative.as_posix() == 'flutter/test/fixtures/harmony_art/tears-of-steel.jpg':
+        if hashlib.sha256(p.read_bytes()).hexdigest() != '8dfd0b6b85f6b3795564196920b4e31bde8db2568f87f8b1e5aeecb3a7466009':
+            issues.append(f'{relative}: unreviewed film artwork')
         continue
     if relative.as_posix() in {
         'docs/images/donate-alipay.jpg': '2c231a2f751c9640f9271da3941114967e1a78cc75d02919f6e5c3e4345a12a9',
@@ -244,6 +307,9 @@ for p in files:
             host=escaped.group(1).replace('\\.','.').lower() if escaped else authority.split(':')[0].lower().rstrip('.,;')
         else:
             host=authority.split(':')[0].lower().rstrip('.,;')
+        # TMDB TV failover uses only the fixed HTTPS endpoint in the artwork client.
+        if (relative.as_posix() == 'android-tv/src/main/java/com/pilipala/marcomovie/TmdbArtwork.java'
+                and authority == 'api.tmdb.org' and match.group(0).startswith('https://')):continue
         if host in EXPERIMENT_HOSTS.get(relative.as_posix(), set()):continue
         if host in CLOUD_SHARE_HOSTS.get(relative.as_posix(), set()):continue
         if relative.as_posix() in {'flutter/pubspec.lock', 'macos/pubspec.lock'} and host in {'pub.dev','dart.dev'}:continue

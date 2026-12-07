@@ -122,25 +122,31 @@ def verify_source_invariants() -> None:
     if "cipher.getIV()" not in secure_src:
         raise AssertionError("SecureStorage.java must read IV from cipher.getIV()")
 
-    # Every SecureStorage.(getWebdavPass|setWebdavPass|clearWebdavPass) call in CloudSyncDialog
-    # must occur inside a SYNC_EXEC.execute(...) lambda, never directly on the UI thread.
-    call_pattern = re.compile(
-        r"SecureStorage\.(getWebdavPass|setWebdavPass|clearWebdavPass)\s*\("
-    )
-    matches = list(call_pattern.finditer(dialog_src))
-    if len(matches) < 4:
-        raise AssertionError(
-            f"Expected >= 4 SecureStorage WebDAV calls in CloudSyncDialog.java, got {len(matches)}"
-        )
-    for m in matches:
-        window_start = max(0, m.start() - 600)
-        preceding = dialog_src[window_start : m.start()]
-        if "SYNC_EXEC.execute(" not in preceding:
-            line_no = dialog_src.count("\n", 0, m.start()) + 1
-            raise AssertionError(
-                f"CloudSyncDialog.java:{line_no} calls {m.group(0)} outside SYNC_EXEC.execute"
-            )
-    print(f"PASS CloudSyncDialog thread-safety check ({len(matches)} SYNC_EXEC call sites)")
+    # Track the nearest executor or UI post through nested parentheses. Mask strings and
+    # comments without changing offsets so diagnostics still refer to the production source.
+    code = re.sub(r"""//[^\n]*|/\*.*?\*/|"(?:\\.|[^"\\])*"|'(?:\\.|[^'\\])*'""",
+                  lambda m: " " * len(m.group()), dialog_src, flags=re.S)
+    background = {"SYNC_EXEC.execute", "CRED_EXEC.execute", "a.worker.execute"}
+    tokens = re.finditer(
+        r"(?P<call>[\w.]+\.(?:execute|post|postDelayed|runOnUiThread))\s*\("
+        r"|(?P<secret>SecureStorage\.(?:getWebdavPass|setWebdavPass|clearWebdavPass))\s*\("
+        r"|[()]", code)
+    contexts = [False]
+    checked = 0
+    for token in tokens:
+        if token.group() == ")":
+            contexts.pop()
+            continue
+        if token.group("secret"):
+            checked += 1
+            if not contexts[-1]:
+                line_no = dialog_src.count("\n", 0, token.start()) + 1
+                raise AssertionError(f"CloudSyncDialog.java:{line_no} reads/writes credentials outside a worker")
+        call = token.group("call")
+        contexts.append(call in background if call else contexts[-1])
+    if checked < 4:
+        raise AssertionError(f"Expected at least 4 WebDAV credential calls, found {checked}")
+    print(f"PASS CloudSyncDialog thread-safety check ({checked} background call sites)")
 
 
 def run_jvm_checks() -> None:

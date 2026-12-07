@@ -43,6 +43,9 @@ def main() -> int:
     )
     app_sources = [
         ROOT / "android-tv/src/main/java/com/pilipala/marcomovie/UiCompat.java",
+        ROOT / "android-tv/src/main/java/com/pilipala/marcomovie/MotionLoop.java",
+        ROOT / "android-tv/src/main/java/com/pilipala/marcomovie/MotionSpring.java",
+        ROOT / "android-tv/src/main/java/com/pilipala/marcomovie/TvAppleGuideStageView.java",
         ROOT / "android-tv/src/main/java/com/pilipala/marcomovie/OnboardingScreen.java",
         ROOT / "android-tv/src/main/java/com/pilipala/marcomovie/FirstPlayGestureHint.java",
         ROOT / "android-tv/tests/OnboardingStateChecks.java",

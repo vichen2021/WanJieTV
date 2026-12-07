@@ -36,7 +36,7 @@ public protocol PlayerEngineProtocol: AnyObject {
 }
 
 @MainActor
-public final class AVKitPlayerEngine: ObservableObject, PlayerEngineProtocol {
+public final class AVKitPlayerEngine: ObservableObject, PlayerEngineProtocol, PlaybackEngineAdapterProtocol {
     public let avPlayer = AVPlayer()
 
     @Published public private(set) var audioTracks: [PlayerMediaTrackOption] = []
@@ -45,50 +45,180 @@ public final class AVKitPlayerEngine: ObservableObject, PlayerEngineProtocol {
     @Published public private(set) var selectedSubtitleId: String = "off"
     @Published public private(set) var detectedVideoBadge: String = ""
 
+    public private(set) var activeItemToken: UInt64?
+
+    private weak var activeItem: AVPlayerItem?
     private var audibleGroup: AVMediaSelectionGroup?
     private var legibleGroup: AVMediaSelectionGroup?
     private var timeObserver: Any?
     private var endObserver: NSObjectProtocol?
+    private var failedToEndObserver: NSObjectProtocol?
     private var statusObservation: NSKeyValueObservation?
     private var trackLoadTask: Task<Void, Never>?
     private var pendingRate: Float = 1.0
+    private var fallbackTokenCounter: UInt64 = 0
+    private var hasEnteredReadyStateForCurrentItem: Bool = false
+    private var initialSeekCompleted: Bool = true
 
-    public var onProgressTick: ((_ positionMs: Int, _ durationMs: Int) -> Void)?
-    public var onPlaybackEnded: (() -> Void)?
+    public var onProgressTick: ((_ token: UInt64, _ positionMs: Int, _ durationMs: Int) -> Void)?
+    public var onPlaybackEnded: ((_ token: UInt64) -> Void)?
+    public var onPlaybackFailed: ((_ token: UInt64, _ message: String) -> Void)?
 
     public init() {
         let interval = CMTime(seconds: 5.0, preferredTimescale: 600)
         timeObserver = avPlayer.addPeriodicTimeObserver(forInterval: interval, queue: .main) { [weak self] _ in
             Task { @MainActor [weak self] in
-                guard let strongSelf = self else { return }
-                strongSelf.onProgressTick?(strongSelf.currentTimeMs, strongSelf.durationMs)
+                guard let strongSelf = self,
+                      let token = strongSelf.activeItemToken,
+                      let item = strongSelf.activeItem,
+                      strongSelf.avPlayer.currentItem === item,
+                      item.status == .readyToPlay,
+                      strongSelf.initialSeekCompleted
+                else {
+                    return
+                }
+                strongSelf.onProgressTick?(token, strongSelf.currentTimeMs, strongSelf.durationMs)
             }
         }
     }
 
+    public var hasReadyCurrentItem: Bool {
+        guard let item = activeItem, avPlayer.currentItem === item else { return false }
+        return item.status == .readyToPlay && initialSeekCompleted
+    }
+
     public var currentTimeMs: Int {
+        guard let item = activeItem, avPlayer.currentItem === item else { return 0 }
         let sec = CMTimeGetSeconds(avPlayer.currentTime())
         guard sec.isFinite && sec > 0 else { return 0 }
         return Int(sec * 1000.0)
     }
 
     public var durationMs: Int {
-        guard let item = avPlayer.currentItem else { return 0 }
+        guard let item = activeItem, avPlayer.currentItem === item else { return 0 }
         let sec = CMTimeGetSeconds(item.duration)
         guard sec.isFinite && sec > 0 else { return 0 }
         return Int(sec * 1000.0)
     }
 
     public func load(url: URL, initialSeekMs: Int, rate: Float) {
+        fallbackTokenCounter &+= 1
+        load(token: fallbackTokenCounter, url: url, initialSeekMs: initialSeekMs, rate: rate)
+    }
+
+    public func load(token: UInt64, url: URL, initialSeekMs: Int, rate: Float) {
+        stopCurrentItem()
+
+        pendingRate = rate
+        hasEnteredReadyStateForCurrentItem = false
+        initialSeekCompleted = (initialSeekMs <= 0)
+        let item = AVPlayerItem(url: url)
+        activeItemToken = token
+        activeItem = item
+
+        endObserver = NotificationCenter.default.addObserver(
+            forName: .AVPlayerItemDidPlayToEndTime,
+            object: item,
+            queue: .main
+        ) { [weak self] _ in
+            Task { @MainActor [weak self] in
+                guard let strongSelf = self,
+                      strongSelf.activeItemToken == token,
+                      strongSelf.activeItem === item
+                else {
+                    return
+                }
+                strongSelf.onPlaybackEnded?(token)
+            }
+        }
+
+        failedToEndObserver = NotificationCenter.default.addObserver(
+            forName: .AVPlayerItemFailedToPlayToEndTime,
+            object: item,
+            queue: .main
+        ) { [weak self] notification in
+            let err = notification.userInfo?[AVPlayerItemFailedToPlayToEndTimeErrorKey] as? Error
+            let message = err?.localizedDescription ?? "视频播放中断，请重试或切换线路"
+            Task { @MainActor [weak self] in
+                guard let strongSelf = self,
+                      strongSelf.activeItemToken == token,
+                      strongSelf.activeItem === item
+                else {
+                    return
+                }
+                strongSelf.onPlaybackFailed?(token, message)
+            }
+        }
+
+        statusObservation = item.observe(\.status, options: [.initial, .new]) { [weak self] observedItem, _ in
+            let status = observedItem.status
+            let errorMessage = observedItem.error?.localizedDescription ?? "视频资源加载失败，请重试或切换线路"
+            Task { @MainActor [weak self] in
+                guard let strongSelf = self,
+                      strongSelf.activeItemToken == token,
+                      strongSelf.activeItem === observedItem,
+                      strongSelf.avPlayer.currentItem === observedItem
+                else {
+                    return
+                }
+                switch status {
+                case .readyToPlay:
+                    guard !strongSelf.hasEnteredReadyStateForCurrentItem else { return }
+                    strongSelf.hasEnteredReadyStateForCurrentItem = true
+                    if initialSeekMs > 0 {
+                        strongSelf.seekAndResume(initialSeekMs, item: observedItem, token: token)
+                    }
+                    strongSelf.updateNaturalSizeBadge(from: observedItem)
+                    strongSelf.discoverMediaSelectionTracks(for: observedItem, token: token)
+                case .failed:
+                    strongSelf.onPlaybackFailed?(token, errorMessage)
+                default:
+                    break
+                }
+            }
+        }
+
+        avPlayer.replaceCurrentItem(with: item)
+        discoverMediaSelectionTracks(for: item, token: token)
+
+        if initialSeekMs <= 0 {
+            play()
+        }
+    }
+
+    private func seekAndResume(_ milliseconds: Int, item: AVPlayerItem, token: UInt64) {
+        let time = CMTime(value: CMTimeValue(milliseconds), timescale: 1000)
+        avPlayer.seek(to: time, toleranceBefore: .zero, toleranceAfter: .zero) { [weak self] finished in
+            Task { @MainActor [weak self] in
+                guard let self, self.activeItemToken == token, self.activeItem === item else { return }
+                guard finished else {
+                    self.onPlaybackFailed?(token, "无法定位到原播放进度，请重试或切换线路")
+                    return
+                }
+                self.initialSeekCompleted = true
+                self.play()
+            }
+        }
+    }
+
+    public func stopCurrentItem() {
+        avPlayer.pause()
         trackLoadTask?.cancel()
         trackLoadTask = nil
         statusObservation?.invalidate()
         statusObservation = nil
-        if let endObserver = endObserver {
-            NotificationCenter.default.removeObserver(endObserver)
-            self.endObserver = nil
+        if let endObs = endObserver {
+            NotificationCenter.default.removeObserver(endObs)
+            endObserver = nil
         }
-
+        if let failObs = failedToEndObserver {
+            NotificationCenter.default.removeObserver(failObs)
+            failedToEndObserver = nil
+        }
+        activeItemToken = nil
+        activeItem = nil
+        hasEnteredReadyStateForCurrentItem = false
+        initialSeekCompleted = true
         audibleGroup = nil
         legibleGroup = nil
         audioTracks = []
@@ -96,41 +226,7 @@ public final class AVKitPlayerEngine: ObservableObject, PlayerEngineProtocol {
         subtitleTracks = []
         selectedSubtitleId = "off"
         detectedVideoBadge = ""
-        pendingRate = rate
-
-        let item = AVPlayerItem(url: url)
-        endObserver = NotificationCenter.default.addObserver(
-            forName: .AVPlayerItemDidPlayToEndTime,
-            object: item,
-            queue: .main
-        ) { [weak self] _ in
-            Task { @MainActor [weak self] in
-                self?.onPlaybackEnded?()
-            }
-        }
-
-        statusObservation = item.observe(\.status, options: [.new]) { [weak self] observedItem, _ in
-            guard observedItem.status == .readyToPlay else { return }
-            Task { @MainActor [weak self] in
-                guard let strongSelf = self, let readyItem = strongSelf.avPlayer.currentItem else { return }
-                strongSelf.updateNaturalSizeBadge(from: readyItem)
-                strongSelf.discoverMediaSelectionTracks()
-            }
-        }
-
-        avPlayer.replaceCurrentItem(with: item)
-        discoverMediaSelectionTracks()
-
-        if initialSeekMs > 0 {
-            let target = CMTime(value: CMTimeValue(initialSeekMs), timescale: 1000)
-            avPlayer.seek(to: target, toleranceBefore: .zero, toleranceAfter: .zero) { [weak self] _ in
-                Task { @MainActor [weak self] in
-                    self?.play()
-                }
-            }
-        } else {
-            play()
-        }
+        avPlayer.replaceCurrentItem(with: nil)
     }
 
     public func selectAudioTrack(_ track: PlayerMediaTrackOption) {
@@ -177,20 +273,14 @@ public final class AVKitPlayerEngine: ObservableObject, PlayerEngineProtocol {
     }
 
     public func teardown() {
-        avPlayer.pause()
-        trackLoadTask?.cancel()
-        trackLoadTask = nil
-        statusObservation?.invalidate()
-        statusObservation = nil
+        stopCurrentItem()
         if let obs = timeObserver {
             avPlayer.removeTimeObserver(obs)
             timeObserver = nil
         }
-        if let endObs = endObserver {
-            NotificationCenter.default.removeObserver(endObs)
-            endObserver = nil
-        }
-        avPlayer.replaceCurrentItem(with: nil)
+        onProgressTick = nil
+        onPlaybackEnded = nil
+        onPlaybackFailed = nil
     }
 
     private func updateNaturalSizeBadge(from item: AVPlayerItem) {
@@ -208,17 +298,17 @@ public final class AVKitPlayerEngine: ObservableObject, PlayerEngineProtocol {
         }
     }
 
-    private func discoverMediaSelectionTracks() {
+    private func discoverMediaSelectionTracks(for initialItem: AVPlayerItem, token: UInt64) {
         trackLoadTask?.cancel()
         trackLoadTask = Task { [weak self] in
-            guard let initialItem = self?.avPlayer.currentItem else { return }
             let asset = initialItem.asset
             let loadedAudible = try? await asset.loadMediaSelectionGroup(for: .audible)
             let loadedLegible = try? await asset.loadMediaSelectionGroup(for: .legible)
             guard !Task.isCancelled,
                   let strongSelf = self,
-                  let currentItem = strongSelf.avPlayer.currentItem,
-                  currentItem === initialItem
+                  strongSelf.activeItemToken == token,
+                  strongSelf.activeItem === initialItem,
+                  strongSelf.avPlayer.currentItem === initialItem
             else {
                 return
             }
@@ -234,7 +324,7 @@ public final class AVKitPlayerEngine: ObservableObject, PlayerEngineProtocol {
                     )
                 }
                 strongSelf.audioTracks = builtAudio
-                if let currentOpt = currentItem.currentMediaSelection.selectedMediaOption(in: audGroup),
+                if let currentOpt = initialItem.currentMediaSelection.selectedMediaOption(in: audGroup),
                    let currentIdx = audGroup.options.firstIndex(of: currentOpt)
                 {
                     strongSelf.selectedAudioId = "aud_\(currentIdx)"
@@ -259,7 +349,7 @@ public final class AVKitPlayerEngine: ObservableObject, PlayerEngineProtocol {
                     )
                 }
                 strongSelf.subtitleTracks = builtSubs
-                if let currentOpt = currentItem.currentMediaSelection.selectedMediaOption(in: legGroup),
+                if let currentOpt = initialItem.currentMediaSelection.selectedMediaOption(in: legGroup),
                    let currentIdx = legGroup.options.firstIndex(of: currentOpt)
                 {
                     strongSelf.selectedSubtitleId = "sub_\(currentIdx)"
@@ -276,10 +366,47 @@ private struct NativeTvOSPlayerRepresentable: UIViewControllerRepresentable {
     let player: AVPlayer
     let title: String
     let subtitle: String
+    let isLiveStream: Bool
+    let hasEpisodePicker: Bool
+    let vodLineNames: [String]
+    let activeVodLineIndex: Int
+    let liveLineCount: Int
+    let activeLiveLineIndex: Int
+    let onOpenEpisodeSelection: () -> Void
+    let onSelectVodLine: (Int) -> Void
+    let onSelectLiveLine: (Int) -> Void
+
+    final class Coordinator: NSObject {
+        var onOpenEpisodeSelection: () -> Void
+        var onSelectVodLine: (Int) -> Void
+        var onSelectLiveLine: (Int) -> Void
+        var lastMenuSignature: String = ""
+        weak var lastMetadataItem: AVPlayerItem?
+        var lastMetadataSignature: String = ""
+
+        init(
+            onOpenEpisodeSelection: @escaping () -> Void,
+            onSelectVodLine: @escaping (Int) -> Void,
+            onSelectLiveLine: @escaping (Int) -> Void
+        ) {
+            self.onOpenEpisodeSelection = onOpenEpisodeSelection
+            self.onSelectVodLine = onSelectVodLine
+            self.onSelectLiveLine = onSelectLiveLine
+        }
+    }
+
+    func makeCoordinator() -> Coordinator {
+        Coordinator(
+            onOpenEpisodeSelection: onOpenEpisodeSelection,
+            onSelectVodLine: onSelectVodLine,
+            onSelectLiveLine: onSelectLiveLine
+        )
+    }
 
     func makeUIViewController(context: Context) -> AVPlayerViewController {
         let controller = AVPlayerViewController()
         controller.player = player
+        controller.showsPlaybackControls = true
         controller.speeds = [
             AVPlaybackSpeed(rate: 0.75, localizedName: "0.75x"),
             AVPlaybackSpeed(rate: 1.0, localizedName: "1.0x"),
@@ -287,13 +414,115 @@ private struct NativeTvOSPlayerRepresentable: UIViewControllerRepresentable {
             AVPlaybackSpeed(rate: 1.5, localizedName: "1.5x"),
             AVPlaybackSpeed(rate: 2.0, localizedName: "2.0x"),
         ]
+        applyTransportMenuItems(to: controller, coordinator: context.coordinator)
+        applyExternalMetadataIfNeeded(to: player.currentItem, coordinator: context.coordinator)
         return controller
     }
 
     func updateUIViewController(_ uiViewController: AVPlayerViewController, context: Context) {
+        context.coordinator.onOpenEpisodeSelection = onOpenEpisodeSelection
+        context.coordinator.onSelectVodLine = onSelectVodLine
+        context.coordinator.onSelectLiveLine = onSelectLiveLine
+
         if uiViewController.player !== player {
             uiViewController.player = player
         }
+        applyTransportMenuItems(to: uiViewController, coordinator: context.coordinator)
+        applyExternalMetadataIfNeeded(to: player.currentItem, coordinator: context.coordinator)
+    }
+
+    private func applyTransportMenuItems(to controller: AVPlayerViewController, coordinator: Coordinator) {
+        let signature = [
+            isLiveStream ? "live" : "vod",
+            hasEpisodePicker ? "ep" : "noep",
+            "\(activeVodLineIndex)",
+            vodLineNames.joined(separator: "|"),
+            "\(liveLineCount)",
+            "\(activeLiveLineIndex)",
+        ].joined(separator: "#")
+        guard coordinator.lastMenuSignature != signature else { return }
+        coordinator.lastMenuSignature = signature
+
+        var items: [UIMenuElement] = []
+        if isLiveStream {
+            if liveLineCount > 1 {
+                let actions = (0..<liveLineCount).map { idx in
+                    UIAction(
+                        title: "线路 \(idx + 1)",
+                        state: idx == activeLiveLineIndex ? .on : .off
+                    ) { _ in
+                        coordinator.onSelectLiveLine(idx)
+                    }
+                }
+                let liveMenu = UIMenu(
+                    title: "切换线路",
+                    image: UIImage(systemName: "arrow.triangle.branch"),
+                    children: actions
+                )
+                items.append(liveMenu)
+            }
+        } else {
+            if hasEpisodePicker {
+                let episodeAction = UIAction(
+                    title: "选集",
+                    image: UIImage(systemName: "square.grid.2x2.fill")
+                ) { _ in
+                    coordinator.onOpenEpisodeSelection()
+                }
+                items.append(episodeAction)
+            }
+            if vodLineNames.count == 2 {
+                let alternate = activeVodLineIndex == 0 ? 1 : 0
+                let switchLine = UIAction(
+                    title: "切换至\(vodLineNames[alternate])",
+                    image: UIImage(systemName: "arrow.triangle.branch")
+                ) { _ in coordinator.onSelectVodLine(alternate) }
+                items.append(switchLine)
+            } else if vodLineNames.count > 2 {
+                let lineActions = vodLineNames.enumerated().map { idx, name in
+                    UIAction(
+                        title: name,
+                        state: idx == activeVodLineIndex ? .on : .off
+                    ) { _ in
+                        coordinator.onSelectVodLine(idx)
+                    }
+                }
+                let lineMenu = UIMenu(
+                    title: "切换线路",
+                    image: UIImage(systemName: "arrow.triangle.branch"),
+                    children: lineActions
+                )
+                items.append(lineMenu)
+            }
+        }
+        controller.transportBarCustomMenuItems = items
+    }
+
+    private func applyExternalMetadataIfNeeded(to item: AVPlayerItem?, coordinator: Coordinator) {
+        guard let item = item else { return }
+        let metaSig = "\(title)\n\(subtitle)"
+        if coordinator.lastMetadataItem === item && coordinator.lastMetadataSignature == metaSig {
+            return
+        }
+        coordinator.lastMetadataItem = item
+        coordinator.lastMetadataSignature = metaSig
+
+        var metadata: [AVMetadataItem] = []
+        if !title.isEmpty {
+            let titleItem = AVMutableMetadataItem()
+            titleItem.identifier = .commonIdentifierTitle
+            titleItem.value = title as NSString
+            titleItem.extendedLanguageTag = "und"
+            metadata.append(titleItem)
+        }
+        if !subtitle.isEmpty {
+            let subItem = AVMutableMetadataItem()
+            subItem.identifier = .commonIdentifierDescription
+            subItem.value = subtitle as NSString
+            subItem.extendedLanguageTag = "und"
+            metadata.append(subItem)
+        }
+        item.externalMetadata = metadata
     }
 }
 #endif
@@ -302,37 +531,151 @@ public struct TvPlayerView: View {
     @EnvironmentObject private var appModel: AppViewModel
     @Environment(\.dismiss) private var dismiss
 
-    @State private var currentSession: ActivePlaybackSession
+    private let initialSession: ActivePlaybackSession
     @StateObject private var engine = AVKitPlayerEngine()
-    @State private var isResolvingStream = true
-    @State private var playbackError: String?
+    @State private var coordinator: PlaybackSessionCoordinator?
+
+    public init(session: ActivePlaybackSession) {
+        self.initialSession = session
+    }
+
+    public var body: some View {
+        Group {
+            if let coord = coordinator {
+                TvPlayerContentView(
+                    coordinator: coord,
+                    engine: engine,
+                    onDismissRequest: {
+                        coord.teardownAndPersist()
+                        dismiss()
+                    }
+                )
+                .environmentObject(appModel)
+            } else {
+                ZStack {
+                    Color.black.ignoresSafeArea()
+                    ProgressView("正在初始化播放器…")
+                        .foregroundColor(.white)
+                }
+            }
+        }
+        .task {
+            setIdleTimerDisabled(true)
+            if coordinator == nil {
+                let descriptor = PlaybackTargetDescriptor(
+                    site: initialSession.site,
+                    video: initialSession.video,
+                    lineIndex: initialSession.lineIndex,
+                    episodeIndex: initialSession.episodeIndex,
+                    initialSeekMs: initialSession.initialSeekMs,
+                    isLiveStream: initialSession.isLiveStream,
+                    liveFlatChannels: initialSession.liveFlatChannels,
+                    liveChannelIndex: initialSession.liveChannelIndex
+                )
+                let cmsClient = appModel.cmsClient
+                let parses = appModel.config.parses
+                let proxyServer = appModel.proxyServer
+                let storage = appModel.storage
+                let rangeProxyServer = appModel.rangeProxyServer
+                let model = appModel
+                let created = PlaybackSessionCoordinator(
+                    initialTarget: descriptor,
+                    engine: engine,
+                    resolver: { target in
+                        guard let line = target.currentLine, let episode = target.currentEpisode else {
+                            throw MarcoError.invalidFormat("未找到有效的剧集线路")
+                        }
+                        return try await cmsClient.resolvePlayback(
+                            site: target.site,
+                            lineName: line.name,
+                            episode: episode,
+                            parses: parses,
+                            proxyServer: proxyServer,
+                            storage: storage,
+                            rangeProxyServer: rangeProxyServer,
+                            isLiveStream: target.isLiveStream
+                        )
+                    },
+                    progressRecorder: { activeDesc, posMs, durMs in
+                        guard let line = activeDesc.currentLine, let episode = activeDesc.currentEpisode else { return }
+                        model.recordPlaybackProgress(
+                            site: activeDesc.site,
+                            video: activeDesc.video,
+                            lineName: line.name,
+                            episodeName: episode.name,
+                            positionMs: posMs,
+                            durationMs: durMs,
+                            memberID: initialSession.libraryMemberID,
+                            force: true
+                        )
+                    },
+                    resourceReleaser: { resolved in
+                        if let rangeId = resolved.rangeProxyResourceId {
+                            await rangeProxyServer.revokeResource(rangeId)
+                        }
+                        if let headerId = resolved.headerProxySessionId {
+                            proxyServer.revokeSession(headerId)
+                        }
+                    },
+                    playbackSpeed: appModel.preferences.playSpeed,
+                    skipIntroSec: appModel.preferences.skipIntroSec,
+                    skipOutroSec: appModel.preferences.skipOutroSec,
+                    autoNext: appModel.preferences.autoNext
+                )
+                coordinator = created
+                appModel.attachPlaybackCoordinator(created, sessionID: initialSession.id)
+                created.startInitialLoad()
+            }
+        }
+        .onDisappear {
+            // A full-screen episode picker temporarily hides this view while the session is still active.
+            if appModel.activePlayback?.id != initialSession.id {
+                coordinator?.teardownAndPersist()
+            }
+            setIdleTimerDisabled(false)
+        }
+    }
+
+    private func setIdleTimerDisabled(_ disabled: Bool) {
+        #if os(tvOS)
+        UIApplication.shared.isIdleTimerDisabled = disabled
+        #endif
+    }
+}
+
+private struct TvPlayerContentView: View {
+    @EnvironmentObject private var appModel: AppViewModel
+    @ObservedObject var coordinator: PlaybackSessionCoordinator
+    @ObservedObject var engine: AVKitPlayerEngine
+    let onDismissRequest: () -> Void
+
     @State private var selectedSpeed: Double = 1.0
     @State private var showHudBanner = false
-    @State private var activeKernelLabel: String = "AVKit 硬解"
-    @State private var activeResolutionBadge: String = ""
+    @State private var hudHideTask: Task<Void, Never>?
     @State private var showNetdiskAuthSheet = false
     @State private var showEpisodeSelectionSheet = false
     @State private var pickerLineIndex: Int = 0
     @State private var pickerDescending: Bool = false
+    @State private var missingEpisodePrompt: VodLineSwitchMissingEpisodeInfo?
+    @FocusState private var missingPromptStayFocused: Bool
+    @FocusState private var retryFocused: Bool
 
     private let speedChoices: [Double] = [0.75, 1.0, 1.25, 1.5, 2.0]
 
-    public init(session: ActivePlaybackSession) {
-        self._currentSession = State(initialValue: session)
+    private var currentSession: PlaybackTargetDescriptor {
+        coordinator.target
     }
 
     private var currentLine: CmsLine? {
-        guard currentSession.video.lines.indices.contains(currentSession.lineIndex) else { return nil }
-        return currentSession.video.lines[currentSession.lineIndex]
+        currentSession.currentLine
     }
 
     private var currentEpisode: CmsEpisode? {
-        guard let line = currentLine, line.episodes.indices.contains(currentSession.episodeIndex) else { return nil }
-        return line.episodes[currentSession.episodeIndex]
+        currentSession.currentEpisode
     }
 
     private var displayResolutionBadge: String {
-        !activeResolutionBadge.isEmpty ? activeResolutionBadge : engine.detectedVideoBadge
+        !coordinator.activeResolutionBadge.isEmpty ? coordinator.activeResolutionBadge : engine.detectedVideoBadge
     }
 
     private var currentAudioLabel: String {
@@ -343,23 +686,43 @@ public struct TvPlayerView: View {
         engine.subtitleTracks.first(where: { $0.id == engine.selectedSubtitleId })?.label ?? "字幕"
     }
 
-    public var body: some View {
+    var body: some View {
         ZStack(alignment: .topLeading) {
             Color.black.ignoresSafeArea()
 
             #if os(tvOS)
+            // AVKit owns a fullscreen UIKit focus environment. Give the remote
+            // to the recovery controls while preserving the engine and session.
+            if coordinator.errorMessage == nil && missingEpisodePrompt == nil {
             NativeTvOSPlayerRepresentable(
                 player: engine.avPlayer,
                 title: currentSession.video.title,
-                subtitle: currentEpisode?.name ?? ""
+                    subtitle: currentEpisode?.name ?? "",
+                    isLiveStream: currentSession.isLiveStream,
+                    hasEpisodePicker: !currentSession.isLiveStream && !currentSession.video.lines.isEmpty,
+                    vodLineNames: currentSession.video.lines.map(\.name),
+                    activeVodLineIndex: currentSession.lineIndex,
+                    liveLineCount: currentSession.liveLineCount,
+                    activeLiveLineIndex: currentSession.episodeIndex,
+                    onOpenEpisodeSelection: {
+                        openEpisodeSelection()
+                    },
+                    onSelectVodLine: { lineIdx in
+                        handleVodLineSwitch(coordinator.switchVodLine(to: lineIdx))
+                    },
+                    onSelectLiveLine: { lineIdx in
+                        _ = coordinator.switchLiveLine(to: lineIdx)
+                    }
             )
             .ignoresSafeArea()
+                .onMoveCommand(perform: currentSession.isLiveStream && !currentSession.liveFlatChannels.isEmpty ? moveLiveChannel : nil)
+            }
             #else
             VideoPlayer(player: engine.avPlayer)
                 .ignoresSafeArea()
             #endif
 
-            if isResolvingStream {
+            if coordinator.isResolving {
                 VStack(spacing: 16) {
                     ProgressView()
                     Text("正在准备「\(currentSession.video.title)」\(currentEpisode.map { " · \($0.name)" } ?? "")…")
@@ -370,50 +733,34 @@ public struct TvPlayerView: View {
                 .background(.ultraThinMaterial)
                 .clipShape(RoundedRectangle(cornerRadius: 18, style: .continuous))
                 .frame(maxWidth: .infinity, maxHeight: .infinity)
-            } else if let err = playbackError {
-                VStack(spacing: 16) {
-                    Image(systemName: "exclamationmark.triangle.fill")
-                        .font(.system(size: 42))
-                        .foregroundColor(.yellow)
-                    Text("播放地址解析失败：\(err)")
-                        .font(TvFont.body)
-                        .foregroundColor(.white)
-                        .multilineTextAlignment(.center)
-                        .frame(maxWidth: 720)
-                    HStack(spacing: 14) {
-                        if err.contains("扫码") || (currentLine?.isNetdiskLine == true) {
-                            Button("扫码授权 4K 网盘") {
-                                if let key = currentLine?.netdiskDriveKey {
-                                    appModel.selectedNetdiskDriveKey = key
-                                }
-                                showNetdiskAuthSheet = true
-                            }
-                            .buttonStyle(TvPillButtonStyle(prominent: true))
+            } else if missingEpisodePrompt == nil, let err = coordinator.errorMessage {
+                errorOverlayView(errorText: err)
                         }
 
-                        Button("重试") {
-                            Task { await loadCurrentEpisodeStream() }
-                        }
-                        .buttonStyle(TvPillButtonStyle(prominent: true))
-
-                        Button("关闭播放器") {
-                            persistProgressAndDismiss()
-                        }
-                        .buttonStyle(TvPillButtonStyle())
-                    }
-                }
-                .padding(36)
-                .background(TvTheme.surface.opacity(0.92))
-                .overlay(
-                    RoundedRectangle(cornerRadius: 22, style: .continuous)
-                        .strokeBorder(TvTheme.glassStroke, lineWidth: 1)
-                )
-                .clipShape(RoundedRectangle(cornerRadius: 22, style: .continuous))
-                .frame(maxWidth: .infinity, maxHeight: .infinity)
-            }
-
-            if showHudBanner {
+            if showHudBanner && coordinator.errorMessage == nil && missingEpisodePrompt == nil {
                 hudBannerView
+            }
+            #if !os(tvOS)
+            if !showHudBanner && !currentSession.isLiveStream && !currentSession.video.lines.isEmpty && coordinator.errorMessage == nil {
+                HStack {
+                    Spacer()
+                    Button {
+                        openEpisodeSelection()
+                    } label: {
+                        HStack(spacing: 6) {
+                            Image(systemName: "square.grid.2x2.fill")
+                                .font(.system(size: 13, weight: .semibold))
+                            Text("选集")
+                        }
+                    }
+                    .buttonStyle(TvPillButtonStyle(compact: true))
+                }
+                .padding(24)
+            }
+            #endif
+
+            if let missingInfo = missingEpisodePrompt {
+                missingEpisodeOverlayView(info: missingInfo)
             }
         }
         #if os(tvOS)
@@ -430,7 +777,7 @@ public struct TvPlayerView: View {
                 activePlayingLineIndex: currentSession.lineIndex,
                 activePlayingEpisodeIndex: currentSession.episodeIndex
             ) { lineIdx, epIdx, resumeMs in
-                switchToEpisode(lineIndex: lineIdx, episodeIndex: epIdx, seekMs: resumeMs)
+                coordinator.switchToEpisode(lineIndex: lineIdx, episodeIndex: epIdx, seekMs: resumeMs)
             }
             .environmentObject(appModel)
         }
@@ -448,41 +795,212 @@ public struct TvPlayerView: View {
                 activePlayingLineIndex: currentSession.lineIndex,
                 activePlayingEpisodeIndex: currentSession.episodeIndex
             ) { lineIdx, epIdx, resumeMs in
-                switchToEpisode(lineIndex: lineIdx, episodeIndex: epIdx, seekMs: resumeMs)
+                coordinator.switchToEpisode(lineIndex: lineIdx, episodeIndex: epIdx, seekMs: resumeMs)
             }
             .environmentObject(appModel)
             .frame(minWidth: 1120, minHeight: 680)
         }
         #endif
-        #if os(tvOS)
-        .onMoveCommand { direction in
-            guard currentSession.isLiveStream, !currentSession.liveFlatChannels.isEmpty else { return }
-            switch direction {
-            case .up:
-                switchLiveChannel(delta: -1)
-            case .down:
-                switchLiveChannel(delta: 1)
-            default:
-                break
-            }
-        }
-        #endif
         .tvExitHandler {
-            persistProgressAndDismiss()
+            if missingEpisodePrompt != nil {
+                missingEpisodePrompt = nil
+            } else {
+                onDismissRequest()
         }
-        .task {
+        }
+        .onAppear {
             selectedSpeed = appModel.preferences.playSpeed
             pickerLineIndex = currentSession.lineIndex
             pickerDescending = appModel.preferences.episodesDescending
-            setIdleTimerDisabled(true)
-            configureEngineCallbacks()
-            await loadCurrentEpisodeStream()
+            coordinator.onTargetTransition = {
+                showTransientHud()
+            }
+            showTransientHud()
         }
         .onDisappear {
-            persistCurrentProgress()
-            engine.teardown()
-            setIdleTimerDisabled(false)
+            hudHideTask?.cancel()
+            hudHideTask = nil
         }
+    }
+
+    #if os(tvOS)
+    private func moveLiveChannel(_ direction: MoveCommandDirection) {
+        switch direction {
+        case .up: coordinator.switchLiveChannel(delta: -1)
+        case .down: coordinator.switchLiveChannel(delta: 1)
+        default: break
+        }
+    }
+    #endif
+
+    private func errorOverlayView(errorText: String) -> some View {
+        let prefix = coordinator.errorIsPlaybackFailure ? "播放失败" : "播放地址解析失败"
+        let liveLines = currentSession.liveLineCount
+        let nextLiveIndex = liveLines > 1 ? ((currentSession.episodeIndex + 1) % liveLines) : 0
+
+        return VStack(spacing: 18) {
+            Image(systemName: "exclamationmark.triangle.fill")
+                .font(.system(size: 42))
+                .foregroundColor(.yellow)
+            Text("\(prefix)：\(errorText)")
+                .font(TvFont.body)
+                .foregroundColor(.white)
+                .multilineTextAlignment(.center)
+                .frame(maxWidth: 740)
+
+            HStack(spacing: 14) {
+                if errorText.contains("扫码") || (currentLine?.isNetdiskLine == true) {
+                    Button("扫码授权 4K 网盘") {
+                        if let key = currentLine?.netdiskDriveKey {
+                            appModel.selectedNetdiskDriveKey = key
+                        }
+                        showNetdiskAuthSheet = true
+                    }
+                    .buttonStyle(TvPillButtonStyle(prominent: true))
+                }
+
+                Button("重试") {
+                    coordinator.retryCurrent()
+                }
+                .accessibilityIdentifier("player.retry")
+                .buttonStyle(TvPillButtonStyle(prominent: true))
+                .focused($retryFocused)
+                .onAppear { retryFocused = true }
+
+                if currentSession.isLiveStream {
+                    if liveLines > 1 {
+                        Button("切换线路（线路 \(nextLiveIndex + 1)/\(liveLines)）") {
+                            _ = coordinator.switchToNextLiveLine()
+                        }
+                        .buttonStyle(TvPillButtonStyle(prominent: true))
+                    }
+                    if currentSession.liveFlatChannels.count > 1 {
+                        Button("下一频道") {
+                            coordinator.switchLiveChannel(delta: 1)
+                        }
+                        .buttonStyle(TvPillButtonStyle())
+                    }
+                } else {
+                    if currentSession.video.lines.count > 1 {
+                        Button("切换下一线路") {
+                            handleVodLineSwitch(coordinator.switchToNextVodLineOutcome())
+                        }
+                        .buttonStyle(TvPillButtonStyle())
+                    }
+                    if (currentLine?.episodes.count ?? 0) > 1 || currentSession.video.lines.count > 1 {
+                        Button("选集 / 换线") {
+                            openEpisodeSelection()
+                        }
+                        .buttonStyle(TvPillButtonStyle())
+                    }
+                }
+
+                Button("关闭播放器") {
+                    onDismissRequest()
+                }
+                .buttonStyle(TvPillButtonStyle())
+            }
+        }
+        .padding(36)
+        .background(TvTheme.surface.opacity(0.92))
+        .overlay(
+            RoundedRectangle(cornerRadius: 22, style: .continuous)
+                .strokeBorder(TvTheme.glassStroke, lineWidth: 1)
+        )
+        .clipShape(RoundedRectangle(cornerRadius: 22, style: .continuous))
+        .frame(maxWidth: .infinity, maxHeight: .infinity)
+    }
+
+    private func missingEpisodeOverlayView(info: VodLineSwitchMissingEpisodeInfo) -> some View {
+        let countDesc = info.availableEpisodeCount > 0
+            ? "仅有 \(info.availableEpisodeCount) 集"
+            : "暂无可用剧集"
+        return ZStack {
+            Color.black.opacity(0.68)
+                .ignoresSafeArea()
+
+            VStack(spacing: 20) {
+                Image(systemName: "film.stack")
+                    .font(.system(size: 40))
+                    .foregroundColor(TvTheme.gold)
+
+                Text("目标线路缺少当前剧集")
+                    .font(TvFont.sectionTitle)
+                    .foregroundColor(.white)
+
+                Text("线路「\(info.targetLineName)」\(countDesc)，未找到「\(info.requestedEpisodeName)」（当前进度 \(formatPlaybackPosition(info.carrySeekMs))）。请选择操作：")
+                    .font(TvFont.body)
+                    .foregroundColor(TvTheme.secondaryText)
+                    .multilineTextAlignment(.center)
+                    .frame(maxWidth: 780)
+
+                HStack(spacing: 16) {
+                    Button("继续留在当前线路") {
+                        missingEpisodePrompt = nil
+                    }
+                    .buttonStyle(TvPillButtonStyle(prominent: true))
+                    .focused($missingPromptStayFocused)
+
+                    Button("打开选集页挑选") {
+                        let targetLine = info.targetLineIndex
+                        missingEpisodePrompt = nil
+                        openEpisodeSelection(initialLineIndex: targetLine)
+                    }
+                    .buttonStyle(TvPillButtonStyle())
+
+                    if info.availableEpisodeCount > 0 {
+                        let fallbackTitle = !info.fallbackEpisodeName.isEmpty
+                            ? "改播「\(info.fallbackEpisodeName)」"
+                            : "改播该线路第 \(info.availableEpisodeCount) 集"
+                        Button(fallbackTitle) {
+                            let targetLine = info.targetLineIndex
+                            let fallbackEp = info.availableEpisodeCount - 1
+                            missingEpisodePrompt = nil
+                            _ = coordinator.forceSwitchVodLine(
+                                to: targetLine,
+                                episodeIndex: fallbackEp,
+                                seekMs: 0
+                            )
+                        }
+                        .buttonStyle(TvPillButtonStyle())
+                    }
+                }
+            }
+            .padding(36)
+            .background(TvTheme.surface.opacity(0.96))
+            .overlay(
+                RoundedRectangle(cornerRadius: 24, style: .continuous)
+                    .strokeBorder(TvTheme.glassStroke, lineWidth: 1)
+            )
+            .clipShape(RoundedRectangle(cornerRadius: 24, style: .continuous))
+            .focusSection()
+            .onAppear {
+                missingPromptStayFocused = true
+            }
+        }
+        .frame(maxWidth: .infinity, maxHeight: .infinity)
+    }
+
+    private func handleVodLineSwitch(_ outcome: VodLineSwitchOutcome) {
+        switch outcome {
+        case .switched:
+            missingEpisodePrompt = nil
+        case .missingEpisode(let info):
+            missingEpisodePrompt = info
+        case .unchanged, .unavailable:
+            break
+        }
+    }
+
+    private func formatPlaybackPosition(_ ms: Int) -> String {
+        let totalSec = max(0, ms / 1000)
+        let h = totalSec / 3600
+        let m = (totalSec % 3600) / 60
+        let s = totalSec % 60
+        if h > 0 {
+            return String(format: "%d:%02d:%02d", h, m, s)
+        }
+        return String(format: "%02d:%02d", m, s)
     }
 
     private var hudBannerView: some View {
@@ -499,7 +1017,7 @@ public struct TvPlayerView: View {
                     .lineLimit(1)
             }
 
-            Text(activeKernelLabel)
+            Text(coordinator.activeKernelLabel)
                 .font(TvFont.badge)
                 .foregroundColor(.white)
                 .padding(.horizontal, 10)
@@ -555,12 +1073,23 @@ public struct TvPlayerView: View {
                 }
             }
 
-            if !currentSession.isLiveStream {
+            if currentSession.isLiveStream {
+                if currentSession.liveLineCount > 1 {
+                    Button {
+                        _ = coordinator.switchToNextLiveLine()
+                    } label: {
+                        HStack(spacing: 6) {
+                            Image(systemName: "arrow.triangle.branch")
+                                .font(.system(size: 13, weight: .semibold))
+                            Text("切换线路 (\(currentSession.episodeIndex + 1)/\(currentSession.liveLineCount))")
+                        }
+                    }
+                    .buttonStyle(TvPillButtonStyle(compact: true))
+                }
+            } else {
                 if (currentLine?.episodes.count ?? 0) > 1 || currentSession.video.lines.count > 1 {
                     Button {
-                        pickerLineIndex = currentSession.lineIndex
-                        pickerDescending = appModel.preferences.episodesDescending
-                        showEpisodeSelectionSheet = true
+                        openEpisodeSelection()
                     } label: {
                         HStack(spacing: 6) {
                             Image(systemName: "square.grid.2x2.fill")
@@ -596,110 +1125,15 @@ public struct TvPlayerView: View {
         .padding(32)
     }
 
-    private func configureEngineCallbacks() {
-        engine.onProgressTick = { posMs, durMs in
-            persistCurrentProgress(explicitPosMs: posMs, explicitDurMs: durMs)
-            // Auto skip outro if configured
-            let outroMs = appModel.preferences.skipOutroSec * 1000
-            if !currentSession.isLiveStream,
-               outroMs > 0,
-               durMs > outroMs + 30_000,
-               posMs >= durMs - outroMs
-            {
-                advanceToNextEpisodeOrFinish()
-            }
+    private func openEpisodeSelection(initialLineIndex: Int? = nil) {
+        let preferred = initialLineIndex ?? currentSession.lineIndex
+        if currentSession.video.lines.indices.contains(preferred) {
+            pickerLineIndex = preferred
+        } else {
+            pickerLineIndex = currentSession.lineIndex
         }
-        engine.onPlaybackEnded = {
-            advanceToNextEpisodeOrFinish()
-        }
-    }
-
-    private func loadCurrentEpisodeStream() async {
-        guard let episode = currentEpisode, let line = currentLine else {
-            playbackError = "未找到有效的剧集线路"
-            isResolvingStream = false
-            return
-        }
-        isResolvingStream = true
-        playbackError = nil
-        showTransientHud()
-
-        do {
-            let resolved = try await appModel.cmsClient.resolvePlayback(
-                site: currentSession.site,
-                lineName: line.name,
-                episode: episode,
-                parses: appModel.config.parses,
-                proxyServer: appModel.proxyServer,
-                storage: appModel.storage,
-                rangeProxyServer: appModel.rangeProxyServer,
-                isLiveStream: currentSession.isLiveStream
-            )
-            activeKernelLabel = resolved.kernelLabel
-            activeResolutionBadge = resolved.resolutionBadge
-            let rate = currentSession.isLiveStream ? Float(1.0) : Float(selectedSpeed)
-            engine.load(url: resolved.playableUrl, initialSeekMs: currentSession.initialSeekMs, rate: rate)
-            isResolvingStream = false
-        } catch {
-            playbackError = error.localizedDescription
-            isResolvingStream = false
-        }
-    }
-
-    private func advanceToNextEpisodeOrFinish() {
-        guard !currentSession.isLiveStream else { return }
-        guard appModel.preferences.autoNext,
-              let line = currentLine,
-              currentSession.episodeIndex + 1 < line.episodes.count
-        else {
-            persistCurrentProgress()
-            return
-        }
-        persistCurrentProgress()
-        currentSession.episodeIndex += 1
-        currentSession.initialSeekMs = appModel.preferences.skipIntroSec * 1000
-        Task {
-            await loadCurrentEpisodeStream()
-        }
-    }
-
-    private func switchToEpisode(lineIndex: Int, episodeIndex: Int, seekMs: Int) {
-        guard !currentSession.isLiveStream,
-              currentSession.video.lines.indices.contains(lineIndex),
-              currentSession.video.lines[lineIndex].episodes.indices.contains(episodeIndex)
-        else {
-            return
-        }
-        if lineIndex == currentSession.lineIndex && episodeIndex == currentSession.episodeIndex {
-            return
-        }
-        persistCurrentProgress()
-        currentSession.lineIndex = lineIndex
-        currentSession.episodeIndex = episodeIndex
-        currentSession.initialSeekMs = seekMs > 0 ? seekMs : (appModel.preferences.skipIntroSec * 1000)
-        Task {
-            await loadCurrentEpisodeStream()
-        }
-    }
-
-    private func switchLiveChannel(delta: Int) {
-        let count = currentSession.liveFlatChannels.count
-        guard count > 0 else { return }
-        let nextIdx = (currentSession.liveChannelIndex + delta + count) % count
-        let nextChannel = currentSession.liveFlatChannels[nextIdx]
-        currentSession.liveChannelIndex = nextIdx
-        currentSession.video = CmsVideo(
-            id: nextChannel.id,
-            title: nextChannel.name,
-            poster: nextChannel.logo,
-            remarks: nextChannel.group,
-            lines: [CmsLine(name: nextChannel.group, episodes: nextChannel.episodes)]
-        )
-        currentSession.lineIndex = 0
-        currentSession.episodeIndex = 0
-        Task {
-            await loadCurrentEpisodeStream()
-        }
+        pickerDescending = appModel.preferences.episodesDescending
+        showEpisodeSelectionSheet = true
     }
 
     private func cycleAudioTrack() {
@@ -720,7 +1154,7 @@ public struct TvPlayerView: View {
 
     private func applyPlaybackSpeed(_ sp: Double) {
         selectedSpeed = sp
-        engine.setPlaybackRate(Float(sp))
+        coordinator.applyPlaybackSpeed(sp)
         appModel.updatePlaybackPreferences { $0.playSpeed = sp }
     }
 
@@ -731,41 +1165,12 @@ public struct TvPlayerView: View {
     }
 
     private func showTransientHud() {
+        hudHideTask?.cancel()
         showHudBanner = true
-        Task {
+        hudHideTask = Task {
             try? await Task.sleep(nanoseconds: 5_000_000_000)
+            guard !Task.isCancelled else { return }
             showHudBanner = false
         }
-    }
-
-    private func persistCurrentProgress(explicitPosMs: Int? = nil, explicitDurMs: Int? = nil) {
-        guard !currentSession.isLiveStream,
-              let line = currentLine,
-              let episode = currentEpisode
-        else { return }
-        let pos = explicitPosMs ?? engine.currentTimeMs
-        let dur = explicitDurMs ?? engine.durationMs
-        guard pos > 0 else { return }
-        appModel.recordPlaybackProgress(
-            site: currentSession.site,
-            video: currentSession.video,
-            lineName: line.name,
-            episodeName: episode.name,
-            positionMs: pos,
-            durationMs: dur,
-            memberID: currentSession.libraryMemberID,
-            force: explicitPosMs == nil
-        )
-    }
-
-    private func persistProgressAndDismiss() {
-        persistCurrentProgress()
-        dismiss()
-    }
-
-    private func setIdleTimerDisabled(_ disabled: Bool) {
-        #if os(tvOS)
-        UIApplication.shared.isIdleTimerDisabled = disabled
-        #endif
     }
 }

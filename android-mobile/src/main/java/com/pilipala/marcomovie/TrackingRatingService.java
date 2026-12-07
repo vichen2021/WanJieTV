@@ -1,5 +1,8 @@
 package com.pilipala.marcomovie;
 
+import org.json.JSONArray;
+import org.json.JSONObject;
+
 import java.net.URLEncoder;
 import java.util.ArrayList;
 import java.util.Calendar;
@@ -8,8 +11,6 @@ import java.util.HashMap;
 import java.util.List;
 import java.util.Locale;
 import java.util.Map;
-import org.json.JSONArray;
-import org.json.JSONObject;
 
 /**
  * Multi-platform ratings aggregator (TMDB, Douban, Bangumi, Trakt, IMDb / RottenTomatoes via
@@ -174,6 +175,7 @@ final class TrackingRatingService {
         a.worker.execute(
                 () -> {
                     final List<CalendarEntry> out = new ArrayList<>();
+                    Map<Integer, String> watching = new HashMap<>();
                     // 1. User's personal Trakt watching calendar if configured
                     String traktToken =
                             a.secretsPrefs().getString(Prefs.SECRET_TRAKT_TOKEN, "").trim();
@@ -187,15 +189,21 @@ final class TrackingRatingService {
                             headers.put("trakt-api-key", traktClient);
                             String raw =
                                     TmdbService.httpGet(
-                                            "https://api.trakt.tv/calendars/my/shows?extended=full",
+                                            "https://api.trakt.tv/calendars/my/shows/"
+                                                    + weekStart()
+                                                    + "/7?extended=full",
                                             headers);
                             if (raw != null && raw.startsWith("[")) {
                                 JSONArray arr = new JSONArray(raw);
-                                for (int i = 0; i < Math.min(30, arr.length()); i++) {
+                                for (int i = 0; i < arr.length(); i++) {
                                     JSONObject row = arr.getJSONObject(i);
                                     JSONObject show = row.optJSONObject("show");
                                     JSONObject ep = row.optJSONObject("episode");
-                                    if (show == null) continue;
+                                    int weekday =
+                                            airWeekday(
+                                                    row.optString("first_aired"),
+                                                    java.util.TimeZone.getDefault());
+                                    if (show == null || weekday == 0) continue;
                                     String title = show.optString("title", "");
                                     String sub =
                                             ep == null
@@ -208,7 +216,7 @@ final class TrackingRatingService {
                                                             ep.optString("title", ""));
                                     out.add(
                                             new CalendarEntry(
-                                                    todayWeekday(),
+                                                    weekday,
                                                     title,
                                                     sub.trim(),
                                                     "",
@@ -246,16 +254,6 @@ final class TrackingRatingService {
                                         JSONObject item = data.getJSONObject(i);
                                         JSONObject subj = item.optJSONObject("subject");
                                         if (subj == null) continue;
-                                        String cn = subj.optString("name_cn", "");
-                                        String name =
-                                                cn.isEmpty() ? subj.optString("name", "") : cn;
-                                        JSONObject images = subj.optJSONObject("images");
-                                        String pic =
-                                                images == null
-                                                        ? ""
-                                                        : images.optString(
-                                                                "common",
-                                                                images.optString("medium", ""));
                                         int epStatus = item.optInt("ep_status", 0);
                                         int epsTotal = subj.optInt("eps", 0);
                                         String sub =
@@ -263,14 +261,8 @@ final class TrackingRatingService {
                                                         + epStatus
                                                         + (epsTotal > 0 ? (" / " + epsTotal) : "")
                                                         + " 话";
-                                        out.add(
-                                                new CalendarEntry(
-                                                        todayWeekday(),
-                                                        name,
-                                                        sub,
-                                                        pic,
-                                                        subj.optDouble("score", 0.0),
-                                                        "Bangumi 在看"));
+                                        watching.put(
+                                                subj.optInt("id", item.optInt("subject_id")), sub);
                                     }
                                 }
                             }
@@ -281,8 +273,11 @@ final class TrackingRatingService {
                     // 3. Weekly broadcast schedule from Bangumi /calendar
                     try {
                         String raw =
-                                TmdbService.httpGet(
-                                        "https://api.bgm.tv/calendar", Collections.emptyMap());
+                                Cms.fetchNonHtml(
+                                        "https://api.bgm.tv/calendar",
+                                        Collections.singletonMap(
+                                                "User-Agent",
+                                                "Pilipala9919/MarcoMovie (https://github.com/Pilipala9919/MarcoMovie)"));
                         if (raw != null && raw.startsWith("[")) {
                             JSONArray days = new JSONArray(raw);
                             for (int d = 0; d < days.length(); d++) {
@@ -291,7 +286,7 @@ final class TrackingRatingService {
                                 int dayId = wk == null ? (d + 1) : wk.optInt("id", d + 1);
                                 JSONArray items = dayObj.optJSONArray("items");
                                 if (items == null) continue;
-                                for (int i = 0; i < Math.min(12, items.length()); i++) {
+                                for (int i = 0; i < items.length(); i++) {
                                     JSONObject it = items.getJSONObject(i);
                                     String cn = it.optString("name_cn", "").trim();
                                     String name =
@@ -307,14 +302,15 @@ final class TrackingRatingService {
                                     JSONObject rating = it.optJSONObject("rating");
                                     double score =
                                             rating == null ? 0.0 : rating.optDouble("score", 0.0);
+                                    String progress = watching.get(it.optInt("id"));
                                     out.add(
                                             new CalendarEntry(
                                                     dayId,
                                                     name,
-                                                    it.optString("air_date", "连载更新中"),
+                                                    progress == null ? "每周放送" : progress,
                                                     pic,
                                                     score,
-                                                    "每日放送"));
+                                                    progress == null ? "每日放送" : "Bangumi 在看"));
                                 }
                             }
                         }
@@ -329,6 +325,28 @@ final class TrackingRatingService {
                                 }
                             });
                 });
+    }
+
+    static int airWeekday(String utc, java.util.TimeZone local) {
+        if (utc == null || !utc.matches("\\d{4}-\\d{2}-\\d{2}T\\d{2}:\\d{2}:\\d{2}(?:\\.\\d+)?Z"))
+            return 0;
+        java.text.SimpleDateFormat parser =
+                new java.text.SimpleDateFormat("yyyy-MM-dd'T'HH:mm:ss", Locale.US);
+        parser.setTimeZone(java.util.TimeZone.getTimeZone("UTC"));
+        parser.setLenient(false);
+        try {
+            Calendar c = Calendar.getInstance(local);
+            c.setTime(parser.parse(utc.substring(0, 19)));
+            return (c.get(Calendar.DAY_OF_WEEK) + 5) % 7 + 1;
+        } catch (java.text.ParseException e) {
+            return 0;
+        }
+    }
+
+    private static String weekStart() {
+        Calendar monday = Calendar.getInstance();
+        monday.add(Calendar.DATE, 1 - todayWeekday());
+        return new java.text.SimpleDateFormat("yyyy-MM-dd", Locale.US).format(monday.getTime());
     }
 
     static int todayWeekday() {

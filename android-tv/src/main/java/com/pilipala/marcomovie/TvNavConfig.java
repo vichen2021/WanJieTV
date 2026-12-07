@@ -30,12 +30,18 @@ final class TvNavConfig {
         final String label;
         final String defaultLabel;
         final int iconKind;
+        final boolean visible;
 
         Module(String key, String label, String defaultLabel, int iconKind) {
+            this(key, label, defaultLabel, iconKind, true);
+        }
+
+        Module(String key, String label, String defaultLabel, int iconKind, boolean visible) {
             this.key = key;
             this.label = label;
             this.defaultLabel = defaultLabel;
             this.iconKind = iconKind;
+            this.visible = isAlwaysVisible(key) || visible;
         }
 
         boolean isCustomizedName() {
@@ -43,8 +49,13 @@ final class TvNavConfig {
         }
     }
 
+    static boolean isAlwaysVisible(String key) {
+        return "nav-home".equals(key) || "nav-settings".equals(key);
+    }
+
     private static final String[] CANONICAL_KEYS = {
         "nav-home",
+        "nav-sources",
         "nav-search",
         "nav-history",
         "nav-live",
@@ -55,11 +66,12 @@ final class TvNavConfig {
     };
 
     private static final String[] CANONICAL_LABELS = {
-        "首页", "搜索", "历史", "直播", "我的", "网盘", "投屏", "设置"
+        "首页", "片源", "搜索", "历史", "直播", "我的", "网盘", "投屏", "设置"
     };
 
     private static final int[] CANONICAL_ICONS = {
         HomeDock.ICON_HOME,
+        HomeDock.ICON_SOURCES,
         HomeDock.ICON_SEARCH,
         HomeDock.ICON_HISTORY,
         HomeDock.ICON_LIVE,
@@ -99,34 +111,49 @@ final class TvNavConfig {
                 raw.replaceAll("[\\p{Cntrl}\\r\\n\\t]+", " ").replaceAll("\\s+", " ").trim();
         if (cleaned.isEmpty()) return def;
         if (cleaned.length() > MAX_LABEL_LEN) {
-            cleaned = cleaned.substring(0, MAX_LABEL_LEN).trim();
+            int cut = MAX_LABEL_LEN;
+            if (cut > 0 && Character.isHighSurrogate(cleaned.charAt(cut - 1))) {
+                cut--;
+            }
+            cleaned = cut <= 0 ? "" : cleaned.substring(0, cut).trim();
         }
         return cleaned.isEmpty() ? def : cleaned;
     }
 
     static List<Module> normalize(List<String> orderedKeys, Map<String, String> customLabels) {
+        return normalize(orderedKeys, customLabels, null);
+    }
+
+    static List<Module> normalize(
+            List<String> orderedKeys,
+            Map<String, String> customLabels,
+            Map<String, Boolean> customVisibility) {
         List<Module> out = new ArrayList<>(CANONICAL_KEYS.length);
         Set<String> seen = new LinkedHashSet<>();
         if (orderedKeys != null) {
             for (String rawKey : orderedKeys) {
                 int idx = canonicalIndex(rawKey);
                 if (idx < 0 || !seen.add(CANONICAL_KEYS[idx])) continue;
+                String k = CANONICAL_KEYS[idx];
                 String def = CANONICAL_LABELS[idx];
-                String lbl =
-                        customLabels != null
-                                ? sanitizeLabel(customLabels.get(CANONICAL_KEYS[idx]), def)
-                                : def;
-                out.add(new Module(CANONICAL_KEYS[idx], lbl, def, CANONICAL_ICONS[idx]));
+                String lbl = customLabels != null ? sanitizeLabel(customLabels.get(k), def) : def;
+                boolean vis =
+                        isAlwaysVisible(k)
+                                || customVisibility == null
+                                || !Boolean.FALSE.equals(customVisibility.get(k));
+                out.add(new Module(k, lbl, def, CANONICAL_ICONS[idx], vis));
             }
         }
         for (int i = 0; i < CANONICAL_KEYS.length; i++) {
             if (seen.add(CANONICAL_KEYS[i])) {
+                String k = CANONICAL_KEYS[i];
                 String def = CANONICAL_LABELS[i];
-                String lbl =
-                        customLabels != null
-                                ? sanitizeLabel(customLabels.get(CANONICAL_KEYS[i]), def)
-                                : def;
-                out.add(new Module(CANONICAL_KEYS[i], lbl, def, CANONICAL_ICONS[i]));
+                String lbl = customLabels != null ? sanitizeLabel(customLabels.get(k), def) : def;
+                boolean vis =
+                        isAlwaysVisible(k)
+                                || customVisibility == null
+                                || !Boolean.FALSE.equals(customVisibility.get(k));
+                out.add(new Module(k, lbl, def, CANONICAL_ICONS[i], vis));
             }
         }
         return out;
@@ -153,7 +180,8 @@ final class TvNavConfig {
                                 m.key,
                                 sanitizeLabel(newLabel, m.defaultLabel),
                                 m.defaultLabel,
-                                m.iconKind));
+                                m.iconKind,
+                                m.visible));
             } else {
                 out.add(m);
             }
@@ -161,11 +189,38 @@ final class TvNavConfig {
         return out;
     }
 
+    static List<Module> setVisible(List<Module> current, String key, boolean visible) {
+        List<Module> source = current == null ? defaultModules() : current;
+        List<Module> out = new ArrayList<>(source.size());
+        for (Module m : source) {
+            if (m.key.equals(key)) {
+                boolean effVis = isAlwaysVisible(m.key) || visible;
+                out.add(new Module(m.key, m.label, m.defaultLabel, m.iconKind, effVis));
+            } else {
+                out.add(m);
+            }
+        }
+        return out;
+    }
+
+    static List<Module> visibleModules(List<Module> all) {
+        List<Module> src = (all == null || all.isEmpty()) ? defaultModules() : all;
+        List<Module> out = new ArrayList<>(src.size());
+        for (Module m : src) {
+            if (m != null && (m.visible || isAlwaysVisible(m.key))) {
+                out.add(m);
+            }
+        }
+        return out.isEmpty() ? defaultModules() : out;
+    }
+
     static boolean isDefault(List<Module> modules) {
         if (modules == null || modules.size() != CANONICAL_KEYS.length) return true;
         for (int i = 0; i < CANONICAL_KEYS.length; i++) {
             Module m = modules.get(i);
-            if (!CANONICAL_KEYS[i].equals(m.key) || !CANONICAL_LABELS[i].equals(m.label)) {
+            if (!CANONICAL_KEYS[i].equals(m.key)
+                    || !CANONICAL_LABELS[i].equals(m.label)
+                    || !m.visible) {
                 return false;
             }
         }
@@ -181,6 +236,8 @@ final class TvNavConfig {
                 o.put("key", m.key);
                 o.put("label", m.label);
                 o.put("defaultLabel", m.defaultLabel);
+                o.put("visible", m.visible);
+                o.put("locked", isAlwaysVisible(m.key));
                 arr.put(o);
             } catch (JSONException ignored) {
             }
@@ -196,12 +253,14 @@ final class TvNavConfig {
         if (modules == null || modules.isEmpty()) return defaultModules();
         List<String> keys = new ArrayList<>(modules.size());
         Map<String, String> labels = new LinkedHashMap<>();
+        Map<String, Boolean> vis = new LinkedHashMap<>();
         for (Module m : modules) {
             if (m == null || m.key == null) continue;
             keys.add(m.key);
             labels.put(m.key, m.label);
+            vis.put(m.key, m.visible);
         }
-        return normalize(keys, labels);
+        return normalize(keys, labels, vis);
     }
 
     static List<Module> parseJson(String raw) {
@@ -218,6 +277,7 @@ final class TvNavConfig {
             if (arr == null || arr.length() == 0) return defaultModules();
             List<String> keys = new ArrayList<>(arr.length());
             Map<String, String> labels = new LinkedHashMap<>();
+            Map<String, Boolean> vis = new LinkedHashMap<>();
             for (int i = 0; i < arr.length(); i++) {
                 JSONObject item = arr.optJSONObject(i);
                 if (item == null) continue;
@@ -228,8 +288,11 @@ final class TvNavConfig {
                 if (!lbl.trim().isEmpty() && !labels.containsKey(k)) {
                     labels.put(k, lbl);
                 }
+                if (item.has("visible") && !vis.containsKey(k)) {
+                    vis.put(k, item.optBoolean("visible", true));
+                }
             }
-            return normalize(keys, labels);
+            return normalize(keys, labels, vis);
         } catch (JSONException ignored) {
             return defaultModules();
         }
@@ -277,14 +340,18 @@ final class TvNavConfig {
 
     static String summaryLabel(Context context) {
         List<Module> modules = load(context);
-        if (isDefault(modules)) return "默认顺序与名称";
+        if (isDefault(modules)) return "默认顺序、显示与名称";
+        List<Module> shown = visibleModules(modules);
         StringBuilder sb = new StringBuilder();
-        int show = Math.min(4, modules.size());
+        if (shown.size() < modules.size()) {
+            sb.append("显示 ").append(shown.size()).append('/').append(modules.size()).append(" · ");
+        }
+        int show = Math.min(4, shown.size());
         for (int i = 0; i < show; i++) {
             if (i > 0) sb.append(" · ");
-            sb.append(modules.get(i).label);
+            sb.append(shown.get(i).label);
         }
-        if (modules.size() > show) sb.append("…");
+        if (shown.size() > show) sb.append("…");
         return sb.toString();
     }
 

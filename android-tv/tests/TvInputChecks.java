@@ -37,7 +37,116 @@ public final class TvInputChecks {
         }
     }
 
+    private static int upload(String address, String body) throws Exception {
+        HttpURLConnection c = (HttpURLConnection) new URL(address).openConnection();
+        try {
+            c.setDoOutput(true);
+            c.setRequestMethod("POST");
+            c.setRequestProperty("Content-Type", "application/json");
+            try (OutputStream out = c.getOutputStream()) {
+                out.write(body.getBytes("UTF-8"));
+            }
+            return c.getResponseCode();
+        } finally {
+            c.disconnect();
+        }
+    }
+
+    private static int postFiles(String address, byte[] payload, String expected) throws Exception {
+        HttpURLConnection c = (HttpURLConnection) new URL(address + "/files").openConnection();
+        try {
+            c.setDoOutput(true);
+            c.setRequestProperty("Content-Type", "application/octet-stream");
+            c.setFixedLengthStreamingMode(payload.length);
+            try (OutputStream out = c.getOutputStream()) {
+                out.write(payload);
+            }
+            int status = c.getResponseCode();
+            try (InputStream in = status >= 400 ? c.getErrorStream() : c.getInputStream();
+                    Scanner scanner = new Scanner(in, "UTF-8").useDelimiter("\\A")) {
+                check(
+                        scanner.next().contains(expected),
+                        "batch response names outcome: " + expected);
+            }
+            return status;
+        } finally {
+            c.disconnect();
+        }
+    }
+
+    private static void documentBatch() throws Exception {
+        List<String> seen = new ArrayList<>();
+        AtomicInteger finished = new AtomicInteger();
+        try (ConfigTransferServer server =
+                new ConfigTransferServer(a -> {})
+                        .withDocuments(
+                                new ConfigTransferServer.DocumentImporter() {
+                                    public void add(String name, byte[] bytes) throws Exception {
+                                        if (bytes[0] == 0) throw new IOException("bad fixture");
+                                        seen.add(name + ":" + Arrays.toString(bytes));
+                                    }
+
+                                    public void finish() {
+                                        finished.incrementAndGet();
+                                    }
+                                })) {
+            String address = server.address("127.0.0.1");
+            HttpURLConnection page = (HttpURLConnection) new URL(address).openConnection();
+            check(
+                    page.getHeaderField("Content-Security-Policy").contains("connect-src 'self'")
+                            && page.getHeaderField("Content-Security-Policy")
+                                    .contains("script-src 'self'"),
+                    "QR page allows the same-origin upload script and transfer");
+            page.disconnect();
+            check(
+                    call(address + "/upload.js", "GET", null, null) == 200,
+                    "batch upload script reachable");
+            byte[] invalid = "4 ..%2Fbad.py\nxxxx".getBytes("UTF-8");
+            check(
+                    postFiles(address, invalid, "传输未完成") == 400 && !server.applied.get(),
+                    "invalid filename rejected, session retryable");
+            ByteArrayOutputStream body = new ByteArrayOutputStream();
+            body.write("2 first.py\nAB1 bad.zip\n".getBytes("UTF-8"));
+            body.write(0);
+            body.write(("4 " + URLEncoder.encode("本地包.zip", "UTF-8") + "\n").getBytes("UTF-8"));
+            body.write(new byte[] {80, 75, 0, -1});
+            check(
+                    postFiles(address, body.toByteArray(), "已导入 2/3 个文件") == 200
+                            && finished.get() == 1
+                            && seen.equals(
+                                    Arrays.asList("first.py:[65, 66]", "本地包.zip:[80, 75, 0, -1]")),
+                    "mixed batch preserves Unicode filenames and binary bytes, skips failed file");
+            check(
+                    postFiles(address, body.toByteArray(), "已导入") == 409 && seen.size() == 2,
+                    "successful batch cannot replay");
+        }
+    }
+
     public static void main(String[] args) throws Exception {
+        documentBatch();
+        java.util.concurrent.atomic.AtomicReference<String> file =
+                new java.util.concurrent.atomic.AtomicReference<>();
+        try (ConfigTransferServer server =
+                new ConfigTransferServer(
+                                a -> {
+                                    throw new AssertionError();
+                                })
+                        .withFileImporter(
+                                body -> {
+                                    if (!body.startsWith("{")) throw new java.io.IOException();
+                                    file.set(body);
+                                })) {
+            String address = server.address("127.0.0.1");
+            String body = "{\"sites\":[]}";
+            check(upload(address + "wrong", body) == 404, "file upload requires exact QR URL");
+            check(
+                    upload(address, "invalid") >= 400 && file.get() == null,
+                    "invalid file leaves session retryable");
+            check(
+                    upload(address, body) == 200 && body.equals(file.get()),
+                    "phone file preserves JSON body");
+            check(upload(address, body) == 409, "successful upload cannot replay");
+        }
         AtomicInteger imported = new AtomicInteger();
         try (ConfigTransferServer server =
                 new ConfigTransferServer(a -> imported.incrementAndGet())) {

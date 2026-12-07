@@ -10,6 +10,10 @@ import 'package:flutter/material.dart';
 import 'package:flutter/rendering.dart' show RenderAbstractViewport;
 import 'package:flutter/scheduler.dart' show SchedulerPhase;
 import 'package:flutter/services.dart' show HapticFeedback, SystemUiOverlayStyle;
+import '../core/ai_lab_features.dart';
+import '../core/ai_lab_passcode.dart';
+import '../core/ai_service.dart';
+import '../core/ai_title_cleaner.dart';
 import '../core/cms_client.dart';
 import '../core/cms_parser.dart';
 import '../core/csp_bridge.dart';
@@ -24,18 +28,24 @@ import '../core/storage_service.dart';
 import 'app_library.dart';
 import '../core/web_media_resolver.dart';
 import '../core/wogg_source.dart';
+import '../core/work_aggregation.dart';
 import 'apple_theme.dart';
 import 'cast_avatar_section.dart';
 import 'desktop_horizontal_scroller.dart';
 import 'episode_scrape_sheet.dart';
 import 'favorite_postcard_animation.dart';
+import 'ios_ai_lab_sheets.dart';
+import 'ios_drive_priority_sheet.dart';
 import 'ios_liquid_glass.dart';
 import 'media_badge.dart';
 import 'motion/ios27_springs.dart';
 import 'motion/player_enter_transition.dart';
 import 'netdisk_sheet.dart';
 import 'player_screen.dart';
+import 'ohos_hero_artwork.dart';
 import 'poster_image.dart';
+import 'poster_expand_route.dart';
+import 'player/ohos_playback_sheet.dart';
 import 'series_scrape_sheet.dart';
 import 'source_verification_dialog.dart';
 import 'windows_appearance.dart';
@@ -51,10 +61,14 @@ part 'windows_detail.dart';
 /// - Real per-episode 16:9 frame stills & real per-episode plot synopses (`分集剧情`) from
 ///   360 Baike `tvplot`, Bilibili PGC, and Bangumi, with honest non-repetitive display
 class DetailScreen extends StatefulWidget {
+  final bool playOnOpen;
+  final VoidCallback? onCloseDetail;
+  final ImageProvider? initialPoster;
   final CmsSite site;
   final CmsVideo initialVideo;
   final CmsClient client;
   final StorageService storage;
+  final List<WorkSourceRef> initialSources;
   @visibleForTesting
   final Widget Function(
     BuildContext context,
@@ -90,6 +104,10 @@ class DetailScreen extends StatefulWidget {
     required this.initialVideo,
     required this.client,
     required this.storage,
+    this.initialSources = const [],
+    this.playOnOpen = false,
+    this.onCloseDetail,
+    this.initialPoster,
     this.debugPlayerBuilder,
     this.debugPlayerWithConfirmationBuilder,
     this.debugTransitionCapturer,
@@ -154,19 +172,37 @@ class _OtherSourceResultsState extends State<_OtherSourceResults> {
 
   @override
   Widget build(BuildContext context) {
+    final useAiRank = !kIsWeb &&
+        defaultTargetPlatform == TargetPlatform.iOS &&
+        AiService.instance.isLabUnlocked &&
+        _matches.length > 1;
+    final ranked = useAiRank
+        ? AiLabService.rankCrossSourceMatches('', _matches)
+        : null;
+    final count = ranked?.length ?? _matches.length;
     return ListView.builder(
       shrinkWrap: true,
-      itemCount: _matches.length + (_done && _matches.isNotEmpty ? 0 : 1),
+      itemCount: count + (_done && count > 0 ? 0 : 1),
       itemBuilder: (context, index) {
-        if (index == _matches.length) {
+        if (index == count) {
           return Padding(padding: const EdgeInsets.all(20), child: Center(
             child: _done ? Text(_failed ? '搜索失败，可关闭后重试' : '已导入的可搜索片源没有返回匹配影片')
                 : const CupertinoActivityIndicator(),
           ));
         }
-        final (site, video) = _matches[index];
-        return ListTile(title: Text(video.title), subtitle: Text(
-          [site.name, video.year, video.remarks].where((s) => s.isNotEmpty).join(' · ')),
+        final site = ranked != null ? ranked[index].site : _matches[index].$1;
+        final video = ranked != null ? ranked[index].video : _matches[index].$2;
+        final badge = ranked != null ? ranked[index].badgeLabel : '';
+        return ListTile(
+          title: Text(video.title),
+          subtitle: Text(
+            [
+              if (badge.isNotEmpty) '✦ $badge',
+              site.name,
+              video.year,
+              video.remarks,
+            ].where((s) => s.isNotEmpty).join(' · '),
+          ),
           onTap: () => Navigator.of(context).pop((site, video)),
         );
       },
@@ -189,6 +225,25 @@ typedef _LineIdentitySnapshot = ({
 });
 
 class _DetailScreenState extends State<DetailScreen> {
+  final _ohosBackdropKey = GlobalKey();
+
+  bool get _useOhosPhoneSheet => OhosRuntime.isOhos &&
+      !OhosRuntime.isSmartScreenHardware &&
+      (!OhosRuntime.deviceProfile.isTabletOr2In1 || MediaQuery.sizeOf(context).width < 600);
+
+  Widget _ohosCover(CmsSite site, CmsVideo video, {bool forPlayer = false}) {
+    final anchor = _ohosBackdropKey.currentContext;
+    final current = anchor?.widget;
+    final visible = forPlayer && current is OhosHeroArtwork &&
+            current.site.historySourceId == site.historySourceId && current.video.id == video.id
+        ? PosterExpandRoute.paintedCoverOf(anchor)
+        : null;
+    final initial = site.historySourceId == widget.site.historySourceId && video.id == widget.initialVideo.id
+        ? widget.initialPoster : null;
+    return OhosHeroArtwork.backdrop(key: forPlayer ? null : _ohosBackdropKey,
+      site: site, video: video, fallbackImage: visible ?? initial);
+  }
+
   static const double _kPullRefreshArmThreshold = 72.0;
   static const double _kPullRefreshDisarmThreshold = 48.0;
 
@@ -212,6 +267,7 @@ class _DetailScreenState extends State<DetailScreen> {
   bool _sourceWarningsExpanded = false;
   bool _windowsLinesExpanded = false;
   bool _windowsEpisodesExpanded = false;
+  bool _windowsManualLineFilter = false;
   bool _windowsSynopsisExpanded = false;
   bool _windowsHeroHasLandscape = false;
   bool _macHeroHasLandscape = false;
@@ -288,7 +344,16 @@ class _DetailScreenState extends State<DetailScreen> {
   int _lastMetadataSnapshotSig = 0;
   Completer<void>? _detailAbort;
   Completer<void>? _seasonAbort;
+  Completer<void>? _aggregationAbort;
   int _detailEpoch = 0;
+  int _aggregationEpoch = 0;
+  List<WorkSourceRef> _aggregatedSources = const [];
+  final Map<String, WorkSourceDetail> _aggregatedDetails = {};
+  final Map<String, String> _aggregatedSourceErrors = {};
+  bool _hydratingAggregatedSources = false;
+  int _unifiedEpisodesVersion = 0;
+  int _cachedUnifiedEpisodesVersion = -1;
+  List<AggregatedEpisodeSlot> _cachedUnifiedEpisodes = const [];
   final GlobalKey _transitionBackdropKey = GlobalKey();
   final GlobalKey _transitionPosterKey = GlobalKey();
   Uint8List? _loadedPosterBytes;
@@ -296,6 +361,10 @@ class _DetailScreenState extends State<DetailScreen> {
   SeriesScrapeOverride? _scrapeOverride;
   final TextEditingController _windowsEpisodeQueryCtrl = TextEditingController();
   String _windowsEpisodeQuery = '';
+  final Map<String, CleanedMediaTitle> _windowsAiCleanedEpisodes =
+      <String, CleanedMediaTitle>{};
+  bool _windowsAiCleaningEpisodes = false;
+  String? _windowsAiCleanNotice;
   CmsLine? _cachedScrapeLine;
   String _cachedScrapeSig = '';
   LineEpisodeScrapeResult? _cachedScrapeResult;
@@ -488,6 +557,9 @@ class _DetailScreenState extends State<DetailScreen> {
         id: video.id,
         title: video.title,
         poster: video.poster,
+        backdrop: video.backdrop,
+        backdropFocus: video.backdropFocus,
+        clearLogo: video.clearLogo,
         remarks: video.remarks,
         year: video.year,
         area: video.area,
@@ -554,12 +626,16 @@ class _DetailScreenState extends State<DetailScreen> {
     }
     _activeSite = widget.site;
     _detailSeedVideo = widget.initialVideo;
-    _video = _sanitizeInitialVideo(widget.site, widget.initialVideo);
+    _video = _sanitizeInitialVideo(
+      widget.site,
+      WoggSource.normalizeCachedVideoLabels(widget.site, widget.initialVideo),
+    );
     _episodeScrapeOverride = widget.storage.getEpisodeScrapeOverride(
       siteKey: _activeSite.key,
       videoId: _video.id,
       videoTitle: _video.title,
     );
+    _seedAggregatedSources();
     final curInfo = CmsParser.parseSeriesSeasonInfo(_video.title);
     _relatedSeasons = [
       (
@@ -574,6 +650,10 @@ class _DetailScreenState extends State<DetailScreen> {
       unawaited(MediaBadges.ensureInitialized().then((_) {
         if (mounted) setState(() {});
       }));
+      if (_isIosDetail) {
+        AiService.instance.addListener(_onIosDetailAiStateChanged);
+        unawaited(AiService.instance.ensureLoaded());
+      }
       if (!isWindowsDesktopUi) {
         unawaited(PlayerEnterTransition.prewarmShader());
       }
@@ -599,11 +679,13 @@ class _DetailScreenState extends State<DetailScreen> {
     widget.storage.watchHistoryRevision.addListener(_onWatchHistoryChanged);
     unawaited(widget.storage.accountLibrary?.prepareDetail(_activeSite, _video.id));
     widget.storage.seriesScrapeRevision.addListener(_onSeriesScrapeRevision);
+    final isPrivPoster = _isPrivatePosterContext;
     final immediateBytes = PosterLoader.peekMemory(
       _effectivePosterUrl,
-      title: _effectiveLookupTitle,
-      year: _effectiveLookupYear,
-      preferHd: true,
+      title: isPrivPoster ? '' : _effectiveLookupTitle,
+      year: isPrivPoster ? '' : _effectiveLookupYear,
+      preferHd: !isPrivPoster,
+      isPrivate: isPrivPoster,
     );
     if (immediateBytes != null) {
       _loadedPosterBytes = immediateBytes;
@@ -613,7 +695,18 @@ class _DetailScreenState extends State<DetailScreen> {
         unawaited(_updateAmbientFromBytes(immediateBytes));
       }
     }
-    _loadDetail();
+    final initialLoad = _loadDetail();
+    final initialEpoch = _detailEpoch;
+    if (widget.playOnOpen) {
+      initialLoad.then((_) {
+        WidgetsBinding.instance.addPostFrameCallback((_) {
+          if (mounted && _detailEpoch == initialEpoch && ModalRoute.of(context)?.isCurrent == true &&
+              _video.lines.any((line) => line.episodes.isNotEmpty)) {
+            _playPrimaryAction(_findBookmark());
+          }
+        });
+      });
+    }
     _warmRatings(_effectiveLookupTitle, year: _effectiveLookupYear);
     if (!_loading) {
       _warmExternalMetadata(_effectiveLookupTitle);
@@ -666,8 +759,12 @@ class _DetailScreenState extends State<DetailScreen> {
     _toast(next.isDefault ? '已恢复默认剧集顺序' : '已应用剧集刮削与集数校准');
   }
 
+  bool get _isPrivatePosterContext =>
+      _activeSite.isEffectivelyPrivate ||
+      AiService.instance.isPrivacySessionActive;
+
   String get _currentPosterIdentity =>
-      '${_activeSite.key}|${_video.id}|$_effectivePosterUrl|$_effectiveLookupTitle|$_effectiveLookupYear|$_effectiveDoubanId';
+      '${_isPrivatePosterContext ? 'priv' : 'pub'}|${_activeSite.key}|${_video.id}|$_effectivePosterUrl|${_isPrivatePosterContext ? '' : _effectiveLookupTitle}|${_isPrivatePosterContext ? '' : _effectiveLookupYear}|${_isPrivatePosterContext ? '' : _effectiveDoubanId}';
 
   void _onPosterCardBytesLoaded(Uint8List bytes) {
     _loadedPosterBytes = bytes;
@@ -677,15 +774,17 @@ class _DetailScreenState extends State<DetailScreen> {
 
   Future<ui.Image?> _obtainTransitionPosterImage() async {
     if (OhosRuntime.isOhos || isWindowsDesktopUi) return null;
+    final isPrivPoster = _isPrivatePosterContext;
     final currentId = _currentPosterIdentity;
     final bytes = (_loadedPosterIdentity == currentId
             ? _loadedPosterBytes
             : null) ??
         PosterLoader.peekMemory(
-          _video.poster,
-          title: _publicLookupTitle,
-          year: _video.year,
-          preferHd: true,
+          _effectivePosterUrl,
+          title: isPrivPoster ? '' : _publicLookupTitle,
+          year: isPrivPoster ? '' : _video.year,
+          preferHd: !isPrivPoster,
+          isPrivate: isPrivPoster,
         );
     if (bytes == null || bytes.isEmpty) {
       return null;
@@ -708,6 +807,7 @@ class _DetailScreenState extends State<DetailScreen> {
       });
     }
     _cancelDetailWork();
+    AiService.instance.removeListener(_onIosDetailAiStateChanged);
     PosterLoader.metadataRevision.removeListener(_onExternalMetadataRevision);
     widget.storage.watchHistoryRevision.removeListener(_onWatchHistoryChanged);
     widget.storage.seriesScrapeRevision.removeListener(_onSeriesScrapeRevision);
@@ -721,6 +821,11 @@ class _DetailScreenState extends State<DetailScreen> {
     _previewCardsScrollController.dispose();
     _pageRangeScrollController.dispose();
     super.dispose();
+  }
+
+  void _onIosDetailAiStateChanged() {
+    if (!mounted) return;
+    setState(() {});
   }
 
   void _onWatchHistoryChanged() {
@@ -745,6 +850,391 @@ class _DetailScreenState extends State<DetailScreen> {
   void _cancelDetailWork() {
     if (_detailAbort?.isCompleted == false) _detailAbort!.complete();
     if (_seasonAbort?.isCompleted == false) _seasonAbort!.complete();
+    if (_aggregationAbort?.isCompleted == false) _aggregationAbort!.complete();
+  }
+
+  WorkSourceRef _sourceRefFor(CmsSite site, CmsVideo video) => WorkSourceRef(
+        subscriptionId: site.subscriptionId,
+        site: site,
+        videoId: video.id,
+        video: video,
+        sourceLabel: site.name,
+      );
+
+  void _seedAggregatedSources() {
+    final primary = _sourceRefFor(_activeSite, _video);
+    final seen = <String>{primary.identityKey};
+    final seeded = <WorkSourceRef>[primary];
+    for (final ref in widget.initialSources) {
+      if (seen.add(ref.identityKey)) {
+        seeded.add(ref);
+      }
+    }
+    _aggregatedSources = seeded;
+    if (_canShowInitialLinesImmediately(_activeSite, _video)) {
+      _aggregatedDetails[primary.identityKey] = WorkSourceDetail(
+        source: primary,
+        video: _video,
+      );
+      _unifiedEpisodesVersion++;
+    }
+  }
+
+  void _recordHydratedSource(CmsSite site, CmsVideo detailed) {
+    final normalized = WoggSource.normalizeCachedVideoLabels(site, detailed);
+    final ref = _sourceRefFor(site, normalized);
+    final idx =
+        _aggregatedSources.indexWhere((s) => s.identityKey == ref.identityKey);
+    if (idx >= 0) {
+      final updated = List<WorkSourceRef>.from(_aggregatedSources);
+      updated[idx] = ref;
+      _aggregatedSources = updated;
+    } else {
+      _aggregatedSources = <WorkSourceRef>[..._aggregatedSources, ref];
+    }
+    if (normalized.lines.any((l) => l.episodes.isNotEmpty)) {
+      _aggregatedDetails[ref.identityKey] = WorkSourceDetail(
+        source: ref,
+        video: normalized,
+      );
+      _aggregatedSourceErrors.remove(ref.identityKey);
+      _unifiedEpisodesVersion++;
+    }
+  }
+
+  List<AggregatedEpisodeSlot> _unifiedEpisodeSlots() {
+    if (_cachedUnifiedEpisodesVersion == _unifiedEpisodesVersion) {
+      return _cachedUnifiedEpisodes;
+    }
+    final activeKey = _sourceRefFor(_activeSite, _video).identityKey;
+    final ordered = <WorkSourceDetail>[];
+    final added = <String>{};
+    final activeDetail = _aggregatedDetails[activeKey];
+    if (activeDetail != null) {
+      ordered.add(activeDetail);
+      added.add(activeKey);
+    }
+    for (final ref in _aggregatedSources) {
+      final d = _aggregatedDetails[ref.identityKey];
+      if (d != null && added.add(ref.identityKey)) {
+        ordered.add(d);
+      }
+    }
+    for (final entry in _aggregatedDetails.entries) {
+      if (added.add(entry.key)) {
+        ordered.add(entry.value);
+      }
+    }
+    _cachedUnifiedEpisodes = WorkAggregation.buildUnifiedEpisodes(
+      details: ordered,
+      seriesTitle: _video.title,
+    );
+    _cachedUnifiedEpisodesVersion = _unifiedEpisodesVersion;
+    return _cachedUnifiedEpisodes;
+  }
+
+  Map<String, CmsVideo> _preloadedSourceVideoMap() => <String, CmsVideo>{
+        for (final entry in _aggregatedDetails.entries)
+          entry.key: entry.value.video,
+      };
+
+  bool get _hasMultiSiteHydratedDetails {
+    final siteKeys = <String>{
+      for (final d in _aggregatedDetails.values) d.source.siteIdentityKey,
+    };
+    return siteKeys.length > 1;
+  }
+
+  bool get _hasAggregatedMultiOfferDetails {
+    if (_hasMultiSiteHydratedDetails) return true;
+    final totalPlayableLines = _aggregatedDetails.values.fold<int>(
+      0,
+      (sum, d) =>
+          sum + d.video.lines.where((l) => l.episodes.isNotEmpty).length,
+    );
+    return totalPlayableLines > 1;
+  }
+
+  void _onUnifiedEpisodeSlotTap(
+    AggregatedEpisodeSlot slot,
+    WatchHistoryEntry? bookmark,
+  ) {
+    if (slot.offers.isEmpty) return;
+    if (slot.offers.length == 1) {
+      unawaited(_openPlayerForOffer(slot.offers.single));
+      return;
+    }
+    _showUnifiedEpisodeOffersSheet(slot, bookmark);
+  }
+
+  Future<void> _hydrateAndDiscoverAggregatedSources(int detailEpoch) async {
+    // Automatic cross-site hydration and background discovery is Windows-only
+    // so iOS/macOS/Android/HarmonyOS detail pages never trigger extra searches.
+    if (!isWindowsDesktopUi ||
+        !mounted ||
+        detailEpoch != _detailEpoch ||
+        _activeSite.isEmby ||
+        CuratedDiscoveryService.isCuratedSite(_activeSite)) {
+      return;
+    }
+    if (_aggregationAbort?.isCompleted == false) _aggregationAbort!.complete();
+    final abort = _aggregationAbort = Completer<void>();
+    final aggEpoch = ++_aggregationEpoch;
+    final primaryIdentity = WorkAggregation.extractIdentity(
+      _video,
+      site: _activeSite,
+    );
+    if (mounted) {
+      setState(() => _hydratingAggregatedSources = true);
+    }
+
+    Future<void> hydrateRef(WorkSourceRef ref) async {
+      if (!mounted ||
+          abort.isCompleted ||
+          detailEpoch != _detailEpoch ||
+          aggEpoch != _aggregationEpoch) {
+        return;
+      }
+      if (_aggregatedDetails.containsKey(ref.identityKey)) return;
+      final reqAbort = Completer<void>();
+      final timer = Timer(const Duration(seconds: 8), () {
+        if (!reqAbort.isCompleted) reqAbort.complete();
+      });
+      try {
+        final (owner, detailed) = await widget.client.runSourceOperation(
+          () => widget.client.playableDetail(ref.site, ref.video, const []),
+          cancellation: reqAbort,
+        );
+        if (!mounted ||
+            abort.isCompleted ||
+            detailEpoch != _detailEpoch ||
+            aggEpoch != _aggregationEpoch) {
+          return;
+        }
+        if (owner.key == ref.site.key &&
+            detailed.lines.any((l) => l.episodes.isNotEmpty)) {
+          final detailedIdentity = WorkAggregation.extractIdentity(
+            detailed,
+            site: owner,
+          );
+          if (!WorkAggregation.isSameWorkIdentity(
+            primaryIdentity,
+            detailedIdentity,
+          )) {
+            setState(() {
+              _aggregatedSources = _aggregatedSources
+                  .where((s) => s.identityKey != ref.identityKey)
+                  .toList();
+              _aggregatedSourceErrors[ref.identityKey] = '目标片源年份或版本与当前作品不一致';
+            });
+            return;
+          }
+          setState(() => _recordHydratedSource(owner, detailed));
+          return;
+        }
+        if (ref.video.lines.any((l) => l.episodes.isNotEmpty)) {
+          final fallbackIdentity = WorkAggregation.extractIdentity(
+            ref.video,
+            site: ref.site,
+          );
+          if (WorkAggregation.isSameWorkIdentity(
+            primaryIdentity,
+            fallbackIdentity,
+          )) {
+            setState(() => _recordHydratedSource(ref.site, ref.video));
+          }
+        }
+      } catch (e) {
+        if (!mounted ||
+            abort.isCompleted ||
+            detailEpoch != _detailEpoch ||
+            aggEpoch != _aggregationEpoch) {
+          return;
+        }
+        if (ref.video.lines.any((l) => l.episodes.isNotEmpty)) {
+          final fallbackIdentity = WorkAggregation.extractIdentity(
+            ref.video,
+            site: ref.site,
+          );
+          if (WorkAggregation.isSameWorkIdentity(
+            primaryIdentity,
+            fallbackIdentity,
+          )) {
+            setState(() => _recordHydratedSource(ref.site, ref.video));
+          }
+        } else {
+          setState(() {
+            _aggregatedSourceErrors[ref.identityKey] =
+                CmsClient.cleanErrorMessage(e);
+          });
+        }
+      } finally {
+        timer.cancel();
+      }
+    }
+
+    try {
+      // Phase 1: Hydrate sibling sources already known from aggregated search.
+      final pendingInitial = _aggregatedSources
+          .where((ref) => !_aggregatedDetails.containsKey(ref.identityKey))
+          .toList();
+      for (var i = 0; i < pendingInitial.length && !abort.isCompleted; i += 2) {
+        final batch = pendingInitial.skip(i).take(2).toList();
+        await Future.wait(batch.map(hydrateRef));
+      }
+
+      if (!mounted ||
+          abort.isCompleted ||
+          detailEpoch != _detailEpoch ||
+          aggEpoch != _aggregationEpoch) {
+        return;
+      }
+
+      // Phase 2: Discover sibling sources from other enabled searchable sites
+      // (covers entering Detail from Home, Favorites, Watch History, or single-hit search).
+      final keyword = WorkAggregation.searchKeywordFor(_video);
+      if (keyword.isNotEmpty) {
+        final knownSiteKeys = <String>{
+          for (final ref in _aggregatedSources) ref.siteIdentityKey,
+        };
+        final knownRawSiteKeys = <String>{
+          for (final ref in _aggregatedSources) ref.site.key,
+        };
+        final savedSites = widget.storage.prioritizeSites(
+          widget.storage.loadSavedConfig()?.availableSites ?? const <CmsSite>[],
+        );
+        final discoveryTargets = savedSites
+            .where((s) =>
+                s.supported &&
+                s.searchable &&
+                !s.isEmby &&
+                !CuratedDiscoveryService.isCuratedSite(s) &&
+                s.isEffectivelyPrivate == _activeSite.isEffectivelyPrivate &&
+                !knownSiteKeys.contains('${s.subscriptionId}:${s.key}') &&
+                !knownRawSiteKeys.contains(s.key))
+            .take(6)
+            .toList();
+
+        if (discoveryTargets.isNotEmpty) {
+          final primaryIdentity = WorkAggregation.extractIdentity(
+            _video,
+            site: _activeSite,
+          );
+          for (var i = 0;
+              i < discoveryTargets.length && !abort.isCompleted;
+              i += 2) {
+            final batch = discoveryTargets.skip(i).take(2).toList();
+            final discoveredRefs = <WorkSourceRef>[];
+            await Future.wait(batch.map((site) async {
+              if (abort.isCompleted) return;
+              final reqAbort = Completer<void>();
+              final timer = Timer(const Duration(seconds: 6), () {
+                if (!reqAbort.isCompleted) reqAbort.complete();
+              });
+              try {
+                final listing = await widget.client.runSourceOperation(
+                  () => widget.client.fetchSearch(site, keyword),
+                  cancellation: reqAbort,
+                );
+                if (!mounted ||
+                    abort.isCompleted ||
+                    detailEpoch != _detailEpoch ||
+                    aggEpoch != _aggregationEpoch) {
+                  return;
+                }
+                for (final candidate in listing.videos) {
+                  final candId = WorkAggregation.extractIdentity(
+                    candidate,
+                    site: site,
+                  );
+                  if (WorkAggregation.isSameWorkIdentity(
+                    primaryIdentity,
+                    candId,
+                  )) {
+                    discoveredRefs.add(_sourceRefFor(site, candidate));
+                    break;
+                  }
+                }
+              } catch (_) {
+              } finally {
+                timer.cancel();
+              }
+            }));
+
+            if (!mounted ||
+                abort.isCompleted ||
+                detailEpoch != _detailEpoch ||
+                aggEpoch != _aggregationEpoch) {
+              return;
+            }
+            if (discoveredRefs.isNotEmpty) {
+              final existingKeys = <String>{
+                for (final r in _aggregatedSources) r.identityKey,
+              };
+              final newlyAdded = <WorkSourceRef>[
+                for (final ref in discoveredRefs)
+                  if (existingKeys.add(ref.identityKey)) ref,
+              ];
+              if (newlyAdded.isNotEmpty) {
+                setState(() {
+                  _aggregatedSources = <WorkSourceRef>[
+                    ..._aggregatedSources,
+                    ...newlyAdded,
+                  ];
+                });
+                await Future.wait(newlyAdded.map(hydrateRef));
+              }
+            }
+          }
+        }
+      }
+    } finally {
+      if (mounted &&
+          detailEpoch == _detailEpoch &&
+          aggEpoch == _aggregationEpoch) {
+        setState(() => _hydratingAggregatedSources = false);
+      }
+    }
+  }
+
+  void _switchToAggregatedSource(WorkSourceRef ref) {
+    final hydrated = _aggregatedDetails[ref.identityKey];
+    if (hydrated != null) {
+      setState(() {
+        _activeSite = hydrated.source.site;
+        _video = hydrated.video;
+        _selectedLine = _pickRecommendedPlayableLineIndex(
+          hydrated.video.lines,
+          siteOverride: hydrated.source.site,
+        );
+        _selectedPage = 0;
+        _selectedInLineSeason = null;
+        _error = null;
+        _errorCause = null;
+        _isFavorite = widget.storage.isFavorite(
+          _activeSite.key,
+          _video.id,
+          forPrivate: _activeSite.isEffectivelyPrivate,
+        );
+        _unifiedEpisodesVersion++;
+      });
+      _loadScrapeOverride();
+      return;
+    }
+    setState(() {
+      _activeSite = ref.site;
+      _video = WoggSource.normalizeCachedVideoLabels(ref.site, ref.video);
+      _selectedLine = 0;
+      _selectedPage = 0;
+      _selectedInLineSeason = null;
+      _isFavorite = widget.storage.isFavorite(
+        _activeSite.key,
+        _video.id,
+        forPrivate: _activeSite.isEffectivelyPrivate,
+      );
+    });
+    _loadScrapeOverride();
+    _loadDetail();
   }
 
   void _onExternalMetadataRevision() {
@@ -881,7 +1371,9 @@ class _DetailScreenState extends State<DetailScreen> {
         }
       }),
     );
-    if (!_isVarietyShow) {
+    final isMultiVersionMovie = _video.lines.isNotEmpty &&
+        _isMultiVersionMovieLine(_video.lines.first);
+    if (!_isVarietyShow && !isMultiVersionMovie) {
       unawaited(
         PosterLoader.fetchSeriesEpisodeMetadata(
           lookupTitle,
@@ -890,6 +1382,7 @@ class _DetailScreenState extends State<DetailScreen> {
         ),
       );
     }
+    if (!isMultiVersionMovie) {
     unawaited(
       PosterLoader.fetchSeriesEpisodeStills(
         lookupTitle,
@@ -898,6 +1391,17 @@ class _DetailScreenState extends State<DetailScreen> {
       ),
     );
   }
+  }
+
+  bool _isMultiVersionMovieLine(CmsLine line) =>
+      !_isVarietyShow &&
+      EpisodeScraper.isLikelyMultiVersionMovie(
+        line.episodes,
+        videoTitle: _video.title,
+        videoTag: _video.tag,
+        videoRemarks: _video.remarks,
+        override: _episodeScrapeOverride,
+      );
 
   final Map<(CmsLine, String, List<CmsParse>), String?> _lineUnavailableCache =
       {};
@@ -1389,7 +1893,7 @@ class _DetailScreenState extends State<DetailScreen> {
       } else {
         final immediateBookmark = _findBookmark(targetVideo);
         if (immediateBookmark != null) {
-          final strictLine = _isIosDetail
+          final strictLine = (_isIosDetail || OhosRuntime.isOhos)
               ? _matchLineIndexStrict(
                   targetVideo.lines,
                   lineId: immediateBookmark.lineId,
@@ -1489,6 +1993,42 @@ class _DetailScreenState extends State<DetailScreen> {
         unawaited(widget.storage.accountLibrary?.prepareDetail(owner, detailed.id));
         _detailSeedVideo = detailed;
       }
+      if (owner.key == targetSite.key &&
+          detailed.id != targetVideo.id &&
+          !CmsClient.isGenericPlaceholderVodId(detailed.id) &&
+          !owner.isEffectivelyPrivate) {
+        final existingHist = widget.storage
+            .getWatchHistory()
+            .where((item) => widget.storage.matchesHistorySite(item, owner) && item.id == targetVideo.id)
+            .toList();
+        if (existingHist.isNotEmpty) {
+          final oldItem = existingHist.first;
+          unawaited(() async {
+            await widget.storage.upsertWatchHistory(
+              WatchHistoryEntry(
+                site: owner.key,
+                sourceId: oldItem.sourceId,
+                id: detailed.id,
+                title: oldItem.title,
+                poster: oldItem.poster,
+                line: oldItem.line,
+                lineId: oldItem.lineId,
+                episode: oldItem.episode,
+                episodeUrl: oldItem.episodeUrl,
+                episodeMediaId: oldItem.episodeMediaId,
+                index: oldItem.index,
+                position: oldItem.position,
+                duration: oldItem.duration,
+                updated: oldItem.updated,
+              ),
+            );
+            await widget.storage.removeWatchHistoryItem(
+              owner.key,
+              targetVideo.id,
+            );
+          }());
+        }
+      }
       _isFavorite = widget.storage.isFavorite(
         owner.key,
         detailed.id,
@@ -1537,7 +2077,7 @@ class _DetailScreenState extends State<DetailScreen> {
           }
           final bookmark = _findBookmark(detailed);
           if (bookmark != null) {
-            final strictLine = _isIosDetail
+            final strictLine = (_isIosDetail || OhosRuntime.isOhos)
                 ? _matchLineIndexStrict(
                     detailed.lines,
                     lineId: bookmark.lineId,
@@ -1604,6 +2144,7 @@ class _DetailScreenState extends State<DetailScreen> {
             if (_selectedPage > maxPage) _selectedPage = maxPage;
           }
         }
+        _recordHydratedSource(_activeSite, detailed);
       });
       if (_isIosDetail && alignedSlotAfterLoad != null && !_initialEpisodeAligned) {
         _initialEpisodeAligned = true;
@@ -1613,6 +2154,7 @@ class _DetailScreenState extends State<DetailScreen> {
         _toast('原播放线路已变更或下架，请重新选择');
       }
       _mergeSeasonCandidates(_activeSite, [detailed]);
+      unawaited(_hydrateAndDiscoverAggregatedSources(epoch));
       if (detailed.title.trim().isNotEmpty) {
         _warmRatings(detailed.title, year: detailed.year);
         _warmExternalMetadata(detailed.title);
@@ -1642,6 +2184,7 @@ class _DetailScreenState extends State<DetailScreen> {
           _errorCause = e;
         }
       });
+      unawaited(_hydrateAndDiscoverAggregatedSources(epoch));
     }
   }
 
@@ -1972,11 +2515,13 @@ class _DetailScreenState extends State<DetailScreen> {
       );
     });
     unawaited(widget.storage.accountLibrary?.prepareDetail(_activeSite, _video.id));
+    final isPrivPoster = _isPrivatePosterContext;
     final immediateBytes = PosterLoader.peekMemory(
-      _video.poster,
-      title: _publicLookupTitle,
-      year: _video.year,
-      preferHd: true,
+      _effectivePosterUrl,
+      title: isPrivPoster ? '' : _publicLookupTitle,
+      year: isPrivPoster ? '' : _video.year,
+      preferHd: !isPrivPoster,
+      isPrivate: isPrivPoster,
     );
     _loadedPosterBytes = immediateBytes;
     _loadedPosterIdentity =
@@ -1998,6 +2543,9 @@ class _DetailScreenState extends State<DetailScreen> {
 
   String _currentSeasonLabel([CmsLine? activeLine]) {
     if (activeLine != null) {
+      if (_isMultiVersionMovieLine(activeLine)) {
+        return '片源版本';
+      }
       final inLine = CmsParser.extractInLineSeasons(activeLine.episodes);
       if (inLine.length >= 2) {
         final activeNum = _selectedInLineSeason ?? inLine.first.seasonNumber;
@@ -2018,12 +2566,23 @@ class _DetailScreenState extends State<DetailScreen> {
       final progress = widget.storage.accountLibrary?.progressFor(_activeSite, video.id);
       return matchAccountHistory(_activeSite, video, progress);
     }
-    for (final item in widget.storage.getWatchHistory()) {
-      if (item.site == _activeSite.key && item.id == video.id) {
+    final history = widget.storage.getWatchHistory();
+    for (final item in history) {
+      if (widget.storage.matchesHistorySite(item, _activeSite) && item.id == video.id) {
         final bookmark = WoggSource.normalizeCachedBookmark(_activeSite, video, item);
         if (WoggSource.supports(_activeSite) &&
             WoggSource.resolveCachedBookmarkTarget(_activeSite, video, bookmark) == null) return null;
         return bookmark;
+      }
+    }
+    if (video.id != widget.initialVideo.id && _activeSite.key == widget.site.key) {
+      for (final item in history) {
+        if (widget.storage.matchesHistorySite(item, _activeSite) && item.id == widget.initialVideo.id) {
+          final bookmark = WoggSource.normalizeCachedBookmark(_activeSite, video, item);
+          if (WoggSource.supports(_activeSite) &&
+              WoggSource.resolveCachedBookmarkTarget(_activeSite, video, bookmark) == null) return null;
+          return bookmark;
+        }
       }
     }
     return null;
@@ -2743,18 +3302,39 @@ class _DetailScreenState extends State<DetailScreen> {
     return true;
   }
 
-  Future<void> _openPlayer(int lineIdx, int epIdx, {int? resumeMs}) async {
-    if (_loading || _video.lines.isEmpty) return;
+  Future<void> _openPlayerForOffer(
+    AggregatedEpisodeOffer offer, {
+    int? resumeMs,
+  }) =>
+      _openPlayer(
+        offer.lineIndex,
+        offer.episodeIndex,
+        resumeMs: resumeMs,
+        siteOverride: offer.source.site,
+        videoOverride: offer.video,
+      );
+
+  Future<void> _openPlayer(
+    int lineIdx,
+    int epIdx, {
+    int? resumeMs,
+    CmsSite? siteOverride,
+    CmsVideo? videoOverride,
+  }) async {
+    final targetSite = siteOverride ?? _activeSite;
+    final targetVideo = videoOverride ?? _video;
+    if ((videoOverride == null && _loading) || targetVideo.lines.isEmpty) return;
     final bookmarkBeforeOpen = _findBookmark();
     final confirmedBeforeOpen = _confirmedPlayback;
-    final targetSite = _activeSite;
-    final targetVideo = _video;
-    final safeLine = lineIdx.clamp(0, _video.lines.length - 1);
-    final line = _video.lines[safeLine];
+    final safeLine = lineIdx.clamp(0, targetVideo.lines.length - 1);
+    final line = targetVideo.lines[safeLine];
     if (line.episodes.isEmpty) return;
     final safeEp = epIdx.clamp(0, line.episodes.length - 1);
     final targetEp = line.episodes[safeEp];
-    final blockReason = _episodeUnavailableReason(targetEp);
+    final blockReason = _episodeUnavailableReason(
+      targetEp,
+      siteOverride: targetSite,
+    );
     if (blockReason != null) {
       _toast(blockReason);
       return;
@@ -2768,22 +3348,24 @@ class _DetailScreenState extends State<DetailScreen> {
         initialDriveKey: provider,
       );
       if (!mounted || !widget.storage.isNetdiskLoggedIn(provider)) return;
-      if (!identical(_activeSite, targetSite) || !identical(_video, targetVideo)) {
+      if (siteOverride == null &&
+          (!identical(_activeSite, targetSite) ||
+              !identical(_video, targetVideo))) {
         _toast('剧集信息已更新，请重新选择要播放的文件');
         return;
       }
     }
     int effectiveResumeMs = resumeMs ?? 0;
     if (resumeMs == null) {
-      final bm = _findBookmark();
-      if (bm != null) {
+      final bm = _findBookmark(targetVideo);
+      if (bm != null && widget.storage.matchesHistorySite(bm, targetSite) && bm.id == targetVideo.id) {
         final ep = line.episodes[safeEp];
-        final target = WoggSource.supports(_activeSite)
-            ? WoggSource.resolveCachedBookmarkTarget(_activeSite, _video, bm)
+        final target = WoggSource.supports(targetSite)
+            ? WoggSource.resolveCachedBookmarkTarget(targetSite, targetVideo, bm)
             : null;
-        final matches = WoggSource.supports(_activeSite)
+        final matches = WoggSource.supports(targetSite)
             ? target?.$1 == safeLine && target?.$2 == safeEp
-            : (_isIosDetail
+            : ((_isIosDetail || OhosRuntime.isOhos)
                 ? _resolvePlayedEpisodeIndexForLine(
                       line,
                       safeLine,
@@ -2799,6 +3381,10 @@ class _DetailScreenState extends State<DetailScreen> {
       }
     }
     if (!mounted) return;
+    final altSources = List<WorkSourceRef>.unmodifiable(_aggregatedSources);
+    final preloaded = Map<String, CmsVideo>.unmodifiable(
+      _preloadedSourceVideoMap(),
+    );
     Widget buildPlayer(BuildContext routeCtx) {
       final debugWithConfirm = widget.debugPlayerWithConfirmationBuilder;
       if (debugWithConfirm != null) {
@@ -2824,6 +3410,7 @@ class _DetailScreenState extends State<DetailScreen> {
         );
       }
       return PlayerScreen(
+        initialCover: OhosRuntime.isOhos ? _ohosCover(targetSite, targetVideo, forPlayer: true) : null,
         site: targetSite,
         video: targetVideo,
         initialLineIndex: safeLine,
@@ -2831,6 +3418,9 @@ class _DetailScreenState extends State<DetailScreen> {
         initialPositionMs: effectiveResumeMs,
         storage: widget.storage,
         onPlaybackConfirmed: _handlePlayerPlaybackConfirmed,
+        client: widget.client,
+        alternativeSources: altSources,
+        preloadedSourceDetails: preloaded,
       );
     }
 
@@ -2970,7 +3560,7 @@ class _DetailScreenState extends State<DetailScreen> {
   void _playPrimaryAction(WatchHistoryEntry? bookmark) {
     if (_loading || _video.lines.isEmpty) return;
     final safeSelected = _selectedLine.clamp(0, _video.lines.length - 1);
-    if (bookmark != null && (WoggSource.supports(_activeSite) || _isIosDetail)) {
+    if (bookmark != null && (WoggSource.supports(_activeSite) || _isIosDetail || OhosRuntime.isOhos)) {
       final target = _iosBookmarkTarget(_video, bookmark);
       if (target == null) {
         _toast('原观看文件或线路已变更，请在下方重新选择剧集');
@@ -3243,8 +3833,86 @@ class _DetailScreenState extends State<DetailScreen> {
     );
   }
 
-  void _showSourcePickerSheet() {
-    if (_video.lines.isEmpty) {
+  void _showUnifiedEpisodeOffersSheet(
+    AggregatedEpisodeSlot slot,
+    WatchHistoryEntry? bookmark,
+  ) {
+    showIos27LiquidSheet<void>(
+      context: context,
+      title: '${slot.label} · 可用片源 (${slot.offers.length})',
+      builder: (ctx) {
+        final palette = ApplePalette.of(ctx);
+        final isDark = palette.isDark;
+        final tileBg = isDark ? const Color(0xFF242429) : Colors.white;
+        final tileBorder = isDark
+            ? const Color(0x22FFFFFF)
+            : Colors.black.withValues(alpha: 0.08);
+        return ListView(
+          shrinkWrap: true,
+          padding: const EdgeInsets.fromLTRB(16, 12, 16, 20),
+          children: [
+            for (var i = 0; i < slot.offers.length; i++) ...[
+              if (i > 0) const SizedBox(height: 8),
+              Builder(builder: (_) {
+                final offer = slot.offers[i];
+                final isCurrentSite = offer.source.site.key == _activeSite.key;
+                final reason = _episodeUnavailableReason(
+                  offer.episode,
+                  siteOverride: offer.source.site,
+                );
+                final tile = Container(
+                  key: ValueKey(
+                    'unified-offer-${offer.source.site.key}-${offer.lineIndex}-${offer.episodeIndex}',
+                  ),
+                  decoration: BoxDecoration(
+                    color: isCurrentSite
+                        ? AppleColors.systemBlue.withValues(
+                            alpha: isDark ? 0.22 : 0.10,
+                          )
+                        : tileBg,
+                    borderRadius: BorderRadius.circular(14),
+                    border: Border.all(
+                      color: isCurrentSite
+                          ? AppleColors.systemBlue.withValues(alpha: 0.45)
+                          : tileBorder,
+                      width: 0.65,
+                    ),
+                  ),
+                  child: AppleGroupedTile(
+                    icon: CupertinoIcons.play_circle_fill,
+                    iconBgColor: isCurrentSite
+                        ? AppleColors.systemBlue
+                        : (isDark
+                            ? const Color(0xFF3A3A3F)
+                            : const Color(0xFF8E8E93)),
+                    title: offer.siteAndLineLabel,
+                    subtitle: [
+                      offer.episode.name,
+                      if (isCurrentSite) '当前站点',
+                      if (reason != null) reason,
+                    ].join(' · '),
+                    onTap: () {
+                      Navigator.of(ctx).pop();
+                      _openPlayerForOffer(offer);
+                    },
+                  ),
+                );
+                return reason != null ? Opacity(opacity: 0.52, child: tile) : tile;
+              }),
+            ],
+          ],
+        );
+      },
+    );
+  }
+
+  void _showSourcePickerSheet({bool managePreferences = false}) async {
+    final otherSources = _aggregatedSources
+        .where((s) =>
+            s.siteIdentityKey !=
+            '${_activeSite.subscriptionId}:${_activeSite.key}')
+        .toList();
+    if (_video.lines.isEmpty && otherSources.isEmpty) {
       if (!_loading) _searchOtherSources();
       return;
     }
@@ -3252,11 +3920,52 @@ class _DetailScreenState extends State<DetailScreen> {
     final capturedVideoId = _video.id;
     final capturedSiteName = _activeSite.name;
     final capturedLines = List<CmsLine>.of(_video.lines);
-    final safeLineIdx = _selectedLine.clamp(0, capturedLines.length - 1);
+    final safeLineIdx = capturedLines.isEmpty
+        ? 0
+        : _selectedLine.clamp(0, capturedLines.length - 1);
 
+    void selectLine(int index) {
+      final identity = _captureLineIdentity(capturedLines, index,
+        siteKey: capturedSiteKey, videoId: capturedVideoId);
+      final resolved = _matchLineIndexByIdentity(_video.lines, identity);
+      if (resolved == null) {
+        _toast('播放线路已变更或下架，请重新选择');
+        return;
+      }
+      setState(() => _selectLineManually(resolved));
+    }
+    if (_useOhosPhoneSheet && !managePreferences) {
+      final picked = await showOhosPlaybackSheet(context, title: '换源',
+        selectedIndex: () => capturedLines.isEmpty ? -1 : safeLineIdx,
+        choices: [
+          for (final line in capturedLines) OhosPlaybackChoice(line.name,
+              detail: _lineUnavailableReason(line) ?? '$capturedSiteName · ${line.episodes.length} 集',
+              enabled: _lineUnavailableReason(line) == null),
+          for (final ref in otherSources) OhosPlaybackChoice(ref.sourceLabel, detail: '切换站点'),
+        ],
+        footer: Builder(builder: (ctx) => Wrap(children: [
+          TextButton(onPressed: () => Navigator.pop(ctx, -1), child: const Text('搜索其他来源')),
+          if (!_activeSite.isEffectivelyPrivate)
+            TextButton(onPressed: () => Navigator.pop(ctx, -2), child: const Text('线路偏好')),
+        ])),
+      );
+      if (!mounted || picked == null) return;
+      if (picked == -1) {
+        await _searchOtherSources();
+      } else if (picked == -2) {
+        _showSourcePickerSheet(managePreferences: true);
+      } else if (picked < capturedLines.length) {
+        selectLine(picked);
+      } else {
+        _switchToAggregatedSource(otherSources[picked - capturedLines.length]);
+      }
+      return;
+    }
     showIos27LiquidSheet<void>(
       context: context,
-      title: '切换播放源 (${capturedLines.length})',
+      title: otherSources.isNotEmpty
+          ? '切换片源 (${otherSources.length + 1} 个站点)'
+          : '切换播放源 (${capturedLines.length})',
       builder: (ctx) => StatefulBuilder(
         builder: (ctx, updateSheet) {
           final palette = ApplePalette.of(ctx);
@@ -3289,6 +3998,63 @@ class _DetailScreenState extends State<DetailScreen> {
                         ),
                       ),
                     ),
+                    if (!_activeSite.isEffectivelyPrivate)
+                      GestureDetector(
+                        key: const ValueKey(
+                          'detail-open-drive-priority-btn',
+                        ),
+                        onTap: () async {
+                          await showPlaybackSourcePrioritySheet(
+                            ctx,
+                            widget.storage,
+                            onChanged: () {
+                              if (!mounted) return;
+                              if (_manualLineSelection == null &&
+                                  _video.lines.isNotEmpty) {
+                                setState(() {
+                                  _selectedLine =
+                                      _pickRecommendedPlayableLineIndex(
+                                        _video.lines,
+                                      );
+                                });
+                              }
+                            },
+                          );
+                          if (ctx.mounted) updateSheet(() {});
+                        },
+                        behavior: HitTestBehavior.opaque,
+                        child: Container(
+                          padding: const EdgeInsets.symmetric(
+                            horizontal: 10,
+                            vertical: 5,
+                          ),
+                          decoration: BoxDecoration(
+                            color: AppleColors.systemBlue.withValues(
+                              alpha: isDark ? 0.20 : 0.10,
+                            ),
+                            borderRadius: BorderRadius.circular(999),
+                          ),
+                          child: const Row(
+                            mainAxisSize: MainAxisSize.min,
+                            children: [
+                              Icon(
+                                CupertinoIcons.slider_horizontal_3,
+                                size: 13,
+                                color: AppleColors.systemBlue,
+                              ),
+                              SizedBox(width: 4),
+                              Text(
+                                '默认来源与盘序',
+                                style: TextStyle(
+                                  color: AppleColors.systemBlue,
+                                  fontSize: 12,
+                                  fontWeight: FontWeight.w700,
+                                ),
+                              ),
+                            ],
+                          ),
+                        ),
+                      ),
                   ],
                 ),
               ),
@@ -3364,21 +4130,7 @@ class _DetailScreenState extends State<DetailScreen> {
                         onTap: () {
                           Navigator.of(ctx).pop();
                           if (!mounted) return;
-                          final snapshotLineIdentity = _captureLineIdentity(
-                            capturedLines,
-                            i,
-                            siteKey: capturedSiteKey,
-                            videoId: capturedVideoId,
-                          );
-                          final resolvedIdx = _matchLineIndexByIdentity(
-                            _video.lines,
-                            snapshotLineIdentity,
-                          );
-                          if (resolvedIdx == null) {
-                            _toast('播放线路已变更或下架，请重新选择');
-                            return;
-                          }
-                          setState(() => _selectLineManually(resolvedIdx));
+                          selectLine(i);
                         },
                       ),
                     );
@@ -3388,6 +4140,85 @@ class _DetailScreenState extends State<DetailScreen> {
                   },
                 ),
               ],
+              if (otherSources.isNotEmpty) ...[
+                const SizedBox(height: 16),
+                Padding(
+                  padding: const EdgeInsets.only(left: 4, bottom: 10),
+                  child: Row(
+                    children: [
+                      const Icon(
+                        CupertinoIcons.arrow_2_squarepath,
+                        color: AppleColors.systemBlue,
+                        size: 15,
+                      ),
+                      const SizedBox(width: 6),
+                      Expanded(
+                        child: Text(
+                          '其他已聚合站点 (${otherSources.length})',
+                          style: TextStyle(
+                            color: palette.labelSecondary,
+                            fontSize: 13.5,
+                            fontWeight: FontWeight.w600,
+                          ),
+                        ),
+                      ),
+                    ],
+                  ),
+                ),
+                for (var idx = 0; idx < otherSources.length; idx++) ...[
+                  if (idx > 0) const SizedBox(height: 8),
+                  Builder(builder: (_) {
+                    final ref = otherSources[idx];
+                    final hydrated = _aggregatedDetails[ref.identityKey];
+                    final err = _aggregatedSourceErrors[ref.identityKey];
+                    final subtitle = hydrated != null
+                        ? '共 ${hydrated.lines.length} 条线路 · ${hydrated.lines.fold<int>(0, (sum, l) => sum + l.episodes.length)} 集'
+                        : (err != null
+                            ? '读取失败：$err'
+                            : (_hydratingAggregatedSources
+                                ? '正在后台加载该站点线路…'
+                                : '点击切换至该站点'));
+                    return Container(
+                      key: ValueKey('detail-other-source-${ref.site.key}'),
+                      decoration: BoxDecoration(
+                        color: tileBg,
+                        borderRadius: BorderRadius.circular(14),
+                        border: Border.all(color: tileBorder, width: 0.65),
+                      ),
+                      child: AppleGroupedTile(
+                        icon: CupertinoIcons.globe,
+                        iconBgColor: isDark
+                            ? const Color(0xFF3A3A3F)
+                            : const Color(0xFF8E8E93),
+                        title: ref.sourceLabel,
+                        subtitle: subtitle,
+                        onTap: () {
+                          Navigator.of(ctx).pop();
+                          _switchToAggregatedSource(ref);
+                        },
+                      ),
+                    );
+                  }),
+                ],
+              ],
+              const SizedBox(height: 14),
+              Container(
+                decoration: BoxDecoration(
+                  color: tileBg,
+                  borderRadius: BorderRadius.circular(14),
+                  border: Border.all(color: tileBorder, width: 0.65),
+                ),
+                child: AppleGroupedTile(
+                  icon: CupertinoIcons.search,
+                  iconBgColor: AppleColors.systemBlue,
+                  title: '在其他片源搜索更多来源',
+                  subtitle: '手动检索当前已启用的全部片源',
+                  onTap: () {
+                    Navigator.of(ctx).pop();
+                    _searchOtherSources();
+                  },
+                ),
+              ),
             ],
           );
         },
@@ -3416,7 +4247,148 @@ class _DetailScreenState extends State<DetailScreen> {
     ));
   }
 
-  void _showAllEpisodesGridSheet(WatchHistoryEntry? bookmark) {
+  void _showAllEpisodesGridSheet(WatchHistoryEntry? bookmark, {bool findEpisode = false}) async {
+    final unifiedSlots = _unifiedEpisodeSlots();
+    if (isWindowsDesktopUi &&
+        _hasAggregatedMultiOfferDetails &&
+        unifiedSlots.isNotEmpty) {
+      final orderedSlots =
+          _descending ? unifiedSlots.reversed.toList() : unifiedSlots;
+      final totalSlots = orderedSlots.length;
+      String filterQuery = '';
+      showIos27LiquidSheet<void>(
+        context: context,
+        title: '全部剧集 · 全部来源 ($totalSlots)',
+        builder: (ctx) => StatefulBuilder(
+          builder: (sheetCtx, setSheetState) {
+            final q = filterQuery.trim().toLowerCase();
+            final filtered = q.isEmpty
+                ? orderedSlots
+                : orderedSlots.where((slot) {
+                    final epNumStr = slot.episodeNumber?.toString() ?? '';
+                    return slot.label.toLowerCase().contains(q) ||
+                        epNumStr == q ||
+                        slot.offers.any(
+                          (o) =>
+                              o.episode.name.toLowerCase().contains(q) ||
+                              o.siteAndLineLabel.toLowerCase().contains(q),
+                        );
+                  }).toList();
+            return Column(
+              mainAxisSize: MainAxisSize.min,
+              children: [
+                if (totalSlots >= 12)
+                  Padding(
+                    padding: const EdgeInsets.fromLTRB(16, 12, 16, 4),
+                    child: TextField(
+                      decoration: InputDecoration(
+                        hintText: '输入集数或关键词快速定位（如 180）',
+                        prefixIcon: const Icon(CupertinoIcons.search, size: 16),
+                        isDense: true,
+                        border: OutlineInputBorder(
+                          borderRadius: BorderRadius.circular(12),
+                        ),
+                      ),
+                      onChanged: (v) => setSheetState(() => filterQuery = v),
+                    ),
+                  ),
+                Flexible(
+                  child: GridView.builder(
+                    key: const ValueKey('windows-all-episodes-unified-grid'),
+                    shrinkWrap: true,
+                    padding: const EdgeInsets.all(16),
+                    gridDelegate:
+                        const SliverGridDelegateWithMaxCrossAxisExtent(
+                      maxCrossAxisExtent: 164,
+                      mainAxisSpacing: 10,
+                      crossAxisSpacing: 10,
+                      childAspectRatio: 2.25,
+                    ),
+                    itemCount: filtered.length,
+                    itemBuilder: (ctx, idx) {
+                      final slot = filtered[idx];
+                      final hasCurrentSite = slot.hasSiteKey(_activeSite.key);
+                      final isBookmarked = bookmark != null &&
+                          slot.offers.any(
+                            (o) =>
+                                o.source.site.key == bookmark.site &&
+                                ((o.lineName == bookmark.line &&
+                                        o.episodeIndex == bookmark.index) ||
+                                    o.episode.name == bookmark.episode),
+                          );
+                      final badge = slot.distinctSiteCount > 1
+                          ? '${slot.distinctSiteCount} 源'
+                          : (!hasCurrentSite
+                              ? '仅 ${slot.offers.first.source.site.name}'
+                              : (slot.offers.length > 1
+                                  ? '${slot.offers.length} 线'
+                                  : (slot.offers.first.lineIndex != _selectedLine
+                                      ? '仅 ${slot.offers.first.lineName}'
+                                      : slot.offers.first.lineName)));
+                      final palette = ApplePalette.of(ctx);
+                      return InkWell(
+                        key: ValueKey('all_unified_ep_card_${slot.slotKey}'),
+                        borderRadius: BorderRadius.circular(12),
+                        onTap: () {
+                          Navigator.of(ctx).pop();
+                          _onUnifiedEpisodeSlotTap(slot, bookmark);
+                        },
+                        child: Container(
+                          padding: const EdgeInsets.symmetric(
+                            horizontal: 10,
+                            vertical: 8,
+                          ),
+                          decoration: BoxDecoration(
+                            borderRadius: BorderRadius.circular(12),
+                            color: isBookmarked
+                                ? AppleColors.systemBlue.withValues(alpha: 0.22)
+                                : (palette.isDark
+                                    ? const Color(0xFF28282E)
+                                    : Colors.white),
+                            border: Border.all(
+                              color: isBookmarked
+                                  ? AppleColors.systemBlue
+                                  : palette.separator,
+                            ),
+                          ),
+                          child: Column(
+                            mainAxisAlignment: MainAxisAlignment.center,
+                            crossAxisAlignment: CrossAxisAlignment.start,
+                            children: [
+                              Text(
+                                slot.label,
+                                maxLines: 1,
+                                overflow: TextOverflow.ellipsis,
+                                style: TextStyle(
+                                  color: palette.labelPrimary,
+                                  fontSize: 13,
+                                  fontWeight: FontWeight.w600,
+                                ),
+                              ),
+                              const SizedBox(height: 2),
+                              Text(
+                                badge,
+                                maxLines: 1,
+                                overflow: TextOverflow.ellipsis,
+                                style: TextStyle(
+                                  color: palette.labelSecondary,
+                                  fontSize: 10.5,
+                                ),
+                              ),
+                            ],
+                          ),
+                        ),
+                      );
+                    },
+                  ),
+                ),
+              ],
+            );
+          },
+        ),
+      );
+      return;
+    }
     if (_video.lines.isEmpty) return;
     final capturedSiteKey = _activeSite.key;
     final capturedVideoId = _video.id;
@@ -3435,7 +4407,7 @@ class _DetailScreenState extends State<DetailScreen> {
     final ordered =
         _descending ? activeIndices.reversed.toList() : activeIndices;
     final total = ordered.length;
-    final playedEpIdx = _isIosDetail
+    final playedEpIdx = _isIosDetail || _useOhosPhoneSheet
         ? _resolvePlayedEpisodeIndexForLine(
             line,
             safeLineIdx,
@@ -3443,10 +4415,45 @@ class _DetailScreenState extends State<DetailScreen> {
             bookmark,
           )
         : null;
+    final isMovieVersions = _isMultiVersionMovieLine(line);
+    void playEpisode(CmsEpisode episode) {
+      final target = _resolveEpisodeTargetByIdentity(
+        snapshotLineIdentity: snapshotLineIdentity, snapshotEpisode: episode);
+      if (target == null) {
+        _toast('剧集列表已更新或目标已下架，请重新选择');
+        return;
+      }
+      final (lineIndex, episodeIndex) = target;
+      if (_selectedLine != lineIndex) setState(() => _selectedLine = lineIndex);
+      _openPlayer(lineIndex, episodeIndex);
+    }
+    if (_useOhosPhoneSheet && !findEpisode) {
+      final picked = await showOhosPlaybackSheet(context,
+        title: isMovieVersions ? '选择版本' : '选集',
+        selectedIndex: () => playedEpIdx == null ? -1 : ordered.indexOf(playedEpIdx),
+        choices: [
+          for (final i in ordered) OhosPlaybackChoice(line.episodes[i].name,
+              detail: _episodeUnavailableReason(line.episodes[i]) ?? line.name,
+              enabled: _episodeUnavailableReason(line.episodes[i]) == null),
+        ],
+        footer: total < 12 ? null : Builder(builder: (ctx) => TextButton.icon(
+          onPressed: () => Navigator.pop(ctx, -1),
+          icon: const Icon(Icons.search), label: const Text('查找剧集'))),
+      );
+      if (!mounted || picked == null) return;
+      if (picked == -1) {
+        _showAllEpisodesGridSheet(bookmark, findEpisode: true);
+      } else {
+        playEpisode(line.episodes[ordered[picked]]);
+      }
+      return;
+    }
     String filterQuery = '';
     showIos27LiquidSheet<void>(
       context: context,
-      title: '全部剧集 · ${_currentSeasonLabel(line)} · ${line.name} ($total)',
+      title: isMovieVersions
+          ? '全部版本 · ${line.name} ($total)'
+          : '全部剧集 · ${_currentSeasonLabel(line)} · ${line.name} ($total)',
       builder: (ctx) => StatefulBuilder(
         builder: (sheetCtx, setSheetState) {
           final q = filterQuery.trim().toLowerCase();
@@ -3534,19 +4541,7 @@ class _DetailScreenState extends State<DetailScreen> {
                         }
                         Navigator.of(ctx).pop();
                         if (!mounted) return;
-                        final target = _resolveEpisodeTargetByIdentity(
-                          snapshotLineIdentity: snapshotLineIdentity,
-                          snapshotEpisode: ep,
-                        );
-                        if (target == null) {
-                          _toast('剧集列表已更新或目标已下架，请重新选择');
-                          return;
-                        }
-                        final (resolvedLineIdx, resolvedEpIdx) = target;
-                        if (_selectedLine != resolvedLineIdx) {
-                          setState(() => _selectedLine = resolvedLineIdx);
-                        }
-                        _openPlayer(resolvedLineIdx, resolvedEpIdx);
+                        playEpisode(ep);
                       },
                       child: Builder(
                         builder: (cellCtx) {
@@ -3853,7 +4848,9 @@ class _DetailScreenState extends State<DetailScreen> {
     if (isWindowsDesktopUi && WindowsAppearanceScope.maybeOf(context) != null) {
       screen = _buildWindowsDetail(context);
     } else {
-      final wideLayout = _isMacosDetail
+      final wideLayout = OhosRuntime.isOhos
+          ? MediaQuery.sizeOf(context).width >= 840
+          : _isMacosDetail
           ? MediaQuery.sizeOf(context).width >= 860
           : AppleViewportLayout.of(context).prefersWideDetail;
       screen = wideLayout
@@ -3892,7 +4889,10 @@ class _DetailScreenState extends State<DetailScreen> {
     final screenHeight = viewport.height;
     final double posterWindowHeight;
     final double foregroundHeroHeight;
-    if (isMac) {
+    if (OhosRuntime.isOhos) {
+      posterWindowHeight = viewport.width * 9 / 16;
+      foregroundHeroHeight = math.max(posterWindowHeight, topPad + 150);
+    } else if (isMac) {
       posterWindowHeight = _macHeroHasLandscape
           ? (viewport.width * 9 / 16).clamp(320.0, 460.0)
           : (screenHeight * 0.64).clamp(430.0, 560.0);
@@ -3927,6 +4927,10 @@ class _DetailScreenState extends State<DetailScreen> {
         final bgColor = animatedBg ?? targetBg;
         return Scaffold(
           backgroundColor: bgColor,
+          bottomNavigationBar: OhosRuntime.isOhos ? SafeArea(
+            top: false, child: Padding(padding: const EdgeInsets.fromLTRB(16, 8, 16, 10),
+              child: _buildPortraitActionRow(bookmark)),
+          ) : null,
           body: Stack(
             fit: StackFit.expand,
             children: [
@@ -4124,20 +5128,31 @@ class _DetailScreenState extends State<DetailScreen> {
                       ],
                     );
                   },
-                  child: isMac
+                  child: OhosRuntime.isOhos
+                      ? _ohosCover(_activeSite, _video)
+                      : isMac
                       ? LandscapePosterImage(
                           key: const ValueKey('mac-detail-narrow-backdrop'),
                           url: _effectivePosterUrl,
-                          title: _effectiveLookupTitle,
-                          year: _effectiveLookupYear,
-                          preferredBackdropUrl: _effectiveBackdropUrl,
-                          preferredDoubanId: _effectiveDoubanId,
+                          title: _activeSite.isEffectivelyPrivate
+                              ? ''
+                              : _effectiveLookupTitle,
+                          year: _activeSite.isEffectivelyPrivate
+                              ? ''
+                              : _effectiveLookupYear,
+                          preferredBackdropUrl: _activeSite.isEffectivelyPrivate
+                              ? ''
+                              : _effectiveBackdropUrl,
+                          preferredDoubanId: _activeSite.isEffectivelyPrivate
+                              ? ''
+                              : _effectiveDoubanId,
                           preferredDoubanIsTv: !_video.tag.contains('电影') &&
                               (_video.lines.isEmpty ||
                                   _video.lines.first.episodes.length > 1),
                           wantMotionComic: _effectiveWantMotionComic,
                           allowExternalLookup:
                               !_activeSite.isEffectivelyPrivate,
+                          isPrivate: _activeSite.isEffectivelyPrivate,
                           blurPortraitFallback: true,
                           showRightFramedPortraitFallback: false,
                           alignment: const Alignment(0.0, -0.2),
@@ -4151,12 +5166,17 @@ class _DetailScreenState extends State<DetailScreen> {
                         )
                       : PosterImage(
                           url: _effectivePosterUrl,
-                          title: _effectiveLookupTitle,
-                          year: _effectiveLookupYear,
+                          title: _isPrivatePosterContext
+                              ? ''
+                              : _effectiveLookupTitle,
+                          year: _isPrivatePosterContext
+                              ? ''
+                              : _effectiveLookupYear,
+                          isPrivate: _isPrivatePosterContext,
                           fit: BoxFit.cover,
                           alignment: const Alignment(0.0, -0.32),
-                          highRes: true,
-                          strictHighRes: true,
+                          highRes: !_isPrivatePosterContext,
+                          strictHighRes: !_isPrivatePosterContext,
                           onBytesLoaded: _updateAmbientFromBytes,
                           placeholder: _posterPlaceholder(bgColor),
                         ),
@@ -4197,7 +5217,7 @@ class _DetailScreenState extends State<DetailScreen> {
                                 children: [
                                   _buildPortraitSynopsis(),
                                   const SizedBox(height: 14),
-                                  _buildPortraitActionRow(bookmark),
+                                  if (!OhosRuntime.isOhos) _buildPortraitActionRow(bookmark),
                                   if (bookmark != null) ...[
                                     const SizedBox(height: 10),
                                     _buildPortraitBookmarkProgress(bookmark),
@@ -4290,7 +5310,7 @@ class _DetailScreenState extends State<DetailScreen> {
                     children: [
                       _buildFloatingGlassCircleButton(
                         icon: CupertinoIcons.chevron_back,
-                        onTap: () => Navigator.of(context).maybePop(),
+                        onTap: widget.onCloseDetail ?? () => Navigator.of(context).maybePop(),
                       ),
                       const SizedBox(width: 8),
                       Expanded(
@@ -4581,13 +5601,18 @@ class _DetailScreenState extends State<DetailScreen> {
       if (mounted && fav != null) {
         setState(() => _isFavorite = fav);
         if (fav) {
+          final isPrivPoster = _isPrivatePosterContext;
+          final safeCachedBytes = _loadedPosterIdentity == _currentPosterIdentity
+              ? _loadedPosterBytes
+              : null;
           unawaited(
             FavoritePostcardFlightOverlay.show(
               context,
               title: _video.title,
-              posterUrl: _video.poster,
+              posterUrl: _effectivePosterUrl,
               year: _video.year,
-              cachedBytes: _loadedPosterBytes,
+              cachedBytes: safeCachedBytes,
+              isPrivate: isPrivPoster,
             ),
           );
         } else {
@@ -4743,7 +5768,9 @@ class _DetailScreenState extends State<DetailScreen> {
                 ),
                 const SizedBox(height: 14),
               ],
-              Text(
+              if (OhosRuntime.isOhos)
+                OhosHeroArtwork.title(site: _activeSite, video: _video, alignment: Alignment.center)
+              else Text(
                 _video.title,
                 textAlign: TextAlign.center,
                 maxLines: 2,
@@ -5057,7 +6084,7 @@ class _DetailScreenState extends State<DetailScreen> {
     final hasLines = !_loading && _video.lines.any((l) => l.episodes.isNotEmpty);
     final curatedBlocked = _curatedUnavailableMessage != null && !hasLines;
     final safeLineIdx = hasLines ? _selectedLine.clamp(0, _video.lines.length - 1) : 0;
-    final bool useStrictBookmark = _isIosDetail || WoggSource.supports(_activeSite);
+    final bool useStrictBookmark = _isIosDetail || OhosRuntime.isOhos || WoggSource.supports(_activeSite);
     final (int, int)? strictTarget =
         hasLines && bookmark != null && useStrictBookmark
             ? _iosBookmarkTarget(_video, bookmark)
@@ -5206,6 +6233,7 @@ class _DetailScreenState extends State<DetailScreen> {
   Widget _buildPortraitEpisodesSection(WatchHistoryEntry? bookmark) {
     final safeLineIdx = _selectedLine.clamp(0, _video.lines.length - 1);
     final line = _video.lines[safeLineIdx];
+    final isMovieVersions = _isMultiVersionMovieLine(line);
     final scraped = _scrapeLine(line);
     final inLineSeasons = CmsParser.extractInLineSeasons(line.episodes);
     final hasInLineSeasons = inLineSeasons.length >= 2;
@@ -5236,6 +6264,7 @@ class _DetailScreenState extends State<DetailScreen> {
 
     // Check if any episode in the current range has an authentic plot summary
     bool anyHasSummary = false;
+    if (!isMovieVersions) {
     for (int idx = 0; idx < (end - start); idx++) {
       final visualIdx = start + idx;
       final posIdx = _descending ? (total - 1 - visualIdx) : visualIdx;
@@ -5252,6 +6281,7 @@ class _DetailScreenState extends State<DetailScreen> {
         anyHasSummary = true;
         break;
       }
+    }
     }
 
     return Column(
@@ -5314,6 +6344,7 @@ class _DetailScreenState extends State<DetailScreen> {
                 ),
               ),
             ),
+            if (!isMovieVersions) ...[
             const SizedBox(width: 5),
             GestureDetector(
               key: const ValueKey('detail_episode_scrape_button'),
@@ -5364,6 +6395,80 @@ class _DetailScreenState extends State<DetailScreen> {
                 ),
               ),
             ),
+            ],
+            if (_isIosDetail &&
+                !_activeSite.isEffectivelyPrivate &&
+                AiService.instance.isLabUnlocked) ...[
+              const SizedBox(width: 5),
+              GestureDetector(
+                key: const ValueKey('detail-ai-lab-button'),
+                onTap: () {
+                  final epNum = (currentActiveEpIdx != null
+                          ? currentActiveEpIdx + 1
+                          : 1) +
+                      _episodeScrapeOverride.episodeOffset;
+                  unawaited(
+                    showIosDetailAiLabSheet(
+                      context,
+                      title: _effectiveLookupTitle,
+                      year: _effectiveLookupYear,
+                      overview: _video.description,
+                      genreOrRemarks: '${_video.tag} ${_video.remarks}'.trim(),
+                      currentEpisodeNumber: epNum < 1 ? 1 : epNum,
+                      currentLineEpisodes: line.episodes,
+                      isMultiVersionMovie: isMovieVersions,
+                      onApplyEpisodeOverride: (override, summary) async {
+                        await widget.storage.setEpisodeScrapeOverride(
+                          siteKey: _activeSite.key,
+                          videoId: _video.id,
+                          videoTitle: _video.title,
+                          override: override,
+                        );
+                        if (!mounted) return;
+                        setState(() {
+                          _episodeScrapeOverride = override;
+                          _selectedPage = 0;
+                        });
+                        _toast('AI 智能编排已生效：$summary');
+                      },
+                    ),
+                  );
+                },
+                child: Container(
+                  padding: const EdgeInsets.symmetric(
+                    horizontal: 8,
+                    vertical: 5,
+                  ),
+                  decoration: BoxDecoration(
+                    color: const Color(0x388B5CF6),
+                    borderRadius: BorderRadius.circular(999),
+                    border: Border.all(
+                      color: const Color(0x88A78BFA),
+                      width: 0.6,
+                    ),
+                  ),
+                  child: const Row(
+                    mainAxisSize: MainAxisSize.min,
+                    children: [
+                      Icon(
+                        CupertinoIcons.sparkles,
+                        color: Color(0xFFD8B4FE),
+                        size: 12,
+                      ),
+                      SizedBox(width: 3),
+                      Text(
+                        'AI',
+                        style: TextStyle(
+                          color: Colors.white,
+                          fontSize: 11.5,
+                          fontWeight: FontWeight.w700,
+                        ),
+                      ),
+                    ],
+                  ),
+                ),
+              ),
+            ],
             const SizedBox(width: 5),
             GestureDetector(
               key: const ValueKey('detail-episode-sort-toggle'),
@@ -5548,7 +6653,7 @@ class _DetailScreenState extends State<DetailScreen> {
                     Text(
                       MediaQuery.sizeOf(context).width < 360
                           ? '全部($total)'
-                          : '全部剧集 ($total)',
+                          : (isMovieVersions ? '全部版本 ($total)' : '全部剧集 ($total)'),
                       style: const TextStyle(
                         color: Color(0xE6FFFFFF),
                         fontSize: 11.5,
@@ -5721,15 +6826,19 @@ class _DetailScreenState extends State<DetailScreen> {
               final epInfo = scraped.infoForRawIndex(originalIdx);
               final epScrape =
                   _scrapeResultForLine(line).byOriginalIndex[originalIdx];
-              final pillLabel = epScrape.isSpecial
+              final pillLabel = isMovieVersions
+                  ? (epInfo?.movieVersionLabel ?? '版本${posIdx + 1}')
+                  : (epScrape.isSpecial
                   ? epScrape.displayLabel
-                  : '${epScrape.resolvedEpisodeNumber ?? (posIdx + 1)}';
+                        : '${epScrape.resolvedEpisodeNumber ?? (posIdx + 1)}');
               final unavailReason = _episodeUnavailableReason(ep);
               final isUnavailable = unavailReason != null;
               final isCurrent = !isUnavailable &&
                   currentActiveEpIdx != null &&
                   originalIdx == currentActiveEpIdx;
-              final labelText = epInfo?.shortPillLabel ?? '${posIdx + 1}';
+              final labelText = isMovieVersions
+                  ? (epInfo?.movieVersionLabel ?? '版本${posIdx + 1}')
+                  : (epInfo?.shortPillLabel ?? '${posIdx + 1}');
 
               Widget buildCircleBox(BuildContext boxCtx, bool isBrowsingOnly) {
                 final reduceMotion = Ios27ConcentricGeometry.isReduceMotion(boxCtx);
@@ -5899,7 +7008,9 @@ class _DetailScreenState extends State<DetailScreen> {
                   : (_isIosDetail
                       ? (parsedBadge ?? epInfo?.qualityBadge)
                       : parsedBadge);
-              final unitLabel = _isIosDetail
+              final unitLabel = isMovieVersions
+                  ? '片源版本'
+                  : (_isIosDetail
                   ? ((epInfo != null && epInfo.isSpecial)
                       ? (epInfo.specialTag ?? '特辑')
                       : (_isVarietyShow ? '第$epNum期' : '第$epNum集'))
@@ -5913,7 +7024,7 @@ class _DetailScreenState extends State<DetailScreen> {
                               ? '第${epScrape.seasonNumber}季 第$resolvedEpNum集'
                               : (_isVarietyShow
                                   ? '第$realEpNum期'
-                                  : '第$realEpNum集'))));
+                                            : '第$realEpNum集')))));
               final subMeta = isUnavailable
                   ? unavailReason
                   : [
@@ -5922,16 +7033,27 @@ class _DetailScreenState extends State<DetailScreen> {
                       unitLabel,
                       if (specBadge != null) specBadge,
                     ].join(' · ');
-              final headline = _isIosDetail
+              final headline = isMovieVersions
+                  ? (cleanTitle.trim().isNotEmpty
+                        ? cleanTitle.trim()
+                        : (epInfo?.movieVersionLabel ?? '正片版本 ${posIdx + 1}'))
+                  : (_isIosDetail
                   ? _formatEpisodeCardHeadline(
                       cleanTitle,
                       epNum,
                       scrapedInfo: epInfo,
                     )
                   : (epScrape.needsConfirmation
-                      ? (ep.name.trim().isNotEmpty ? ep.name.trim() : '待确认')
-                      : _formatEpisodeCardHeadline(cleanTitle, realEpNum));
-              final epDesc = _isIosDetail
+                              ? (ep.name.trim().isNotEmpty
+                                    ? ep.name.trim()
+                                    : '待确认')
+                              : _formatEpisodeCardHeadline(
+                                  cleanTitle,
+                                  realEpNum,
+                                )));
+              final epDesc = isMovieVersions
+                  ? ''
+                  : (_isIosDetail
                   ? _resolveAuthenticEpisodeSummary(
                       epNum,
                       cleanTitle,
@@ -5942,7 +7064,7 @@ class _DetailScreenState extends State<DetailScreen> {
                       : _resolveAuthenticEpisodeSummary(
                           realEpNum,
                           cleanTitle,
-                        ));
+                                )));
 
               final card = RepaintBoundary(
                 child: GestureDetector(
@@ -5973,14 +7095,16 @@ class _DetailScreenState extends State<DetailScreen> {
                               fit: StackFit.expand,
                               children: [
                                 EpisodeStillImage(
-                                  seriesTitle: _isIosDetail
-                                      ? (_activeSite.isEffectivelyPrivate
+                                  seriesTitle: _activeSite.isEffectivelyPrivate
                                           ? ''
-                                          : _effectiveScrapeTitle)
-                                      : _effectiveLookupTitle,
-                                  year: _isIosDetail
+                                      : (_isIosDetail
+                                            ? _effectiveScrapeTitle
+                                            : _effectiveLookupTitle),
+                                  year: _activeSite.isEffectivelyPrivate
+                                      ? ''
+                                      : (_isIosDetail
                                       ? _video.year
-                                      : _effectiveLookupYear,
+                                            : _effectiveLookupYear),
                                   episodeIndex: _isIosDetail
                                       ? math.max(0, epNum - 1)
                                       : posIdx,
@@ -5990,6 +7114,7 @@ class _DetailScreenState extends State<DetailScreen> {
                                   fallbackPosterUrl: _isIosDetail
                                       ? _video.poster
                                       : _effectivePosterUrl,
+                                  isPrivate: _activeSite.isEffectivelyPrivate,
                                   placeholder: _posterPlaceholder(
                                     _resolveBaseAmbientColor(),
                                   ),
@@ -6063,7 +7188,10 @@ class _DetailScreenState extends State<DetailScreen> {
                                             ),
                                             const SizedBox(width: 3),
                                             Text(
-                                              _isIosDetail
+                                              isMovieVersions
+                                                  ? (epInfo?.movieVersionLabel ??
+                                                      '版本 ${posIdx + 1}')
+                                                  : (_isIosDetail
                                                   ? (epInfo?.badgeLabel ??
                                                       'E${(posIdx + 1).toString().padLeft(2, '0')}')
                                                   : (epScrape.needsConfirmation
@@ -6078,7 +7206,7 @@ class _DetailScreenState extends State<DetailScreen> {
                                                                       null
                                                               ? epScrape
                                                                   .formattedSeasonEpisode
-                                                              : 'E${realEpNum.toString().padLeft(2, '0')}'))),
+                                                                    : 'E${realEpNum.toString().padLeft(2, '0')}')))),
                                               style: TextStyle(
                                                 color: isCurrent
                                                     ? const Color(0xFF121215)
@@ -6294,7 +7422,7 @@ class _DetailScreenState extends State<DetailScreen> {
     final posterCardW = compactWideH
         ? (heroStageHeight * 0.43).clamp(132.0, 176.0)
         : (heroStageHeight * 0.48).clamp(168.0, 224.0);
-    final showFramedPortraitCard = !isMac || !_macHeroHasLandscape;
+    final showFramedPortraitCard = !OhosRuntime.isOhos && (!isMac || !_macHeroHasLandscape);
 
     return TweenAnimationBuilder<Color?>(
       tween: ColorTween(begin: targetBg, end: targetBg),
@@ -6331,8 +7459,13 @@ class _DetailScreenState extends State<DetailScreen> {
                                   ),
                                   child: PosterImage(
                                     url: _effectivePosterUrl,
-                                    title: _effectiveLookupTitle,
-                                    year: _effectiveLookupYear,
+                                    title: _isPrivatePosterContext
+                                        ? ''
+                                        : _effectiveLookupTitle,
+                                    year: _isPrivatePosterContext
+                                        ? ''
+                                        : _effectiveLookupYear,
+                                    isPrivate: _isPrivatePosterContext,
                                     fit: BoxFit.cover,
                                     alignment: const Alignment(0.35, -0.2),
                                     forBackdrop: true,
@@ -6469,20 +7602,33 @@ class _DetailScreenState extends State<DetailScreen> {
                             ],
                           );
                         },
-                        child: isMac
+                        child: OhosRuntime.isOhos
+                            ? _ohosCover(_activeSite, _video)
+                            : isMac
                             ? LandscapePosterImage(
                                 key: const ValueKey('mac-detail-backdrop'),
                                 url: _effectivePosterUrl,
-                                title: _effectiveLookupTitle,
-                                year: _effectiveLookupYear,
-                                preferredBackdropUrl: _effectiveBackdropUrl,
-                                preferredDoubanId: _effectiveDoubanId,
+                                title: _activeSite.isEffectivelyPrivate
+                                    ? ''
+                                    : _effectiveLookupTitle,
+                                year: _activeSite.isEffectivelyPrivate
+                                    ? ''
+                                    : _effectiveLookupYear,
+                                preferredBackdropUrl:
+                                    _activeSite.isEffectivelyPrivate
+                                        ? ''
+                                        : _effectiveBackdropUrl,
+                                preferredDoubanId:
+                                    _activeSite.isEffectivelyPrivate
+                                        ? ''
+                                        : _effectiveDoubanId,
                                 preferredDoubanIsTv: !_video.tag.contains('电影') &&
                                     (_video.lines.isEmpty ||
                                         _video.lines.first.episodes.length > 1),
                                 wantMotionComic: _effectiveWantMotionComic,
                                 allowExternalLookup:
                                     !_activeSite.isEffectivelyPrivate,
+                                isPrivate: _activeSite.isEffectivelyPrivate,
                                 blurPortraitFallback: true,
                                 showRightFramedPortraitFallback: false,
                                 alignment: const Alignment(0.25, -0.2),
@@ -6499,8 +7645,13 @@ class _DetailScreenState extends State<DetailScreen> {
                               )
                             : PosterImage(
                                 url: _effectivePosterUrl,
-                                title: _effectiveLookupTitle,
-                                year: _effectiveLookupYear,
+                                title: _isPrivatePosterContext
+                                    ? ''
+                                    : _effectiveLookupTitle,
+                                year: _isPrivatePosterContext
+                                    ? ''
+                                    : _effectiveLookupYear,
+                                isPrivate: _isPrivatePosterContext,
                                 fit: BoxFit.cover,
                                 alignment: const Alignment(0.35, -0.2),
                                 forBackdrop: true,
@@ -6631,7 +7782,7 @@ class _DetailScreenState extends State<DetailScreen> {
                     children: [
                       _buildFloatingGlassCircleButton(
                         icon: CupertinoIcons.chevron_back,
-                        onTap: () => Navigator.of(context).maybePop(),
+                        onTap: widget.onCloseDetail ?? () => Navigator.of(context).maybePop(),
                       ),
                       const Spacer(),
                       _buildFloatingSourceButton(),
@@ -6670,10 +7821,15 @@ class _DetailScreenState extends State<DetailScreen> {
             children: [
               PosterImage(
                 url: _effectivePosterUrl,
-                title: _effectiveLookupTitle,
-                year: _effectiveLookupYear,
-                highRes: true,
-                strictHighRes: true,
+                title: _isPrivatePosterContext
+                    ? ''
+                    : _effectiveLookupTitle,
+                year: _isPrivatePosterContext
+                    ? ''
+                    : _effectiveLookupYear,
+                isPrivate: _isPrivatePosterContext,
+                highRes: !_isPrivatePosterContext,
+                strictHighRes: !_isPrivatePosterContext,
                 onBytesLoaded: _onPosterCardBytesLoaded,
                 placeholder: _posterPlaceholder(bgColor),
               ),
@@ -6741,7 +7897,9 @@ class _DetailScreenState extends State<DetailScreen> {
       mainAxisSize: MainAxisSize.min,
       crossAxisAlignment: CrossAxisAlignment.start,
       children: [
-        Text(
+        if (OhosRuntime.isOhos)
+          OhosHeroArtwork.title(site: _activeSite, video: _video)
+        else Text(
           _video.title,
           maxLines: 2,
           overflow: TextOverflow.ellipsis,

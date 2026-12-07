@@ -9,10 +9,98 @@ import inspect
 import json
 import os
 import re
+import socket
+import ssl
 import sys
+import tempfile
 import threading
 import types
 from urllib.parse import urlencode
+
+_RUNTIME_HOME = ""
+_CACERT_PATH = ""
+_DEFAULT_SOCKET_TIMEOUT = 12.0
+_DEFAULT_REQ_TIMEOUT = (8.0, 12.0)
+_THREAD_LOCAL_SESSIONS = threading.local()
+_NET_LOCK = threading.Lock()
+
+
+def _harden_requests_library():
+    with _NET_LOCK:
+        try:
+            socket.setdefaulttimeout(_DEFAULT_SOCKET_TIMEOUT)
+        except Exception:
+            pass
+        try:
+            import requests
+            import requests.adapters
+            import requests.api
+            import requests.certs
+            import requests.utils
+        except Exception:
+            return
+        if _CACERT_PATH and os.path.isfile(_CACERT_PATH):
+            try:
+                requests.certs.where = lambda: _CACERT_PATH
+                requests.adapters.DEFAULT_CA_BUNDLE_PATH = _CACERT_PATH
+                requests.utils.DEFAULT_CA_BUNDLE_PATH = _CACERT_PATH
+            except Exception:
+                pass
+        if not getattr(requests.Session.request, "_mm_patched", False):
+            orig_request = requests.Session.request
+
+            def _patched_session_request(self, method, url, *args, **kwargs):
+                if len(args) <= 6 and kwargs.get("timeout") is None:
+                    kwargs["timeout"] = _DEFAULT_REQ_TIMEOUT
+                return orig_request(self, method, url, *args, **kwargs)
+
+            _patched_session_request._mm_patched = True
+            requests.Session.request = _patched_session_request
+
+        if not getattr(requests.api.request, "_mm_pooled", False):
+            def _pooled_api_request(method, url, **kwargs):
+                sess = getattr(_THREAD_LOCAL_SESSIONS, "session", None)
+                if sess is None:
+                    sess = requests.Session()
+                    adapter = requests.adapters.HTTPAdapter(pool_connections=4, pool_maxsize=4)
+                    sess.mount("https://", adapter)
+                    sess.mount("http://", adapter)
+                    _THREAD_LOCAL_SESSIONS.session = sess
+                if _CACERT_PATH and os.path.isfile(_CACERT_PATH):
+                    sess.verify = _CACERT_PATH
+                sess.cookies.clear()
+                return sess.request(method=method, url=url, **kwargs)
+
+            _pooled_api_request._mm_pooled = True
+            requests.api.request = _pooled_api_request
+            requests.request = _pooled_api_request
+
+
+def configure_runtime(home_dir: str = "", cacert_path: str = "") -> None:
+    """Configure runtime directories, socket timeout, and CA roots without C setenv()."""
+    global _RUNTIME_HOME, _CACERT_PATH
+    _RUNTIME_HOME = home_dir or ""
+    _CACERT_PATH = cacert_path or ""
+    try:
+        socket.setdefaulttimeout(_DEFAULT_SOCKET_TIMEOUT)
+    except Exception:
+        pass
+    if _RUNTIME_HOME and os.path.isdir(_RUNTIME_HOME):
+        try:
+            tempfile.tempdir = _RUNTIME_HOME
+        except Exception:
+            pass
+    if _CACERT_PATH and os.path.isfile(_CACERT_PATH):
+        try:
+            ca = _CACERT_PATH
+            ssl._create_default_https_context = (
+                lambda *a, **kw: ssl.create_default_context(cafile=ca)
+                if not a and "cafile" not in kw
+                else ssl.create_default_context(*a, **kw)
+            )
+        except Exception:
+            pass
+    _harden_requests_library()
 
 
 # ---------------------------------------------------------------------------
@@ -632,6 +720,7 @@ def _ensure_shims():
         _install_crypto_shim()
         _install_lxml_and_bs4_shims()
         _install_spider_base_shims()
+        _harden_requests_library()
         _SHIMS_READY = True
 
 
@@ -643,43 +732,46 @@ class _SpiderEntry:
         self.lock = threading.RLock()
 
 
+MAX_SPIDERS = 24
 _SPIDERS: dict[str, _SpiderEntry] = {}
 _SPIDERS_LOCK = threading.Lock()
+_LOAD_LOCK = threading.RLock()
 
 
 def _load_spider_instance(site_key: str, script_path: str, ext_json: str, proxy_base: str):
-    _ensure_shims()
-    script_dir = os.path.dirname(os.path.abspath(script_path))
-    if script_dir and script_dir not in sys.path:
-        sys.path.insert(0, script_dir)
-    mod_name = f"_mm_spider_{hashlib.sha256((site_key + ':' + script_path).encode('utf-8')).hexdigest()[:16]}"
-    spec = importlib.util.spec_from_file_location(mod_name, script_path)
-    if spec is None or spec.loader is None:
-        raise RuntimeError(f"Cannot load Python spider module: {script_path}")
-    module = importlib.util.module_from_spec(spec)
-    sys.modules[mod_name] = module
-    spec.loader.exec_module(module)
+    with _LOAD_LOCK:
+        _ensure_shims()
+        script_dir = os.path.dirname(os.path.abspath(script_path))
+        if script_dir and script_dir not in sys.path:
+            sys.path.insert(0, script_dir)
+        mod_name = f"_mm_spider_{hashlib.sha256((site_key + ':' + script_path).encode('utf-8')).hexdigest()[:16]}"
+        spec = importlib.util.spec_from_file_location(mod_name, script_path)
+        if spec is None or spec.loader is None:
+            raise RuntimeError(f"Cannot load Python spider module: {script_path}")
+        module = importlib.util.module_from_spec(spec)
+        sys.modules[mod_name] = module
+        spec.loader.exec_module(module)
 
-    import base.spider as spider_mod
+        import base.spider as spider_mod
 
-    spider_cls = getattr(module, "Spider", None)
-    if not inspect.isclass(spider_cls):
-        for _, obj in inspect.getmembers(module, inspect.isclass):
-            if obj is not spider_mod.Spider and issubclass(obj, spider_mod.Spider):
-                spider_cls = obj
-                break
-    if not inspect.isclass(spider_cls):
-        raise RuntimeError("Python source does not define a Spider class")
+        spider_cls = getattr(module, "Spider", None)
+        if not inspect.isclass(spider_cls):
+            for _, obj in inspect.getmembers(module, inspect.isclass):
+                if obj is not spider_mod.Spider and issubclass(obj, spider_mod.Spider):
+                    spider_cls = obj
+                    break
+        if not inspect.isclass(spider_cls):
+            raise RuntimeError("Python source does not define a Spider class")
 
-    _PROXY_HOST.set_base(proxy_base)
-    instance = spider_cls()
-    if hasattr(instance, "init") and callable(instance.init):
-        sig = inspect.signature(instance.init)
-        if len(sig.parameters) == 0:
-            instance.init()
-        else:
-            instance.init(ext_json or "")
-    return _SpiderEntry(instance, script_path, proxy_base)
+        _PROXY_HOST.set_base(proxy_base)
+        instance = spider_cls()
+        if hasattr(instance, "init") and callable(instance.init):
+            sig = inspect.signature(instance.init)
+            if len(sig.parameters) == 0:
+                instance.init()
+            else:
+                instance.init(ext_json or "")
+        return _SpiderEntry(instance, script_path, proxy_base)
 
 
 def _get_or_create(site_key: str, script_path: str, ext_json: str, proxy_base: str) -> _SpiderEntry:
@@ -688,10 +780,31 @@ def _get_or_create(site_key: str, script_path: str, ext_json: str, proxy_base: s
         if entry is not None and entry.script_path == script_path:
             if proxy_base:
                 entry.proxy_base = proxy_base
+            # Touch LRU order
+            del _SPIDERS[site_key]
+            _SPIDERS[site_key] = entry
             return entry
     created = _load_spider_instance(site_key, script_path, ext_json, proxy_base)
+    evicted: list[_SpiderEntry] = []
     with _SPIDERS_LOCK:
+        prev = _SPIDERS.pop(site_key, None)
+        if prev is not None and prev is not created:
+            evicted.append(prev)
         _SPIDERS[site_key] = created
+        while len(_SPIDERS) > MAX_SPIDERS:
+            oldest_key = next(iter(_SPIDERS))
+            if oldest_key == site_key:
+                break
+            old_entry = _SPIDERS.pop(oldest_key, None)
+            if old_entry is not None:
+                evicted.append(old_entry)
+    for old_entry in evicted:
+        destroy = getattr(old_entry.instance, "destroy", None)
+        if callable(destroy):
+            try:
+                destroy()
+            except Exception:
+                pass
     return created
 
 

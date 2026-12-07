@@ -22,6 +22,7 @@ import org.json.JSONObject;
  */
 final class HotTitleCatalog {
     private static final long CACHE_TTL_MS = 12L * 60L * 60L * 1000L;
+    private static final long STALE_CACHE_MAX_AGE_MS = 14L * 24L * 60L * 60L * 1000L;
     private static final String CACHE_FILE = "hot_titles_v1.json";
     private static final String[] COLLECTIONS = {
         "tv_hot",
@@ -90,13 +91,34 @@ final class HotTitleCatalog {
             a.worker.execute(
                     () -> {
                         try {
-                            // 1. Fast disk cache warm-up if fresh
-                            List<String> disk = readDiskCache(cacheFile, now);
+                            // 0. Instant curated seed warm-up so first keystrokes always have
+                            // trending titles
+                            try {
+                                TvCuratedHome.Catalog seeded = TvCuratedHome.peekOrSeed(a);
+                                if (seeded != null) {
+                                    List<String> seedTitles = new ArrayList<>();
+                                    for (Cms.Video v : seeded.hotDramas) {
+                                        if (v != null && v.title != null) seedTitles.add(v.title);
+                                    }
+                                    for (Cms.Video v : seeded.hotMovies) {
+                                        if (v != null && v.title != null) seedTitles.add(v.title);
+                                    }
+                                    if (!seedTitles.isEmpty()) {
+                                        applyToIndex(a, seedTitles, null);
+                                    }
+                                }
+                            } catch (Exception ignored) {
+                            }
+                            // 1. Fast disk cache warm-up (fresh or stale-while-revalidate)
+                            long[] savedAtRef = {0L};
+                            List<String> disk = readDiskCache(cacheFile, now, savedAtRef);
                             if (!disk.isEmpty()) {
                                 memoryCache = Collections.unmodifiableList(disk);
-                                lastLoadedMs = now;
+                                boolean fresh =
+                                        savedAtRef[0] > 0L && (now - savedAtRef[0]) < CACHE_TTL_MS;
+                                lastLoadedMs = fresh ? savedAtRef[0] : 0L;
                                 applyToIndex(a, memoryCache, onUpdatedUi);
-                                return;
+                                if (fresh) return;
                             }
                             // 2. Fetch live recent trending collections from Douban Rexxar
                             Set<String> merged = new LinkedHashSet<>();
@@ -156,7 +178,7 @@ final class HotTitleCatalog {
         }
     }
 
-    private static List<String> readDiskCache(File file, long now) {
+    private static List<String> readDiskCache(File file, long now, long[] savedAtOut) {
         List<String> out = new ArrayList<>();
         if (file == null || !file.exists() || file.length() > 512 * 1024) return out;
         try (InputStream in = new FileInputStream(file);
@@ -166,7 +188,8 @@ final class HotTitleCatalog {
             while ((n = in.read(buf)) != -1) bos.write(buf, 0, n);
             JSONObject obj = new JSONObject(new String(bos.toByteArray(), StandardCharsets.UTF_8));
             long savedAt = obj.optLong("savedAt", 0L);
-            if (savedAt <= 0L || (now - savedAt) >= CACHE_TTL_MS) return out;
+            if (savedAt <= 0L || (now - savedAt) >= STALE_CACHE_MAX_AGE_MS) return out;
+            if (savedAtOut != null && savedAtOut.length > 0) savedAtOut[0] = savedAt;
             JSONArray arr = obj.optJSONArray("titles");
             if (arr == null) return out;
             for (int i = 0; i < arr.length(); i++) {
@@ -197,8 +220,8 @@ final class HotTitleCatalog {
         HttpURLConnection conn = null;
         try {
             conn = (HttpURLConnection) new URL(urlStr).openConnection();
-            conn.setConnectTimeout(3500);
-            conn.setReadTimeout(3500);
+            conn.setConnectTimeout(4500);
+            conn.setReadTimeout(4500);
             conn.setInstanceFollowRedirects(true);
             conn.setRequestProperty(
                     "User-Agent",

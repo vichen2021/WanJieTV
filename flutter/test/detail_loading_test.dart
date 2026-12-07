@@ -10,6 +10,7 @@ import 'package:http/testing.dart';
 import 'package:marco_movie/core/cms_client.dart';
 import 'package:marco_movie/core/cms_parser.dart';
 import 'package:marco_movie/core/models.dart';
+import 'package:marco_movie/core/ohos_runtime.dart';
 import 'package:marco_movie/core/quark_account.dart';
 import 'package:marco_movie/ui/detail_screen.dart';
 import 'package:marco_movie/ui/ios_liquid_glass.dart';
@@ -54,6 +55,41 @@ void main() {
       ),
     ],
   );
+
+  testWidgets('Harmony Home Play waits for the selected detail and opens its first episode once', (tester) async {
+    OhosRuntime.debugIsOhosOverride = true;
+    addTearDown(OhosRuntime.resetForTesting);
+    final storage = await initTestStorage();
+    final client = DetailLoadingClient();
+    final opened = <String>{};
+    await tester.pumpWidget(MaterialApp(home: DetailScreen(
+      site: site, initialVideo: const CmsVideo(id: 'one', title: 'Fixture 第一季'),
+      client: client, storage: storage, playOnOpen: true,
+      debugPlayerBuilder: (_, selectedSite, selected, line, episode, position) {
+        opened.add('${selectedSite.key}:${selected.id}:${selected.lines[line].episodes[episode].url}:$position');
+        return const Scaffold(body: Text('mock-player'));
+      },
+    )));
+    await tester.pump(const Duration(milliseconds: 400));
+    expect(opened, isEmpty);
+    await tester.runAsync(() async {
+      client.detail.complete((site, video));
+      await Future<void>.delayed(Duration.zero);
+    });
+    for (int i = 0; i < 5; i++) {
+      await tester.pump(const Duration(milliseconds: 200));
+    }
+    expect(find.text('mock-player'), findsOneWidget);
+    expect(opened, {'owned:one:https://owned.invalid/a.mp4:0'});
+    Navigator.of(tester.element(find.text('mock-player'))).pop();
+    for (int i = 0; i < 5; i++) {
+      await tester.pump(const Duration(milliseconds: 200));
+    }
+    expect(find.byType(DetailScreen), findsOneWidget);
+    expect(find.text('mock-player'), findsNothing);
+    await tester.pumpWidget(const SizedBox.shrink());
+    await tester.pump(const Duration(seconds: 2));
+  });
 
   testWidgets('episode loading takes priority over related-season discovery', (
     tester,

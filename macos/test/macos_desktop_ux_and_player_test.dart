@@ -322,6 +322,9 @@ class _RecordingDanmuProvider implements DanmuProvider {
     DanmuCancelToken? cancelToken,
   }) async =>
       const <DanmuItem>[];
+
+  @override
+  void close() {}
 }
 
 Future<void> _tabUntilFocused(

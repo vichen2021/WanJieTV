@@ -2,9 +2,11 @@
 import 'dart:async';
 import 'dart:convert';
 import 'dart:io';
+import 'dart:ui' as ui;
 
 import 'package:flutter/foundation.dart';
 import 'package:flutter/services.dart';
+import 'package:flutter/widgets.dart' show AppLifecycleState, WidgetsBinding, WidgetsBindingObserver;
 
 import 'secure_credential_store.dart';
 
@@ -36,11 +38,15 @@ class OhosDeviceProfile {
   final String deviceType; // 'phone' | 'tablet' | '2in1' | 'tv'
   final String osFullName;
   final int sdkApiVersion;
+  final bool supportsInteractiveMaterials;
+  final Map<String, int> navigationSymbols;
 
   const OhosDeviceProfile({
     this.deviceType = 'phone',
     this.osFullName = '',
     this.sdkApiVersion = 12,
+    this.supportsInteractiveMaterials = false,
+    this.navigationSymbols = const {},
   });
 
   bool get isTv => deviceType.toLowerCase() == 'tv';
@@ -49,10 +55,101 @@ class OhosDeviceProfile {
       deviceType.toLowerCase() == '2in1';
 }
 
+/// Physical display-space bounds supplied by the current HarmonyOS main window.
+class OhosFoldGeometry {
+  final ui.Rect _viewport;
+  final List<ui.Rect> _creases;
+  final ui.DisplayFeatureState _posture;
+
+  const OhosFoldGeometry._(this._viewport, this._creases, this._posture);
+
+  static OhosFoldGeometry? fromChannel(Object? value) {
+    if (value is! Map || value['creases'] is! List) return null;
+    ui.Rect? readRect(Object? values) {
+      if (values is! List || values.length != 4 ||
+          !values.every((v) => v is num && v.isFinite)) return null;
+      final parts = values.cast<num>();
+      if (parts[2] < 0 || parts[3] < 0) return null;
+      return ui.Rect.fromLTWH(parts[0].toDouble(), parts[1].toDouble(),
+          parts[2].toDouble(), parts[3].toDouble());
+    }
+    final frame = readRect(value['viewport']);
+    if (frame == null || frame.isEmpty) return null;
+    final bounds = (value['creases'] as List)
+        .map(readRect).whereType<ui.Rect>().toSet().toList(growable: false);
+    if (bounds.isEmpty) return null;
+    final state = switch (value['posture']) {
+      'flat' => ui.DisplayFeatureState.postureFlat,
+      'half' => ui.DisplayFeatureState.postureHalfOpened,
+      _ => ui.DisplayFeatureState.unknown,
+    };
+    return OhosFoldGeometry._(frame, bounds, state);
+  }
+
+  List<ui.DisplayFeature> featuresFor(ui.Size logicalViewport, double devicePixelRatio) {
+    if (devicePixelRatio <= 0 || !devicePixelRatio.isFinite ||
+        !logicalViewport.isFinite || logicalViewport.isEmpty) return const [];
+    final physical = logicalViewport * devicePixelRatio;
+    // Window and Flutter surface size notifications can arrive in either order.
+    if ((physical.width - _viewport.width).abs() > 1 ||
+        (physical.height - _viewport.height).abs() > 1) return const [];
+    final features = <ui.DisplayFeature>[];
+    for (final region in _creases) {
+      final clipped = _viewport.intersect(region);
+      if (clipped.width < 0 || clipped.height < 0 ||
+          (region.width > 0 && clipped.width == 0) ||
+          (region.height > 0 && clipped.height == 0) ||
+          (clipped.width == 0 && clipped.height == 0)) continue;
+      final local = clipped.shift(-_viewport.topLeft);
+      if ((local.width == 0 && (local.left == 0 || local.left == physical.width)) ||
+          (local.height == 0 && (local.top == 0 || local.top == physical.height))) continue;
+      features.add(ui.DisplayFeature(bounds: ui.Rect.fromLTRB(
+        local.left / devicePixelRatio, local.top / devicePixelRatio,
+        local.right / devicePixelRatio, local.bottom / devicePixelRatio,
+      ), type: ui.DisplayFeatureType.fold, state: _posture));
+    }
+    return features;
+  }
+
+  @override
+  bool operator ==(Object other) => other is OhosFoldGeometry &&
+      _viewport == other._viewport && _posture == other._posture &&
+      listEquals(_creases, other._creases);
+
+  @override
+  int get hashCode => Object.hash(_viewport, _posture, Object.hashAll(_creases));
+}
+
+class _OhosFoldLifecycle extends WidgetsBindingObserver {
+  @override
+  void didChangeMetrics() => unawaited(OhosRuntime._refreshFoldGeometry());
+
+  @override
+  void didChangeAppLifecycleState(AppLifecycleState state) {
+    if (state == AppLifecycleState.resumed) unawaited(OhosRuntime._refreshFoldGeometry());
+  }
+}
+
 /// First-party bridge to `OhosSystemPlugin.ets` on HarmonyOS NEXT (`ohos`).
 class OhosRuntime {
   static const MethodChannel systemChannel =
       MethodChannel('com.pilipala.marcomovie/ohos_system');
+
+  static final foldGeometry = ValueNotifier<OhosFoldGeometry?>(null);
+  static final _foldLifecycle = _OhosFoldLifecycle();
+  static int _foldRequest = 0;
+
+  static Future<void> _refreshFoldGeometry() async {
+    final request = ++_foldRequest;
+    try {
+      final value = await systemChannel.invokeMethod<Object?>('getFoldGeometry');
+      if (request == _foldRequest) foldGeometry.value = OhosFoldGeometry.fromChannel(value);
+    } on MissingPluginException {
+      if (request == _foldRequest) foldGeometry.value = null;
+    } on PlatformException {
+      if (request == _foldRequest) foldGeometry.value = null;
+    }
+  }
 
   static bool? debugIsOhosOverride;
 
@@ -68,6 +165,7 @@ class OhosRuntime {
 
   /// Notifies the root shell immediately when the user toggles TV mode in Settings.
   static final ValueNotifier<int> uiModeRevision = ValueNotifier<int>(0);
+  static final ValueNotifier<bool> reduceMotion = ValueNotifier<bool>(false);
 
   static bool get isOhos =>
       !kIsWeb && (debugIsOhosOverride ?? (Platform.operatingSystem == 'ohos'));
@@ -77,8 +175,15 @@ class OhosRuntime {
           deviceType: debugDeviceTypeOverride!,
           osFullName: _profile.osFullName,
           sdkApiVersion: _profile.sdkApiVersion,
+          supportsInteractiveMaterials: _profile.supportsInteractiveMaterials,
+          navigationSymbols: _profile.navigationSymbols,
         )
       : _profile;
+
+  static bool get supportsInteractiveMaterials =>
+      isOhos &&
+      deviceProfile.sdkApiVersion >= 26 &&
+      deviceProfile.supportsInteractiveMaterials;
 
   static bool get isSmartScreenHardware => isOhos && deviceProfile.isTv;
 
@@ -97,9 +202,13 @@ class OhosRuntime {
 
   @visibleForTesting
   static void resetForTesting() {
+    if (_initialized) WidgetsBinding.instance.removeObserver(_foldLifecycle);
+    _foldRequest++;
+    foldGeometry.value = null;
     debugIsOhosOverride = null;
     debugDeviceTypeOverride = null;
     _profile = const OhosDeviceProfile();
+    reduceMotion.value = false;
     _filesDir = null;
     _cacheDir = null;
     _tempDir = null;
@@ -113,11 +222,36 @@ class OhosRuntime {
         debugIsOhosOverride == null) {
       return;
     }
+    systemChannel.setMethodCallHandler((call) async {
+      if (call.method == 'foldGeometryChanged') {
+        _foldRequest++;
+        foldGeometry.value = OhosFoldGeometry.fromChannel(call.arguments);
+      }
+      if (call.method == 'animationReduceChanged' && call.arguments is bool) {
+        reduceMotion.value = call.arguments as bool;
+      }
+    });
+    WidgetsBinding.instance.addObserver(_foldLifecycle);
+    unawaited(_refreshFoldGeometry());
     try {
       final rawProfile =
           await systemChannel.invokeMapMethod<String, dynamic>('getDeviceProfile');
       if (rawProfile != null) {
+        reduceMotion.value = rawProfile['reduceMotion'] == true;
+        final symbols = rawProfile['navigationSymbols'];
+        final navigationSymbols = <String, int>{};
+        if (symbols is Map) {
+          for (final name in ['home', 'live', 'library', 'settings']) {
+            final code = symbols[name];
+            if (code is int && code > 0 && code <= 0x10ffff &&
+                (code < 0xd800 || code > 0xdfff)) {
+              navigationSymbols[name] = code;
+            }
+          }
+        }
         _profile = OhosDeviceProfile(
+          supportsInteractiveMaterials: rawProfile['interactiveMaterials'] == true,
+          navigationSymbols: Map.unmodifiable(navigationSymbols),
           deviceType: (rawProfile['deviceType']?.toString() ?? 'phone').trim(),
           osFullName: rawProfile['osFullName']?.toString() ?? '',
           sdkApiVersion: (rawProfile['sdkApiVersion'] is num)
@@ -176,6 +310,19 @@ class OhosRuntime {
         ],
       OhosDocumentPurpose.backup => const <String>['.json'],
     };
+  }
+
+  static Future<String?> scanQrCode() async {
+    if (!isOhos) return null;
+    try {
+      final res = await systemChannel.invokeMethod<String>('scanQrCode');
+      final trimmed = (res ?? '').trim();
+      return trimmed.isEmpty ? null : trimmed;
+    } on MissingPluginException {
+      return null;
+    } on PlatformException {
+      return null;
+    }
   }
 
   static Future<OhosPickedDocument?> pickDocumentFile({

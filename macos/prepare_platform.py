@@ -1,5 +1,6 @@
 """Bundle brand logo assets, and configure Apple/Windows native shells."""
 from pathlib import Path
+import hashlib
 import json
 import re
 import plistlib
@@ -10,6 +11,7 @@ import sys
 from urllib.parse import unquote, urlparse
 ROOT = Path(__file__).resolve().parent
 REPO_ROOT = ROOT.parent
+MACOS_NATIVE_DIR = Path(__file__).resolve().parent / "macos_native"
 IOS_LIQUID_GLASS_SWIFT_PATH = Path(__file__).resolve().parent / "ios_native" / "MarcoLiquidGlass.swift"
 IOS_AVPLAYER_ENGINE_SWIFT_PATH = Path(__file__).resolve().parent / "ios_native" / "MarcoAvPlayerEngine.swift"
 IOS_WEB_SNIFFER_JS_HOST_SWIFT_PATH = Path(__file__).resolve().parent / "ios_native" / "MarcoWebSnifferAndJsHost.swift"
@@ -21,8 +23,221 @@ _LOGO_MARK_CANDIDATES = (
 )
 LOGO_MARK = next((p for p in _LOGO_MARK_CANDIDATES if p.is_file()), _LOGO_MARK_CANDIDATES[0])
 OPAQUE_ICON = REPO_ROOT / "docs" / "images" / "app-icon-512.png"
+BRAND_HORIZONTAL_DARK = REPO_ROOT / "docs" / "images" / "brand-horizontal-dark.png"
+BRAND_HORIZONTAL_LIGHT = REPO_ROOT / "docs" / "images" / "brand-horizontal-light.png"
+_BRAND_ASSETS_FALLBACK_DIR = Path(__file__).resolve().parent / "assets" / "brand"
 MACOS_ICON_DIR = ROOT / "brand" / "macos"
 IOS_ICON = ROOT / "brand" / "ios" / "1024.png"
+
+MACOS_NATIVE_MAIN_WINDOW_SWIFT = r'''// Copyright (C) 2026 Pilipala. SPDX-License-Identifier: GPL-3.0-only
+import Cocoa
+import CoreVideo
+import FlutterMacOS
+import OpenGL
+import SwiftUI
+
+class MainFlutterWindow: NSWindow {
+  var headlessEngine: FlutterEngine?
+  var coreBridge: MarcoCoreBridge?
+  var appStore: MarcoAppStore?
+  private var playbackActivity: NSObjectProtocol?
+  private var marcoWindowObservers: [NSObjectProtocol] = []
+  private var marcoInFullscreenTransition = false
+  private var marcoIsMiniaturizing = false
+  private var marcoIsClosing = false
+  private var marcoRestoredFromSaved = false
+  private var marcoLastNormalFrame: NSRect?
+  private var marcoWindowChannel: FlutterMethodChannel?
+
+  deinit {
+    let observers = marcoWindowObservers
+    for observer in observers {
+      NotificationCenter.default.removeObserver(observer)
+    }
+    if let token = playbackActivity {
+      ProcessInfo.processInfo.endActivity(token)
+    }
+  }
+
+  func marcoShutdownHeadlessEngine() {
+    coreBridge?.invalidate()
+    if let engine = headlessEngine {
+      headlessEngine = nil
+      engine.shutDownEngine()
+    }
+  }
+
+  override func awakeFromNib() {
+    let headlessEngine = FlutterEngine(name: "marco_headless_core", project: nil, allowHeadlessExecution: true)
+    let bridge = MarcoCoreBridge(binaryMessenger: headlessEngine.binaryMessenger)
+    let store = MarcoAppStore(bridge: bridge, mainWindow: self)
+    self.headlessEngine = headlessEngine
+    self.coreBridge = bridge
+    self.appStore = store
+
+    self.marcoRegisterWindowChannel(binaryMessenger: headlessEngine.binaryMessenger)
+    self.marcoRegisterWakelockChannel(binaryMessenger: headlessEngine.binaryMessenger)
+    HeadlessMediaWebSniffer.register(binaryMessenger: headlessEngine.binaryMessenger)
+    MarcoNetdiskWebAuthWindow.register(binaryMessenger: headlessEngine.binaryMessenger)
+
+    RegisterGeneratedPlugins(registry: headlessEngine)
+    _ = headlessEngine.run(withEntrypoint: "macosHeadlessCoreMain")
+
+    let hostingController = NSHostingController(rootView: MarcoNativeRootView(store: store))
+    self.contentViewController = hostingController
+
+    self.isRestorable = false
+    self.title = "Marco Movie"
+    self.toolbar = nil
+    self.titleVisibility = .hidden
+    self.titlebarAppearsTransparent = true
+    self.isMovableByWindowBackground = false
+    self.backgroundColor = NSColor(calibratedRed: 0.04, green: 0.045, blue: 0.065, alpha: 1.0)
+    self.styleMask.insert(.fullSizeContentView)
+    self.minSize = NSSize(width: 720, height: 520)
+    self.marcoRestoreInitialFrame()
+
+    super.awakeFromNib()
+
+    self.marcoEnsureWindowChromeVisible()
+    self.marcoInstallWindowObservers()
+    MarcoMenuBarInstaller.install(store: store, mainWindow: self)
+    Task { @MainActor [weak self] in
+      guard let self = self, let store = self.appStore else { return }
+      MarcoMenuBarInstaller.install(store: store, mainWindow: self)
+    }
+  }
+}
+'''
+
+MACOS_NATIVE_APP_DELEGATE_SWIFT = r'''// Copyright (C) 2026 Pilipala. SPDX-License-Identifier: GPL-3.0-only
+import Cocoa
+import FlutterMacOS
+
+@MainActor
+@main
+class AppDelegate: FlutterAppDelegate {
+  private var isCompletingGracefulTermination = false
+
+  override func applicationShouldTerminateAfterLastWindowClosed(_ sender: NSApplication) -> Bool {
+    return true
+  }
+
+  override func applicationSupportsSecureRestorableState(_ app: NSApplication) -> Bool {
+    return true
+  }
+
+  override func applicationShouldTerminate(_ sender: NSApplication) -> NSApplication.TerminateReply {
+    if isCompletingGracefulTermination {
+      return .terminateNow
+    }
+    guard let win = mainFlutterWindow as? MainFlutterWindow,
+          let bridge = win.coreBridge else {
+      return .terminateNow
+    }
+    isCompletingGracefulTermination = true
+    win.marcoFlushLastNormalFrameOnTerminate()
+    MarcoAppStore.shared?.closePlayback()
+    Task { @MainActor in
+      await withTaskGroup(of: Void.self) { group in
+        group.addTask { @MainActor in
+          try? await bridge.callVoid("shutdown")
+        }
+        group.addTask {
+          try? await Task.sleep(nanoseconds: 1_500_000_000)
+        }
+        _ = await group.next()
+        group.cancelAll()
+      }
+      win.marcoShutdownHeadlessEngine()
+      sender.reply(toApplicationShouldTerminate: true)
+    }
+    return .terminateLater
+  }
+
+  @objc func showPreferences(_ sender: Any?) {
+    if let store = MarcoAppStore.shared {
+      MarcoPreferencesWindowController.shared.show(store: store, pane: .general)
+    }
+  }
+}
+'''
+
+_SWIFT_TOP_IMPORT_RE = re.compile(r"^import\s+([A-Za-z0-9_.]+)\s*$")
+_SPDX_HEADER_LINE = "// Copyright (C) 2026 Pilipala. SPDX-License-Identifier: GPL-3.0-only"
+
+
+def _split_swift_imports_and_body(swift_text: str) -> tuple[set[str], str]:
+    imports: set[str] = set()
+    body_lines: list[str] = []
+    for line in swift_text.splitlines():
+        if line.strip() == _SPDX_HEADER_LINE:
+            continue
+        m = _SWIFT_TOP_IMPORT_RE.match(line)
+        if m:
+            imports.add(f"import {m.group(1)}")
+            continue
+        body_lines.append(line)
+    return imports, "\n".join(body_lines).strip()
+
+
+def build_amalgamated_macos_main_window_swift(native_source_dir: Path) -> str:
+    """Deterministically amalgamate MainFlutterWindow + all macos_native/*.swift into a single file."""
+    effective_dir = (
+        native_source_dir
+        if native_source_dir.is_dir()
+        else MACOS_NATIVE_DIR
+    )
+    all_imports, main_window_body = _split_swift_imports_and_body(
+        MACOS_NATIVE_MAIN_WINDOW_SWIFT
+    )
+    sections: list[str] = [main_window_body]
+    if effective_dir.is_dir():
+        for swift_src in sorted(effective_dir.glob("*.swift")):
+            file_imports, file_body = _split_swift_imports_and_body(
+                swift_src.read_text(encoding="utf-8")
+            )
+            all_imports.update(file_imports)
+            if file_body:
+                sections.append(
+                    f"// MARK: - Amalgamated: {swift_src.name}\n\n{file_body}"
+                )
+    header = (
+        f"{_SPDX_HEADER_LINE}\n"
+        + "\n".join(sorted(all_imports))
+        + "\n\n"
+    )
+    return header + "\n\n".join(sections) + "\n"
+
+
+def _unregister_macos_swift_files_from_pbxproj(pbx_text: str) -> str:
+    """Idempotently remove any stale Marco*.swift entries from Runner.xcodeproj/project.pbxproj."""
+    updated = pbx_text
+    updated = re.sub(
+        r"^[ \t]*[A-F0-9]{24} /\* Marco[A-Za-z0-9_]*\.swift in Sources \*/ = \{isa = PBXBuildFile;[^\n]*\};\n",
+        "",
+        updated,
+        flags=re.MULTILINE,
+    )
+    updated = re.sub(
+        r"^[ \t]*[A-F0-9]{24} /\* Marco[A-Za-z0-9_]*\.swift \*/ = \{isa = PBXFileReference;[^\n]*\};\n",
+        "",
+        updated,
+        flags=re.MULTILINE,
+    )
+    updated = re.sub(
+        r"^[ \t]*[A-F0-9]{24} /\* Marco[A-Za-z0-9_]*\.swift \*/,\n",
+        "",
+        updated,
+        flags=re.MULTILINE,
+    )
+    updated = re.sub(
+        r"^[ \t]*[A-F0-9]{24} /\* Marco[A-Za-z0-9_]*\.swift in Sources \*/,\n",
+        "",
+        updated,
+        flags=re.MULTILINE,
+    )
+    return updated
 
 IOS_NATIVE_CHANNEL_REGISTRAR_SWIFT = r'''
 
@@ -715,6 +930,7 @@ MACOS_WEB_SNIFFER_CHANNEL_SNIPPET = r'''
 
 MACOS_WINDOW_CHANNEL_SNIPPET = r'''
     let macosWindowChannel = FlutterMethodChannel(name: "marco_movie/macos_window", binaryMessenger: flutterViewController.engine.binaryMessenger)
+    self.marcoWindowChannel = macosWindowChannel
     macosWindowChannel.setMethodCallHandler { [weak self] call, result in
       DispatchQueue.main.async {
         guard let self = self else {
@@ -732,6 +948,7 @@ extension MainFlutterWindow {
   private static let marcoDefaultWindowSize = NSSize(width: 1280, height: 760)
   private static let marcoMinVisibleWidth: CGFloat = 180
   private static let marcoMinVisibleHeight: CGFloat = 80
+  private static let marcoDisplayChangedNotification = Notification.Name("MarcoMovieDisplayChanged")
 
   private static func marcoIsValidFrame(_ frame: NSRect) -> Bool {
     return frame.origin.x.isFinite
@@ -852,11 +1069,96 @@ extension MainFlutterWindow {
     return marcoDecodeFrame(raw)
   }
 
+  func marcoCurrentDisplayID() -> CGDirectDisplayID {
+    let screen = self.screen ?? NSScreen.main ?? NSScreen.screens.first
+    if let num = screen?.deviceDescription[NSDeviceDescriptionKey("NSScreenNumber")] as? NSNumber {
+      return CGDirectDisplayID(num.uint32Value)
+    }
+    return CGMainDisplayID()
+  }
+
+  func marcoBuildDisplayRefreshInfo() -> [String: Any] {
+    let screen = self.screen ?? NSScreen.main ?? NSScreen.screens.first
+    let displayID = self.marcoCurrentDisplayID()
+    var refreshHz: Double = 0
+    var source = "unknown"
+    var isVariableRefresh = false
+    var cgModeRate: Double = 0
+    if let mode = CGDisplayCopyDisplayMode(displayID) {
+      cgModeRate = mode.refreshRate
+    }
+    if #available(macOS 12.0, *), let sc = screen {
+      let maxFps = Double(sc.maximumFramesPerSecond)
+      if maxFps >= 23.0 && maxFps <= 480.0 {
+        if cgModeRate >= 23.0 && cgModeRate <= 480.0 && abs(cgModeRate - maxFps) <= 1.0 {
+          refreshHz = cgModeRate
+          source = "cg_display_mode"
+        } else {
+          refreshHz = maxFps
+          source = "nsscreen_max_fps"
+        }
+        if maxFps >= 120.0 && cgModeRate == 0 {
+          isVariableRefresh = true
+        }
+      }
+    }
+    if refreshHz <= 0 && cgModeRate >= 23.0 && cgModeRate <= 480.0 {
+      refreshHz = cgModeRate
+      source = "cg_display_mode"
+    }
+    var probeLink: CVDisplayLink?
+    let canCreateDisplayLink = (CVDisplayLinkCreateWithCGDisplay(displayID, &probeLink) == kCVReturnSuccess && probeLink != nil)
+    if refreshHz <= 0, let link = probeLink {
+      let period = CVDisplayLinkGetNominalOutputVideoRefreshPeriod(link)
+      // kCVTimeIsIndefinite == 1 << 0 (fixed CoreVideo ABI bit in CVTime.flags)
+      if (period.flags & Int32(1)) == 0 && period.timeValue > 0 {
+        let hz = Double(period.timeScale) / Double(period.timeValue)
+        if hz >= 23.0 && hz <= 480.0 {
+          refreshHz = hz
+          source = "cv_display_link"
+        }
+      }
+    }
+    let envFlag = getenv("MARCO_MPV_VSYNC_PACED").map { String(cString: $0) }
+    let vsyncPaced: Bool
+    if envFlag == "1" {
+      vsyncPaced = true
+    } else if envFlag == "0" {
+      vsyncPaced = false
+    } else {
+      vsyncPaced = canCreateDisplayLink
+    }
+    var screenName = ""
+    if #available(macOS 10.15, *), let sc = screen {
+      screenName = sc.localizedName
+    }
+    return [
+      "refreshRateHz": refreshHz,
+      "vsyncPaced": vsyncPaced,
+      "isVariableRefresh": isVariableRefresh,
+      "source": source,
+      "screenName": screenName,
+    ]
+  }
+
+  func marcoNotifyDisplayChanged() {
+    let displayID = self.marcoCurrentDisplayID()
+    NotificationCenter.default.post(
+      name: Self.marcoDisplayChangedNotification,
+      object: nil,
+      userInfo: ["displayID": NSNumber(value: displayID)]
+    )
+    self.marcoWindowChannel?.invokeMethod(
+      "onDisplayRefreshRateChanged",
+      arguments: self.marcoBuildDisplayRefreshInfo()
+    )
+  }
+
   func marcoRestoreInitialFrame() {
     let screens = NSScreen.screens
     let visibleFrames = screens.map { $0.visibleFrame }
-    let primary = NSScreen.main?.visibleFrame
-      ?? screens.first?.visibleFrame
+    let primary = screens.first?.visibleFrame
+      ?? NSScreen.main?.visibleFrame
       ?? NSRect(x: 0, y: 0, width: 1440, height: 875)
     let saved = Self.marcoLoadSavedFrame()
     let resolved = Self.marcoResolveFrame(
@@ -891,7 +1193,7 @@ extension MainFlutterWindow {
     let screens = NSScreen.screens
     guard !screens.isEmpty else { return }
     let visibleFrames = screens.map { $0.visibleFrame }
-    let primary = NSScreen.main?.visibleFrame ?? screens[0].visibleFrame
+    let primary = screens[0].visibleFrame
     let current = self.frame
     let clamped = Self.marcoResolveFrame(
       saved: current,
@@ -925,6 +1227,17 @@ extension MainFlutterWindow {
     }
   }
 
+  func marcoFlushLastNormalFrameOnTerminate() {
+    if self.isVisible {
+      self.marcoPersistNormalFrame(forceSynchronize: true)
+      return
+    }
+    if let last = self.marcoLastNormalFrame, Self.marcoIsValidFrame(last) {
+      UserDefaults.standard.set(Self.marcoEncodeFrame(last), forKey: Self.marcoWindowFrameDefaultsKey)
+      UserDefaults.standard.synchronize()
+    }
+  }
+
   func marcoInstallWindowObservers() {
     guard self.marcoWindowObservers.isEmpty else { return }
     let nc = NotificationCenter.default
@@ -946,12 +1259,16 @@ extension MainFlutterWindow {
     add(NSWindow.didEndLiveResizeNotification, self) { win in
       win.marcoPersistNormalFrame(forceSynchronize: true)
     }
+    add(NSWindow.didChangeScreenNotification, self) { win in
+      win.marcoNotifyDisplayChanged()
+    }
     add(NSWindow.willEnterFullScreenNotification, self) { win in
       win.marcoPersistNormalFrame(forceSynchronize: true)
       win.marcoInFullscreenTransition = true
     }
     add(NSWindow.didEnterFullScreenNotification, self) { win in
       win.marcoInFullscreenTransition = false
+      win.marcoNotifyDisplayChanged()
     }
     add(NSWindow.willExitFullScreenNotification, self) { win in
       win.marcoInFullscreenTransition = true
@@ -961,6 +1278,7 @@ extension MainFlutterWindow {
       win.marcoEnsureWindowChromeVisible()
       win.marcoClampVisibleIfNeeded()
       win.marcoPersistNormalFrame(forceSynchronize: true)
+      win.marcoNotifyDisplayChanged()
     }
     add(NSWindow.willMiniaturizeNotification, self) { win in
       win.marcoPersistNormalFrame(forceSynchronize: true)
@@ -976,11 +1294,12 @@ extension MainFlutterWindow {
       win.marcoIsClosing = true
     }
     add(NSApplication.willTerminateNotification, nil) { win in
-      win.marcoPersistNormalFrame(forceSynchronize: true)
+      win.marcoFlushLastNormalFrameOnTerminate()
     }
     add(NSApplication.didChangeScreenParametersNotification, nil) { win in
       win.marcoClampVisibleIfNeeded()
       win.marcoEnsureWindowChromeVisible()
+      win.marcoNotifyDisplayChanged()
     }
   }
 
@@ -999,6 +1318,8 @@ extension MainFlutterWindow {
         payload["savedFrame"] = Self.marcoEncodeFrame(saved)
       }
       result(payload)
+    case "getDisplayRefreshInfo":
+      result(self.marcoBuildDisplayRefreshInfo())
     case "saveNormalBounds":
       self.marcoPersistNormalFrame(forceSynchronize: true)
       result(true)
@@ -1012,8 +1333,8 @@ extension MainFlutterWindow {
       }
       let screens = NSScreen.screens
       let visibleFrames = screens.map { $0.visibleFrame }
-      let primary = NSScreen.main?.visibleFrame
-        ?? screens.first?.visibleFrame
+      let primary = screens.first?.visibleFrame
+        ?? NSScreen.main?.visibleFrame
         ?? NSRect(x: 0, y: 0, width: 1440, height: 875)
       let resolved = Self.marcoResolveFrame(
         saved: requested,
@@ -1022,8 +1343,10 @@ extension MainFlutterWindow {
       )
       self.setFrame(resolved, display: true)
       self.marcoEnsureWindowChromeVisible()
+      self.marcoRestoredFromSaved = true
       self.marcoLastNormalFrame = resolved
       UserDefaults.standard.set(Self.marcoEncodeFrame(resolved), forKey: Self.marcoWindowFrameDefaultsKey)
+      UserDefaults.standard.synchronize()
       result(true)
     case "setAppearance":
       let mode = (call.arguments as? String)?.lowercased() ?? "system"
@@ -1047,6 +1370,57 @@ extension MainFlutterWindow {
       }
       NSWorkspace.shared.activateFileViewerSelecting([URL(fileURLWithPath: path)])
       result(true)
+    case "pickLocalFile":
+      let args = call.arguments as? [String: Any]
+      let maxBytes = (args?["maxBytes"] as? NSNumber)?.intValue ?? (16 * 1024 * 1024)
+      let panel = NSOpenPanel()
+      panel.canChooseFiles = true
+      panel.canChooseDirectories = false
+      panel.allowsMultipleSelection = false
+      panel.canCreateDirectories = false
+      panel.resolvesAliases = true
+      if let title = args?["title"] as? String, !title.isEmpty {
+        panel.message = title
+      }
+      NSApp.activate(ignoringOtherApps: true)
+      let handleSelection: (NSApplication.ModalResponse) -> Void = { response in
+        guard response == .OK, let url = panel.url else {
+          result(nil)
+          return
+        }
+        let accessed = url.startAccessingSecurityScopedResource()
+        defer {
+          if accessed {
+            url.stopAccessingSecurityScopedResource()
+          }
+        }
+        do {
+          let attrs = try FileManager.default.attributesOfItem(atPath: url.path)
+          if let size = (attrs[.size] as? NSNumber)?.intValue, size > maxBytes {
+            let maxMb = max(1, (maxBytes + 1024 * 1024 - 1) / (1024 * 1024))
+            result(["error": "文件超过 \(maxMb) MB"])
+            return
+          }
+          let data = try Data(contentsOf: url)
+          if data.count > maxBytes {
+            let maxMb = max(1, (maxBytes + 1024 * 1024 - 1) / (1024 * 1024))
+            result(["error": "文件超过 \(maxMb) MB"])
+            return
+          }
+          result([
+            "name": url.lastPathComponent,
+            "path": url.path,
+            "bytes": FlutterStandardTypedData(bytes: data),
+          ])
+        } catch {
+          result(["error": error.localizedDescription])
+        }
+      }
+      if self.isVisible {
+        panel.beginSheetModal(for: self, completionHandler: handleSelection)
+      } else {
+        handleSelection(panel.runModal())
+      }
     default:
       result(FlutterMethodNotImplemented)
     }
@@ -1502,6 +1876,622 @@ def _upgrade_macos_media_kit_mpv_v073() -> None:
         return
 
 
+MACOS_MEDIA_KIT_VSYNC_PATCH_MARKER = "// MARCO_MOVIE_VSYNC_PACED_V1"
+MACOS_VIDEO_OUTPUT_VSYNC_MARKER = "// MARCO_MOVIE_VSYNC_VIDEO_OUTPUT_V1"
+
+MACOS_TEXTURE_HW_VSYNC_SWIFT = r'''// MARCO_MOVIE_VSYNC_PACED_V1
+import Cocoa
+import CoreVideo
+import FlutterMacOS
+import OpenGL.GL
+import OpenGL.GL3
+
+public class TextureHW: NSObject, FlutterTexture, ResizableTextureProtocol {
+  public typealias UpdateCallback = () -> Void
+
+  private static let displayChangedNotification = Notification.Name(
+    "MarcoMovieDisplayChanged"
+  )
+  private static let maxIdleTicksBeforeStop = 180
+
+  private let handle: OpaquePointer
+  private let updateCallback: UpdateCallback
+  private let pixelFormat: CGLPixelFormatObj
+  private let context: CGLContextObj
+  private let textureCache: CVOpenGLTextureCache
+  private var renderContext: OpaquePointer?
+  private var textureContexts = SwappableObjectManager<TextureGLContext>(
+    objects: [],
+    skipCheckArgs: true
+  )
+
+  private let vsyncLock = NSLock()
+  private var displayLink: CVDisplayLink?
+  private var displayObserver: NSObjectProtocol?
+  private var vsyncPaced: Bool = false
+  private var hasPendingUpdate: Bool = false
+  private var tickInFlight: Bool = false
+  private var idleTickCount: Int = 0
+  private var disposed: Bool = false
+  public private(set) var lastRenderProducedFrame: Bool = true
+
+  init(
+    handle: OpaquePointer,
+    updateCallback: @escaping UpdateCallback
+  ) {
+    self.handle = handle
+    self.updateCallback = updateCallback
+    self.pixelFormat = OpenGLHelpers.createPixelFormat()
+    self.context = OpenGLHelpers.createContext(pixelFormat)
+    self.textureCache = OpenGLHelpers.createTextureCache(context, pixelFormat)
+
+    super.init()
+
+    self.initMPV()
+  }
+
+  deinit {
+    stopAndReleaseDisplayLink()
+    disposePixelBuffer()
+    disposeMPV()
+    OpenGLHelpers.deleteTextureCache(textureCache)
+    OpenGLHelpers.deletePixelFormat(pixelFormat)
+
+    // Deleting the context may cause potential RAM or VRAM memory leaks, as it
+    // is used in the `deinit` method of the `TextureGLContext`.
+    OpenGLHelpers.deleteContext(context)
+  }
+
+  public func copyPixelBuffer() -> Unmanaged<CVPixelBuffer>? {
+    let textureContext = textureContexts.current
+    if textureContext == nil {
+      return nil
+    }
+
+    return Unmanaged.passRetained(textureContext!.pixelBuffer)
+  }
+
+  private func setupDisplayLink() -> Bool {
+    var link: CVDisplayLink?
+    var status: CVReturn = kCVReturnError
+    if let screen = NSScreen.main ?? NSScreen.screens.first,
+       let num = screen.deviceDescription[NSDeviceDescriptionKey("NSScreenNumber")] as? NSNumber {
+      let displayID = CGDirectDisplayID(num.uint32Value)
+      status = CVDisplayLinkCreateWithCGDisplay(displayID, &link)
+    }
+    if status != kCVReturnSuccess || link == nil {
+      status = CVDisplayLinkCreateWithActiveCGDisplays(&link)
+    }
+    guard status == kCVReturnSuccess, let created = link else {
+      return false
+    }
+
+    let cbStatus = CVDisplayLinkSetOutputCallback(
+      created,
+      { (_, _, _, _, _, userInfo) -> CVReturn in
+        guard let userInfo = userInfo else {
+          return kCVReturnSuccess
+        }
+        let that = Unmanaged<TextureHW>.fromOpaque(userInfo).takeUnretainedValue()
+        that.handleDisplayLinkTick()
+        return kCVReturnSuccess
+      },
+      Unmanaged.passUnretained(self).toOpaque()
+    )
+    guard cbStatus == kCVReturnSuccess else {
+      return false
+    }
+
+    vsyncLock.lock()
+    self.displayLink = created
+    self.vsyncPaced = true
+    vsyncLock.unlock()
+
+    displayObserver = NotificationCenter.default.addObserver(
+      forName: Self.displayChangedNotification,
+      object: nil,
+      queue: .main
+    ) { [weak self] note in
+      guard let self = self,
+            let num = note.userInfo?["displayID"] as? NSNumber else {
+        return
+      }
+      self.updateDisplayLinkDisplay(CGDirectDisplayID(num.uint32Value))
+    }
+    return true
+  }
+
+  private func updateDisplayLinkDisplay(_ displayID: CGDirectDisplayID) {
+    vsyncLock.lock()
+    let link = displayLink
+    let isDisposed = disposed
+    vsyncLock.unlock()
+    guard !isDisposed, let link = link else { return }
+    CVDisplayLinkSetCurrentCGDisplay(link, displayID)
+  }
+
+  private func stopAndReleaseDisplayLink() {
+    vsyncLock.lock()
+    disposed = true
+    let link = displayLink
+    displayLink = nil
+    let observer = displayObserver
+    displayObserver = nil
+    vsyncLock.unlock()
+
+    if let observer = observer {
+      NotificationCenter.default.removeObserver(observer)
+    }
+    if let link = link {
+      if CVDisplayLinkIsRunning(link) {
+        CVDisplayLinkStop(link)
+      }
+    }
+  }
+
+  private func scheduleVsyncWake() {
+    vsyncLock.lock()
+    if disposed {
+      vsyncLock.unlock()
+      return
+    }
+    hasPendingUpdate = true
+    idleTickCount = 0
+    let link = displayLink
+    vsyncLock.unlock()
+
+    if let link = link, !CVDisplayLinkIsRunning(link) {
+      CVDisplayLinkStart(link)
+    }
+  }
+
+  private func handleDisplayLinkTick() {
+    vsyncLock.lock()
+    if disposed {
+      let link = displayLink
+      vsyncLock.unlock()
+      if let link = link, CVDisplayLinkIsRunning(link) {
+        CVDisplayLinkStop(link)
+      }
+      return
+    }
+    if tickInFlight {
+      vsyncLock.unlock()
+      return
+    }
+    if !hasPendingUpdate && idleTickCount >= Self.maxIdleTicksBeforeStop {
+      let link = displayLink
+      vsyncLock.unlock()
+      if let link = link, CVDisplayLinkIsRunning(link) {
+        CVDisplayLinkStop(link)
+      }
+      return
+    }
+    tickInFlight = true
+    hasPendingUpdate = false
+    vsyncLock.unlock()
+
+    updateCallback()
+  }
+
+  public func endVsyncTick() {
+    vsyncLock.lock()
+    tickInFlight = false
+    vsyncLock.unlock()
+  }
+
+  public func drainPendingUpdateWithoutRender() {
+    guard vsyncPaced, let rc = renderContext else {
+      return
+    }
+    CGLSetCurrentContext(context)
+    defer {
+      CGLSetCurrentContext(nil)
+    }
+    let flags = mpv_render_context_update(rc)
+    vsyncLock.lock()
+    if (flags & UInt64(MPV_RENDER_UPDATE_FRAME.rawValue)) != 0 {
+      idleTickCount = 0
+    } else {
+      idleTickCount += 1
+    }
+    vsyncLock.unlock()
+    lastRenderProducedFrame = false
+  }
+
+  private func initMPV() {
+    CGLSetCurrentContext(context)
+    defer {
+      OpenGLHelpers.checkError("initMPV")
+      CGLSetCurrentContext(nil)
+    }
+
+    let api = UnsafeMutableRawPointer(
+      mutating: (MPV_RENDER_API_TYPE_OPENGL as NSString).utf8String
+    )
+    var procAddress = mpv_opengl_init_params(
+      get_proc_address: {
+        (ctx, name) in
+        return TextureHW.getProcAddress(ctx, name)
+      },
+      get_proc_address_ctx: nil
+    )
+
+    let enableVsync = setupDisplayLink()
+    setenv("MARCO_MPV_VSYNC_PACED", enableVsync ? "1" : "0", 1)
+
+    if enableVsync {
+      var advancedControl: Int32 = 1
+      withUnsafeMutableBytes(of: &procAddress) { procBytes in
+        withUnsafeMutablePointer(to: &advancedControl) { advPtr in
+          var params: [mpv_render_param] = [
+            mpv_render_param(type: MPV_RENDER_PARAM_API_TYPE, data: api),
+            mpv_render_param(
+              type: MPV_RENDER_PARAM_OPENGL_INIT_PARAMS,
+              data: procBytes.baseAddress.map { UnsafeMutableRawPointer($0) }
+            ),
+            mpv_render_param(
+              type: MPV_RENDER_PARAM_ADVANCED_CONTROL,
+              data: UnsafeMutableRawPointer(advPtr)
+            ),
+            mpv_render_param(),
+          ]
+          MPVHelpers.checkError(
+            mpv_render_context_create(&renderContext, handle, &params)
+          )
+        }
+      }
+
+      mpv_render_context_set_update_callback(
+        renderContext,
+        { (ctx) in
+          guard let ctx = ctx else { return }
+          let that = Unmanaged<TextureHW>.fromOpaque(ctx).takeUnretainedValue()
+          that.scheduleVsyncWake()
+        },
+        UnsafeMutableRawPointer(Unmanaged.passUnretained(self).toOpaque())
+      )
+      scheduleVsyncWake()
+    } else {
+      var params: [mpv_render_param] = withUnsafeMutableBytes(of: &procAddress) {
+        procBytes in
+        return [
+          mpv_render_param(type: MPV_RENDER_PARAM_API_TYPE, data: api),
+          mpv_render_param(
+            type: MPV_RENDER_PARAM_OPENGL_INIT_PARAMS,
+            data: procBytes.baseAddress.map {
+              UnsafeMutableRawPointer($0)
+            }
+          ),
+          mpv_render_param(),
+        ]
+      }
+
+      MPVHelpers.checkError(
+        mpv_render_context_create(&renderContext, handle, &params)
+      )
+
+      mpv_render_context_set_update_callback(
+        renderContext,
+        { (ctx) in
+          let that = unsafeBitCast(ctx, to: TextureHW.self)
+          DispatchQueue.main.async {
+            that.updateCallback()
+          }
+        },
+        UnsafeMutableRawPointer(Unmanaged.passUnretained(self).toOpaque())
+      )
+    }
+  }
+
+  private func disposeMPV() {
+    CGLSetCurrentContext(context)
+    defer {
+      OpenGLHelpers.checkError("disposeMPV")
+      CGLSetCurrentContext(nil)
+    }
+
+    mpv_render_context_set_update_callback(renderContext, nil, nil)
+    mpv_render_context_free(renderContext)
+    renderContext = nil
+  }
+
+  public func resize(_ size: CGSize) {
+    if size.width == 0 || size.height == 0 {
+      return
+    }
+
+    NSLog("TextureGL: resize: \(size.width)x\(size.height)")
+    createPixelBuffer(size)
+  }
+
+  private func createPixelBuffer(_ size: CGSize) {
+    disposePixelBuffer()
+
+    textureContexts.reinit(
+      objects: [
+        TextureGLContext(
+          context: context,
+          textureCache: textureCache,
+          size: size
+        ),
+        TextureGLContext(
+          context: context,
+          textureCache: textureCache,
+          size: size
+        ),
+        TextureGLContext(
+          context: context,
+          textureCache: textureCache,
+          size: size
+        ),
+      ],
+      skipCheckArgs: true
+    )
+  }
+
+  private func disposePixelBuffer() {
+    textureContexts.reinit(objects: [], skipCheckArgs: true)
+  }
+
+  public func render(_ size: CGSize) {
+    guard let rc = renderContext else {
+      lastRenderProducedFrame = false
+      return
+    }
+
+    CGLSetCurrentContext(context)
+    defer {
+      OpenGLHelpers.checkError("render")
+      CGLSetCurrentContext(nil)
+    }
+
+    if vsyncPaced {
+      let flags = mpv_render_context_update(rc)
+      if (flags & UInt64(MPV_RENDER_UPDATE_FRAME.rawValue)) == 0 {
+        vsyncLock.lock()
+        idleTickCount += 1
+        vsyncLock.unlock()
+        lastRenderProducedFrame = false
+        return
+      }
+      vsyncLock.lock()
+      idleTickCount = 0
+      vsyncLock.unlock()
+    }
+
+    let textureContext = textureContexts.nextAvailable()
+    if textureContext == nil {
+      lastRenderProducedFrame = false
+      return
+    }
+
+    glBindFramebuffer(GLenum(GL_FRAMEBUFFER), textureContext!.frameBuffer)
+    defer {
+      glBindFramebuffer(GLenum(GL_FRAMEBUFFER), 0)
+    }
+
+    var fbo = mpv_opengl_fbo(
+      fbo: Int32(textureContext!.frameBuffer),
+      w: Int32(size.width),
+      h: Int32(size.height),
+      internal_format: 0
+    )
+
+    if vsyncPaced {
+      var blockForTargetTime: Int32 = 0
+      withUnsafeMutablePointer(to: &fbo) { fboPtr in
+        withUnsafeMutablePointer(to: &blockForTargetTime) { blockPtr in
+          var params: [mpv_render_param] = [
+            mpv_render_param(
+              type: MPV_RENDER_PARAM_OPENGL_FBO,
+              data: UnsafeMutableRawPointer(fboPtr)
+            ),
+            mpv_render_param(
+              type: MPV_RENDER_PARAM_BLOCK_FOR_TARGET_TIME,
+              data: UnsafeMutableRawPointer(blockPtr)
+            ),
+            mpv_render_param(type: MPV_RENDER_PARAM_INVALID, data: nil),
+          ]
+          mpv_render_context_render(rc, &params)
+        }
+      }
+    } else {
+      withUnsafeMutablePointer(to: &fbo) { fboPtr in
+        var params: [mpv_render_param] = [
+          mpv_render_param(
+            type: MPV_RENDER_PARAM_OPENGL_FBO,
+            data: UnsafeMutableRawPointer(fboPtr)
+          ),
+          mpv_render_param(type: MPV_RENDER_PARAM_INVALID, data: nil),
+        ]
+        mpv_render_context_render(rc, &params)
+      }
+    }
+
+    glFlush()
+
+    textureContexts.pushAsReady(textureContext!)
+    if vsyncPaced {
+      mpv_render_context_report_swap(rc)
+    }
+    lastRenderProducedFrame = true
+  }
+
+  static private func getProcAddress(
+    _ ctx: UnsafeMutableRawPointer?,
+    _ name: UnsafePointer<Int8>?
+  ) -> UnsafeMutableRawPointer? {
+    let symbol: CFString = CFStringCreateWithCString(
+      kCFAllocatorDefault,
+      name,
+      kCFStringEncodingASCII
+    )
+    let indentifier = CFBundleGetBundleWithIdentifier(
+      "com.apple.opengl" as CFString
+    )
+    let addr = CFBundleGetFunctionPointerForName(indentifier, symbol)
+
+    if addr == nil {
+      NSLog("Cannot get OpenGL function pointer!")
+    }
+    return addr
+  }
+}
+'''
+
+
+def patch_macos_media_kit_video_vsync(plugin_macos_dir: Path) -> bool:
+    """Idempotently patch media_kit_video's macOS TextureHW & VideoOutput to use
+    CVDisplayLink + MPV_RENDER_PARAM_ADVANCED_CONTROL + mpv_render_context_update
+    + mpv_render_context_report_swap for tear-free, judder-free display sync.
+    """
+    texture_hw = plugin_macos_dir / "Classes" / "plugin" / "TextureHW.swift"
+    video_output = plugin_macos_dir / "Classes" / "plugin" / "common" / "VideoOutput.swift"
+    if not texture_hw.is_file() or not video_output.is_file():
+        return False
+
+    changed = False
+    hw_src = texture_hw.read_text(encoding="utf-8")
+    if MACOS_MEDIA_KIT_VSYNC_PATCH_MARKER not in hw_src or hw_src != MACOS_TEXTURE_HW_VSYNC_SWIFT:
+        texture_hw.write_text(MACOS_TEXTURE_HW_VSYNC_SWIFT, encoding="utf-8")
+        changed = True
+
+    vo_src = video_output.read_text(encoding="utf-8")
+    if MACOS_VIDEO_OUTPUT_VSYNC_MARKER not in vo_src:
+        patched_vo = f"{MACOS_VIDEO_OUTPUT_VSYNC_MARKER}\n{vo_src}"
+        patched_vo = patched_vo.replace(
+            "  private var texture: ResizableTextureProtocol!",
+            "  private var texture: ResizableTextureProtocol!\n  private weak var hwTexture: TextureHW?",
+            1,
+        )
+        patched_vo = patched_vo.replace(
+            "    if enableHardwareAcceleration {\n"
+            "      texture = SafeResizableTexture(\n"
+            "        TextureHW(\n"
+            "          handle: handle,\n"
+            "          // Use `weak self` to prevent memory leaks\n"
+            "          updateCallback: { [weak self]() in\n"
+            "            guard let that = self else {\n"
+            "              return\n"
+            "            }\n"
+            "            that.updateCallback()\n"
+            "          }\n"
+            "        )\n"
+            "      )\n"
+            "    }",
+            "    if enableHardwareAcceleration {\n"
+            "      let hw = TextureHW(\n"
+            "        handle: handle,\n"
+            "        // Use `weak self` to prevent memory leaks\n"
+            "        updateCallback: { [weak self]() in\n"
+            "          guard let that = self else {\n"
+            "            return\n"
+            "          }\n"
+            "          that.updateCallback()\n"
+            "        }\n"
+            "      )\n"
+            "      self.hwTexture = hw\n"
+            "      texture = SafeResizableTexture(hw)\n"
+            "    }",
+            1,
+        )
+        patched_vo = patched_vo.replace(
+            "  private func _updateCallback() {\n"
+            "    let size = videoSize\n\n"
+            "    if size.width == 0 || size.height == 0 {\n"
+            "      return\n"
+            "    }",
+            "  private func _updateCallback() {\n"
+            "    defer {\n"
+            "      hwTexture?.endVsyncTick()\n"
+            "    }\n"
+            "    let size = videoSize\n\n"
+            "    if size.width == 0 || size.height == 0 {\n"
+            "      hwTexture?.drainPendingUpdateWithoutRender()\n"
+            "      return\n"
+            "    }",
+            1,
+        )
+        patched_vo = patched_vo.replace(
+            "    texture.render(size)\n"
+            "    DispatchQueue.main.sync { [weak self] in",
+            "    texture.render(size)\n"
+            "    if let hw = hwTexture, !hw.lastRenderProducedFrame {\n"
+            "      return\n"
+            "    }\n"
+            "    if disposed {\n"
+            "      return\n"
+            "    }\n"
+            "    DispatchQueue.main.sync { [weak self] in",
+            1,
+        )
+        if "hwTexture?.endVsyncTick()" not in patched_vo or "lastRenderProducedFrame" not in patched_vo:
+            raise RuntimeError(f"Failed to patch media_kit_video VideoOutput.swift cleanly: {video_output}")
+        video_output.write_text(patched_vo, encoding="utf-8")
+        changed = True
+    return changed
+
+
+def _upgrade_macos_media_kit_video_vsync() -> None:
+    if sys.platform != "darwin":
+        return
+    candidates: list[Path] = []
+    symlink_dir = ROOT / "macos" / "Flutter" / "ephemeral" / ".symlinks" / "plugins" / "media_kit_video" / "macos"
+    if symlink_dir.is_dir():
+        candidates.append(symlink_dir.resolve())
+    pkg_cfg = ROOT / ".dart_tool" / "package_config.json"
+    if pkg_cfg.is_file():
+        try:
+            cfg = json.loads(pkg_cfg.read_text(encoding="utf-8"))
+            for pkg in cfg.get("packages", []):
+                if pkg.get("name") != "media_kit_video":
+                    continue
+                root_uri = pkg.get("rootUri", "")
+                if not root_uri:
+                    continue
+                if root_uri.startswith("file://"):
+                    pkg_root = Path(unquote(urlparse(root_uri).path))
+                else:
+                    pkg_root = (pkg_cfg.parent / root_uri).resolve()
+                macos_dir = (pkg_root / "macos").resolve()
+                if macos_dir.is_dir() and macos_dir not in candidates:
+                    candidates.append(macos_dir)
+        except Exception:
+            pass
+    for macos_dir in candidates:
+        if patch_macos_media_kit_video_vsync(macos_dir):
+            print(f"Patched media_kit_video macOS CVDisplayLink vsync render loop: {macos_dir}", flush=True)
+
+
+def _sync_brand_assets(assets_dir: Path) -> None:
+    """Sync official brand PNG masters into assets/brand/ idempotently."""
+    brand_dir = assets_dir / "brand"
+    brand_dir.mkdir(parents=True, exist_ok=True)
+    brand_sources: dict[str, tuple[Path, ...]] = {
+        "brand-horizontal-dark.png": (
+            BRAND_HORIZONTAL_DARK,
+            _BRAND_ASSETS_FALLBACK_DIR / "brand-horizontal-dark.png",
+        ),
+        "brand-horizontal-light.png": (
+            BRAND_HORIZONTAL_LIGHT,
+            _BRAND_ASSETS_FALLBACK_DIR / "brand-horizontal-light.png",
+        ),
+        "logo_mark.png": (
+            REPO_ROOT / "android-mobile" / "src" / "main" / "res" / "drawable-nodpi" / "logo_mark.png",
+            LOGO_MARK,
+            _BRAND_ASSETS_FALLBACK_DIR / "logo_mark.png",
+        ),
+    }
+    for filename, candidates in brand_sources.items():
+        src = next((p for p in candidates if p.is_file()), None)
+        if src is None:
+            continue
+        dst = brand_dir / filename
+        if src.resolve() != dst.resolve():
+            shutil.copy2(src, dst)
+
+
 def main() -> None:
     subprocess.run([sys.executable, str(REPO_ROOT / 'scripts/prepare_python_html.py'), '--check'], check=True)
     subprocess.run([sys.executable, str(REPO_ROOT / 'scripts/prepare_python_modules.py'), '--check'], check=True)
@@ -1523,6 +2513,7 @@ def main() -> None:
                         assets_dir / 'js-host' / name)
     if LOGO_MARK.exists():
         shutil.copy2(LOGO_MARK, assets_dir / "logo_mark.png")
+    _sync_brand_assets(assets_dir)
     badge_rules = REPO_ROOT / "shared" / "ui-spec" / "badge-rules.json"
     if badge_rules.exists():
         ui_spec_dir = assets_dir / "ui-spec"
@@ -1570,6 +2561,22 @@ def main() -> None:
                     text,
                 )
             ent.write_text(text, encoding="utf-8")
+        fonts_src_dir = ROOT / "assets" / "fonts"
+        bundled_fonts = (
+            sorted(
+                p for p in fonts_src_dir.iterdir()
+                if p.is_file() and p.suffix.lower() in {".ttf", ".otf"}
+            )
+            if fonts_src_dir.is_dir()
+            else []
+        )
+        if bundled_fonts:
+            runner_fonts_dir = macos_runner / "Fonts"
+            runner_fonts_dir.mkdir(parents=True, exist_ok=True)
+            for font_file in bundled_fonts:
+                dst_font = runner_fonts_dir / font_file.name
+                if font_file.resolve() != dst_font.resolve():
+                    shutil.copy2(font_file, dst_font)
         info_plist = macos_runner / "Info.plist"
         if info_plist.exists():
             text = info_plist.read_text(encoding="utf-8")
@@ -1584,120 +2591,41 @@ def main() -> None:
                     "  <key>NSAppTransportSecurity</key>\n  <dict>\n    <key>NSAllowsArbitraryLoads</key>\n    <true/>\n  </dict>\n</dict>",
                     1,
                 )
+            if bundled_fonts and "ATSApplicationFontsPath" not in text:
+                text = text.replace(
+                    "</dict>\n</plist>",
+                    "  <key>ATSApplicationFontsPath</key>\n"
+                    "  <string>Fonts</string>\n</dict>\n</plist>",
+                )
+            text = re.sub(
+                r"(<key>LSMinimumSystemVersion</key>\s*<string>)(?:10|11|12|13)\.\d+(</string>)",
+                r"\g<1>14.0\g<2>",
+                text,
+            )
             info_plist.write_text(text, encoding="utf-8")
+        native_source_dir = (
+            ROOT / "macos_native"
+            if (ROOT / "macos_native").is_dir()
+            else MACOS_NATIVE_DIR
+        )
+        for stale_swift in macos_runner.glob("Marco*.swift"):
+            if stale_swift.is_file():
+                stale_swift.unlink()
         window_swift = macos_runner / "MainFlutterWindow.swift"
         if window_swift.exists():
-            swift_text = window_swift.read_text(encoding="utf-8")
-            if "import WebKit" not in swift_text and "import FlutterMacOS" in swift_text:
-                swift_text = swift_text.replace("import FlutterMacOS", "import FlutterMacOS\nimport WebKit", 1)
-            if "playbackActivity" not in swift_text:
-                swift_text = swift_text.replace(
-                    "class MainFlutterWindow: NSWindow {",
-                    "class MainFlutterWindow: NSWindow {\n"
-                    "  private var playbackActivity: NSObjectProtocol?",
-                    1,
-                )
-            if "private var marcoWindowObservers:" not in swift_text:
-                anchor = (
-                    "  private var playbackActivity: NSObjectProtocol?"
-                    if "  private var playbackActivity: NSObjectProtocol?" in swift_text
-                    else "class MainFlutterWindow: NSWindow {"
-                )
-                swift_text = swift_text.replace(
-                    anchor,
-                    anchor + "\n"
-                    "  private var marcoWindowObservers: [NSObjectProtocol] = []\n"
-                    "  private var marcoInFullscreenTransition = false\n"
-                    "  private var marcoIsMiniaturizing = false\n"
-                    "  private var marcoIsClosing = false\n"
-                    "  private var marcoRestoredFromSaved = false\n"
-                    "  private var marcoLastNormalFrame: NSRect?\n\n"
-                    "  deinit {\n"
-                    "    for observer in marcoWindowObservers {\n"
-                    "      NotificationCenter.default.removeObserver(observer)\n"
-                    "    }\n"
-                    "    marcoWindowObservers.removeAll()\n"
-                    "  }",
-                    1,
-                )
-            if "marco_movie/wakelock" not in swift_text and "RegisterGeneratedPlugins(registry: flutterViewController)" in swift_text:
-                swift_text = swift_text.replace(
-                    "RegisterGeneratedPlugins(registry: flutterViewController)",
-                    "RegisterGeneratedPlugins(registry: flutterViewController)\n"
-                    "    let wakelockChannel = FlutterMethodChannel(name: \"marco_movie/wakelock\", binaryMessenger: flutterViewController.engine.binaryMessenger)\n"
-                    "    wakelockChannel.setMethodCallHandler { [weak self] call, result in\n"
-                    "      if call.method == \"setEnabled\", let enabled = call.arguments as? Bool {\n"
-                    "        if enabled {\n"
-                    "          if self?.playbackActivity == nil {\n"
-                    "            self?.playbackActivity = ProcessInfo.processInfo.beginActivity(options: .idleDisplaySleepDisabled, reason: \"Marco Movie Video Playback\")\n"
-                    "          }\n"
-                    "        } else if let token = self?.playbackActivity {\n"
-                    "          ProcessInfo.processInfo.endActivity(token)\n"
-                    "          self?.playbackActivity = nil\n"
-                    "        }\n"
-                    "        result(nil)\n"
-                    "      } else {\n"
-                    "        result(FlutterMethodNotImplemented)\n"
-                    "      }\n"
-                    "    }",
-                    1,
-                )
-            if "marco_movie/macos_window" not in swift_text and "RegisterGeneratedPlugins(registry: flutterViewController)" in swift_text:
-                swift_text = swift_text.replace(
-                    "RegisterGeneratedPlugins(registry: flutterViewController)",
-                    "RegisterGeneratedPlugins(registry: flutterViewController)"
-                    + MACOS_WINDOW_CHANNEL_SNIPPET,
-                    1,
-                )
-            if "marco_movie/web_sniffer" not in swift_text and "RegisterGeneratedPlugins(registry: flutterViewController)" in swift_text:
-                swift_text = swift_text.replace(
-                    "RegisterGeneratedPlugins(registry: flutterViewController)",
-                    "RegisterGeneratedPlugins(registry: flutterViewController)"
-                    + MACOS_WEB_SNIFFER_CHANNEL_SNIPPET,
-                    1,
-                )
-            if "self.marcoRestoreInitialFrame()" not in swift_text:
-                if "titlebarAppearsTransparent" in swift_text:
-                    swift_text = re.sub(
-                        r"self\.titleVisibility = \.hidden.*?super\.awakeFromNib\(\)",
-                        "self.isRestorable = false\n"
-                        "    self.titleVisibility = .hidden\n"
-                        "    self.titlebarAppearsTransparent = true\n"
-                        "    self.styleMask.insert(.fullSizeContentView)\n"
-                        "    self.minSize = NSSize(width: 720, height: 520)\n"
-                        "    self.marcoRestoreInitialFrame()\n"
-                        "    super.awakeFromNib()\n"
-                        "    self.marcoEnsureWindowChromeVisible()\n"
-                        "    self.marcoInstallWindowObservers()",
-                        swift_text,
-                        count=1,
-                        flags=re.DOTALL,
-                    )
-                else:
-                    swift_text = swift_text.replace(
-                        "super.awakeFromNib()",
-                        "self.isRestorable = false\n"
-                        "    self.titleVisibility = .hidden\n"
-                        "    self.titlebarAppearsTransparent = true\n"
-                        "    self.styleMask.insert(.fullSizeContentView)\n"
-                        "    self.minSize = NSSize(width: 720, height: 520)\n"
-                        "    self.marcoRestoreInitialFrame()\n"
-                        "    super.awakeFromNib()\n"
-                        "    self.marcoEnsureWindowChromeVisible()\n"
-                        "    self.marcoInstallWindowObservers()",
-                        1,
-                    )
-            if "private final class HeadlessMediaWebSniffer" not in swift_text:
-                swift_text = swift_text.rstrip() + "\n" + APPLE_WEB_SNIFFER_SWIFT
-            if "extension MainFlutterWindow {" not in swift_text:
-                swift_text = swift_text.rstrip() + "\n" + MACOS_WINDOW_EXTENSION_SWIFT
-            window_swift.write_text(swift_text, encoding="utf-8")
+            window_swift.write_text(
+                build_amalgamated_macos_main_window_swift(native_source_dir),
+                encoding="utf-8",
+            )
+        app_delegate_swift = macos_runner / "AppDelegate.swift"
+        if app_delegate_swift.exists():
+            app_delegate_swift.write_text(MACOS_NATIVE_APP_DELEGATE_SWIFT, encoding="utf-8")
     macos_podfile = ROOT / "macos" / "Podfile"
     if macos_podfile.exists():
         text = macos_podfile.read_text(encoding="utf-8")
         text = re.sub(
             r"#?\s*platform\s+:osx\s*,\s*'[^']+'",
-            "platform :osx, '11.0'",
+            "platform :osx, '14.0'",
             text,
         )
         mpv_upgrade_marker = "# MarcoMovie: upgrade media_kit macOS libmpv to v0.7.3 (enables FFmpeg pgssub Blu-ray PGS decoder)"
@@ -1737,12 +2665,14 @@ def main() -> None:
     if macos_pbx.exists():
         text = macos_pbx.read_text(encoding="utf-8")
         text = re.sub(
-            r"MACOSX_DEPLOYMENT_TARGET\s*=\s*10\.\d+;",
-            "MACOSX_DEPLOYMENT_TARGET = 11.0;",
+            r"MACOSX_DEPLOYMENT_TARGET\s*=\s*[0-9.]+;",
+            "MACOSX_DEPLOYMENT_TARGET = 14.0;",
             text,
         )
+        text = _unregister_macos_swift_files_from_pbxproj(text)
         macos_pbx.write_text(text, encoding="utf-8")
     _upgrade_macos_media_kit_mpv_v073()
+    _upgrade_macos_media_kit_video_vsync()
     # iOS Info.plist, deployment target, and opaque AppIcon set
     ios_runner = ROOT / "ios" / "Runner"
     if ios_runner.exists():
@@ -2435,4 +3365,7 @@ def main() -> None:
             win_runner_cmake.write_text(cmake_text, encoding="utf-8")
 
 if __name__ == "__main__":
-    main()
+    if "--patch-media-kit-vsync" in sys.argv[1:]:
+        _upgrade_macos_media_kit_video_vsync()
+    else:
+        main()

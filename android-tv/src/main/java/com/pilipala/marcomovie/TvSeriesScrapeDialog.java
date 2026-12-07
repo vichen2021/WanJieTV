@@ -3,8 +3,14 @@
 package com.pilipala.marcomovie;
 
 import android.content.DialogInterface;
+import android.graphics.Typeface;
 import android.text.InputType;
+import android.text.TextUtils;
+import android.view.Gravity;
+import android.view.View;
 import android.widget.EditText;
+import android.widget.LinearLayout;
+import android.widget.TextView;
 import java.io.IOException;
 import java.net.URLEncoder;
 import java.nio.charset.StandardCharsets;
@@ -95,8 +101,9 @@ final class TvSeriesScrapeDialog {
 
         final SeriesScrapeStore.OverrideRecord existing =
                 SeriesScrapeStore.load(a, siteKey, videoId, rawTitle);
-        final SeriesScrapeStore.OverrideRecord record =
-                existing != null ? existing : new SeriesScrapeStore.OverrideRecord();
+        final SeriesScrapeStore.OverrideRecord[] recordRef = {
+            existing != null ? existing : new SeriesScrapeStore.OverrideRecord()
+        };
 
         final Cms.Line line =
                 activeLine != null
@@ -108,14 +115,199 @@ final class TvSeriesScrapeDialog {
                 line != null && line.episodes != null
                         ? line.episodes
                         : Collections.<Cms.Episode>emptyList();
-        final TvSeriesScraper.ScrapedLine scraped =
-                TvSeriesScraper.scrapeLine(rawTitle, episodes, record);
+        final TvSeriesScraper.ScrapedLine[] scrapedRef = {
+            TvSeriesScraper.scrapeLine(rawTitle, episodes, recordRef[0])
+        };
 
-        boolean effectiveSort =
-                record.sortPreferenceExplicit
-                        ? record.sortByScrapedEpisode
-                        : scraped.sourceOrderScrambled;
+        LinearLayout body = a.vertical();
+        body.setClipChildren(false);
+        body.setClipToPadding(false);
+        body.setPadding(a.dp(4), a.dp(4), a.dp(4), a.dp(4));
 
+        final TextView summaryView =
+                a.text(
+                        buildStatusSummary(rawTitle, episodes, scrapedRef[0], recordRef[0]),
+                        13f,
+                        0xffd0d6e2);
+        summaryView.setLineSpacing(a.dp(3), 1f);
+        summaryView.setPadding(a.dp(4), 0, a.dp(4), a.dp(10));
+        body.addView(summaryView, new LinearLayout.LayoutParams(-1, -2));
+
+        final AppDialog[] dialogHolder = {null};
+        final TextView[] titleViews = new TextView[8];
+        final TextView[] badgeViews = new TextView[8];
+        final LinearLayout[] rowViews = new LinearLayout[8];
+
+        final Runnable refreshRows =
+                () -> {
+                    SeriesScrapeStore.OverrideRecord rec = recordRef[0];
+                    scrapedRef[0] = TvSeriesScraper.scrapeLine(rawTitle, episodes, rec);
+                    TvSeriesScraper.ScrapedLine sc = scrapedRef[0];
+                    boolean effectiveSort =
+                            rec.sortPreferenceExplicit
+                                    ? rec.sortByScrapedEpisode
+                                    : sc.sourceOrderScrambled;
+                    summaryView.setText(buildStatusSummary(rawTitle, episodes, sc, rec));
+
+                    String offsetText =
+                            rec.episodeOffset == 0
+                                    ? "0（无偏移）"
+                                    : ((rec.episodeOffset > 0 ? "+" : "") + rec.episodeOffset);
+                    String[] titles = {
+                        "🔍 搜索并重新刮削剧集（豆瓣 / Bangumi）",
+                        "🔢 集数整体偏移校正",
+                        "↕ 按刮削集数智能排序",
+                        "🏷 选集标题显示",
+                        "🎬 隐藏预告 / 花絮 / SP 特辑",
+                        "✏️ 手动校正单集集号",
+                        "💬 绑定精准弹幕番剧（解决弹幕错集）",
+                        "↺ 清除本剧刮削覆盖（恢复自动识别）"
+                    };
+                    String[] badges = {
+                        rec.metadataSource.isEmpty()
+                                ? "去搜索"
+                                : ("bangumi".equals(rec.metadataSource) ? "Bangumi" : "豆瓣"),
+                        offsetText,
+                        effectiveSort ? "已开启" : "已关闭",
+                        rec.preferRawEpisodeNames ? "原始清理名" : "精简刮削名",
+                        rec.hideSpecials ? "已隐藏" : "全部显示",
+                        rec.episodeNumberOverrides.isEmpty()
+                                ? "未校正"
+                                : ("已校正 " + rec.episodeNumberOverrides.size() + " 集"),
+                        rec.danmuAnimeId.isEmpty() ? "未绑定" : "已绑定",
+                        "重置"
+                    };
+                    boolean[] positiveBadges = {
+                        !rec.metadataSource.isEmpty(),
+                        rec.episodeOffset != 0,
+                        effectiveSort,
+                        rec.preferRawEpisodeNames,
+                        rec.hideSpecials,
+                        !rec.episodeNumberOverrides.isEmpty(),
+                        !rec.danmuAnimeId.isEmpty(),
+                        false
+                    };
+                    for (int i = 0; i < 8; i++) {
+                        if (titleViews[i] != null) titleViews[i].setText(titles[i]);
+                        if (badgeViews[i] != null) badgeViews[i].setText(badges[i]);
+                        if (rowViews[i] != null) {
+                            styleScrapeRow(
+                                    a,
+                                    rowViews[i],
+                                    titleViews[i],
+                                    badgeViews[i],
+                                    rowViews[i].hasFocus(),
+                                    positiveBadges[i]);
+                        }
+                    }
+                };
+
+        for (int i = 0; i < 8; i++) {
+            final int which = i;
+            final LinearLayout row = a.row();
+            row.setTag("scrape-opt:" + i);
+            row.setGravity(Gravity.CENTER_VERTICAL);
+            row.setPadding(a.dp(14), a.dp(10), a.dp(14), a.dp(10));
+            row.setMinimumHeight(a.dp(44));
+            row.setFocusable(true);
+            row.setFocusableInTouchMode(false);
+            row.setClickable(true);
+            UiCompat.setDefaultFocusHighlightEnabled(row, false);
+
+            final TextView titleTv = a.text("", 13.5f, MainActivity.WHITE);
+            titleTv.setSingleLine(true);
+            titleTv.setEllipsize(TextUtils.TruncateAt.END);
+            row.addView(titleTv, new LinearLayout.LayoutParams(0, -2, 1f));
+
+            final TextView badgeTv = a.text("", 12f, 0xffd0d6e2);
+            badgeTv.setSingleLine(true);
+            badgeTv.setTypeface(null, Typeface.BOLD);
+            badgeTv.setPadding(a.dp(10), a.dp(4), a.dp(10), a.dp(4));
+            LinearLayout.LayoutParams blp = new LinearLayout.LayoutParams(-2, -2);
+            blp.leftMargin = a.dp(10);
+            row.addView(badgeTv, blp);
+
+            rowViews[i] = row;
+            titleViews[i] = titleTv;
+            badgeViews[i] = badgeTv;
+
+            row.setOnFocusChangeListener((v, f) -> refreshRows.run());
+            row.setOnClickListener(
+                    v -> {
+                        SeriesScrapeStore.OverrideRecord rec = recordRef[0];
+                        final Runnable onSubUpdated =
+                                () -> {
+                                    refreshRows.run();
+                                    if (onUpdated != null) onUpdated.run();
+                                };
+                        if (which == 0) {
+                            showMetadataSearchPrompt(a, site, video, line, rec, onSubUpdated);
+                        } else if (which == 1) {
+                            showOffsetPicker(a, siteKey, videoId, rawTitle, rec, onSubUpdated);
+                        } else if (which == 2) {
+                            boolean curSort =
+                                    rec.sortPreferenceExplicit
+                                            ? rec.sortByScrapedEpisode
+                                            : scrapedRef[0].sourceOrderScrambled;
+                            rec.sortPreferenceExplicit = true;
+                            rec.sortByScrapedEpisode = !curSort;
+                            SeriesScrapeStore.save(a, siteKey, videoId, rawTitle, rec);
+                            a.toast(rec.sortByScrapedEpisode ? "已开启按刮削集数智能排序" : "已切换为片源原始顺序");
+                            refreshRows.run();
+                            row.requestFocus();
+                            if (onUpdated != null) onUpdated.run();
+                        } else if (which == 3) {
+                            rec.preferRawEpisodeNames = !rec.preferRawEpisodeNames;
+                            SeriesScrapeStore.save(a, siteKey, videoId, rawTitle, rec);
+                            a.toast(
+                                    rec.preferRawEpisodeNames
+                                            ? "已切换为原始清理名显示（适合复杂综艺/合集）"
+                                            : "已恢复自动刮削精简名显示");
+                            refreshRows.run();
+                            row.requestFocus();
+                            if (onUpdated != null) onUpdated.run();
+                        } else if (which == 4) {
+                            rec.hideSpecials = !rec.hideSpecials;
+                            SeriesScrapeStore.save(a, siteKey, videoId, rawTitle, rec);
+                            a.toast(rec.hideSpecials ? "已隐藏预告与特辑" : "已恢复显示全部条目");
+                            refreshRows.run();
+                            row.requestFocus();
+                            if (onUpdated != null) onUpdated.run();
+                        } else if (which == 5) {
+                            showEpisodeManualCorrectList(
+                                    a, siteKey, videoId, rawTitle, line, rec, onSubUpdated);
+                        } else if (which == 6) {
+                            showDanmuAnimeBinder(a, siteKey, videoId, rawTitle, rec, onSubUpdated);
+                        } else if (which == 7) {
+                            SeriesScrapeStore.remove(a, siteKey, videoId, rawTitle);
+                            recordRef[0] = new SeriesScrapeStore.OverrideRecord();
+                            a.toast("已清除本剧刮削覆盖，恢复自动识别");
+                            refreshRows.run();
+                            row.requestFocus();
+                            if (onUpdated != null) onUpdated.run();
+                        }
+                    });
+            LinearLayout.LayoutParams rlp = new LinearLayout.LayoutParams(-1, -2);
+            rlp.bottomMargin = a.dp(6);
+            body.addView(row, rlp);
+        }
+        refreshRows.run();
+
+        AppDialog dialog =
+                new AppDialog.Builder(a)
+                        .setTitle("剧集内刮削与集数校正")
+                        .setWide(true)
+                        .setView(body)
+                        .setNegativeButton("关闭", null)
+                        .show();
+        dialogHolder[0] = dialog;
+    }
+
+    private static String buildStatusSummary(
+            String rawTitle,
+            List<Cms.Episode> episodes,
+            TvSeriesScraper.ScrapedLine scraped,
+            SeriesScrapeStore.OverrideRecord record) {
         StringBuilder msg = new StringBuilder();
         msg.append("作品：")
                 .append(
@@ -131,11 +323,14 @@ final class TvSeriesScrapeDialog {
                 .append(episodes.size())
                 .append(" 项（识别正片 ")
                 .append(scraped.regularCount)
-                .append(" 集");
+                .append(scraped.isVarietyLine ? " 期" : " 集");
         if (scraped.specialCount > 0) {
             msg.append("，特辑/预告 ").append(scraped.specialCount).append(" 项");
         }
         msg.append("）");
+        if (scraped.isVarietyLine) {
+            msg.append(" · 综艺/分期模式");
+        }
         if (scraped.sourceOrderScrambled) {
             msg.append(" · 检测到片源乱序");
         }
@@ -151,64 +346,40 @@ final class TvSeriesScrapeDialog {
                                     ? record.danmuAnimeId
                                     : record.danmuTitleOverride);
         }
+        return msg.toString();
+    }
 
-        String offsetText =
-                record.episodeOffset == 0
-                        ? "0（无偏移）"
-                        : ((record.episodeOffset > 0 ? "+" : "") + record.episodeOffset);
-
-        String[] items = {
-            "🔍 搜索并重新刮削剧集（豆瓣 / Bangumi）",
-            "🔢 集数整体偏移校正 · 当前：" + offsetText,
-            "↕ 按刮削集数智能排序 · 当前：" + (effectiveSort ? "已开启" : "已关闭"),
-            "🎬 隐藏预告 / 花絮 / SP 特辑 · 当前：" + (record.hideSpecials ? "已隐藏" : "全部显示"),
-            "✏️ 手动校正单集集号"
-                    + (record.episodeNumberOverrides.isEmpty()
-                            ? ""
-                            : "（已校正 " + record.episodeNumberOverrides.size() + " 集）"),
-            "💬 绑定精准弹幕番剧（解决弹幕错集）",
-            "↺ 清除本剧刮削覆盖（恢复自动识别）"
-        };
-
-        new AppDialog.Builder(a)
-                .setTitle("剧集内刮削与集数校正")
-                .setMessage(msg.toString())
-                .setWide(true)
-                .setItems(
-                        items,
-                        (dialog, which) -> {
-                            if (which == 0) {
-                                showMetadataSearchPrompt(a, site, video, line, record, onUpdated);
-                            } else if (which == 1) {
-                                showOffsetPicker(a, siteKey, videoId, rawTitle, record, onUpdated);
-                            } else if (which == 2) {
-                                record.sortPreferenceExplicit = true;
-                                record.sortByScrapedEpisode = !effectiveSort;
-                                SeriesScrapeStore.save(a, siteKey, videoId, rawTitle, record);
-                                a.toast(
-                                        record.sortByScrapedEpisode
-                                                ? "已开启按刮削集数智能排序"
-                                                : "已切换为片源原始顺序");
-                                if (onUpdated != null) onUpdated.run();
-                            } else if (which == 3) {
-                                record.hideSpecials = !record.hideSpecials;
-                                SeriesScrapeStore.save(a, siteKey, videoId, rawTitle, record);
-                                a.toast(record.hideSpecials ? "已隐藏预告与特辑" : "已恢复显示全部条目");
-                                if (onUpdated != null) onUpdated.run();
-                            } else if (which == 4) {
-                                showEpisodeManualCorrectList(
-                                        a, siteKey, videoId, rawTitle, line, record, onUpdated);
-                            } else if (which == 5) {
-                                showDanmuAnimeBinder(
-                                        a, siteKey, videoId, rawTitle, record, onUpdated);
-                            } else if (which == 6) {
-                                SeriesScrapeStore.remove(a, siteKey, videoId, rawTitle);
-                                a.toast("已清除本剧刮削覆盖，恢复自动识别");
-                                if (onUpdated != null) onUpdated.run();
-                            }
-                        })
-                .setNegativeButton("关闭", null)
-                .show();
+    private static void styleScrapeRow(
+            MainActivity a,
+            LinearLayout row,
+            TextView titleTv,
+            TextView badgeTv,
+            boolean focused,
+            boolean positive) {
+        row.setBackground(
+                TvV17Surface.rounded(
+                        focused ? 0xfff5f5f7 : 0x18ffffff,
+                        a.dp(12),
+                        focused ? 0xffffffff : 0x24ffffff,
+                        Math.max(1, a.dp(focused ? 1.5f : 1f))));
+        row.setScaleX(focused && !a.reduced ? 1.012f : 1f);
+        row.setScaleY(focused && !a.reduced ? 1.012f : 1f);
+        if (titleTv != null) {
+            titleTv.setTextColor(focused ? MainActivity.DARK : MainActivity.WHITE);
+            titleTv.setTypeface(null, focused ? Typeface.BOLD : Typeface.NORMAL);
+        }
+        if (badgeTv != null) {
+            if (focused) {
+                badgeTv.setBackground(TvV17Surface.rounded(0x1f000000, a.dp(999), 0x33000000, 1));
+                badgeTv.setTextColor(MainActivity.DARK);
+            } else if (positive) {
+                badgeTv.setBackground(TvV17Surface.rounded(0x3330d158, a.dp(999), 0x7330d158, 1));
+                badgeTv.setTextColor(0xff4ade80);
+            } else {
+                badgeTv.setBackground(TvV17Surface.rounded(0x1effffff, a.dp(999), 0x26ffffff, 1));
+                badgeTv.setTextColor(0xffd0d6e2);
+            }
+        }
     }
 
     private static void showOffsetPicker(
@@ -320,11 +491,17 @@ final class TvSeriesScrapeDialog {
         }
         input.setPadding(a.dp(14), a.dp(10), a.dp(14), a.dp(10));
         input.setBackground(a.bg(0x28ffffff, 12));
+        LinearLayout box = a.vertical();
+        box.setClipChildren(false);
+        box.setClipToPadding(false);
+        box.setPadding(a.dp(4), a.dp(4), a.dp(4), a.dp(4));
+        box.addView(
+                TvQrInputHelper.wrap(a, input, "单集真实集号"), new LinearLayout.LayoutParams(-1, -2));
 
         new AppDialog.Builder(a)
                 .setTitle("校正单集集号")
                 .setMessage("原始条目：" + (current != null ? current.rawName : ""))
-                .setView(input)
+                .setView(box)
                 .setPositiveButton(
                         "保存",
                         (d, w) -> {
@@ -369,11 +546,17 @@ final class TvSeriesScrapeDialog {
         input.setHint("输入剧名关键词（支持豆瓣与 Bangumi 联合刮削）");
         input.setPadding(a.dp(14), a.dp(10), a.dp(14), a.dp(10));
         input.setBackground(a.bg(0x28ffffff, 12));
+        LinearLayout box = a.vertical();
+        box.setClipChildren(false);
+        box.setClipToPadding(false);
+        box.setPadding(a.dp(4), a.dp(4), a.dp(4), a.dp(4));
+        box.addView(
+                TvQrInputHelper.wrap(a, input, "剧集刮削关键词"), new LinearLayout.LayoutParams(-1, -2));
 
         new AppDialog.Builder(a)
                 .setTitle("搜索并刮削剧集元数据")
                 .setMessage("将同时检索豆瓣与 Bangumi，获取正确剧名、海报、评分及官方分集标题。")
-                .setView(input)
+                .setView(box)
                 .setPositiveButton(
                         "开始刮削",
                         (d, w) -> {
@@ -476,6 +659,9 @@ final class TvSeriesScrapeDialog {
                         }
                     }
 
+                    boolean sameWork =
+                            cand.subjectId.equals(record.subjectId)
+                                    && cand.source.equals(record.metadataSource);
                     record.matchedTitle = cand.title;
                     record.metadataSource = cand.source;
                     record.subjectId = cand.subjectId;
@@ -489,7 +675,36 @@ final class TvSeriesScrapeDialog {
                         record.officialEpisodeTitles.clear();
                         record.officialEpisodeTitles.putAll(epTitles);
                     }
+                    String backdropUrl = record.backdropUrl;
+                    String logoUrl = "";
+                    if (TvTmdbArtworkClient.hasValidApiKey(a)) {
+                        TvTmdbArtworkClient.ArtworkResult tmdb =
+                                TvTmdbArtworkClient.resolveArtwork(
+                                        a, cand.title, year, !"movie".equals(cand.kind));
+                        if (tmdb != null) {
+                            if (tmdb.hasBackdrop()) backdropUrl = tmdb.backdropUrl;
+                            if (tmdb.hasLogo()) logoUrl = tmdb.logoUrl;
+                        }
+                    }
+                    if (logoUrl.isEmpty()) {
+                        String galleryUrl =
+                                TvClearLogoResolver.findPreferredGalleryLogo(
+                                        cand.title, year, !"movie".equals(cand.kind));
+                        if (galleryUrl != null && !galleryUrl.isEmpty()) logoUrl = galleryUrl;
+                        else if (sameWork) logoUrl = record.logoUrl;
+                    }
+                    record.backdropUrl = backdropUrl == null ? "" : backdropUrl;
+                    record.logoUrl = logoUrl;
                     SeriesScrapeStore.save(a, siteKey, videoId, rawTitle, record);
+                    if (!record.backdropUrl.isEmpty() || !record.logoUrl.isEmpty()) {
+                        SeriesScrapeStore.saveArtworkOverride(
+                                a,
+                                siteKey,
+                                videoId,
+                                cand.title,
+                                record.backdropUrl,
+                                record.logoUrl);
+                    }
 
                     final int hydratedCount = epTitles.size();
                     a.ui.post(
@@ -544,11 +759,17 @@ final class TvSeriesScrapeDialog {
         input.setHint("输入番剧 / 剧集名称搜索弹幕库");
         input.setPadding(a.dp(14), a.dp(10), a.dp(14), a.dp(10));
         input.setBackground(a.bg(0x28ffffff, 12));
+        LinearLayout box = a.vertical();
+        box.setClipChildren(false);
+        box.setClipToPadding(false);
+        box.setPadding(a.dp(4), a.dp(4), a.dp(4), a.dp(4));
+        box.addView(
+                TvQrInputHelper.wrap(a, input, "弹幕番剧名称"), new LinearLayout.LayoutParams(-1, -2));
 
         new AppDialog.Builder(a)
                 .setTitle("绑定精准弹幕番剧")
                 .setMessage("绑定后，本剧所有剧集都将固定从所选番剧按刮削后的真实集号拉取弹幕。")
-                .setView(input)
+                .setView(box)
                 .setPositiveButton(
                         "搜索弹幕库",
                         (d, w) -> {
@@ -651,7 +872,51 @@ final class TvSeriesScrapeDialog {
         if (clean.isEmpty()) return merged;
         merged.addAll(searchDouban(clean));
         merged.addAll(searchBangumi(clean));
+        final String targetYear = extractOptionalYear(query);
+        if (merged.size() > 1) {
+            java.util.Collections.sort(
+                    merged,
+                    (a, b) -> {
+                        int sa =
+                                TvSeriesScraper.scoreMetadataCandidate(
+                                        query,
+                                        targetYear,
+                                        true,
+                                        0,
+                                        a.title,
+                                        a.year,
+                                        a.kind,
+                                        a.totalEpisodes,
+                                        a.posterUrl,
+                                        a.score);
+                        int sb =
+                                TvSeriesScraper.scoreMetadataCandidate(
+                                        query,
+                                        targetYear,
+                                        true,
+                                        0,
+                                        b.title,
+                                        b.year,
+                                        b.kind,
+                                        b.totalEpisodes,
+                                        b.posterUrl,
+                                        b.score);
+                        return Integer.compare(sb, sa);
+                    });
+        }
         return merged;
+    }
+
+    private static String extractOptionalYear(String raw) {
+        if (raw == null) return "";
+        java.util.regex.Matcher m =
+                java.util.regex.Pattern.compile("(?<![0-9])(19[4-9]\\d|20[0-3]\\d)(?![0-9])")
+                        .matcher(raw);
+        String found = "";
+        while (m.find()) {
+            found = m.group(1);
+        }
+        return found;
     }
 
     private static List<MediaCandidate> searchDouban(String query) {

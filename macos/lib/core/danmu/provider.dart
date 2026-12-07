@@ -177,4 +177,6 @@ abstract class DanmuProvider {
     int windowIndex, {
     DanmuCancelToken? cancelToken,
   });
+
+  void close() {}
 }

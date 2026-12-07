@@ -11,6 +11,8 @@ import 'package:flutter/scheduler.dart';
 import 'package:flutter/services.dart';
 import 'package:media_kit/media_kit.dart';
 import 'package:media_kit_video/media_kit_video.dart' show SubtitleViewState;
+import '../core/ai_lab_features.dart';
+import '../core/ai_service.dart';
 import '../core/anime4k_controller.dart';
 import '../core/bluray_iso_proxy.dart';
 import '../core/cast_service.dart';
@@ -43,6 +45,7 @@ import '../core/web_media_resolver.dart';
 import '../core/windows_tray_service.dart';
 import '../core/windows_video_quality.dart';
 import '../core/wogg_source.dart';
+import '../core/work_aggregation.dart';
 import 'player_interaction_layers.dart';
 import '../core/storage_service.dart';
 import 'apple_theme.dart';
@@ -51,6 +54,7 @@ import 'danmu/danmu_layer.dart';
 import 'danmu/danmu_settings_sheet.dart';
 import 'episode_scrape_sheet.dart';
 import 'favorite_postcard_animation.dart';
+import 'ios_ai_lab_sheets.dart';
 import 'ios_glass_popover.dart';
 import 'ios_liquid_glass.dart';
 import 'live_station_badge.dart';
@@ -66,13 +70,16 @@ import 'player/desktop_player_hud.dart';
 import 'player/gesture_state_machine.dart';
 import 'player/ios_cast_panel.dart';
 import 'player/ios_player_chrome.dart';
+import 'player/ios_player_toolbar_sheet.dart';
 import 'player/player_hud_prefs.dart';
+import 'player/ohos_playback_sheet.dart';
 import 'player/skip_countdown.dart';
 import 'player/sleep_timer.dart';
 import 'player/slim_progress_bar.dart';
 import 'player/speed_capsule.dart';
 import 'player/start_spec_overlay.dart';
 import 'poster_image.dart';
+import 'ohos_hero_artwork.dart';
 import 'series_scrape_sheet.dart';
 import 'source_verification_dialog.dart';
 import 'tv/tv_player_overlay.dart';
@@ -87,6 +94,22 @@ enum _LiveStartupPhase {
   confirmedAudioOnly,
   awaitingVideoFrame,
   videoFrameRendered,
+}
+
+/// Snapshot of the embedded mini-player's live/VOD playback state handed off
+/// when the user expands into the full player window.
+class EmbeddedPlaybackState {
+  final LiveChannel? liveChannel;
+  final int lineIndex;
+  final int episodeIndex;
+  final int positionMs;
+
+  const EmbeddedPlaybackState({
+    this.liveChannel,
+    required this.lineIndex,
+    required this.episodeIndex,
+    this.positionMs = 0,
+  });
 }
 
 /// Apple AVPlayerViewController / iOS 26 Concentric Spatial Cinema video player:
@@ -129,12 +152,17 @@ class PlayerScreen extends StatefulWidget {
   final int initialEpisodeIndex;
   final int initialPositionMs;
   final StorageService storage;
+  final CmsClient? client;
+  final Widget? initialCover;
+  final List<WorkSourceRef> alternativeSources;
+  final Map<String, CmsVideo> preloadedSourceDetails;
   final bool isLive;
   final List<LiveGroup> liveGroups;
   final LiveChannel? initialLiveChannel;
   final bool embedded;
   final VoidCallback? onEmbeddedClose;
   final VoidCallback? onEmbeddedExpand;
+  final void Function(EmbeddedPlaybackState state)? onEmbeddedExpandWithState;
   /// Wave 2 reserved slot: mounted strictly below subtitles & HUD controls.
   final Widget? danmuLayer;
   /// Wave 2 reserved slot: first-play interactive gesture guidance overlay.
@@ -168,6 +196,21 @@ class PlayerScreen extends StatefulWidget {
   final Anime4kController? debugAnime4kController;
   @visibleForTesting
   final Stream<bool>? debugLiveVideoOutputStream;
+  @visibleForTesting
+  final WindowsVideoQualityController? debugWinQualityController;
+  @visibleForTesting
+  final VideoKernel Function(WindowsPlaybackEngine engine)?
+      debugWindowsKernelFactory;
+  @visibleForTesting
+  final VideoKernel Function(bool useIosMdk)? debugIosKernelFactory;
+  @visibleForTesting
+  final List<AiSubtitleCue>? debugInitialAiOverlayCues;
+  @visibleForTesting
+  final ValueChanged<Future<void> Function(AiCuratedPick)>?
+      debugOnBindSwitchPickForTest;
+  @visibleForTesting
+  final ValueChanged<Map<String, Object?> Function()>?
+      debugOnBindStateInspectorForTest;
 
   const PlayerScreen({
     super.key,
@@ -176,6 +219,10 @@ class PlayerScreen extends StatefulWidget {
     required this.initialLineIndex,
     required this.initialEpisodeIndex,
     required this.storage,
+    this.client,
+    this.initialCover,
+    this.alternativeSources = const [],
+    this.preloadedSourceDetails = const {},
     this.initialPositionMs = 0,
     this.isLive = false,
     this.liveGroups = const [],
@@ -183,6 +230,7 @@ class PlayerScreen extends StatefulWidget {
     this.embedded = false,
     this.onEmbeddedClose,
     this.onEmbeddedExpand,
+    this.onEmbeddedExpandWithState,
     this.danmuLayer,
     this.firstPlayGestureHint,
     this.loadingIndicator,
@@ -201,6 +249,12 @@ class PlayerScreen extends StatefulWidget {
     this.debugOnboardingPrefs,
     this.debugAnime4kController,
     this.debugLiveVideoOutputStream,
+    this.debugWinQualityController,
+    this.debugWindowsKernelFactory,
+    this.debugIosKernelFactory,
+    this.debugInitialAiOverlayCues,
+    this.debugOnBindSwitchPickForTest,
+    this.debugOnBindStateInspectorForTest,
   });
 
   /// The resolver already applies origin rules and explicit playback headers.
@@ -210,6 +264,329 @@ class PlayerScreen extends StatefulWidget {
     httpHeaders: Map<String, String>.of(episode.headers),
     start: start,
   );
+
+  static ({int? season, int episode})? _extractSeasonEpisodeFromText(
+    String rawText,
+  ) {
+    final trimmed = rawText.trim();
+    if (trimmed.isEmpty) return null;
+
+    // 1. Explicit English Season + Episode (`S01E09`, `S2.EP09`, `S01 E09`).
+    final seMatch = RegExp(
+      r'(?:^|[^A-Za-z0-9])S\s*0*(\d{1,3})\s*[._\-\s]*E(?:P)?\s*0*(\d{1,4})(?=$|[^0-9])',
+      caseSensitive: false,
+    ).firstMatch(trimmed);
+    if (seMatch != null) {
+      final s = int.tryParse(seMatch.group(1)!);
+      final e = int.tryParse(seMatch.group(2)!);
+      if (s != null && e != null) return (season: s, episode: e);
+    }
+
+    // 2. `1x09` / `2x09` notation.
+    final xMatch = RegExp(
+      r'(?:^|[^A-Za-z0-9])0*(\d{1,2})[xX]0*(\d{1,4})(?=$|[^0-9])',
+    ).firstMatch(trimmed);
+    if (xMatch != null) {
+      final s = int.tryParse(xMatch.group(1)!);
+      final e = int.tryParse(xMatch.group(2)!);
+      if (s != null && e != null) return (season: s, episode: e);
+    }
+
+    // Extract optional standalone season marker (`第2季` / `Season 2` / `S02`).
+    int? parsedSeason;
+    final cnSeason = RegExp(
+      r'第\s*([0-9一二三四五六七八九十百零〇]+)\s*[季部]',
+    ).firstMatch(trimmed);
+    if (cnSeason != null) {
+      parsedSeason = EpisodeScraper.parseChineseOrArabicNumber(
+        cnSeason.group(1)!,
+      );
+    } else {
+      final enSeason = RegExp(
+        r'(?:^|[^A-Za-z0-9])(?:Season|S)\s*0*(\d{1,3})(?=$|[^0-9])',
+        caseSensitive: false,
+      ).firstMatch(trimmed);
+      if (enSeason != null) {
+        parsedSeason = int.tryParse(enSeason.group(1)!);
+      }
+    }
+
+    // 3. Chinese episode marker (`第9集`, `第二季 第09集`).
+    final cnEp = RegExp(
+      r'第\s*([0-9一二三四五六七八九十百零〇]+)\s*[集话期回]',
+    ).firstMatch(trimmed);
+    if (cnEp != null) {
+      final e = EpisodeScraper.parseChineseOrArabicNumber(cnEp.group(1)!);
+      if (e != null) return (season: parsedSeason, episode: e);
+    }
+
+    // 4. Standalone `EP09` / `E09`.
+    final epMatch = RegExp(
+      r'(?:^|[^A-Za-z0-9])EP?\s*0*(\d{1,4})(?=$|[^0-9])',
+      caseSensitive: false,
+    ).firstMatch(trimmed);
+    if (epMatch != null) {
+      final e = int.tryParse(epMatch.group(1)!);
+      if (e != null) return (season: parsedSeason, episode: e);
+    }
+
+    // 5. Bare episode number (`09`).
+    final bareNum = RegExp(r'^0*(\d{1,4})$').firstMatch(trimmed);
+    if (bareNum != null) {
+      final e = int.tryParse(bareNum.group(1)!);
+      if (e != null) return (season: parsedSeason, episode: e);
+    }
+
+    return null;
+  }
+
+  static ({int? season, int episode})? _extractSeasonEpisodeFromEpisode(
+    CmsEpisode ep,
+  ) {
+    if (ep.sourceEpisodeNumber != null && ep.sourceEpisodeNumber! > 0) {
+      return (
+        season: ep.sourceSeasonNumber,
+        episode: ep.sourceEpisodeNumber!,
+      );
+    }
+    if (!ep.nameIsGenerated) {
+      final fromName = _extractSeasonEpisodeFromText(ep.name);
+      if (fromName != null) return fromName;
+    }
+    if (ep.originalFileName.trim().isNotEmpty) {
+      final fromOrig = _extractSeasonEpisodeFromText(ep.originalFileName);
+      if (fromOrig != null) return fromOrig;
+    }
+    return null;
+  }
+
+  /// Resolves a single unambiguous episode index in [eps] matching [history]
+  /// using strict 3-tier precedence:
+  ///   1. Stable media identity (`WatchHistoryEntry.effectiveMediaId`),
+  ///      preserving identity even when duplicate-named files (e.g. `video.mkv`)
+  ///      are reordered;
+  ///   2. Complete `(season, episode)` match (so `S01E09` never matches `S02E09`),
+  ///      requiring a unique candidate;
+  ///   3. Unique exact name match (never guessing across duplicate-named files
+  ///      such as two `video.mkv` without a matching media ID).
+  static int? _matchRecommendedEpisodeIndex(
+    List<CmsEpisode> eps,
+    WatchHistoryEntry history, {
+    required bool sameLine,
+  }) {
+    if (eps.isEmpty) return null;
+    final cleanMediaId = history.effectiveMediaId;
+    final histName = history.episode.trim();
+    final histNameLower = histName.toLowerCase();
+
+    // Tier 1: Stable media identity (highest priority).
+    if (cleanMediaId.isNotEmpty) {
+      final mediaMatches = <int>[
+        for (var i = 0; i < eps.length; i++)
+          if (WatchHistoryEntry.matchesEpisodeUrl(cleanMediaId, eps[i].url)) i,
+      ];
+      if (mediaMatches.length == 1) {
+        return mediaMatches.first;
+      }
+      if (mediaMatches.length > 1) {
+        if (histNameLower.isNotEmpty) {
+          final narrowed = mediaMatches
+              .where((i) => eps[i].name.trim().toLowerCase() == histNameLower)
+              .toList();
+          if (narrowed.length == 1) return narrowed.first;
+        }
+        return null;
+      }
+    }
+
+    // Tier 2: Complete (season, episode) match.
+    final histSE = _extractSeasonEpisodeFromText(histName);
+    if (histSE != null) {
+      final seMatches = <int>[
+        for (var i = 0; i < eps.length; i++)
+          if (() {
+            final epSE = _extractSeasonEpisodeFromEpisode(eps[i]);
+            return epSE != null &&
+                epSE.episode == histSE.episode &&
+                epSE.season == histSE.season;
+          }())
+            i,
+      ];
+      if (seMatches.length == 1) {
+        return seMatches.first;
+      }
+      if (seMatches.length > 1 && histNameLower.isNotEmpty) {
+        final exact = seMatches
+            .where((i) => eps[i].name.trim().toLowerCase() == histNameLower)
+            .toList();
+        if (exact.length == 1) return exact.first;
+      }
+      return null;
+    }
+
+    // Tier 3: Unique exact episode name (refuses ambiguous duplicate names).
+    if (histNameLower.isNotEmpty) {
+      final nameMatches = <int>[
+        for (var i = 0; i < eps.length; i++)
+          if (!eps[i].nameIsGenerated &&
+              eps[i].name.trim().toLowerCase() == histNameLower)
+            i,
+      ];
+      if (nameMatches.length == 1) {
+        final candidate = eps[nameMatches.first];
+        // On the same line, if history recorded a stable media ID and the sole
+        // same-named file carries a different stable media ID, do not guess.
+        if (sameLine &&
+            cleanMediaId.isNotEmpty &&
+            candidate.url.trim().isNotEmpty &&
+            !WatchHistoryEntry.matchesEpisodeUrl(cleanMediaId, candidate.url)) {
+          return null;
+        }
+        return nameMatches.first;
+      }
+    }
+
+    return null;
+  }
+
+  /// Resolves the target line, episode index, and resume position for an AI
+  /// recommended pick switch. Matches stable media identity first, then
+  /// complete `(season, episode)`, then unique exact episode name; restores
+  /// [historyEntry.resumePosition] ONLY on an unambiguous match, otherwise
+  /// falls back cleanly to `(targetLine, 0, resumeMs: 0)`.
+  @visibleForTesting
+  static ({int lineIndex, int episodeIndex, int resumeMs})
+      resolveRecommendedSwitchTarget({
+    required List<CmsLine> playableLines,
+    required int recommendedLineIndex,
+    WatchHistoryEntry? historyEntry,
+  }) {
+    if (playableLines.isEmpty) {
+      return (lineIndex: 0, episodeIndex: 0, resumeMs: 0);
+    }
+    final safeRecLine = recommendedLineIndex.clamp(0, playableLines.length - 1);
+    if (historyEntry == null ||
+        historyEntry.complete ||
+        historyEntry.resumePosition <= 0) {
+      return (lineIndex: safeRecLine, episodeIndex: 0, resumeMs: 0);
+    }
+
+    final cleanLineId = historyEntry.lineId.trim();
+    final cleanLineName = historyEntry.line.trim();
+    final cleanMediaId = historyEntry.effectiveMediaId;
+
+    int? matchedLineIdx;
+    if (cleanLineId.isNotEmpty) {
+      final idMatches = <int>[
+        for (var i = 0; i < playableLines.length; i++)
+          if (playableLines[i].id.trim() == cleanLineId) i,
+      ];
+      if (idMatches.length == 1) {
+        matchedLineIdx = idMatches.first;
+      } else if (idMatches.length > 1 && cleanMediaId.isNotEmpty) {
+        final narrowed = idMatches
+            .where(
+              (i) => playableLines[i].episodes.any(
+                (e) => WatchHistoryEntry.matchesEpisodeUrl(cleanMediaId, e.url),
+              ),
+            )
+            .toList();
+        if (narrowed.length == 1) matchedLineIdx = narrowed.first;
+      }
+    }
+    if (matchedLineIdx == null && cleanLineName.isNotEmpty) {
+      final nameMatches = <int>[
+        for (var i = 0; i < playableLines.length; i++)
+          if (playableLines[i].name.trim() == cleanLineName) i,
+      ];
+      if (nameMatches.length == 1) {
+        matchedLineIdx = nameMatches.first;
+      } else if (nameMatches.length > 1 && cleanMediaId.isNotEmpty) {
+        final narrowed = nameMatches
+            .where(
+              (i) => playableLines[i].episodes.any(
+                (e) => WatchHistoryEntry.matchesEpisodeUrl(cleanMediaId, e.url),
+              ),
+            )
+            .toList();
+        if (narrowed.length == 1) matchedLineIdx = narrowed.first;
+      }
+    }
+
+    List<(int, int)> findGlobalMediaIdHits() {
+      if (cleanMediaId.isEmpty) return const <(int, int)>[];
+      final hits = <(int, int)>[];
+      for (var li = 0; li < playableLines.length; li++) {
+        final eps = playableLines[li].episodes;
+        for (var ei = 0; ei < eps.length; ei++) {
+          if (WatchHistoryEntry.matchesEpisodeUrl(cleanMediaId, eps[ei].url)) {
+            hits.add((li, ei));
+          }
+        }
+      }
+      return hits;
+    }
+
+    if (matchedLineIdx != null) {
+      final matchedEp = _matchRecommendedEpisodeIndex(
+        playableLines[matchedLineIdx].episodes,
+        historyEntry,
+        sameLine: true,
+      );
+      if (matchedEp != null) {
+        return (
+          lineIndex: matchedLineIdx,
+          episodeIndex: matchedEp,
+          resumeMs: historyEntry.resumePosition,
+        );
+      }
+      final globalHits = findGlobalMediaIdHits();
+      if (globalHits.length == 1) {
+        return (
+          lineIndex: globalHits.first.$1,
+          episodeIndex: globalHits.first.$2,
+          resumeMs: historyEntry.resumePosition,
+        );
+      }
+      return (lineIndex: matchedLineIdx, episodeIndex: 0, resumeMs: 0);
+    }
+
+    // Old line no longer exists (or history had no recorded line).
+    // First scan ALL playable lines for a unique stable media identity so a
+    // same-named unrelated file on the recommended line (e.g. `video.mkv`)
+    // never steals the resume position from the real historical file on
+    // another playable line.
+    if (cleanMediaId.isNotEmpty) {
+      final globalHits = findGlobalMediaIdHits();
+      if (globalHits.length == 1) {
+        return (
+          lineIndex: globalHits.first.$1,
+          episodeIndex: globalHits.first.$2,
+          resumeMs: historyEntry.resumePosition,
+        );
+      }
+      if (globalHits.length > 1) {
+        return (lineIndex: safeRecLine, episodeIndex: 0, resumeMs: 0);
+      }
+    }
+
+    // No playable line holds the original stable media ID: fall back to
+    // complete (season, episode) or unique exact episode name on the
+    // recommended line; ambiguous candidates start cleanly from 0.
+    final fallbackMatchedEp = _matchRecommendedEpisodeIndex(
+      playableLines[safeRecLine].episodes,
+      historyEntry,
+      sameLine: false,
+    );
+    if (fallbackMatchedEp != null) {
+      return (
+        lineIndex: safeRecLine,
+        episodeIndex: fallbackMatchedEp,
+        resumeMs: historyEntry.resumePosition,
+      );
+    }
+    return (lineIndex: safeRecLine, episodeIndex: 0, resumeMs: 0);
+  }
 
   /// Formats an actionable Chinese diagnostic message when a live IPTV stream
   /// fails, surfacing upstream HTTP failure codes (e.g. 404/403/502) recorded
@@ -270,6 +647,28 @@ class PlayerCloudMediaSession {
   }
 }
 
+class _CrossSiteRollbackSnapshot {
+  final CmsSite site;
+  final CmsVideo video;
+  final List<CmsLine> lines;
+  final int lineIndex;
+  final int episodeIndex;
+  final int resumeMs;
+  final int targetSession;
+  final String failedSiteName;
+
+  const _CrossSiteRollbackSnapshot({
+    required this.site,
+    required this.video,
+    required this.lines,
+    required this.lineIndex,
+    required this.episodeIndex,
+    required this.resumeMs,
+    required this.targetSession,
+    required this.failedSiteName,
+  });
+}
+
 class _PlayerScreenState extends State<PlayerScreen>
     with WidgetsBindingObserver {
   late VideoKernel _videoKernel;
@@ -277,9 +676,21 @@ class _PlayerScreenState extends State<PlayerScreen>
   bool _playerDisposed = false;
   late Future<void> _playerConfiguration;
   WindowsPlaybackEngine _windowsEngine = WindowsPlaybackEngine.mpv;
-  bool _mdkAutoFallbackTriggered = false;
+  int _mdkFallbackTriggeredSession = -1;
+  final Set<String> _mdkAutoFallbackMediaKeys = <String>{};
+  int _intendedStartPositionMs = 0;
+  bool _hasVideoOutputForSession = false;
   bool _switchingWindowsEngine = false;
-  final CmsClient _client = CmsClient();
+  late final CmsClient _client = widget.client ?? CmsClient();
+  late CmsSite _activeSite;
+  late CmsVideo _activeVideo;
+  List<WorkSourceRef> _crossSiteSources = const [];
+  final Map<String, CmsVideo> _crossSiteDetails = {};
+  final Map<String, String> _crossSiteErrors = {};
+  bool _loadingCrossSiteSources = false;
+  int _userNavigationGen = 0;
+  Completer<void>? _crossSiteAbort;
+  _CrossSiteRollbackSnapshot? _pendingCrossSiteRollback;
   final List<StreamSubscription<dynamic>> _playerSubscriptions = [];
 
   late List<CmsLine> _lines;
@@ -331,6 +742,7 @@ class _PlayerScreenState extends State<PlayerScreen>
   );
   final Set<int> _globalActivePointers = <int>{};
   bool _appInForeground = true;
+  int? _ohosBackgroundSession;
   bool _resumeOhosOnForeground = false;
   int _ohosBackgroundResumeMs = 0;
   double _previousVolume = 100.0;
@@ -459,6 +871,9 @@ class _PlayerScreenState extends State<PlayerScreen>
   int _gestureClockFloorMs = 0;
   int _desktopKeyClockMs = 0;
   KeySeekPreview? _activeDesktopScrubPreview;
+
+  bool get _usesTestWidgetClock =>
+      WidgetsBinding.instance.runtimeType.toString().contains('Test');
   String _extraTrackSpecInfo = '';
   DanmuSettings _danmuSettings = const DanmuSettings();
   DanmuProvider? _danmuProvider;
@@ -537,6 +952,7 @@ class _PlayerScreenState extends State<PlayerScreen>
   late final Anime4kController _anime4kController;
   late final bool _ownsAnime4kController;
   late final WindowsVideoQualityController _winQualityController;
+  late final bool _ownsWinQualityController;
   BlurayIsoLease? _blurayIsoLease;
   OfflineHlsLease? _offlineHlsLease;
   List<BlurayChapter> _blurayChapters = const [];
@@ -578,6 +994,192 @@ class _PlayerScreenState extends State<PlayerScreen>
   bool _userPausedPlayback = false;
   bool _pausedEngineInvalidated = false;
   bool _ohosRenderedFirstFrame = false;
+  int? _ohosExpectedFrameGeneration;
+  final _ohosPanelMedia = ValueNotifier<int>(0);
+  bool _ohosPanelOpen = false;
+  double _ohosPanelHeight = 0;
+
+  bool get _usesOhosPhonePanels => OhosRuntime.isOhos &&
+      !OhosRuntime.deviceProfile.isTabletOr2In1 &&
+      !OhosRuntime.shouldUseTvUi(widget.storage.tvUiMode);
+
+  bool _switchingIosKernel = false;
+  late List<String> _iosToolbarItems;
+
+  // Universal cross-engine AI Subtitle Overlay state (renders identically on AVPlayer, MDK & MPV).
+  final ValueNotifier<int> _aiSubtitleClockMsNotifier = ValueNotifier<int>(0);
+  final ValueNotifier<int> _aiSubtitleStateRevision = ValueNotifier<int>(0);
+  List<AiSubtitleCue> _aiOverlayCues = const <AiSubtitleCue>[];
+  Map<String, String> _aiOverlayGlossary = const <String, String>{};
+  List<AiSubtitleCue> _aiStudioDraftCues = const <AiSubtitleCue>[];
+  Map<String, String> _aiStudioDraftGlossary = const <String, String>{};
+  Duration _aiStudioDraftOffset = Duration.zero;
+  bool _aiStudioDraftMatchesOverlay = false;
+  int _aiOverlayMountGen = 0;
+  String _aiOverlayMediaKey = '';
+  int _aiSubtitleMediaGen = 0;
+  bool _aiOverlayBilingual = true;
+  Duration _aiOverlayOffset = Duration.zero;
+  String _aiOverlayLabel = '';
+  bool _aiLiveEmbeddedTranslateEnabled = false;
+  bool _avConfirmedTextSubtitleTrackForSession = false;
+  String? _avConfirmedTextSubtitleTrackId;
+  String? _lastAvSelectedSubtitleTrackId;
+  String _lastAvSubtitleTrackSignature = '';
+  String _aiLiveRawLine = '';
+  String _aiLiveTranslatedLine = '';
+  int _aiLiveTranslateGen = 0;
+  bool _aiNonTextTrackNotifiedForSession = false;
+  int _iosAutoFallbackCountForOpen = 0;
+
+  bool get _isPrivateBackdrop =>
+      _activeSite.isEffectivelyPrivate ||
+      widget.site.isEffectivelyPrivate ||
+      AiService.instance.isPrivacySessionActive;
+
+  String get _currentAiSubtitleMediaKey =>
+      '${_activeSite.key}::${_activeVideo.id}::$_episodeIndex';
+
+  AiSubtitleSessionState? get _currentAiSubtitleSessionSnapshot {
+    if (_aiOverlayMediaKey != _currentAiSubtitleMediaKey) return null;
+    if (_aiOverlayCues.isEmpty &&
+        _aiOverlayGlossary.isEmpty &&
+        _aiStudioDraftCues.isEmpty &&
+        !_aiLiveEmbeddedTranslateEnabled &&
+        _aiOverlayOffset == Duration.zero) {
+      return null;
+    }
+    final hasMountedOverlay = _aiOverlayCues.isNotEmpty;
+    return AiSubtitleSessionState(
+      cues: _aiOverlayCues,
+      glossary: _aiOverlayGlossary,
+      bilingual: _aiOverlayBilingual,
+      offset: _aiOverlayOffset,
+      label: _aiOverlayLabel,
+      overlayActive: hasMountedOverlay,
+      liveEmbeddedTranslateEnabled: _aiLiveEmbeddedTranslateEnabled,
+      draftCues: _aiStudioDraftCues.isNotEmpty
+          ? _aiStudioDraftCues
+          : _aiOverlayCues,
+      draftGlossary: _aiStudioDraftGlossary.isNotEmpty
+          ? _aiStudioDraftGlossary
+          : _aiOverlayGlossary,
+      draftOffset: _aiStudioDraftMatchesOverlay
+          ? _aiOverlayOffset
+          : _aiStudioDraftOffset,
+      draftMatchesOverlay: hasMountedOverlay && _aiStudioDraftMatchesOverlay,
+    );
+  }
+
+  bool _canExtractCurrentAvSubtitleText(IosAvPlayerController avCtrl) {
+    if (avCtrl.currentSubtitleHasNonTextSamples &&
+        avCtrl.activeSubtitleLines.isEmpty) {
+      return false;
+    }
+    IosAvPlayerTrack? selected;
+    for (final t in avCtrl.subtitleTracks) {
+      if (t.selected) {
+        selected = t;
+        break;
+      }
+    }
+    if (selected != null) {
+      if (selected.subtitleFormat == IosAvSubtitleFormat.bitmap ||
+          selected.isBitmap ||
+          selected.isTextExtractable == false ||
+          MdkPlatformPlayer.isBitmapSubtitleCodec(selected.title)) {
+        return false;
+      }
+      if (selected.subtitleFormat == IosAvSubtitleFormat.text ||
+          selected.isTextExtractable == true) {
+        return true;
+      }
+      // Unknown format: keep native subtitle rendering visible until THIS
+      // selected track actually emits real text lines.
+      return avCtrl.activeSubtitleLines.isNotEmpty ||
+          (_avConfirmedTextSubtitleTrackId != null &&
+              _avConfirmedTextSubtitleTrackId == selected.id);
+    }
+    return avCtrl.activeSubtitleLines.isNotEmpty ||
+        _avConfirmedTextSubtitleTrackForSession;
+  }
+
+  ({bool suppress, bool allowNonText}) _resolveAvNativeSubtitleSuppression(
+    IosAvPlayerController avCtrl,
+  ) {
+    if (avCtrl.isPipActive || avCtrl.isPipStarting) {
+      return (suppress: false, allowNonText: false);
+    }
+    // Explicit external SRT / AI full-track overlay replaces native rendering
+    // even when the embedded track is graphical/bitmap (PGS/VobSub).
+    if (_aiOverlayCues.isNotEmpty) {
+      return (suppress: true, allowNonText: true);
+    }
+    // Live embedded translation only suppresses native rendering when the
+    // selected track is text-extractable; graphical tracks stay natively visible.
+    if (_aiLiveEmbeddedTranslateEnabled) {
+      return (
+        suppress: _canExtractCurrentAvSubtitleText(avCtrl),
+        allowNonText: false,
+      );
+    }
+    return (suppress: false, allowNonText: false);
+  }
+
+  void _syncAvPlayerSubtitleSuppression({bool force = false}) {
+    if (!_usingAvPlayer) return;
+    final avCtrl = _iosAvPlayerController;
+    if (avCtrl == null) return;
+    final decision = _resolveAvNativeSubtitleSuppression(avCtrl);
+    unawaited(
+      avCtrl.setSuppressNativeSubtitleRendering(
+        decision.suppress,
+        allowNonText: decision.allowNonText,
+        force: force,
+      ),
+    );
+  }
+
+  void _clearAiLiveSubtitleLine({bool notify = true}) {
+    final changed =
+        _aiLiveRawLine.isNotEmpty || _aiLiveTranslatedLine.isNotEmpty;
+    _aiLiveRawLine = '';
+    _aiLiveTranslatedLine = '';
+    _aiLiveTranslateGen++;
+    if (notify && changed) {
+      _aiSubtitleStateRevision.value++;
+    }
+  }
+
+  List<String> get _currentActiveEmbeddedSubtitleLines {
+    if (_usingAvPlayer) {
+      return _iosAvPlayerController?.activeSubtitleLines ?? const <String>[];
+    }
+    try {
+      return _player.state.subtitle;
+    } catch (_) {
+      return const <String>[];
+    }
+  }
+
+  bool get _hasActiveAiSubtitleOverlay =>
+      _aiOverlayCues.isNotEmpty || _aiLiveEmbeddedTranslateEnabled;
+
+  bool get _isMultiVersionMovie =>
+      !_isLiveStream &&
+      EpisodeScraper.isLikelyMultiVersionMovie(
+        _currentLine.episodes,
+        videoTitle: _activeVideo.title,
+        videoTag: _activeVideo.tag,
+        videoRemarks: _activeVideo.remarks,
+        override: _episodeScrapeOverride,
+      );
+
+  String get _activeIosEngineBadgeLabel {
+    if (_usingAvPlayer) return 'AVPlayer';
+    if (_videoKernel.isMdk) return 'MDK';
+    return 'MPV';
+  }
 
   static String _avGravityForFit(BoxFit fit) => switch (fit) {
     BoxFit.cover => 'resizeAspectFill',
@@ -1108,7 +1710,7 @@ class _PlayerScreenState extends State<PlayerScreen>
       (_liveStartupPhase == _LiveStartupPhase.confirmedAudioOnly &&
           _liveSessionHasProgress);
 
-  String get _displayTitle => _activeLiveChannel?.name ?? widget.video.title;
+  String get _displayTitle => _activeLiveChannel?.name ?? _activeVideo.title;
   bool get _hasLiveChannelCatalog =>
       _isLiveStream && widget.liveGroups.any((g) => g.channels.isNotEmpty);
 
@@ -1118,16 +1720,17 @@ class _PlayerScreenState extends State<PlayerScreen>
 
   bool get _isLiveStream =>
       widget.isLive ||
-      widget.site.key == 'live' ||
-      (widget.site.api.isEmpty && widget.site.type == 1) ||
-      CspBridge.isHuyaSite(widget.site) ||
-      CspBridge.isDouyuSite(widget.site);
+      _activeSite.key == 'live' ||
+      (_activeSite.api.isEmpty && _activeSite.type == 1) ||
+      CspBridge.isHuyaSite(_activeSite) ||
+      CspBridge.isDouyuSite(_activeSite);
 
   int get _effectiveDiskCacheLimitMb => _desktop
       ? widget.storage.diskCacheMaxMb
       : widget.storage.mediaDiskCacheLimitMb;
 
   VoidCallback? _releaseRootTabSuppression;
+  bool _preparedForWindowExit = false;
 
   void _onHideToTray() {
     if (!mounted) return;
@@ -1135,6 +1738,40 @@ class _PlayerScreenState extends State<PlayerScreen>
       unawaited(_enginePause());
     }
     unawaited(_saveProgress(immediate: true, triggerSync: false));
+  }
+
+  bool get _isWindowsExitHookHost =>
+      !kIsWeb &&
+      !OhosRuntime.isOhos &&
+      (Platform.environment.containsKey('FLUTTER_TEST')
+          ? defaultTargetPlatform == TargetPlatform.windows
+          : Platform.isWindows);
+
+  Future<void> _prepareForWindowExit() async {
+    if (_preparedForWindowExit ||
+        !mounted ||
+        WindowsTrayService.isNativeDestroyStarted) {
+      return;
+    }
+    _preparedForWindowExit = true;
+    _allowEvents = false;
+    _historyTimer?.cancel();
+    await _saveProgress(immediate: true, triggerSync: false);
+    if (WindowsTrayService.isNativeDestroyStarted) return;
+    final activePlatform = _player.platform;
+    if (activePlatform is MdkPlatformPlayer) {
+      activePlatform.cancelPendingOpen();
+    }
+    try {
+      await _player.stop().timeout(const Duration(milliseconds: 220));
+    } catch (_) {}
+    if (WindowsTrayService.isNativeDestroyStarted) return;
+    if (!_playerDisposed) {
+      _playerDisposed = true;
+      try {
+        await _player.dispose();
+      } catch (_) {}
+    }
   }
 
   @override
@@ -1147,11 +1784,18 @@ class _PlayerScreenState extends State<PlayerScreen>
           IosLiquidGlassBridge.acquireRootTabSuppression();
     }
     WidgetsBinding.instance.addObserver(this);
+    if (_isWindowsExitHookHost) {
     WindowsTrayService.hideToTrayRevision.addListener(_onHideToTray);
+      WindowsTrayService.registerBeforeExitHook(_prepareForWindowExit);
+    }
     _libraryPlaybackOwner = widget.storage.accountLibrary?.account.profile?.id;
-    _lines = List<CmsLine>.of(
-      WoggSource.normalizeCachedVideoLabels(widget.site, widget.video).lines,
+    _activeSite = widget.site;
+    _activeVideo = WoggSource.normalizeCachedVideoLabels(
+      widget.site,
+      widget.video,
     );
+    _seedCrossSiteSources();
+    _lines = List<CmsLine>.of(_activeVideo.lines);
     _activeLiveChannel = widget.initialLiveChannel;
     _lineIndex = widget.initialLineIndex.clamp(
       0,
@@ -1176,18 +1820,47 @@ class _PlayerScreenState extends State<PlayerScreen>
             ? OhosPlatformPlayer.normalizeSupportedRate(widget.storage.playSpeed)
             : widget.storage.playSpeed);
     _skipIntroSec = widget.storage.getVideoSkipIntroSec(
-      widget.site.key,
-      widget.video.id,
-      isPrivate: widget.site.isEffectivelyPrivate,
+      _activeSite.key,
+      _activeVideo.id,
+      isPrivate: _activeSite.isEffectivelyPrivate,
     );
     _skipOutroSec = widget.storage.getVideoSkipOutroSec(
-      widget.site.key,
-      widget.video.id,
-      isPrivate: widget.site.isEffectivelyPrivate,
+      _activeSite.key,
+      _activeVideo.id,
+      isPrivate: _activeSite.isEffectivelyPrivate,
     );
     _alwaysShowClock = widget.storage.playerAlwaysShowClock;
-    _winQualityController = WindowsVideoQualityController()
-      ..addListener(_onHudSubstateChanged);
+    if (widget.debugInitialAiOverlayCues != null &&
+        widget.debugInitialAiOverlayCues!.isNotEmpty) {
+      _aiOverlayMediaKey = _currentAiSubtitleMediaKey;
+      _aiOverlayCues =
+          List<AiSubtitleCue>.unmodifiable(widget.debugInitialAiOverlayCues!);
+      _aiOverlayBilingual = true;
+      _aiOverlayLabel = 'AI 双语字幕';
+      _aiSubtitleStateRevision.value++;
+    }
+    widget.debugOnBindSwitchPickForTest?.call(_switchToRecommendedPick);
+    widget.debugOnBindStateInspectorForTest?.call(() => <String, Object?>{
+          'activeSiteKey': _activeSite.key,
+          'activeVideoId': _activeVideo.id,
+          'activeVideoTitle': _activeVideo.title,
+          'skipIntroSec': _skipIntroSec,
+          'skipOutroSec': _skipOutroSec,
+          'crossSiteSourceIds': _crossSiteSources
+              .map((s) => '${s.site.key}:${s.videoId}')
+              .toList(growable: false),
+          'crossSiteDetailKeys': _crossSiteDetails.keys.toList(growable: false),
+          'aiOverlayCueCount': _aiOverlayCues.length,
+          'aiOverlayGlossary': Map<String, String>.of(_aiOverlayGlossary),
+          'aiOverlayOffsetMs': _aiOverlayOffset.inMilliseconds,
+          'aiLiveRawLine': _aiLiveRawLine,
+          'aiLiveTranslatedLine': _aiLiveTranslatedLine,
+          'aiLiveEnabled': _aiLiveEmbeddedTranslateEnabled,
+        });
+    _ownsWinQualityController = widget.debugWinQualityController == null;
+    _winQualityController =
+        widget.debugWinQualityController ?? WindowsVideoQualityController();
+    _winQualityController.addListener(_onHudSubstateChanged);
     _ownsAnime4kController = widget.debugAnime4kController == null;
     _anime4kController = widget.debugAnime4kController ??
         Anime4kController(
@@ -1243,6 +1916,8 @@ class _PlayerScreenState extends State<PlayerScreen>
       widget.storage.danmuSourcesRevision.addListener(
         _onDanmuSourcesRevisionChanged,
       );
+      AiService.instance.addListener(_onPlayerAiStateChanged);
+      unawaited(AiService.instance.ensureLoaded());
     }
     IosLiquidGlassBridge.reduceTransparencyNotifier.addListener(
       _onReduceTransparencyChanged,
@@ -1279,6 +1954,7 @@ class _PlayerScreenState extends State<PlayerScreen>
     _iosEngineMode = IosPlaybackEngineMode.fromId(
       widget.storage.iosPlaybackEngineMode,
     );
+    _iosToolbarItems = List<String>.of(widget.storage.iosPlayerToolbarItems);
     _iosHdrToneMapping = IosHdrToneMappingMode.fromId(
       widget.storage.iosHdrToneMappingMode,
     );
@@ -1287,9 +1963,9 @@ class _PlayerScreenState extends State<PlayerScreen>
     );
     _iosLargeBuffer = widget.storage.iosLargeBufferEnabled;
     _isFavorite = widget.storage.isFavorite(
-      widget.site.key,
-      widget.video.id,
-      forPrivate: widget.site.isEffectivelyPrivate,
+      _activeSite.key,
+      _activeVideo.id,
+      forPrivate: _activeSite.isEffectivelyPrivate,
     );
     _liveCompanionGroupNotifier.value = widget.initialLiveChannel?.group ?? '';
     if (_canUseIosAvPlayerEngine) {
@@ -1335,6 +2011,30 @@ class _PlayerScreenState extends State<PlayerScreen>
           _onIosThermalPressureChanged();
         }),
       );
+      _iosAvSubscriptions.add(
+        avCtrl.onSubtitleCueChanged.listen((cue) {
+          if (!mounted || !_usingAvPlayer || !_allowEvents) return;
+          String? selectedId;
+          for (final t in avCtrl.subtitleTracks) {
+            if (t.selected) {
+              selectedId = t.id;
+              break;
+            }
+          }
+          if (cue.lines.isNotEmpty) {
+            _avConfirmedTextSubtitleTrackForSession = true;
+            _avConfirmedTextSubtitleTrackId = selectedId;
+          } else if (cue.hasNativeSamples) {
+            _avConfirmedTextSubtitleTrackForSession = false;
+            _avConfirmedTextSubtitleTrackId = null;
+          }
+          _syncAvPlayerSubtitleSuppression();
+          _handleEmbeddedSubtitleLines(
+            cue.lines,
+            nonTextSamples: cue.hasNativeSamples,
+          );
+        }),
+      );
       unawaited(_initIosAvPlayerTelemetry());
     } else if (_isIosPlayerPlatform) {
       unawaited(_primeIosSystemVolume());
@@ -1364,18 +2064,25 @@ class _PlayerScreenState extends State<PlayerScreen>
         WindowsImmersiveFrame.darkSurfaceDepth.value += 1;
       });
     }
-    _videoKernel = VideoKernel.create(
+    final initIosMdk = _isIosPlayerPlatform &&
+        !_isLiveStream &&
+        _iosEngineMode == IosPlaybackEngineMode.mdk &&
+        (widget.debugPlayer == null || widget.debugIosKernelFactory != null);
+    _videoKernel = widget.debugWindowsKernelFactory?.call(_windowsEngine) ??
+        widget.debugIosKernelFactory?.call(initIosMdk) ??
+        VideoKernel.create(
       debugPlayer: widget.debugPlayer,
       debugVideoSurface: widget.debugVideoSurface,
       hwdec: _hardwareDecoder(_playerKernel),
       windowsEngine: _windowsEngine,
       kernelStrategy: _playerKernel,
+          useIosMdk: initIosMdk,
     );
     _player = _videoKernel.player;
     _playerDisposed = false;
     // Keep one source lease for this page, including pause and overlapping
     // episode/quality transitions. Release only after the decoder is disposed.
-    _releaseSourceSession = _client.pinPlaybackSource(widget.site);
+    _releaseSourceSession = _client.pinPlaybackSource(_activeSite);
     _playerConfiguration = _applyPlayerKernel(_playerKernel);
     if (!OhosRuntime.isOhos &&
         (_anime4kController.isAvailableForPlayer(_player) ||
@@ -1656,6 +2363,78 @@ class _PlayerScreenState extends State<PlayerScreen>
     }
   }
 
+  String get _currentMdkMediaKey =>
+      '${_activeSite.key}::${_activeVideo.id}::$_lineIndex::$_episodeIndex';
+
+  void _syncAiSubtitleClockMs(int posMs) {
+    final safe = posMs < 0 ? 0 : posMs;
+    if (_aiSubtitleClockMsNotifier.value != safe) {
+      _aiSubtitleClockMsNotifier.value = safe;
+    }
+  }
+
+  void _handleEmbeddedSubtitleLines(
+    List<String> lines, {
+    bool nonTextSamples = false,
+  }) {
+    if (!mounted ||
+        !_allowEvents ||
+        !_aiLiveEmbeddedTranslateEnabled ||
+        !_canUsePlayerAi) {
+      return;
+    }
+    final joined = lines
+        .map((l) => l.trim())
+        .where((l) => l.isNotEmpty)
+        .join('\n')
+        .trim();
+    if (joined.isEmpty && nonTextSamples && !_aiNonTextTrackNotifiedForSession) {
+      _aiNonTextTrackNotifiedForSession = true;
+      _showHud('当前内嵌字幕轨为图形/非文本字幕，无法提取文本实时翻译，请切换文本字幕轨或导入外挂 .srt/.ass');
+    }
+    if (joined == _aiLiveRawLine) return;
+    _aiLiveRawLine = joined;
+    final reqGen = ++_aiLiveTranslateGen;
+    final capturedMediaKey = _currentAiSubtitleMediaKey;
+    final capturedMediaGen = _aiSubtitleMediaGen;
+    if (joined.isEmpty) {
+      if (_aiLiveTranslatedLine.isNotEmpty) {
+        _aiLiveTranslatedLine = '';
+      }
+      _aiSubtitleStateRevision.value++;
+      return;
+    }
+    _aiLiveTranslatedLine = '';
+    _aiSubtitleStateRevision.value++;
+    unawaited(() async {
+      try {
+        final zh = await AiLabService.instance.translateLiveSubtitleLine(
+          seriesTitle: _activeVideo.title,
+          rawLine: joined,
+        );
+        if (!mounted ||
+            reqGen != _aiLiveTranslateGen ||
+            capturedMediaKey != _currentAiSubtitleMediaKey ||
+            capturedMediaGen != _aiSubtitleMediaGen) {
+          return;
+        }
+        _aiLiveTranslatedLine = zh.trim();
+        _aiSubtitleStateRevision.value++;
+      } catch (_) {}
+    }());
+  }
+
+  int _resolveFallbackResumePositionMs() {
+    if (_isLiveStream) return 0;
+    if (_hasVideoOutputForSession && _position.inMilliseconds >= 1000) {
+      return _position.inMilliseconds;
+    }
+    if (_pendingResumeMs > 0) return _pendingResumeMs;
+    if (_intendedStartPositionMs > 0) return _intendedStartPositionMs;
+    if (_position.inMilliseconds >= 1000) return _position.inMilliseconds;
+    return _lastKnownPositionMs > 0 ? _lastKnownPositionMs : 0;
+  }
+
   void _attachPlayerStreams() {
     _detachLiveVideoOutputObservers();
     for (final sub in _playerSubscriptions) {
@@ -1664,17 +2443,34 @@ class _PlayerScreenState extends State<PlayerScreen>
     _playerSubscriptions.clear();
     _attachLiveVideoOutputObservers();
     final boundPlayer = _player;
+    if (_isWindowsPlayerPlatform &&
+        _winQualityController.isAvailableForPlayer(boundPlayer)) {
+      _winQualityController.attachPlayer(
+        boundPlayer,
+        onLoudnessFallbackToOff: () {
+          if (!mounted) return;
+          setState(() {});
+          _showHud(
+            _winQualityController.lastWarning ??
+                WindowsVideoQualityController.audioFallbackWarningZh,
+          );
+        },
+      );
+    } else {
+      _winQualityController.detachPlayer();
+    }
     final isOhosPlatform = boundPlayer.platform is OhosPlatformPlayer;
     if (isOhosPlatform) {
       final ohosPlatform = boundPlayer.platform as OhosPlatformPlayer;
-      _playerSubscriptions.add(ohosPlatform.firstFrameStream.listen((_) {
+      _playerSubscriptions.add(ohosPlatform.firstFrameStream.listen((generation) {
         if (!mounted ||
             !identical(boundPlayer, _player) ||
+            generation != _ohosExpectedFrameGeneration ||
             !_allowEvents ||
             !_matchesActiveMedia) {
           return;
         }
-        _ohosRenderedFirstFrame = true;
+        setState(() => _ohosRenderedFirstFrame = true);
         if (_isLiveStream) {
           _confirmLiveVideoOutput();
           if (!_userPausedPlayback) {
@@ -1703,8 +2499,13 @@ class _PlayerScreenState extends State<PlayerScreen>
         }
       }));
     }
-    _playerSubscriptions.add(_player.stream.width.listen((w) {
-      if (!mounted || !_allowEvents || !_matchesActiveMedia) return;
+    _playerSubscriptions.add(boundPlayer.stream.width.listen((w) {
+      if (!mounted ||
+          !identical(boundPlayer, _player) ||
+          !_allowEvents ||
+          !_matchesActiveMedia) {
+        return;
+      }
       if (w == null || w <= 0 || w == _videoWidth) return;
       setState(() {
         _videoWidth = w;
@@ -1725,8 +2526,13 @@ class _PlayerScreenState extends State<PlayerScreen>
         );
       }
     }));
-    _playerSubscriptions.add(_player.stream.height.listen((h) {
-      if (!mounted || !_allowEvents || !_matchesActiveMedia) return;
+    _playerSubscriptions.add(boundPlayer.stream.height.listen((h) {
+      if (!mounted ||
+          !identical(boundPlayer, _player) ||
+          !_allowEvents ||
+          !_matchesActiveMedia) {
+        return;
+      }
       if (h == null || h <= 0 || h == _videoHeight) return;
       setState(() {
         _videoHeight = h;
@@ -1828,13 +2634,34 @@ class _PlayerScreenState extends State<PlayerScreen>
       _probeCurrentEpisodeContainerTags(_playSession);
     }));
 
-    _playerSubscriptions.add(_player.stream.position.listen((pos) {
-      if (!mounted || !_allowEvents || !_matchesActiveMedia) return;
+    try {
+      _playerSubscriptions.add(boundPlayer.stream.subtitle.listen((lines) {
+        if (!mounted ||
+            !identical(boundPlayer, _player) ||
+            _usingAvPlayer ||
+            !_allowEvents) {
+          return;
+        }
+        _handleEmbeddedSubtitleLines(lines);
+      }));
+    } catch (_) {}
+
+    _playerSubscriptions.add(boundPlayer.stream.position.listen((pos) {
+      if (!mounted ||
+          !identical(boundPlayer, _player) ||
+          !_allowEvents ||
+          !_matchesActiveMedia) {
+        return;
+      }
       if (!_isLiveStream ||
           isOhosPlatform ||
           _liveStartupPhase == _LiveStartupPhase.confirmedAudioOnly ||
           _liveStartupPhase == _LiveStartupPhase.videoFrameRendered) {
         _startup.position(pos);
+      }
+      if (!_hasVideoOutputForSession && _startup.hasProgressed) {
+        _hasVideoOutputForSession = true;
+        _pendingCrossSiteRollback = null;
       }
       final nextPos = (!_isDraggingSeek && !_isSliderDragging)
           ? ((_pendingResumeMs > 0 && pos.inMilliseconds < 2000)
@@ -1923,6 +2750,7 @@ class _PlayerScreenState extends State<PlayerScreen>
       } else {
         _position = nextPos;
       }
+      _syncAiSubtitleClockMs(nextPos.inMilliseconds);
       _embySession?.update(pos.inMilliseconds, !_playing);
       if (!OhosRuntime.isOhos && _danmuSettings.effectiveEnabled) {
         _danmuCache?.onPlaybackTick(nextPos.inMilliseconds, playing: _playing);
@@ -1938,8 +2766,13 @@ class _PlayerScreenState extends State<PlayerScreen>
       _maybeEvaluateSkipTriggers(positionOverride: pos);
     }));
 
-    _playerSubscriptions.add(_player.stream.duration.listen((dur) {
-      if (!mounted || !_allowEvents || !_matchesActiveMedia) return;
+    _playerSubscriptions.add(boundPlayer.stream.duration.listen((dur) {
+      if (!mounted ||
+          !identical(boundPlayer, _player) ||
+          !_allowEvents ||
+          !_matchesActiveMedia) {
+        return;
+      }
       if (!_isLiveStream && _currentEpisode.playbackSession['isTrial'] == true) {
         unawaited(
           _recoverFromNetdiskTrialOrFailure(_playSession, isTrial: true),
@@ -2000,8 +2833,11 @@ class _PlayerScreenState extends State<PlayerScreen>
       }
     }));
 
-    _playerSubscriptions.add(_player.stream.playing.listen((playing) {
-      if (mounted && _allowEvents && _matchesActiveMedia) {
+    _playerSubscriptions.add(boundPlayer.stream.playing.listen((playing) {
+      if (mounted &&
+          identical(boundPlayer, _player) &&
+          _allowEvents &&
+          _matchesActiveMedia) {
         if (playing && _userPausedPlayback) {
           // A late async play() settled after the user explicitly paused.
           // Preserve the user's pause intent and drive the native player back
@@ -2011,10 +2847,10 @@ class _PlayerScreenState extends State<PlayerScreen>
             setState(() => _playing = false);
           }
           PlaybackWakelock.setEnabled(false);
-          unawaited(_player.pause());
+          unawaited(boundPlayer.pause());
           return;
         }
-        if (playing && widget.site.isEmby && _embySession == null) {
+        if (playing && _activeSite.isEmby && _embySession == null) {
           _openCurrentEpisode(resumeMs: 0);
           return;
         }
@@ -2067,8 +2903,11 @@ class _PlayerScreenState extends State<PlayerScreen>
       }
     }));
 
-    _playerSubscriptions.add(_player.stream.buffering.listen((buffering) {
-      if (mounted && _allowEvents && _matchesActiveMedia) {
+    _playerSubscriptions.add(boundPlayer.stream.buffering.listen((buffering) {
+      if (mounted &&
+          identical(boundPlayer, _player) &&
+          _allowEvents &&
+          _matchesActiveMedia) {
         _startup.updateState(
           buffering: buffering,
           userPaused: _userPausedPlayback,
@@ -2116,9 +2955,10 @@ class _PlayerScreenState extends State<PlayerScreen>
       }
     }));
 
-    _playerSubscriptions.add(_player.stream.completed.listen((completed) {
+    _playerSubscriptions.add(boundPlayer.stream.completed.listen((completed) {
       if (completed &&
           mounted &&
+          identical(boundPlayer, _player) &&
           _allowEvents &&
           _matchesActiveMedia &&
           !_outroSkippedForSession) {
@@ -2135,21 +2975,42 @@ class _PlayerScreenState extends State<PlayerScreen>
       }
     }));
 
-    _playerSubscriptions.add(_player.stream.error.listen((message) {
-      if (!mounted || !_allowEvents || !_matchesActiveMedia || message.isEmpty) {
+    _playerSubscriptions.add(boundPlayer.stream.error.listen((message) {
+      if (!mounted ||
+          !identical(boundPlayer, _player) ||
+          message.isEmpty) {
+        return;
+      }
+      if (_isWindowsPlayerPlatform &&
+          _allowEvents &&
+          _matchesActiveMedia &&
+          WindowsVideoQualityController.isAudioFilterFailureMessage(message)) {
+        unawaited(
+          _winQualityController.handleRuntimeAudioFilterFailure(
+            boundPlayer,
+            reason: message,
+            immediate: true,
+          ),
+        );
+        return;
+      }
+      if (!_allowEvents || !_matchesActiveMedia) {
         return;
       }
       final lower = message.toLowerCase();
       // Only treat terminal open/format failures as immediate startup errors;
       // do not abort live HLS/FLV streams on transient sliding-window segment
       // 404s or harmless initial decoder warnings (e.g. missing SPS before keyframe).
+      // Use `_hasVideoOutputForSession` instead of `_position <= Duration.zero`
+      // so breakpoint-resume playback (where UI pre-populates `_position`) still
+      // triggers startup error recovery and MDK -> MPV fallback.
       final isOhosAvPlayerError =
           boundPlayer.platform is OhosPlatformPlayer ||
           lower.contains('avplayer error') ||
           lower.contains('ohos avplayer') ||
           lower.contains('无法保留必要请求头');
       final isFatalStartupError = !_startup.isPastStartupWindow &&
-          _position <= Duration.zero &&
+          !_hasVideoOutputForSession &&
           (isOhosAvPlayerError ||
               lower.contains('failed to open') ||
               lower.contains('failed to recognize file format') ||
@@ -2170,6 +3031,7 @@ class _PlayerScreenState extends State<PlayerScreen>
               lower.contains('server returned 410') ||
               lower.contains('server returned 5') ||
               lower.contains('mdk reader.open') ||
+              lower.contains('mdk reader.read') ||
               lower.contains('mdk decoder.video') ||
               lower.contains('mdk failed'));
       final shouldHandleError = isFatalStartupError ||
@@ -2177,7 +3039,7 @@ class _PlayerScreenState extends State<PlayerScreen>
           (!_isLiveStream &&
               !_playing &&
               _duration <= Duration.zero &&
-              _position <= Duration.zero);
+              !_hasVideoOutputForSession);
       if (shouldHandleError) {
         if (_userPausedPlayback) {
           // A late error arriving after an explicit user pause must NEVER
@@ -2199,18 +3061,56 @@ class _PlayerScreenState extends State<PlayerScreen>
         }
         if (_isWindowsPlayerPlatform &&
             _videoKernel.isMdk &&
-            widget.debugPlayer == null &&
-            !_mdkAutoFallbackTriggered &&
-            !_switchingWindowsEngine) {
-          _mdkAutoFallbackTriggered = true;
+            (widget.debugPlayer == null ||
+                widget.debugWindowsKernelFactory != null)) {
+          if (_switchingWindowsEngine ||
+              _mdkFallbackTriggeredSession == _playSession) {
+            // Suppress duplicate error events while fallback is already in flight
+            // or already triggered for this open session.
+            return;
+          }
+          final mediaKey = _currentMdkMediaKey;
+          if (!_mdkAutoFallbackMediaKeys.contains(mediaKey)) {
+            _mdkFallbackTriggeredSession = _playSession;
+            _mdkAutoFallbackMediaKeys.add(mediaKey);
+            final resumePosMs = _resolveFallbackResumePositionMs();
           unawaited(
             _switchWindowsPlaybackEngine(
               WindowsPlaybackEngine.mpv,
               persist: false,
+                resumeMsOverride: resumePosMs,
               customToast: 'MDK 引擎不支持当前流，已自动切回 MPV 播放',
             ),
           );
           return;
+        }
+        }
+        if (_isIosPlayerPlatform &&
+            _videoKernel.isMdk &&
+            (widget.debugPlayer == null ||
+                widget.debugIosKernelFactory != null)) {
+          if (_switchingIosKernel ||
+              _mdkFallbackTriggeredSession == _playSession) {
+            return;
+          }
+          final mediaKey = _currentMdkMediaKey;
+          if (_iosAutoFallbackCountForOpen < 1 &&
+              !_mdkAutoFallbackMediaKeys.contains(mediaKey)) {
+            _iosAutoFallbackCountForOpen++;
+            _mdkFallbackTriggeredSession = _playSession;
+            _mdkAutoFallbackMediaKeys.add(mediaKey);
+            final resumePosMs = _resolveFallbackResumePositionMs();
+            unawaited(
+              _switchIosEngineMode(
+                IosPlaybackEngineMode.mpv,
+                persist: false,
+                isAutoFallback: true,
+                resumeMsOverride: resumePosMs,
+                customToast: 'MDK 引擎不支持当前流，已自动切换至 MPV 播放',
+              ),
+            );
+            return;
+          }
         }
         _failPlayback(message);
       }
@@ -2686,6 +3586,7 @@ class _PlayerScreenState extends State<PlayerScreen>
       _position = (_pendingResumeMs > 0 && nextPos.inMilliseconds < 2000)
           ? Duration(milliseconds: _pendingResumeMs)
           : nextPos;
+      _syncAiSubtitleClockMs(_position.inMilliseconds);
     }
 
     if (!_isLiveStream && nextDur > Duration.zero && _pendingResumeMs > 0) {
@@ -2881,11 +3782,39 @@ class _PlayerScreenState extends State<PlayerScreen>
       _wasAvCompleted = false;
     }
 
+    final pipTransitioned = ctrl.isPipActive != _lastIosPipActive ||
+        ctrl.isPipStarting != _lastAvPipStarting;
     if (ctrl.isPipActive != _lastIosPipActive) {
       _lastIosPipActive = ctrl.isPipActive;
       _syncMobileSystemBars(force: true);
     }
     _lastAvPipStarting = ctrl.isPipStarting;
+    String? nextSelectedSubTrackId;
+    for (final t in ctrl.subtitleTracks) {
+      if (t.selected) {
+        nextSelectedSubTrackId = t.id;
+        break;
+      }
+    }
+    final nextSubTrackSig = ctrl.subtitleTracks
+        .map(
+          (t) =>
+              '${t.id}:${t.selected}:${t.subtitleFormat.name}:${t.isBitmap}:${t.isTextExtractable}',
+        )
+        .join('|');
+    final subTracksChanged = nextSubTrackSig != _lastAvSubtitleTrackSignature;
+    if (nextSelectedSubTrackId != _lastAvSelectedSubtitleTrackId) {
+      _lastAvSelectedSubtitleTrackId = nextSelectedSubTrackId;
+      _avConfirmedTextSubtitleTrackForSession = false;
+      _avConfirmedTextSubtitleTrackId = null;
+    }
+    if (subTracksChanged) {
+      _lastAvSubtitleTrackSignature = nextSubTrackSig;
+    }
+    if (pipTransitioned || subTracksChanged) {
+      _syncAvPlayerSubtitleSuppression();
+      _aiSubtitleStateRevision.value++;
+    }
     _lastAvPipPossible = ctrl.isPipPossible;
     _lastAvAirPlayActive = ctrl.isAirPlayActive;
 
@@ -3018,6 +3947,11 @@ class _PlayerScreenState extends State<PlayerScreen>
     if (!mounted || avCtrl == null || !_usingAvPlayer || _fallbackInFlight) {
       return;
     }
+    if (_iosAutoFallbackCountForOpen >= 1) {
+      _failPlayback(event.reason);
+      return;
+    }
+    _iosAutoFallbackCountForOpen++;
     _fallbackInFlight = true;
     _clearPendingAutoStartPip();
     _sessionForceAvPlayerForPip = false;
@@ -3041,11 +3975,19 @@ class _PlayerScreenState extends State<PlayerScreen>
     try {
       await avCtrl.stop();
       if (!mounted || session != _playSession) return;
-      _showHud(_sanitizeFallbackReason(event.reason));
+      final wantMdk = _shouldUseIosMdkForMedia(url);
+      await _ensureIosUnderlyingKernel(wantMdk: wantMdk);
+      if (!mounted || session != _playSession) return;
+      _showHud(
+        wantMdk
+            ? '检测到高规格/杜比视界封装，已自动切换 Metal MDK 硬解播放'
+            : _sanitizeFallbackReason(event.reason),
+      );
       await _applyPlayerKernel(_playerKernel);
       if (!mounted || session != _playSession || url.isEmpty) return;
       await _changeMedia(session, () async {
         _allowEvents = true;
+        _winQualityController.resumeAudioFilterRecovery();
         _activeMediaUri = Media(url).uri;
         await _configureMpvStreamProperties(url, headers);
         await _player.open(
@@ -3072,40 +4014,239 @@ class _PlayerScreenState extends State<PlayerScreen>
     }
   }
 
-  Future<void> _toggleIosEngine() async {
+  bool _shouldUseIosMdkForMedia(String url) {
+    if (!_isIosPlayerPlatform || _isLiveStream) return false;
+    if (widget.debugPlayer != null && widget.debugIosKernelFactory == null) {
+      return false;
+    }
+    if (_mdkAutoFallbackMediaKeys.contains(_currentMdkMediaKey)) {
+      return false;
+    }
+    if (_effectiveIosEngineMode == IosPlaybackEngineMode.mdk) {
+      return true;
+    }
+    if (_effectiveIosEngineMode == IosPlaybackEngineMode.mpv) {
+      return false;
+    }
+    return IosMpvProfile.prefersIosMetalMdkWhenAvPlayerUnsupported(
+      url: url,
+      episodeName: _currentEpisode.name,
+      lineName: _currentLine.name,
+    );
+  }
+
+  Future<void> _ensureIosUnderlyingKernel({required bool wantMdk}) async {
     if (!_isIosPlayerPlatform) return;
-    final nextMode = _iosEngineMode == IosPlaybackEngineMode.avPlayer
-        ? IosPlaybackEngineMode.mpv
-        : IosPlaybackEngineMode.avPlayer;
-    if (nextMode == IosPlaybackEngineMode.avPlayer &&
-        _lastAvExternalAudioUrl.isNotEmpty) {
-      _showHud('当前片源包含独立外挂音轨，需使用 MPV 内核');
+    if (widget.debugPlayer != null && widget.debugIosKernelFactory == null) {
       return;
     }
-    if (nextMode == IosPlaybackEngineMode.avPlayer) {
+    if (_videoKernel.isMdk == wantMdk || _switchingIosKernel) return;
+    _switchingIosKernel = true;
+    try {
+      final keepVolume = _engineVolume100;
+      final activePlatform = _player.platform;
+      if (activePlatform is MdkPlatformPlayer) {
+        activePlatform.cancelPendingOpen();
+      }
+      _detachLiveVideoOutputObservers();
+      for (final sub in _playerSubscriptions) {
+        unawaited(sub.cancel());
+      }
+      _playerSubscriptions.clear();
+      final oldPlayer = _player;
+      try {
+        await oldPlayer.stop();
+      } catch (_) {}
+      if (!_playerDisposed) {
+        _playerDisposed = true;
+        try {
+          await oldPlayer.dispose();
+        } catch (_) {}
+      }
+      if (!mounted) return;
+      final nextKernel = widget.debugIosKernelFactory?.call(wantMdk) ??
+          VideoKernel.create(
+            debugVideoSurface: widget.debugVideoSurface,
+            hwdec: _hardwareDecoder(_playerKernel),
+            windowsEngine: _windowsEngine,
+            kernelStrategy: _playerKernel,
+            useIosMdk: wantMdk,
+          );
+      _videoKernel = nextKernel;
+      _player = nextKernel.player;
+      _playerDisposed = false;
+      _attachPlayerStreams();
+      _playerConfiguration = _applyPlayerKernel(_playerKernel);
+      await _playerConfiguration;
+      if (!mounted) return;
+      await _player.setVolume(keepVolume);
+      if (!wantMdk &&
+          _anime4kController.isIosLightweightAvailableForPlayer(_player)) {
+        unawaited(_initAnime4kAfterKernel());
+      }
+    } finally {
+      _switchingIosKernel = false;
+    }
+  }
+
+  Future<void> _switchIosEngineMode(
+    IosPlaybackEngineMode nextMode, {
+    bool persist = true,
+    bool isAutoFallback = false,
+    int? resumeMsOverride,
+    String? customToast,
+  }) async {
+    if (!_isIosPlayerPlatform) return;
+    if (nextMode == IosPlaybackEngineMode.avPlayer &&
+        _lastAvExternalAudioUrl.isNotEmpty) {
+      _showHud('当前片源包含独立外挂音轨，需使用 MDK 或 MPV 内核');
+      return;
+    }
+    if (nextMode == IosPlaybackEngineMode.avPlayer && !_isLiveStream) {
       final precheck = IosAvPlayerController.checkUrlCompatibility(
         _activeStreamUrl,
         episodeName: _currentEpisode.name,
         lineName: _currentLine.name,
       );
       if (!precheck.supported) {
-        _showHud(precheck.reason ?? '当前格式不支持 Apple 原生 AVPlayer');
+        _showHud(precheck.reason ?? '当前格式不支持 Apple 原生 AVPlayer，建议使用 MDK 或 MPV');
         return;
       }
     }
-    final keepPos = _position.inMilliseconds >= 1000
+    if (nextMode == IosPlaybackEngineMode.mdk && !isAutoFallback) {
+      _mdkFallbackTriggeredSession = -1;
+      _mdkAutoFallbackMediaKeys.remove(_currentMdkMediaKey);
+    }
+    final keepPos = resumeMsOverride ??
+        (_position.inMilliseconds >= 1000
         ? _position.inMilliseconds
-        : _lastKnownPositionMs;
+            : _lastKnownPositionMs);
     _clearPendingAutoStartPip();
     setState(() {
       _sessionForceAvPlayerForPip = false;
       _iosEngineMode = nextMode;
     });
+    if (persist) {
     await widget.storage.setIosPlaybackEngineMode(nextMode.id);
+    }
     if (!mounted) return;
-    _showHud('已切换至 ${nextMode.labelZh}');
+    _showHud(customToast ?? '已切换至 ${nextMode.labelZh}');
     _syncMobileSystemBars(force: true);
-    unawaited(_openCurrentEpisode(resumeMs: keepPos));
+    unawaited(
+      _openCurrentEpisode(
+        resumeMs: keepPos,
+        isAutoFallback: isAutoFallback,
+      ),
+    );
+  }
+
+  Future<void> _toggleIosEngine() async {
+    if (!_isIosPlayerPlatform) return;
+    final nextMode = switch (_iosEngineMode) {
+      IosPlaybackEngineMode.avPlayer => IosPlaybackEngineMode.mdk,
+      IosPlaybackEngineMode.mdk => IosPlaybackEngineMode.mpv,
+      IosPlaybackEngineMode.mpv => IosPlaybackEngineMode.avPlayer,
+    };
+    await _switchIosEngineMode(nextMode);
+  }
+
+  void _showIosEnginePickerSheet({Rect? anchorRect}) {
+    if (!_isIosPlayerPlatform) return;
+    _cancelTransientInteractions(GestureInterruptReason.dialogOpened);
+    final activeMode = _usingAvPlayer
+        ? IosPlaybackEngineMode.avPlayer
+        : (_videoKernel.isMdk
+              ? IosPlaybackEngineMode.mdk
+              : IosPlaybackEngineMode.mpv);
+    final options = <AppleNativePickerOption<IosPlaybackEngineMode>>[
+      AppleNativePickerOption<IosPlaybackEngineMode>(
+        value: IosPlaybackEngineMode.avPlayer,
+        title: 'Apple 原生 AVPlayer',
+        subtitle: '系统零拷贝硬解 · 超低发热 · 支持画中画',
+        symbol: 'play.rectangle.fill',
+        checked: activeMode == IosPlaybackEngineMode.avPlayer,
+      ),
+      if (!_isLiveStream)
+        AppleNativePickerOption<IosPlaybackEngineMode>(
+          value: IosPlaybackEngineMode.mdk,
+          title: 'MDK (Metal 4K 杜比视界)',
+          subtitle: 'Apple Metal 硬解 · 解决 4K 杜比 MKV 偏绿与慢放',
+          symbol: 'sparkles.tv.fill',
+          checked: activeMode == IosPlaybackEngineMode.mdk,
+        ),
+      AppleNativePickerOption<IosPlaybackEngineMode>(
+        value: IosPlaybackEngineMode.mpv,
+        title: 'MPV 全能解码',
+        subtitle: '全封装兼容 · 支持人声响度增强与轻超分',
+        symbol: 'cpu',
+        checked: activeMode == IosPlaybackEngineMode.mpv,
+      ),
+    ];
+    if (_canUseNativeIosSheet) {
+      final session = _playSession;
+      unawaited(() async {
+        final picked = await showAppleNativeOptionSheet<IosPlaybackEngineMode>(
+          context,
+          title: '选择播放内核',
+          forceOpaque: _effectiveSheetForceOpaque,
+          anchorRect: anchorRect,
+          forceDark: true,
+          options: options,
+          fallback: () async {
+            _showIosEngineFallbackPopover(options, anchorRect: anchorRect);
+            return null;
+          },
+        );
+        if (!mounted || session != _playSession || picked == null) return;
+        await _switchIosEngineMode(picked);
+      }());
+      return;
+    }
+    _showIosEngineFallbackPopover(options, anchorRect: anchorRect);
+  }
+
+  void _showIosEngineFallbackPopover(
+    List<AppleNativePickerOption<IosPlaybackEngineMode>> options, {
+    Rect? anchorRect,
+  }) {
+    showIosGlassPopover<void>(
+      context: context,
+      anchorRect: anchorRect,
+      title: '选择播放内核',
+      maxWidth: 300,
+      maxHeight: 320,
+      forceDark: true,
+      builder: (ctx) => ListView(
+        shrinkWrap: true,
+        padding: const EdgeInsets.all(4),
+        children: [
+          AppleGroupedSection(
+            children: [
+              for (final opt in options)
+                AppleGroupedTile(
+                  icon: CupertinoIcons.play_rectangle_fill,
+                  iconBgColor: opt.checked
+                      ? AppleColors.systemBlue
+                      : AppleColors.groupedTertiary,
+                  title: opt.title,
+                  subtitle: opt.subtitle,
+                  trailing: opt.checked
+                      ? const Icon(
+                          CupertinoIcons.checkmark_alt,
+                          color: AppleColors.systemBlue,
+                          size: 18,
+                        )
+                      : null,
+                  onTap: () {
+                    Navigator.of(ctx).pop();
+                    unawaited(_switchIosEngineMode(opt.value));
+                  },
+                ),
+            ],
+          ),
+        ],
+      ),
+    );
   }
 
   void _showVocalLoudnessSheet({Rect? anchorRect}) {
@@ -3272,8 +4413,13 @@ class _PlayerScreenState extends State<PlayerScreen>
       _cancelTransientInteractions(GestureInterruptReason.lifecyclePause);
       if (state == AppLifecycleState.paused ||
           state == AppLifecycleState.hidden) {
-        if (_usesOhosAvPlayer && !_usingAvPlayer) {
-          _resumeOhosOnForeground = _playing && _playbackError.isEmpty;
+        if (_usesOhosAvPlayer && !_usingAvPlayer &&
+            _ohosBackgroundSession != _playSession) {
+          // hidden and paused can both arrive for the same trip to background.
+          _ohosBackgroundSession = _playSession;
+          _resumeOhosOnForeground = !_userPausedPlayback &&
+              (_playing || _loading || _buffering) &&
+              _playbackError.isEmpty;
           _ohosBackgroundResumeMs = _position.inMilliseconds > 0
               ? _position.inMilliseconds
               : _lastKnownPositionMs;
@@ -3298,7 +4444,9 @@ class _PlayerScreenState extends State<PlayerScreen>
           ),
         );
       }
-      if (_usesOhosAvPlayer && !_usingAvPlayer && _resumeOhosOnForeground) {
+      final sameOhosSession = _ohosBackgroundSession == _playSession;
+      _ohosBackgroundSession = null;
+      if (_usesOhosAvPlayer && !_usingAvPlayer && sameOhosSession && _resumeOhosOnForeground) {
         _resumeOhosOnForeground = false;
         if (_playbackError.isEmpty) {
           if (_isLiveStream) {
@@ -3317,11 +4465,11 @@ class _PlayerScreenState extends State<PlayerScreen>
   }
 
   WatchHistoryEntry? _historyForCurrentEpisode() {
-    if (widget.site.isEffectivelyPrivate) return null;
+    if (_activeSite.isEffectivelyPrivate) return null;
     if (widget.storage.onlineLibraryOnly) {
       final library = widget.storage.accountLibrary;
       if (library?.account.profile?.id != _libraryPlaybackOwner) return null;
-      final entry = library?.progressFor(widget.site, widget.video.id);
+      final entry = library?.progressFor(_activeSite, _activeVideo.id);
       if (entry == null || entry.line != _currentLine.name ||
           entry.episode != _currentEpisode.name ||
           _currentLine.episodes.where((episode) => episode.name == entry.episode).length != 1) {
@@ -3330,12 +4478,12 @@ class _PlayerScreenState extends State<PlayerScreen>
       return entry;
     }
     for (final entry in widget.storage.getWatchHistory()) {
-      if (entry.site != widget.site.key || entry.id != widget.video.id) continue;
-      final wogg = WoggSource.supports(widget.site);
-      if (wogg || _isIosPlayerPlatform) {
-        final video = CmsVideo(id: widget.video.id, title: widget.video.title, lines: _lines);
+      if (!widget.storage.matchesHistorySite(entry, _activeSite) || entry.id != _activeVideo.id) continue;
+      final wogg = WoggSource.supports(_activeSite);
+      if (wogg || _isIosPlayerPlatform || _usesOhosAvPlayer) {
+        final video = CmsVideo(id: _activeVideo.id, title: _activeVideo.title, lines: _lines);
         final target = wogg
-            ? WoggSource.resolveCachedBookmarkTarget(widget.site, video, entry)
+            ? WoggSource.resolveCachedBookmarkTarget(_activeSite, video, entry)
             : resolveIosWatchHistoryTarget(video, entry);
         return target == (_lineIndex, _episodeIndex) ? entry : null;
       }
@@ -3351,7 +4499,8 @@ class _PlayerScreenState extends State<PlayerScreen>
       return;
     }
     if (_repeatMode == 'one') {
-      if (widget.site.isEmby) {
+      _userNavigationGen++;
+      if (_activeSite.isEmby) {
         _openCurrentEpisode(resumeMs: 0);
         return;
       }
@@ -3360,13 +4509,14 @@ class _PlayerScreenState extends State<PlayerScreen>
       _outroSkippedForSession = false;
       return;
     }
-    if (_autoNext) {
+    if (_autoNext && !_isMultiVersionMovie) {
       final nextIdx = _adjacentVisibleEpisodeIndex(1);
       if (nextIdx != null) {
         _stepEpisode(1);
       } else if (_repeatMode == 'all' && _currentLine.episodes.isNotEmpty) {
         final order = _visibleOrderedEpisodeIndices();
         final firstVisible = order.isNotEmpty ? order.first : 0;
+        _userNavigationGen++;
         _saveProgress(immediate: true, syncImmediate: false);
         setState(() => _episodeIndex = firstVisible);
         _openCurrentEpisode(resumeMs: 0);
@@ -3417,7 +4567,7 @@ class _PlayerScreenState extends State<PlayerScreen>
           _failedQualityUrls.contains(normalized)) {
         continue;
       }
-      final rank = _rankVariantQuality(candidate);
+      final rank = StorageService.rankQualityVariantScore(candidate);
       if (rank > bestRank) {
         best = candidate;
         bestRank = rank;
@@ -3433,7 +4583,6 @@ class _PlayerScreenState extends State<PlayerScreen>
   }) async {
     if (!mounted || session != _playSession) return true;
     if (_isLiveStream) return false;
-    final currentEpName = _currentEpisode.name.trim();
     final savedResume = isTrial
         ? 0
         : (_position.inMilliseconds >= 1000
@@ -3607,11 +4756,20 @@ class _PlayerScreenState extends State<PlayerScreen>
         return;
       }
     }
+    if (!_isLiveStream &&
+        !_hasVideoOutputForSession &&
+        _pendingCrossSiteRollback != null &&
+        _pendingCrossSiteRollback!.targetSession == _playSession) {
+      final rb = _pendingCrossSiteRollback!;
+      _pendingCrossSiteRollback = null;
+      _restoreCrossSiteRollback(rb);
+      return;
+    }
     if (!_userPausedPlayback &&
         cloudError.isEmpty &&
         !_isLiveStream &&
         !_startup.isPastStartupWindow &&
-        !CmsClient.needsSourceVerification(widget.site, error)) {
+        !CmsClient.needsSourceVerification(_activeSite, error)) {
       if (_nextFallbackQuality() != null ||
           (_lines.length > 1 && _failedLinesForEpisode.length < 6)) {
         final recoverySession = _playSession;
@@ -3671,7 +4829,7 @@ class _PlayerScreenState extends State<PlayerScreen>
           ? '媒体加载超时，请重试或选择其他画质'
           : '播放失败，请重试或切换线路';
       _playbackErrorCause = error;
-      if (CmsClient.needsSourceVerification(widget.site, error)) {
+      if (CmsClient.needsSourceVerification(_activeSite, error)) {
         _playbackError = '此片源需要完成验证码后继续播放';
       }
     });
@@ -3689,15 +4847,23 @@ class _PlayerScreenState extends State<PlayerScreen>
   Future<void> _openCurrentEpisode({
     int? resumeMs,
     CmsEpisode? quality,
+    CmsEpisode? preResolvedEpisode,
     bool userSelectedQuality = false,
     bool bypassLocalProxy = false,
     bool forceLiveLocalProxy = false,
     bool useAlternateLiveUa = false,
     bool preferUdpRtsp = false,
     bool armPendingPipForThisSession = false,
+    bool isAutoFallback = false,
   }) async {
+    if (!isAutoFallback) {
+      _iosAutoFallbackCountForOpen = 0;
+    }
+    _aiNonTextTrackNotifiedForSession = false;
     _userPausedPlayback = false;
     _pausedEngineInvalidated = false;
+    if (_ohosPanelOpen) _ohosPanelMedia.value++;
+    _ohosExpectedFrameGeneration = null;
     _ohosRenderedFirstFrame = false;
     if (_hudText.startsWith('已暂停')) {
       _hudTimer?.cancel();
@@ -3720,6 +4886,41 @@ class _PlayerScreenState extends State<PlayerScreen>
     if (quality == null) {
       _lastKnownPositionMs = 0;
       _lastKnownDurationMs = 0;
+      final nextAiMediaKey = _currentAiSubtitleMediaKey;
+      if (nextAiMediaKey != _aiOverlayMediaKey) {
+        _aiOverlayMediaKey = nextAiMediaKey;
+        _aiSubtitleMediaGen++;
+        _aiOverlayMountGen++;
+        _aiOverlayCues = const <AiSubtitleCue>[];
+        _aiOverlayGlossary = const <String, String>{};
+        _aiStudioDraftCues = const <AiSubtitleCue>[];
+        _aiStudioDraftGlossary = const <String, String>{};
+        _aiStudioDraftOffset = Duration.zero;
+        _aiStudioDraftMatchesOverlay = false;
+        _aiOverlayOffset = Duration.zero;
+        _aiOverlayLabel = '';
+        _aiLiveRawLine = '';
+        _aiLiveTranslatedLine = '';
+        _aiLiveTranslateGen++;
+        _avConfirmedTextSubtitleTrackForSession = false;
+        _avConfirmedTextSubtitleTrackId = null;
+        _lastAvSelectedSubtitleTrackId = null;
+        _lastAvSubtitleTrackSignature = '';
+        _aiNonTextTrackNotifiedForSession = false;
+        _aiSubtitleStateRevision.value++;
+        _syncAvPlayerSubtitleSuppression(force: true);
+      } else {
+        // Switching engine/stream on the same film/episode preserves external
+        // AI subtitle cues while resetting only transient live cue text.
+        _aiLiveRawLine = '';
+        _aiLiveTranslatedLine = '';
+        _aiLiveTranslateGen++;
+        _avConfirmedTextSubtitleTrackForSession = false;
+        _avConfirmedTextSubtitleTrackId = null;
+        _lastAvSelectedSubtitleTrackId = null;
+        _aiSubtitleStateRevision.value++;
+        _syncAvPlayerSubtitleSuppression(force: true);
+      }
     }
     _liveSessionHasProgress = false;
     _liveStartupPhase = _LiveStartupPhase.tracksUnknown;
@@ -3738,6 +4939,7 @@ class _PlayerScreenState extends State<PlayerScreen>
     _skipCountdown.reset();
     _startSpecController.resetForNewSession();
     _resetDanmuForEpisode();
+    _winQualityController.onMediaChanged(suspendRecoveryUntilOpen: true);
     _cancelTransientInteractions(GestureInterruptReason.episodeSwitch);
     _midPlaybackStallTimer?.cancel();
     _midPlaybackStallEpochsMs.clear();
@@ -3757,6 +4959,10 @@ class _PlayerScreenState extends State<PlayerScreen>
     final session = ++_playSession;
     if (armPendingPipForThisSession) {
       _armPendingAutoStartPip(session: session, mediaId: null);
+    }
+    final activePlatform = _player.platform;
+    if (activePlatform is MdkPlatformPlayer) {
+      activePlatform.cancelPendingOpen();
     }
     if (quality == null) {
       _qualityChoices = const [];
@@ -3795,8 +5001,14 @@ class _PlayerScreenState extends State<PlayerScreen>
     }
     if (!mounted || session != _playSession) return;
     final history = _isLiveStream ? null : _historyForCurrentEpisode();
-    final effectiveResumeMs = _isLiveStream ? 0 : (resumeMs ?? history?.resumePosition ?? 0);
-    _pendingResumeMs = effectiveResumeMs > 0 ? effectiveResumeMs : 0;
+    if (history != null && history.duration > 0) {
+      _lastKnownDurationMs = history.duration;
+    }
+    final effectiveResumeMs =
+        _isLiveStream ? 0 : (resumeMs ?? history?.resumePosition ?? 0);
+    _intendedStartPositionMs = effectiveResumeMs > 0 ? effectiveResumeMs : 0;
+    _hasVideoOutputForSession = false;
+    _pendingResumeMs = _intendedStartPositionMs;
     _episodeResumeAnchorMs = _pendingResumeMs;
     _avClockAnchorMs = _pendingResumeMs;
     _avObservedPlayingMinPosMs = null;
@@ -3839,7 +5051,7 @@ class _PlayerScreenState extends State<PlayerScreen>
         ? (canOpenDirectly ? null : '当前直播源地址格式不受支持，请切换线路')
         : WebMediaResolver.episodeUnavailableReason(
             _currentEpisode,
-            site: widget.site,
+            site: _activeSite,
             parses: configuredParses,
           );
     if (!canOpenDirectly &&
@@ -3871,6 +5083,7 @@ class _PlayerScreenState extends State<PlayerScreen>
         _position = _pendingResumeMs > 0
             ? Duration(milliseconds: _pendingResumeMs)
             : Duration.zero;
+        _syncAiSubtitleClockMs(_position.inMilliseconds);
         _duration = Duration.zero;
       });
     }
@@ -3881,37 +5094,50 @@ class _PlayerScreenState extends State<PlayerScreen>
     OfflineHlsLease? pendingOfflineHlsLease;
     List<BlurayChapter> pendingBlurayChapters = const [];
     try {
-      var resolvedEpisode = quality ?? (_currentEpisode.isLocalFile
+      var resolvedEpisode = quality ??
+          preResolvedEpisode ??
+          (_currentEpisode.isLocalFile
           ? _currentEpisode
           : widget.isLive
-          ? _client.resolveLiveEpisodeForPlayback(widget.site, _currentEpisode)
-          : await _client.runSourceOperation<CmsEpisode>(
+                  ? _client.resolveLiveEpisodeForPlayback(
+                      _activeSite,
+                      _currentEpisode,
+                    )
+                  : await _client
+                      .runSourceOperation<CmsEpisode>(
               () async {
-                final result = await _client.resolveEpisodeForPlayback(
-                  widget.site,
+                          final result =
+                              await _client.resolveEpisodeForPlayback(
+                            _activeSite,
                   _currentEpisode,
                   parses: configuredParses,
                   rules: configuredRules,
                   ads: configuredAds,
                 );
-                if (!mounted || session != _playSession || sourceAbort.isCompleted) {
-                  await _cloudMedia.discard(PlayerCloudMediaSession.of(result));
+                          if (!mounted ||
+                              session != _playSession ||
+                              sourceAbort.isCompleted) {
+                            await _cloudMedia.discard(
+                              PlayerCloudMediaSession.of(result),
+                            );
                   throw StateError('片源加载已取消');
                 }
                 return result;
               },
               cancellation: sourceAbort,
-            ).timeout(const Duration(seconds: 90), onTimeout: () {
+                      )
+                      .timeout(
+                        const Duration(seconds: 90),
+                        onTimeout: () {
               if (!sourceAbort.isCompleted) sourceAbort.complete();
               throw const FormatException('片源解析超时，请重试');
-            }));
+                        },
+                      ));
       pendingLease = PlayerCloudMediaSession.of(resolvedEpisode);
-      if (quality == null &&
-          resolvedEpisode.variants.length > 1 &&
-          widget.storage.preferredQuality == '4k_netdisk') {
+      if (quality == null && resolvedEpisode.variants.length > 1) {
         resolvedEpisode = _selectBestQualityVariant(resolvedEpisode);
       }
-      if (quality != null && widget.site.isCatPaw) {
+      if (quality != null && _activeSite.isCatPaw) {
         final logicalCatpaw = resolvedEpisode.playbackSession['catpawLogicalUrl'];
         if (logicalCatpaw is String && CatPawHost.matches(logicalCatpaw)) {
           final refreshedUri = await CatPawHost.instance.resolve(
@@ -3939,8 +5165,8 @@ class _PlayerScreenState extends State<PlayerScreen>
         }
       }
       EmbyPlaybackSession? report;
-      if (widget.site.isEmby && resolvedEpisode.playbackSession.isNotEmpty) {
-        report = (await EmbyLibrary.open(widget.site)).track(resolvedEpisode);
+      if (_activeSite.isEmby && resolvedEpisode.playbackSession.isNotEmpty) {
+        report = (await EmbyLibrary.open(_activeSite)).track(resolvedEpisode);
       }
       if (!mounted || session != _playSession) {
         report?.stop();
@@ -4062,6 +5288,7 @@ class _PlayerScreenState extends State<PlayerScreen>
         _offlineHlsLease = pendingOfflineHlsLease;
         _blurayChapters = pendingBlurayChapters;
         _allowEvents = true;
+        _winQualityController.resumeAudioFilterRecovery();
         _armStartupWatchdog(session);
         _activeResolvedMediaUrl = effectiveOpenUrl;
         _activeResolvedHeaders = Map<String, String>.from(effectiveOpenHeaders);
@@ -4107,6 +5334,10 @@ class _PlayerScreenState extends State<PlayerScreen>
               autoPlay: !_castController.isCasting,
               episodeName: _currentEpisode.name,
               lineName: _currentLine.name,
+              suppressNativeSubtitleRendering:
+                  _resolveAvNativeSubtitleSuppression(avCtrl).suppress,
+              suppressNativeSubtitleAllowNonText:
+                  _resolveAvNativeSubtitleSuppression(avCtrl).allowNonText,
             );
           } else if (!precheck.silentFallback &&
               (precheck.reason ?? '').isNotEmpty) {
@@ -4128,6 +5359,7 @@ class _PlayerScreenState extends State<PlayerScreen>
           } else {
             _usingAvPlayer = true;
           }
+          _syncAvPlayerSubtitleSuppression(force: true);
         } else {
           if (_pendingAutoStartPipSession == session) {
             _clearPendingAutoStartPip();
@@ -4138,12 +5370,22 @@ class _PlayerScreenState extends State<PlayerScreen>
           } else {
             _usingAvPlayer = false;
           }
+          if (_isIosPlayerPlatform) {
+            final wantMdk = _shouldUseIosMdkForMedia(safePlayUrl);
+            await _ensureIosUnderlyingKernel(wantMdk: wantMdk);
+            if (!mounted || session != _playSession) return;
+          }
           await _configureMpvStreamProperties(
             effectiveOpenUrl,
             headers,
             isProxied: pendingLocalLease != null || pendingBlurayLease != null,
             preferUdpRtsp: preferUdpRtsp,
           );
+          if (!mounted || session != _playSession) return;
+          final platform = _player.platform;
+          if (platform is OhosPlatformPlayer) {
+            _ohosExpectedFrameGeneration = platform.mediaGeneration + 1;
+          }
           await _player.open(
             Media(
               effectiveOpenUrl,
@@ -4152,11 +5394,16 @@ class _PlayerScreenState extends State<PlayerScreen>
                   : effectiveOpenHeaders,
               start: baseMedia.start,
             ),
-            play: !_castController.isCasting,
+            play: !_castController.isCasting &&
+                (!_usesOhosAvPlayer || _ohosBackgroundSession != session),
           );
           if (effectiveAudioUrl.isNotEmpty) {
+            if (_usesOhosAvPlayer) {
+              _showHud('此播放线路使用独立音频，请切换含内嵌音轨的线路');
+            } else {
             await _player.setAudioTrack(AudioTrack.uri(effectiveAudioUrl));
           }
+        }
         }
       });
       if (!mounted || session != _playSession || !_allowEvents) {
@@ -4201,14 +5448,18 @@ class _PlayerScreenState extends State<PlayerScreen>
     bool immediate = false,
     bool triggerSync = true,
     bool? syncImmediate,
+    bool allowUnconfirmedWithPosition = false,
   }) async {
     if (!_allowHistory ||
         _isLiveStream ||
-        widget.site.key == 'live' ||
-        widget.site.isEffectivelyPrivate) {
+        _activeSite.key == 'live' ||
+        _activeSite.isEffectivelyPrivate) {
       return;
     }
-    if (!_currentEpisodePlaybackConfirmed) {
+    if (!_currentEpisodePlaybackConfirmed &&
+        !(allowUnconfirmedWithPosition &&
+            (_position.inMilliseconds >= 1000 ||
+                _lastKnownPositionMs >= 1000))) {
       return;
     }
     final avConfirmedPosMs =
@@ -4247,7 +5498,7 @@ class _PlayerScreenState extends State<PlayerScreen>
       final library = widget.storage.accountLibrary;
       if (library == null || _libraryPlaybackOwner == null ||
           library.account.profile?.id != _libraryPlaybackOwner ||
-          !library.supports(widget.site, widget.video.id)) {
+          !library.supports(_activeSite, _activeVideo.id)) {
         return;
       }
       final now = DateTime.now().millisecondsSinceEpoch;
@@ -4255,9 +5506,9 @@ class _PlayerScreenState extends State<PlayerScreen>
       if (!completed && now - _lastAccountHistorySentAt < 500) return;
       _lastAccountHistorySentAt = now;
       final entry = WatchHistoryEntry(
-        site: widget.site.key,
-        id: widget.video.id,
-        title: widget.video.title,
+        site: _activeSite.key,
+        id: _activeVideo.id,
+        title: _activeVideo.title,
         line: _currentLine.name,
         episode: _currentEpisode.name,
         index: _episodeIndex,
@@ -4266,7 +5517,7 @@ class _PlayerScreenState extends State<PlayerScreen>
         updated: now,
       );
       try {
-        await library.record(widget.site, entry, expectedOwner: _libraryPlaybackOwner);
+        await library.record(_activeSite, entry, expectedOwner: _libraryPlaybackOwner);
         _accountHistoryFailureShown = false;
       } on Exception {
         if (mounted && !_accountHistoryFailureShown) {
@@ -4278,12 +5529,12 @@ class _PlayerScreenState extends State<PlayerScreen>
       }
       return;
     }
-    var resolvedPoster = widget.video.poster.trim();
+    var resolvedPoster = _activeVideo.poster.trim();
     if (resolvedPoster.isEmpty) {
       for (final existing in widget.storage.getWatchHistory()) {
-        if ((existing.site == widget.site.key &&
-                existing.id == widget.video.id) ||
-            existing.title == widget.video.title) {
+        if ((existing.site == _activeSite.key &&
+                existing.id == _activeVideo.id) ||
+            existing.title == _activeVideo.title) {
           if (existing.poster.trim().isNotEmpty) {
             resolvedPoster = existing.poster.trim();
             break;
@@ -4293,9 +5544,10 @@ class _PlayerScreenState extends State<PlayerScreen>
     }
     await widget.storage.upsertWatchHistory(
       WatchHistoryEntry(
-        site: widget.site.key,
-        id: widget.video.id,
-        title: widget.video.title,
+        site: _activeSite.key,
+        sourceId: _usesOhosAvPlayer ? _activeSite.historySourceId : '',
+        id: _activeVideo.id,
+        title: _activeVideo.title,
         poster: resolvedPoster,
         line: _currentLine.name,
         lineId: _currentLine.id,
@@ -4313,7 +5565,7 @@ class _PlayerScreenState extends State<PlayerScreen>
   }
 
   bool get _hasActivePlayerOverlay {
-    return IosLiquidGlassBridge.activeSheetNotifier.value ||
+    return _ohosPanelOpen || IosLiquidGlassBridge.activeSheetNotifier.value ||
         activeIosGlassPopoverCount.value > 0 ||
         activeAppleModalSheetCount.value > 0;
   }
@@ -4628,7 +5880,9 @@ class _PlayerScreenState extends State<PlayerScreen>
   void _exitPlayer() {
     _cancelTransientInteractions(GestureInterruptReason.backExit);
     if (widget.embedded) { widget.onEmbeddedClose?.call(); }
-    else { Navigator.of(context).maybePop(); }
+    else if (ModalRoute.of(context)?.isCurrent == true) {
+      Navigator.of(context).maybePop();
+    }
   }
 
   Future<void> _desktopEscape() async {
@@ -4674,8 +5928,29 @@ class _PlayerScreenState extends State<PlayerScreen>
     }
   }
 
+  EmbeddedPlaybackState _currentEmbeddedPlaybackState() {
+    final currentChannel = _activeLiveChannel ?? widget.initialLiveChannel;
+    final currentEpisodes = _currentLine.episodes;
+    final safeEpisodeIdx = currentEpisodes.isEmpty
+        ? 0
+        : _episodeIndex.clamp(0, currentEpisodes.length - 1);
+    return EmbeddedPlaybackState(
+      liveChannel: currentChannel,
+      lineIndex: _lineIndex,
+      episodeIndex: safeEpisodeIdx,
+      positionMs: _position.inMilliseconds,
+    );
+  }
+
   Future<void> _toggleOrientation() async {
-    if (widget.embedded) { widget.onEmbeddedExpand?.call(); return; }
+    if (widget.embedded) {
+      if (widget.onEmbeddedExpandWithState != null) {
+        widget.onEmbeddedExpandWithState!(_currentEmbeddedPlaybackState());
+      } else {
+        widget.onEmbeddedExpand?.call();
+      }
+      return;
+    }
     if (_desktop) {
       try {
         await _desktopWindow!.toggle();
@@ -4752,7 +6027,7 @@ class _PlayerScreenState extends State<PlayerScreen>
           final ok = await _castController.castToDevice(
             device: device,
             mediaUrl: castUrl,
-            title: '${widget.video.title} · ${_currentEpisode.name}',
+            title: '${_activeVideo.title} · ${_currentEpisode.name}',
             headers: _activeResolvedHeaders,
             initialPosition: _position,
             totalDuration: _duration,
@@ -4778,17 +6053,18 @@ class _PlayerScreenState extends State<PlayerScreen>
   }
 
   Future<void> _handleFavoriteTap(Rect? anchorRect) async {
-    final next = await toggleAccountFavorite(context, widget.storage, widget.site, widget.video);
+    final next = await toggleAccountFavorite(context, widget.storage, _activeSite, _activeVideo);
     if (next == null || !mounted) return;
     setState(() => _isFavorite = next);
     if (next) {
       unawaited(
         FavoritePostcardFlightOverlay.show(
           context,
-          title: widget.video.title,
-          posterUrl: widget.video.poster,
-          year: widget.video.year,
+          title: _activeVideo.title,
+          posterUrl: _activeVideo.poster,
+          year: _activeVideo.year,
           originRect: anchorRect,
+          isPrivate: _isPrivateBackdrop,
         ),
       );
     } else {
@@ -4798,13 +6074,19 @@ class _PlayerScreenState extends State<PlayerScreen>
 
   void _handleDownloadTap(Rect? anchorRect) {
     if (_isLiveStream) return;
+    if (_activeSite.isEffectivelyPrivate ||
+        widget.site.isEffectivelyPrivate ||
+        AiService.instance.isPrivacySessionActive) {
+      _showHud('隐私分组暂不支持离线下载');
+      return;
+    }
     _cancelTransientInteractions(GestureInterruptReason.dialogOpened);
     final parses = widget.storage.loadSavedConfig()?.parses ?? const [];
     final line = _currentLine;
     final currentEp = _currentEpisode;
     final existingCurrent = DownloadService.instance.taskFor(
-      widget.site.key,
-      widget.video.id,
+      _activeSite.key,
+      _activeVideo.id,
       line.name,
       _episodeIndex,
     );
@@ -4828,8 +6110,8 @@ class _PlayerScreenState extends State<PlayerScreen>
                   onTap: () {
                     HapticFeedback.lightImpact();
                     final added = DownloadService.instance.enqueue(
-                      site: widget.site,
-                      video: widget.video,
+                      site: _activeSite,
+                      video: _activeVideo,
                       line: line,
                       episodeIndexes: [_episodeIndex],
                       parses: parses,
@@ -4920,8 +6202,8 @@ class _PlayerScreenState extends State<PlayerScreen>
                           onTap: () {
                             HapticFeedback.selectionClick();
                             final added = DownloadService.instance.enqueue(
-                              site: widget.site,
-                              video: widget.video,
+                              site: _activeSite,
+                              video: _activeVideo,
                               line: line,
                               episodeIndexes: [i],
                               parses: parses,
@@ -5013,6 +6295,7 @@ class _PlayerScreenState extends State<PlayerScreen>
     if (next == null || next < 0 || next >= _currentLine.episodes.length) {
       return;
     }
+    _userNavigationGen++;
     _saveProgress(immediate: true, syncImmediate: false);
     _failedLinesForEpisode.clear();
     _failedLiveEpisodes.clear();
@@ -5094,7 +6377,7 @@ class _PlayerScreenState extends State<PlayerScreen>
     if (!kIsWeb &&
         (defaultTargetPlatform == TargetPlatform.iOS ||
             defaultTargetPlatform == TargetPlatform.macOS)) {
-      return kernel == 'exo' ? 'videotoolbox' : 'auto-safe';
+      return kernel == 'ijk' ? 'videotoolbox-copy' : 'videotoolbox';
     }
     return switch (kernel) {
       'ijk' => 'auto-copy',
@@ -5276,49 +6559,30 @@ class _PlayerScreenState extends State<PlayerScreen>
     } catch (_) {}
   }
 
-  static int _rankVariantQuality(CmsEpisode v) {
-    final lower = '${v.name} ${v.url}'.toLowerCase();
-    if (lower.contains('原画') || lower.contains('raw') || lower.contains('original')) {
-      return 100;
-    }
-    if (lower.contains('4k') || lower.contains('2160') || lower.contains('uhd')) {
-      return 90;
-    }
-    if (lower.contains('2k') || lower.contains('1440')) {
-      return 80;
-    }
-    if (lower.contains('蓝光') || lower.contains('高码') || lower.contains('hdr')) {
-      return 75;
-    }
-    if (lower.contains('超清') || lower.contains('super') || lower.contains('1080')) {
-      return 60;
-    }
-    if (lower.contains('高清') || lower.contains('high') || lower.contains('720')) {
-      return 40;
-    }
-    if (lower.contains('标清') || lower.contains('low') || lower.contains('480')) {
-      return 20;
-    }
-    return 10;
-  }
-
   CmsEpisode _selectBestQualityVariant(CmsEpisode resolved) {
     if (resolved.variants.isEmpty) return resolved;
-    CmsEpisode best = resolved.variants.first;
-    int bestRank = _rankVariantQuality(best);
-    for (final v in resolved.variants.skip(1)) {
-      final r = _rankVariantQuality(v);
-      if (r > bestRank) {
-        best = v;
-        bestRank = r;
+    final orderedVariants = widget.storage.orderQualityVariants(
+      resolved.variants,
+    );
+    if (widget.storage.preferredQuality == 'default') {
+      return resolved;
       }
+    final best = orderedVariants.first;
+    if (best.url == resolved.url) {
+      return CmsEpisode(
+        name: resolved.name,
+        url: resolved.url,
+        headers: resolved.headers,
+        variants: orderedVariants,
+        externalAudioUrl: resolved.externalAudioUrl,
+        playbackSession: resolved.playbackSession,
+      );
     }
-    if (best.url == resolved.url) return resolved;
     return CmsEpisode(
       name: resolved.name,
       url: best.url,
       headers: best.headers,
-      variants: resolved.variants,
+      variants: orderedVariants,
       externalAudioUrl: best.externalAudioUrl.isNotEmpty
           ? best.externalAudioUrl
           : resolved.externalAudioUrl,
@@ -5396,6 +6660,7 @@ class _PlayerScreenState extends State<PlayerScreen>
     _releaseRootTabSuppression?.call();
     _releaseRootTabSuppression = null;
     WindowsTrayService.hideToTrayRevision.removeListener(_onHideToTray);
+    WindowsTrayService.unregisterBeforeExitHook(_prepareForWindowExit);
     if (!widget.embedded) WindowsImmersiveFrame.interactionLocked.value = false;
     if (_windowsDarkSurfaceApplied) {
       _windowsDarkSurfaceApplied = false;
@@ -5458,6 +6723,7 @@ class _PlayerScreenState extends State<PlayerScreen>
       widget.storage.danmuSourcesRevision.removeListener(
         _onDanmuSourcesRevisionChanged,
       );
+      AiService.instance.removeListener(_onPlayerAiStateChanged);
     }
     _castController.removeListener(_onCastStateChanged);
     _castController.dispose();
@@ -5500,7 +6766,10 @@ class _PlayerScreenState extends State<PlayerScreen>
     _iosAvPlayerController = null;
     iosAvPlayerController?.removeListener(_onIosAvPlayerChanged);
     _winQualityController.removeListener(_onHudSubstateChanged);
+    _winQualityController.detachPlayer();
+    if (_ownsWinQualityController) {
     _winQualityController.dispose();
+    }
     _detachLiveVideoOutputObservers();
     for (final sub in _playerSubscriptions) {
       unawaited(sub.cancel());
@@ -5509,11 +6778,13 @@ class _PlayerScreenState extends State<PlayerScreen>
     _playerFocusScopeNode.dispose();
     _playerFocusNode.dispose();
     _desktopSliderFocusNode.dispose();
+    _ohosPanelMedia.dispose();
     _portraitToolsScrollController.dispose();
     _startup.cancel();
     _midPlaybackStallTimer?.cancel();
     PlaybackWakelock.setEnabled(false);
     if (_sourceAbort?.isCompleted == false) _sourceAbort!.complete();
+    if (_crossSiteAbort?.isCompleted == false) _crossSiteAbort!.complete();
     WidgetsBinding.instance.removeObserver(this);
     _hideTimer?.cancel();
     _hudUnmountTimer?.cancel();
@@ -5542,8 +6813,23 @@ class _PlayerScreenState extends State<PlayerScreen>
     _smbStreamProxy = null;
     _offlineHlsLease = null;
     _blurayChapters = const [];
+    final disposingPlatform = _player.platform;
+    if (disposingPlatform is MdkPlatformPlayer) {
+      disposingPlatform.cancelPendingOpen();
+    }
+    Future<void>? ohosRelease;
+    if (disposingPlatform is OhosPlatformPlayer && !_playerDisposed) {
+      // A slow open may never reply after navigation. Release its decoder as
+      // soon as the route is removed, independently of the media work queue.
+      _playerDisposed = true;
+      ohosRelease = _player.dispose();
+    }
+    _aiSubtitleClockMsNotifier.dispose();
+    _aiSubtitleStateRevision.dispose();
+    final playerAtDispose = _player;
     _mediaChanges.whenComplete(() async {
       try {
+        await ohosRelease;
         try {
           if (!OhosRuntime.isOhos &&
               (anime4kController.isAvailableForPlayer(_player) ||
@@ -5558,12 +6844,30 @@ class _PlayerScreenState extends State<PlayerScreen>
             anime4kController.dispose();
           }
         }
+        if (iosAvPlayerController != null) {
+          try {
+            await iosAvPlayerController.setSuppressNativeSubtitleRendering(
+              false,
+              force: true,
+            );
+          } catch (_) {}
         if (widget.debugIosAvPlayerController == null) {
-          iosAvPlayerController?.dispose();
+            try {
+              await iosAvPlayerController.stop();
+            } catch (_) {}
+            iosAvPlayerController.dispose();
         }
-        if (!_playerDisposed) {
+        }
+        if (!_playerDisposed &&
+            !(_isWindowsExitHookHost &&
+                WindowsTrayService.isNativeDestroyStarted)) {
           _playerDisposed = true;
           await _player.dispose();
+          if (!identical(playerAtDispose, _player)) {
+            try {
+              await playerAtDispose.dispose();
+            } catch (_) {}
+          }
         }
       } finally {
         try {
@@ -5803,11 +7107,18 @@ class _PlayerScreenState extends State<PlayerScreen>
       return;
     }
 
+    final useFakeClock = _usesTestWidgetClock;
+    if (useFakeClock) {
+      if (!_desktopKeySeek.isActive) {
+        _desktopKeyClockMs = 1000;
+      }
+    } else {
     final wall = DateTime.now().millisecondsSinceEpoch;
     if (!_desktopKeySeek.isActive) {
       _desktopKeyClockMs = wall;
     } else if (wall > _desktopKeyClockMs) {
       _desktopKeyClockMs = wall;
+    }
     }
 
     final preview = _desktopKeySeek.onKeyDownOrRepeat(
@@ -5836,8 +7147,12 @@ class _PlayerScreenState extends State<PlayerScreen>
           _desktopKeyTickTimer = null;
           return;
         }
+        if (useFakeClock) {
+          _desktopKeyClockMs += 50;
+        } else {
         final nowWall = DateTime.now().millisecondsSinceEpoch;
         _desktopKeyClockMs = math.max(nowWall, _desktopKeyClockMs + 50);
+        }
         final updated = _desktopKeySeek.updatePreview(_desktopKeyClockMs);
         if (updated.isHoldPreview) {
           setState(() {
@@ -5857,9 +7172,11 @@ class _PlayerScreenState extends State<PlayerScreen>
     }
     _desktopKeyTickTimer?.cancel();
     _desktopKeyTickTimer = null;
+    if (!_usesTestWidgetClock) {
     final wall = DateTime.now().millisecondsSinceEpoch;
     if (wall > _desktopKeyClockMs) {
       _desktopKeyClockMs = wall;
+    }
     }
     final wasHold = _desktopKeySeek.isScrubbing;
     final dir = _desktopKeySeek.direction;
@@ -5935,6 +7252,8 @@ class _PlayerScreenState extends State<PlayerScreen>
   void _seekPlayer(Duration target, {bool saveProgressOnSuccess = false}) {
     final clampedMs = math.max(0, target.inMilliseconds);
     final clamped = Duration(milliseconds: clampedMs);
+    _clearAiLiveSubtitleLine();
+    _syncAiSubtitleClockMs(clampedMs);
     if (_usingAvPlayer) {
       final avCtrl = _iosAvPlayerController;
       if (avCtrl != null) {
@@ -6154,6 +7473,11 @@ class _PlayerScreenState extends State<PlayerScreen>
     unawaited(_reloadDanmuSettingsFromStorage());
   }
 
+  void _onPlayerAiStateChanged() {
+    if (!mounted) return;
+    setState(() {});
+  }
+
   Future<void> _reloadDanmuSettingsFromStorage() async {
     try {
       final loaded = await DanmuPrefs.load();
@@ -6206,9 +7530,9 @@ class _PlayerScreenState extends State<PlayerScreen>
       return List<int>.generate(count, (i) => i, growable: false);
     }
     final override = widget.storage.getSeriesScrapeOverride(
-      widget.site.key,
-      widget.video.id,
-      isPrivate: widget.site.isEffectivelyPrivate,
+      _activeSite.key,
+      _activeVideo.id,
+      isPrivate: _activeSite.isEffectivelyPrivate,
     );
     final scrape = _scrapeLineEpisodesFor(_currentLine, override: override);
     final sortByScraped =
@@ -6672,10 +7996,10 @@ class _PlayerScreenState extends State<PlayerScreen>
     // Persist BOTH the per-episode manually chosen danmu binding (source +
     // boundEpisodeId) keyed by stable file/item identity AND the series-level
     // anime binding so saving, refreshing, or resuming keeps this exact choice.
-    if (!widget.site.isEffectivelyPrivate) {
+    if (!_activeSite.isEffectivelyPrivate) {
       final existing = widget.storage.getSeriesScrapeOverride(
-            widget.site.key,
-            widget.video.id,
+            _activeSite.key,
+            _activeVideo.id,
             isPrivate: false,
           ) ??
           const SeriesScrapeOverride();
@@ -6709,8 +8033,8 @@ class _PlayerScreenState extends State<PlayerScreen>
       );
       unawaited(
         widget.storage.saveSeriesScrapeOverride(
-          widget.site.key,
-          widget.video.id,
+          _activeSite.key,
+          _activeVideo.id,
           updated,
         ),
       );
@@ -6720,18 +8044,18 @@ class _PlayerScreenState extends State<PlayerScreen>
   void _updateDanmuEpisodeOffset(int nextOffset) {
     final clamped = nextOffset.clamp(-500, 500);
     _activeDanmuEpisodeOffset = clamped;
-    if (!widget.site.isEffectivelyPrivate) {
+    if (!_activeSite.isEffectivelyPrivate) {
       final existing = widget.storage.getSeriesScrapeOverride(
-        widget.site.key,
-        widget.video.id,
+        _activeSite.key,
+        _activeVideo.id,
         isPrivate: false,
       );
       final updated = (existing ?? const SeriesScrapeOverride())
           .copyWith(episodeOffset: clamped);
       unawaited(
         widget.storage.saveSeriesScrapeOverride(
-          widget.site.key,
-          widget.video.id,
+          _activeSite.key,
+          _activeVideo.id,
           updated,
         ),
       );
@@ -6945,8 +8269,16 @@ class _PlayerScreenState extends State<PlayerScreen>
             initialSettings: _danmuSettings,
             currentMatchSummary: matchSummary,
             episodeOffset: matchCtx?.episodeOffset ?? _activeDanmuEpisodeOffset,
-            initialSearchKeyword: matchCtx?.effectiveTitle ?? widget.video.title,
+            initialSearchKeyword: matchCtx?.effectiveTitle ?? _activeVideo.title,
             initialEpisodeNumber: matchCtx?.scrapedEpisodeNumber,
+            onOpenAiMatch: (!_isLiveStream &&
+                    _canUsePlayerAi &&
+                    AiService.instance.config.danmuMatchEnabled)
+                ? () {
+                    Navigator.of(ctx).pop();
+                    _openAiDanmuMatchSheet();
+                  }
+                : null,
             onEpisodeOffsetChanged: _isLiveStream
                 ? null
                 : (offset) {
@@ -6977,8 +8309,16 @@ class _PlayerScreenState extends State<PlayerScreen>
         initialSettings: _danmuSettings,
         currentMatchSummary: matchSummary,
         episodeOffset: matchCtx?.episodeOffset ?? _activeDanmuEpisodeOffset,
-        initialSearchKeyword: matchCtx?.effectiveTitle ?? widget.video.title,
+        initialSearchKeyword: matchCtx?.effectiveTitle ?? _activeVideo.title,
         initialEpisodeNumber: matchCtx?.scrapedEpisodeNumber,
+        onOpenAiMatch: (!_isLiveStream &&
+                _canUsePlayerAi &&
+                AiService.instance.config.danmuMatchEnabled)
+            ? () {
+                Navigator.of(context).pop();
+                _openAiDanmuMatchSheet();
+              }
+            : null,
         onEpisodeOffsetChanged: _isLiveStream
             ? null
             : (offset) {
@@ -7356,6 +8696,7 @@ class _PlayerScreenState extends State<PlayerScreen>
               )
             : subtitleOverlay);
 
+    final ohosPlatform = _player.platform;
     final videoStack = LayoutBuilder(
       builder: (stackCtx, stackConstraints) {
         final nextViewport = stackConstraints.biggest;
@@ -7367,11 +8708,21 @@ class _PlayerScreenState extends State<PlayerScreen>
           _lastVideoStackViewport = nextViewport;
           _scheduleSyncNativeSubtitleState();
         }
+        // Keep the whole native frame visible, including burned-in or bitmap
+        // subtitles. Text cues follow the same sheet edge in Flutter.
+        final panelInset = math.min(_ohosPanelHeight, nextViewport.height * .90);
+        final captionInset = panelInset > 0
+            ? panelInset + 6
+            : math.min(nextViewport.height * .55,
+                viewPadding.bottom + (_controlsVisible ? (isLandscape ? 78.0 : 132.0) : 16.0));
         return Stack(
           key: const Key('player-video-stack'),
           fit: StackFit.expand,
           children: [
-            Center(
+            Padding(
+              key: const Key('ohos-video-safe-area'),
+              padding: EdgeInsets.only(bottom: panelInset),
+              child: Center(
               key: const Key('player-video-surface-layer'),
               child: RepaintBoundary(
                 child: _usingAvPlayer &&
@@ -7381,13 +8732,73 @@ class _PlayerScreenState extends State<PlayerScreen>
                         key: const Key('ios-avplayer-surface'),
                       )
                     : _videoKernel.buildVideoSurface(
-                        fit: _fit,
+                          fit: panelInset > 0 ? BoxFit.contain : _fit,
                         videoWidth: _videoWidth,
                         videoHeight: _videoHeight,
                         externalSubtitleOverlay: !OhosRuntime.isOhos,
                       ),
               ),
             ),
+            ),
+            if (_usesOhosAvPlayer && !_isLiveStream)
+              IgnorePointer(
+                child: AnimatedSwitcher(
+                  key: ValueKey(('ohosCover', _playSession)),
+                  duration: reduceMotion || !OhosRuntime.supportsInteractiveMaterials
+                      ? const Duration(milliseconds: 80)
+                      : const Duration(milliseconds: 160),
+                  child: _ohosRenderedFirstFrame
+                      ? const SizedBox.shrink()
+                      : SizedBox.expand(
+                          key: const Key('ohos-waiting-for-frame'),
+                          child: widget.initialCover != null &&
+                                  _activeSite.key == widget.site.key &&
+                                  _activeSite.subscriptionId == widget.site.subscriptionId &&
+                                  _activeSite.sourceApi == widget.site.sourceApi &&
+                                  _activeVideo.id == widget.video.id
+                              ? widget.initialCover
+                              : OhosHeroArtwork.backdrop(site: _activeSite, video: _activeVideo),
+                        ),
+                ),
+              ),
+            if (_usesOhosAvPlayer && !widget.embedded &&
+                !OhosRuntime.isSmartScreenHardware && !isLandscape &&
+                viewPadding.top > 0)
+              Positioned(
+                left: 0, right: 0, top: 0, height: viewPadding.top,
+                child: IgnorePointer(
+                  child: AnnotatedRegion<SystemUiOverlayStyle>(
+                    value: const SystemUiOverlayStyle(
+                      statusBarColor: Colors.transparent,
+                      statusBarIconBrightness: Brightness.light,
+                      statusBarBrightness: Brightness.dark,
+                    ),
+                    child: ColoredBox(
+                      key: const Key('ohos-player-status-bar'),
+                      color: reduceMotion || !OhosRuntime.supportsInteractiveMaterials
+                          ? const Color(0xFF151515)
+                          : const Color(0x99000000),
+                    ),
+                  ),
+                ),
+              ),
+            if (_usesOhosPhonePanels && ohosPlatform is OhosPlatformPlayer)
+              Positioned(
+                bottom: captionInset, left: 16, right: 16,
+                child: IgnorePointer(child: ValueListenableBuilder<String>(
+                  valueListenable: ohosPlatform.caption,
+                  builder: (_, text, __) => text.isEmpty ? const SizedBox.shrink()
+                      : Center(child: DecoratedBox(
+                          decoration: BoxDecoration(color: Colors.black87, borderRadius: BorderRadius.circular(4)),
+                          child: Padding(padding: const EdgeInsets.symmetric(horizontal: 8, vertical: 3),
+                            child: Text(text, key: const Key('ohos-caption'), textAlign: TextAlign.center,
+                              maxLines: nextViewport.height - captionInset < 64 ? 1 : 3,
+                              overflow: TextOverflow.ellipsis,
+                              style: const TextStyle(color: Colors.white, fontSize: 18, height: 1.2)),
+                          ),
+                        )),
+                )),
+              ),
             // M3b: DanmuLayer strictly ABOVE video surface and BELOW subtitles & HUD.
             if (activeDanmuWidget != null && !OhosRuntime.isOhos)
               Positioned.fill(
@@ -7395,10 +8806,19 @@ class _PlayerScreenState extends State<PlayerScreen>
                 child: IgnorePointer(child: activeDanmuWidget),
               ),
             // M3b: Subtitles strictly ABOVE DanmuLayer and BELOW HUD overlays.
-            if (positionedSubtitleChild != null)
+            if (positionedSubtitleChild != null && !_hasActiveAiSubtitleOverlay)
               Positioned.fill(
                 key: const Key('player-subtitle-layer'),
                 child: IgnorePointer(child: positionedSubtitleChild),
+              ),
+            if (_hasActiveAiSubtitleOverlay)
+              Positioned.fill(
+                key: const Key('player-ai-subtitle-overlay'),
+                child: IgnorePointer(
+                  child: _buildAiSubtitleOverlayWidget(
+                    bottomPadding: subtitleBottomPadding,
+                  ),
+                ),
               ),
         if (_playerBrightness < 0.995)
           IgnorePointer(
@@ -7485,7 +8905,7 @@ class _PlayerScreenState extends State<PlayerScreen>
                                 const SizedBox(width: 9),
                                 Flexible(
                                   child: Text(
-                                    '正在加载 ${_currentScrapedEpisode().compactLabel(singleItemMovie: _currentLine.episodes.length <= 1)}…',
+                                    '正在加载 ${_currentScrapedEpisode().compactLabel(singleItemMovie: _currentLine.episodes.length <= 1, multiVersionMovie: _isMultiVersionMovie)}…',
                                     maxLines: 1,
                                     overflow: TextOverflow.ellipsis,
                                     style: const TextStyle(
@@ -7553,7 +8973,7 @@ class _PlayerScreenState extends State<PlayerScreen>
                         const SizedBox(width: 9),
                         Flexible(
                           child: Text(
-                            '正在加载 ${_isLiveStream ? _currentEpisode.name : _currentScrapedEpisode().compactLabel(singleItemMovie: _currentLine.episodes.length <= 1)}…',
+                            '正在加载 ${_isLiveStream ? _currentEpisode.name : _currentScrapedEpisode().compactLabel(singleItemMovie: _currentLine.episodes.length <= 1, multiVersionMovie: _isMultiVersionMovie)}…',
                             maxLines: 1,
                             overflow: TextOverflow.ellipsis,
                             style: const TextStyle(
@@ -7889,6 +9309,7 @@ class _PlayerScreenState extends State<PlayerScreen>
       canPop: !_screenLocked,
       onPopInvokedWithResult: (didPop, _) {
         if (didPop) {
+          _videoKernel.ohosPlatform?.beginRouteExit();
           _cancelTransientInteractions(GestureInterruptReason.backExit);
           unawaited(_mobileChrome.setOrientationMonitoring(false));
           unawaited(_saveProgress(immediate: true));
@@ -8404,7 +9825,8 @@ class _PlayerScreenState extends State<PlayerScreen>
                                   controller: _castController,
                                   episodeLabel:
                                       '${_currentEpisode.name} · ${_currentLine.name}',
-                                  posterUrl: widget.video.poster,
+                                  posterUrl: _activeVideo.poster,
+                                  isPrivate: _isPrivateBackdrop,
                                   halfScreen: true,
                                   onBack: () async {
                                     await _saveProgress(immediate: true);
@@ -8779,7 +10201,8 @@ class _PlayerScreenState extends State<PlayerScreen>
                                   controller: _castController,
                                   episodeLabel:
                                       '${_currentEpisode.name} · ${_currentLine.name}',
-                                  posterUrl: widget.video.poster,
+                                  posterUrl: _activeVideo.poster,
+                                  isPrivate: _isPrivateBackdrop,
                                   onBack: () async {
                                     await _saveProgress(immediate: true);
                                     if (context.mounted) _exitPlayer();
@@ -9789,8 +11212,8 @@ class _PlayerScreenState extends State<PlayerScreen>
               ),
             ),
           ),
-          if (widget.video.poster.trim().isNotEmpty ||
-              widget.video.title.trim().isNotEmpty)
+          if (_activeVideo.poster.trim().isNotEmpty ||
+              (!_isPrivateBackdrop && _activeVideo.title.trim().isNotEmpty))
             Positioned.fill(
               child: IgnorePointer(
                 child: RepaintBoundary(
@@ -9803,11 +11226,12 @@ class _PlayerScreenState extends State<PlayerScreen>
                         tileMode: TileMode.decal,
                       ),
                       child: PosterImage(
-                        url: widget.video.poster,
-                        title: widget.video.title,
-                        year: widget.video.year,
+                        url: _activeVideo.poster,
+                        title: _isPrivateBackdrop ? '' : _activeVideo.title,
+                        year: _isPrivateBackdrop ? '' : _activeVideo.year,
                         fit: BoxFit.cover,
                         forBackdrop: true,
+                        isPrivate: _isPrivateBackdrop,
                         placeholder: const SizedBox.shrink(),
                       ),
                     ),
@@ -9906,7 +11330,7 @@ class _PlayerScreenState extends State<PlayerScreen>
                   children: [
                     Expanded(
                       child: Text(
-                        widget.video.title,
+                        _activeVideo.title,
                         maxLines: 2,
                         overflow: TextOverflow.ellipsis,
                         style: TextStyle(
@@ -10108,9 +11532,9 @@ class _PlayerScreenState extends State<PlayerScreen>
 
           // 2. Circular Actor Avatar Cast List (Req 8)
           CastAvatarSection(
-            title: widget.video.title,
-            actorRaw: widget.video.actor,
-            year: widget.video.year,
+            title: _activeVideo.title,
+            actorRaw: _activeVideo.actor,
+            year: _activeVideo.year,
           ),
           const SizedBox(height: 18),
 
@@ -10376,13 +11800,13 @@ class _PlayerScreenState extends State<PlayerScreen>
         ),
         const SizedBox(height: 14),
         if (CmsClient.needsSourceVerification(
-          widget.site,
+          _activeSite,
           _playbackErrorCause,
         )) ...[
           SourceVerificationButton(
             key: ValueKey('verification-$_playSession'),
             client: _client,
-            site: widget.site,
+            site: _activeSite,
             onVerified: () => _openCurrentEpisode(
               resumeMs: _pendingResumeMs,
             ),
@@ -10600,14 +12024,16 @@ class _PlayerScreenState extends State<PlayerScreen>
       final currentDownload = _isLiveStream
           ? null
           : DownloadService.instance.taskFor(
-              widget.site.key,
-              widget.video.id,
+              _activeSite.key,
+              _activeVideo.id,
               _currentLine.name,
               _episodeIndex,
             );
       return IosPlayerChrome(
         title: _displayTitle,
-        episodeName: _currentEpisode.name,
+        episodeName: _isMultiVersionMovie
+            ? _currentScrapedEpisode().movieVersionLabel
+            : _currentEpisode.name,
         lineName: _currentLine.name,
         isLive: _isLiveStream,
         playing: _playing,
@@ -10646,19 +12072,43 @@ class _PlayerScreenState extends State<PlayerScreen>
         onPipTap: _isIosPlayerPlatform
             ? () => unawaited(_handleIosPipTap())
             : null,
-        engineLabel: _usingAvPlayer ? 'AVPlayer' : 'MPV',
+        engineLabel: _activeIosEngineBadgeLabel,
         isAvPlayerActive: _usingAvPlayer,
         onEngineSwitchTap: _isIosPlayerPlatform
-            ? () => unawaited(_toggleIosEngine())
+            ? () => _showIosEnginePickerSheet()
             : null,
         onEngineSwitchAnchoredTap: _isIosPlayerPlatform
-            ? (_) => unawaited(_toggleIosEngine())
+            ? (rect) => _showIosEnginePickerSheet(anchorRect: rect)
             : null,
         vocalLoudnessLabel: _vocalLoudness.shortLabelZh,
         vocalLoudnessActive: _vocalLoudness != VocalLoudnessPreset.off,
         onVocalLoudnessTap: () => _showVocalLoudnessSheet(),
         onVocalLoudnessAnchoredTap: (rect) =>
             _showVocalLoudnessSheet(anchorRect: rect),
+        toolbarItems: _iosToolbarItems,
+        isMultiVersionMovie: _isMultiVersionMovie,
+        subtitleOverlayActive: _hasActiveAiSubtitleOverlay,
+        anime4kActive: _anime4kController.iosLightweightEnabled,
+        showAiAssistantButton: _isIosPlayerPlatform &&
+            !_isLiveStream &&
+            !_activeSite.isEffectivelyPrivate &&
+            !widget.site.isEffectivelyPrivate &&
+            !AiService.instance.isPrivacySessionActive &&
+            AiService.instance.isLabUnlocked,
+        onAiAssistantTap: () => _showIosPlayerAiPopover(),
+        onAiAssistantAnchoredTap: (rect) =>
+            _showIosPlayerAiPopover(anchorRect: rect),
+        onAudioTracksTap: () => _showAudioTracksSheet(),
+        onAudioTracksAnchoredTap: (rect) =>
+            _showAudioTracksSheet(anchorRect: rect),
+        onSkipIntroOutroTap: () => _showSkipIntroOutroQuickPopover(),
+        onSkipIntroOutroAnchoredTap: (rect) =>
+            _showSkipIntroOutroQuickPopover(anchorRect: rect),
+        onAnime4kTap: _toggleIosAnime4kQuick,
+        onAnime4kAnchoredTap: (_) => _toggleIosAnime4kQuick(),
+        onSleepTimerTap: () => _showSleepTimerSheet(),
+        onSleepTimerAnchoredTap: (rect) =>
+            _showSleepTimerSheet(anchorRect: rect),
         onBack: () async {
           await _saveProgress(immediate: true);
           if (context.mounted) {
@@ -10710,7 +12160,7 @@ class _PlayerScreenState extends State<PlayerScreen>
         onLinesTap: _showLinesSheet,
         onSpeedTap: _showSpeedSheet,
         onDanmuToggle: _handleDanmuToggle,
-        onDanmuSettingsTap: _handleDanmuSettingsTap,
+        onDanmuSettingsTap: () => _showDanmuAndSubtitleQuickPopover(),
         onAspectAndStrategyTap: _showAspectAndStrategySheet,
         onAudioSubtitleTap: _showAudioSubtitleQuickSheet,
         onMoreTap: _showIosMoreMenu,
@@ -10725,7 +12175,7 @@ class _PlayerScreenState extends State<PlayerScreen>
         onEpisodesAnchoredTap: (rect) => _showEpisodesSheet(anchorRect: rect),
         onLinesAnchoredTap: (rect) => _showLinesSheet(anchorRect: rect),
         onDanmuSettingsAnchoredTap: (rect) =>
-            _handleDanmuSettingsTap(anchorRect: rect),
+            _showDanmuAndSubtitleQuickPopover(anchorRect: rect),
         onAspectAnchoredTap: (rect) =>
             _showAspectAndStrategySheet(anchorRect: rect),
         onAudioSubtitleAnchoredTap: (rect) =>
@@ -11208,11 +12658,11 @@ class _PlayerScreenState extends State<PlayerScreen>
     final trackSection = Column(
       mainAxisSize: MainAxisSize.min,
       children: [
-        if (_lines.length > 1 || !live)
+        if (_lines.length > 1 || _hasLiveChannelCatalog || !live)
           DesktopMoreMenuRow(
             icon: CupertinoIcons.layers_alt,
-            label: '切换线路',
-            valueText: _currentLine.name,
+            label: _hasLiveChannelCatalog ? '切换频道' : '切换线路',
+            valueText: _hasLiveChannelCatalog ? _displayTitle : _currentLine.name,
             onTap: () => closeAndRun(_showLinesSheet),
           ),
         if (_qualityChoices.length > 1)
@@ -11360,11 +12810,21 @@ class _PlayerScreenState extends State<PlayerScreen>
             currentPreset: _winQualityController.loudnessPreset,
             onSelected: (preset) {
               unawaited(() async {
-                await _winQualityController.applyLoudnessPreset(
+                final ok = await _winQualityController.applyLoudnessPreset(
                   _player,
                   preset,
                 );
-                if (mounted) _showHud('人声响度：${preset.labelZh}');
+                if (!mounted) return;
+                if (ok) {
+                  _showHud(
+                    '人声增强：${_winQualityController.loudnessPreset.labelZh}',
+                  );
+                } else {
+                  _showHud(
+                    _winQualityController.lastWarning ??
+                        WindowsVideoQualityController.audioFallbackWarningZh,
+                  );
+                }
               }());
             },
           ),
@@ -11438,8 +12898,19 @@ class _PlayerScreenState extends State<PlayerScreen>
       audioLoudnessPreset: _winQualityController.loudnessPreset,
       onAudioLoudnessChanged: (preset) {
         unawaited(() async {
-          await _winQualityController.applyLoudnessPreset(_player, preset);
-          if (mounted) _showHud('人声响度：${preset.labelZh}');
+          final ok = await _winQualityController.applyLoudnessPreset(
+            _player,
+            preset,
+          );
+          if (!mounted) return;
+          if (ok) {
+            _showHud('人声增强：${_winQualityController.loudnessPreset.labelZh}');
+          } else {
+            _showHud(
+              _winQualityController.lastWarning ??
+                  WindowsVideoQualityController.audioFallbackWarningZh,
+            );
+          }
         }());
       },
       topHeader: _buildTopHeader(
@@ -11459,6 +12930,7 @@ class _PlayerScreenState extends State<PlayerScreen>
       onPlayPause: _enginePlayOrPause,
       onVolumeTap: _showWindowsVolume,
       onEpisodesTap: _showEpisodesSheet,
+      onSwitchSourceTap: _isLiveStream ? null : _showCrossSiteSourcesSheet,
       onSpeedTap: _showSpeedSheet,
       onSubtitlesTap: _showSubtitleTracksSheet,
       onSleepTimerTap: _showSleepTimerSheet,
@@ -11633,7 +13105,7 @@ class _PlayerScreenState extends State<PlayerScreen>
                 children: [
                   Flexible(
                     child: Text(
-                      widget.video.title,
+                      _displayTitle,
                       maxLines: 1,
                       overflow: TextOverflow.ellipsis,
                       style: TextStyle(
@@ -11654,7 +13126,8 @@ class _PlayerScreenState extends State<PlayerScreen>
                     ),
                   ] else if (_videoSpecsLabel.isNotEmpty) ...[
                     SizedBox(width: 8 * scale),
-                    AppleGlassSurface(
+                    Flexible(
+                      child: AppleGlassSurface(
                       key: const Key('player-video-specs'),
                       padding: EdgeInsets.symmetric(
                         horizontal: 7.5 * scale,
@@ -11671,6 +13144,7 @@ class _PlayerScreenState extends State<PlayerScreen>
                           fontWeight: FontWeight.w600,
                         ),
                       ),
+                    ),
                     ),
                   ],
                   if (_isLiveStream) ...[
@@ -11932,6 +13406,43 @@ class _PlayerScreenState extends State<PlayerScreen>
     );
   }
 
+  Widget _playbackControlSurface({
+    required Key key,
+    required double radius,
+    required Widget child,
+    double? width,
+    double? height,
+    EdgeInsets? padding,
+  }) {
+    if (_usesOhosAvPlayer) {
+      final solid = MediaQuery.disableAnimationsOf(context) ||
+          !OhosRuntime.supportsInteractiveMaterials || _isEffectiveReduceTransparency(context);
+      return Container(
+        key: key,
+        width: width,
+        height: height,
+        padding: padding,
+        clipBehavior: Clip.antiAlias,
+        decoration: BoxDecoration(
+          // White labels retain contrast even over HDR white frames.
+          color: solid ? const Color(0xFF181C23) : const Color(0xEB181C23),
+          border: Border.all(color: const Color(0x50798493)),
+          borderRadius: BorderRadius.circular(radius),
+        ),
+        child: child,
+      );
+    }
+    if (padding != null) {
+      return AppleGlassSurface(
+        key: key, padding: padding, borderRadius: BorderRadius.circular(radius), child: child,
+      );
+    }
+    return LiquidGlass(
+      key: key, width: width, height: height, borderRadius: radius,
+      tint: const Color(0x47141418), blur: 18, child: child,
+    );
+  }
+
   /// Standalone floating Progress Bar capsule with Fullscreen / Orientation toggle button.
   Widget _buildProgressBarCapsule(
     BuildContext context,
@@ -11956,13 +13467,13 @@ class _PlayerScreenState extends State<PlayerScreen>
 
     return ConstrainedBox(
       constraints: BoxConstraints(maxWidth: 740 * scale),
-      child: AppleGlassSurface(
+      child: _playbackControlSurface(
         key: const Key('player-progress-bar'),
         padding: EdgeInsets.symmetric(
           horizontal: 16 * scale,
           vertical: 8 * scale,
         ),
-        borderRadius: BorderRadius.circular(22 * scale),
+        radius: 22 * scale,
         child: Row(
           children: [
             Text(
@@ -12124,8 +13635,12 @@ class _PlayerScreenState extends State<PlayerScreen>
           live ? '信号' : '选集',
           _showEpisodesSheet,
         ),
-      if (_lines.length > 1 || !live)
-        _PlayerAction(CupertinoIcons.layers_alt_fill, '线路', _showLinesSheet),
+      if (_lines.length > 1 || _hasLiveChannelCatalog || !live)
+        _PlayerAction(
+          CupertinoIcons.layers_alt_fill,
+          _hasLiveChannelCatalog ? '频道' : '线路',
+          _showLinesSheet,
+        ),
       _PlayerAction(
         CupertinoIcons.slider_horizontal_3,
         '策略·$_kernelShortLabel',
@@ -12243,6 +13758,15 @@ class _PlayerScreenState extends State<PlayerScreen>
       }),
     ];
 
+    if (_usesOhosPhonePanels && !live) {
+      const primary = ['选集', '线路', '音轨', '字幕'];
+      final ordered = [
+        for (final label in primary) ...actions.where((a) => a.label == label),
+        ...actions.where((a) => !primary.contains(a.label)),
+      ];
+      actions..clear()..addAll(ordered);
+    }
+
     if (isLandscape) {
       return LayoutBuilder(
         builder: (context, constraints) {
@@ -12263,13 +13787,11 @@ class _PlayerScreenState extends State<PlayerScreen>
                 );
               }
             },
-            child: LiquidGlass(
+            child: _playbackControlSurface(
               key: const Key('player-tool-dock-landscape'),
               width: dockWidth,
               height: math.min(contentH, maxH),
-              borderRadius: dockWidth / 2,
-              tint: const Color(0x47141418),
-              blur: 18,
+              radius: dockWidth / 2,
               child: AppleEdgeFade(
                 axis: Axis.vertical,
                 fadeWidth: scrollable ? 18 * scale : 0,
@@ -12298,11 +13820,9 @@ class _PlayerScreenState extends State<PlayerScreen>
             );
           }
         },
-        child: LiquidGlass(
+        child: _playbackControlSurface(
           key: const Key('player-tool-dock-portrait'),
-          borderRadius: 24 * scale,
-          tint: const Color(0x47141418),
-          blur: 18,
+          radius: 24 * scale,
           child: AppleEdgeFade(
             fadeWidth: 14 * scale,
             child: DesktopHorizontalScroller(
@@ -12337,7 +13857,7 @@ class _PlayerScreenState extends State<PlayerScreen>
   /// caption underneath; active toggles take the system tint.
   Widget _buildRailButton(_PlayerAction action, [double scale = 1.0]) {
     final tint = action.active
-        ? const Color(0xFF3E9BFF)
+        ? (_usesOhosAvPlayer ? const Color(0xFF80C0FF) : const Color(0xFF3E9BFF))
         : AppleColors.labelPrimary;
     return CupertinoButton(
       padding: EdgeInsets.zero,
@@ -12382,7 +13902,7 @@ class _PlayerScreenState extends State<PlayerScreen>
 
   Widget _buildToolTile(_PlayerAction action, [double scale = 1.0]) {
     final tint = action.active
-        ? const Color(0xFF3E9BFF)
+        ? (_usesOhosAvPlayer ? const Color(0xFF80C0FF) : const Color(0xFF3E9BFF))
         : AppleColors.labelPrimary;
     return CupertinoButton(
       padding: EdgeInsets.zero,
@@ -12501,17 +14021,17 @@ class _PlayerScreenState extends State<PlayerScreen>
       });
       if (isIntro) {
         widget.storage.setVideoSkipIntroSec(
-          widget.site.key,
-          widget.video.id,
+          _activeSite.key,
+          _activeVideo.id,
           clamped,
-          isPrivate: widget.site.isEffectivelyPrivate,
+          isPrivate: _activeSite.isEffectivelyPrivate,
         );
       } else {
         widget.storage.setVideoSkipOutroSec(
-          widget.site.key,
-          widget.video.id,
+          _activeSite.key,
+          _activeVideo.id,
           clamped,
-          isPrivate: widget.site.isEffectivelyPrivate,
+          isPrivate: _activeSite.isEffectivelyPrivate,
         );
       }
     }
@@ -12573,8 +14093,8 @@ class _PlayerScreenState extends State<PlayerScreen>
                       Expanded(
                         child: Text(
                           autoAppliedCurrentTime && tempSec == defaultSec
-                              ? '已优先默认设为当前时间 $formatted · 仅对《${widget.video.title}》独立生效'
-                              : '独立记录 · 仅对《${widget.video.title}》生效，不影响其他影片',
+                              ? '已优先默认设为当前时间 $formatted · 仅对《${_activeVideo.title}》独立生效'
+                              : '独立记录 · 仅对《${_activeVideo.title}》生效，不影响其他影片',
                           style: const TextStyle(
                             color: Color(0xFFE5F1FF),
                             fontSize: 12,
@@ -12813,7 +14333,106 @@ class _PlayerScreenState extends State<PlayerScreen>
     );
   }
 
-  void _showAudioTracksSheet() {
+  Future<int?> _openOhosPanel({
+    required String title,
+    required List<OhosPlaybackChoice> choices,
+    required int Function() selectedIndex,
+    Future<void> Function(int)? applyTrack,
+    Stream<dynamic>? trackChanges,
+    String? notice,
+    String? moreLabel,
+  }) async {
+    if (_ohosPanelOpen) return null;
+    final session = _playSession;
+    _cancelTransientInteractions(GestureInterruptReason.dialogOpened);
+    setState(() => _ohosPanelOpen = true);
+    try {
+      final picked = await showOhosPlaybackSheet(context,
+        title: title, choices: choices, selectedIndex: selectedIndex, notice: notice,
+        trackChanges: trackChanges,
+        dismissOn: _ohosPanelMedia,
+        applyTrack: applyTrack == null ? null : (i) async {
+          if (!mounted || _playSession != session) throw StateError('播放内容已变更');
+          await applyTrack(i);
+          if (!mounted || _playSession != session) throw StateError('播放内容已变更');
+        },
+        onHeight: (height) {
+          if (mounted && _ohosPanelHeight != height) setState(() => _ohosPanelHeight = height);
+        },
+        footer: moreLabel == null ? null : Builder(builder: (ctx) => TextButton(
+          onPressed: () => Navigator.of(ctx).pop(-1),
+          child: Text(moreLabel, style: const TextStyle(color: Colors.white)),
+        )),
+      );
+      return mounted && session == _playSession ? picked : null;
+    } finally {
+      if (mounted) {
+        setState(() => _ohosPanelOpen = false);
+        _scheduleHide();
+      }
+    }
+  }
+
+  Future<void> _openOhosTracks({required bool audio}) async {
+    final player = _player;
+    final ids = <String>[];
+    final choices = <OhosPlaybackChoice>[];
+    final apply = <Future<void> Function()>[];
+    void load() {
+      ids.clear();
+      choices.clear();
+      apply.clear();
+      if (audio) {
+        for (final track in player.state.tracks.audio) {
+          ids.add(track.id);
+          choices.add(OhosPlaybackChoice(
+            (track.title ?? '').isNotEmpty ? track.title! : (track.language ?? '音轨 ${track.id}'),
+            detail: track.codec,
+          ));
+          apply.add(() => player.setAudioTrack(track));
+        }
+      } else {
+        for (final track in [SubtitleTrack.no(), ...player.state.tracks.subtitle.where((s) => s.id != 'no')]) {
+          ids.add(track.id);
+          choices.add(OhosPlaybackChoice(
+            track.id == 'no' ? '关闭字幕' :
+                (track.title ?? '').isNotEmpty ? track.title! : (track.language ?? '字幕 ${track.id}'),
+            detail: track.codec,
+          ));
+          apply.add(() => player.setSubtitleTrack(track));
+        }
+      }
+    }
+
+    load();
+    // A user can open this sheet while AVPlayer is preparing. Populate it
+    // when the first tracks arrive. Afterwards keep indices tied to their
+    // original native IDs, including the item attached to a retry.
+    final updates = StreamController<void>.broadcast();
+    final discovery = player.stream.tracks.listen((_) {
+      if (ids.isEmpty || (!audio && ids.length == 1)) load();
+      updates.add(null);
+    });
+    final selection = player.stream.track.listen((_) => updates.add(null));
+    try {
+      await _openOhosPanel(
+        title: audio ? '音轨' : '字幕', choices: choices,
+        trackChanges: updates.stream,
+        selectedIndex: () => ids.indexOf(audio ? player.state.track.audio.id : player.state.track.subtitle.id),
+        applyTrack: (index) => apply[index](),
+      );
+    } finally {
+      await discovery.cancel();
+      await selection.cancel();
+      await updates.close();
+    }
+  }
+
+  void _showAudioTracksSheet({Rect? anchorRect}) {
+    if (_usesOhosPhonePanels) {
+      unawaited(_openOhosTracks(audio: true));
+      return;
+    }
     _cancelTransientInteractions(GestureInterruptReason.dialogOpened);
     if (_usingAvPlayer) {
       final avCtrl = _iosAvPlayerController;
@@ -12829,6 +14448,8 @@ class _PlayerScreenState extends State<PlayerScreen>
             context,
             title: '切换音轨',
             forceOpaque: _effectiveSheetForceOpaque,
+            anchorRect: anchorRect,
+            forceDark: true,
             options: [
               for (final t in tracks)
                 AppleNativePickerOption<IosAvPlayerTrack>(
@@ -12874,6 +14495,8 @@ class _PlayerScreenState extends State<PlayerScreen>
           context,
           title: '切换音轨',
           forceOpaque: _effectiveSheetForceOpaque,
+          anchorRect: anchorRect,
+          forceDark: true,
           options: [
             for (final t in tracks)
               AppleNativePickerOption<AudioTrack>(
@@ -12898,6 +14521,30 @@ class _PlayerScreenState extends State<PlayerScreen>
       return;
     }
     _showAudioTracksFallbackSheet(tracks, active);
+  }
+
+  Future<void> _applyTrackChoice({
+    AudioTrack? audio,
+    SubtitleTrack? subtitle,
+    required String message,
+  }) async {
+    final session = _playSession;
+    try {
+      if (subtitle != null) {
+        await _player.setSubtitleTrack(subtitle);
+      } else {
+        await _player.setAudioTrack(audio!);
+      }
+    } catch (_) {
+      if (mounted && session == _playSession) _showHud('轨道切换失败');
+      return;
+    }
+    if (!mounted || session != _playSession) return;
+    if (subtitle != null) {
+      _clearAiLiveSubtitleLine();
+      _scheduleSyncNativeSubtitleState();
+    }
+    _showHud(message);
   }
 
   void _showAudioTracksFallbackSheet(
@@ -12938,8 +14585,9 @@ class _PlayerScreenState extends State<PlayerScreen>
                           : null,
                       onTap: () {
                         Navigator.of(ctx).pop();
-                        _player.setAudioTrack(t);
-                        _showHud('已切换音轨：${label.isEmpty ? t.id : label}');
+                        unawaited(_applyTrackChoice(
+                          audio: t, message: '已切换音轨：${label.isEmpty ? t.id : label}',
+                        ));
                       },
                     );
                   }).toList(),
@@ -12992,6 +14640,10 @@ class _PlayerScreenState extends State<PlayerScreen>
   }
 
   void _showSubtitleTracksSheet() {
+    if (_usesOhosPhonePanels) {
+      unawaited(_openOhosTracks(audio: false));
+      return;
+    }
     _cancelTransientInteractions(GestureInterruptReason.dialogOpened);
     if (_usingAvPlayer) {
       final avCtrl = _iosAvPlayerController;
@@ -13033,6 +14685,7 @@ class _PlayerScreenState extends State<PlayerScreen>
             },
           );
           if (!mounted || session != _playSession || picked == null) return;
+          _clearAiLiveSubtitleLine();
           if (picked.isEmpty) {
             await avCtrl.setSubtitleTrack(null);
             _showHud('已关闭内嵌字幕');
@@ -13084,13 +14737,21 @@ class _PlayerScreenState extends State<PlayerScreen>
           },
         );
         if (!mounted || session != _playSession || picked == null) return;
+        _clearAiLiveSubtitleLine();
         _player.setSubtitleTrack(picked);
         _scheduleSyncNativeSubtitleState();
         if (picked == SubtitleTrack.no()) {
           _showHud('已关闭内嵌字幕');
         } else {
           final label = (picked.title ?? picked.language ?? picked.id).trim();
+          final isBitmap = MdkPlatformPlayer.isBitmapSubtitleCodec(picked.codec);
+          if (isBitmap && _aiLiveEmbeddedTranslateEnabled) {
+            _showHud(
+              '已切换字幕：${label.isEmpty ? picked.id : label}（图形字幕无法提取文本实时翻译，可导入外挂 .srt/.ass）',
+            );
+          } else {
           _showHud('已切换字幕：${label.isEmpty ? picked.id : label}');
+        }
         }
       }());
       return;
@@ -13120,6 +14781,7 @@ class _PlayerScreenState extends State<PlayerScreen>
                 title: '关闭内嵌字幕',
                 onTap: () {
                   Navigator.of(ctx).pop();
+                  _clearAiLiveSubtitleLine();
                   unawaited(avCtrl.setSubtitleTrack(null));
                   _showHud('已关闭内嵌字幕');
                 },
@@ -13145,6 +14807,7 @@ class _PlayerScreenState extends State<PlayerScreen>
                       : null,
                   onTap: () {
                     Navigator.of(ctx).pop();
+                    _clearAiLiveSubtitleLine();
                     unawaited(avCtrl.setSubtitleTrack(t.id));
                     _showHud('已切换字幕：${label.isEmpty ? t.id : label}');
                   },
@@ -13178,9 +14841,9 @@ class _PlayerScreenState extends State<PlayerScreen>
                 title: '关闭内嵌字幕',
                 onTap: () {
                   Navigator.of(ctx).pop();
-                  _player.setSubtitleTrack(SubtitleTrack.no());
-                  _scheduleSyncNativeSubtitleState();
-                  _showHud('已关闭内嵌字幕');
+                  unawaited(_applyTrackChoice(
+                    subtitle: SubtitleTrack.no(), message: '已关闭内嵌字幕',
+                  ));
                 },
               ),
               ...tracks.map((t) {
@@ -13201,9 +14864,9 @@ class _PlayerScreenState extends State<PlayerScreen>
                       : null,
                   onTap: () {
                     Navigator.of(ctx).pop();
-                    _player.setSubtitleTrack(t);
-                    _scheduleSyncNativeSubtitleState();
-                    _showHud('已切换字幕：${label.isEmpty ? t.id : label}');
+                    unawaited(_applyTrackChoice(
+                      subtitle: t, message: '已切换字幕：${label.isEmpty ? t.id : label}',
+                    ));
                   },
                 );
               }),
@@ -13326,10 +14989,12 @@ class _PlayerScreenState extends State<PlayerScreen>
   Future<void> _switchWindowsPlaybackEngine(
     WindowsPlaybackEngine next, {
     bool persist = true,
+    int? resumeMsOverride,
     String? customToast,
   }) async {
     if (!_isWindowsPlayerPlatform) return;
-    if (widget.debugPlayer != null) {
+    if (widget.debugPlayer != null &&
+        widget.debugWindowsKernelFactory == null) {
       if (persist) {
         await widget.storage.setWindowsPlaybackEngine(next.id);
       }
@@ -13344,19 +15009,25 @@ class _PlayerScreenState extends State<PlayerScreen>
         _videoKernel.isMdk == (next == WindowsPlaybackEngine.mdk);
     if (alreadyTarget) return;
     _switchingWindowsEngine = true;
-    final keepPos = _position.inMilliseconds >= 1000
-        ? _position.inMilliseconds
-        : _lastKnownPositionMs;
+    _userNavigationGen++;
+    final keepPos = resumeMsOverride ?? _resolveFallbackResumePositionMs();
     final keepVolume = _engineVolume100;
     final session = ++_playSession;
+    final activePlatform = _player.platform;
+    if (activePlatform is MdkPlatformPlayer) {
+      activePlatform.cancelPendingOpen();
+    }
     _allowEvents = false;
+    _hasVideoOutputForSession = false;
     if (next == WindowsPlaybackEngine.mdk) {
-      _mdkAutoFallbackTriggered = false;
+      _mdkFallbackTriggeredSession = -1;
+      _mdkAutoFallbackMediaKeys.clear();
     }
     try {
       if (persist) {
         await widget.storage.setWindowsPlaybackEngine(next.id);
       }
+      _winQualityController.detachPlayer();
       for (final sub in _playerSubscriptions) {
         unawaited(sub.cancel());
       }
@@ -13380,7 +15051,8 @@ class _PlayerScreenState extends State<PlayerScreen>
         }
       });
       if (!mounted || session != _playSession) return;
-      final nextKernel = VideoKernel.create(
+      final nextKernel = widget.debugWindowsKernelFactory?.call(next) ??
+          VideoKernel.create(
         debugVideoSurface: widget.debugVideoSurface,
         hwdec: _hardwareDecoder(_playerKernel),
         windowsEngine: next,
@@ -14071,6 +15743,19 @@ class _PlayerScreenState extends State<PlayerScreen>
         checked: _vocalLoudness != VocalLoudnessPreset.off,
         section: 0,
       ),
+      if (_isIosPlayerPlatform)
+        AppleNativePickerOption<String>(
+          value: 'engine_switch',
+          title: '播放内核：$_activeIosEngineBadgeLabel',
+          subtitle: _usingAvPlayer
+              ? '系统零拷贝硬解 · 点击切换 MDK / MPV'
+              : (_videoKernel.isMdk
+                    ? 'Metal 4K 杜比视界渲染 · 点击切换其他内核'
+                    : 'MPV 全格式解码 · 点击切换 AVPlayer / MDK'),
+          symbol: _usingAvPlayer ? 'play.rectangle.fill' : 'cpu',
+          checked: true,
+          section: 0,
+        ),
       if (_qualityChoices.length > 1)
         AppleNativePickerOption<String>(
           value: 'quality',
@@ -14166,12 +15851,88 @@ class _PlayerScreenState extends State<PlayerScreen>
         symbol: 'hand.tap.fill',
         section: 2,
       ),
+      if (_isIosPlayerPlatform)
+        AppleNativePickerOption<String>(
+          value: 'customize_toolbar',
+          title: '自定义工具栏按钮与排序',
+          subtitle: '当前已启用 ${_iosToolbarItems.length} 项按钮',
+          symbol: 'slider.horizontal.below.rectangle',
+          section: 2,
+        ),
       AppleNativePickerOption<String>(
         value: 'replay',
-        title: live ? '刷新直播流' : '从头重播本集',
+        title: live ? '刷新直播流' : (_isMultiVersionMovie ? '从头重播本片' : '从头重播本集'),
         symbol: 'arrow.clockwise',
         section: 2,
       ),
+      if (_canUsePlayerAi) ...[
+        if (!live && AiService.instance.config.danmuMatchEnabled)
+          const AppleNativePickerOption<String>(
+            value: 'ai_danmu_match',
+            title: 'AI 全网搜弹幕',
+            subtitle: '自动识别剧集并检索全网弹幕与时间轴校对',
+            symbol: 'sparkles',
+            section: 3,
+            sectionTitle: 'AI 观影助手',
+          ),
+        if (!live && AiService.instance.config.subtitleTranslateEnabled)
+          AppleNativePickerOption<String>(
+            value: 'ai_subtitle_studio',
+            title: 'AI 双语字幕（实时/外挂）',
+            subtitle: _hasActiveAiSubtitleOverlay
+                ? '正在画面直显双语字幕'
+                : '支持内封实时双语精译与外挂字幕直显',
+            symbol: 'captions.bubble.fill',
+            checked: _hasActiveAiSubtitleOverlay,
+            section: 3,
+            sectionTitle: 'AI 观影助手',
+          ),
+        if (!live && AiService.instance.config.spoilerFreeRecapEnabled) ...[
+          const AppleNativePickerOption<String>(
+            value: 'ai_watch_brief',
+            title: 'AI 零剧透看点与设定科普',
+            subtitle: '创作渊源、世界观设定与视听看点',
+            symbol: 'film.fill',
+            section: 3,
+            sectionTitle: 'AI 观影助手',
+          ),
+          const AppleNativePickerOption<String>(
+            value: 'ai_post_credits',
+            title: 'AI 片尾彩蛋与版本提示',
+            subtitle: '查询是否有片尾彩蛋及杜比/IMAX版本差异',
+            symbol: 'sparkles',
+            section: 3,
+            sectionTitle: 'AI 观影助手',
+          ),
+          const AppleNativePickerOption<String>(
+            value: 'ai_work_qa',
+            title: 'AI 自由观影问答（防剧透）',
+            subtitle: '围绕本片设定、背景或疑问自由提问',
+            symbol: 'bubble.left.and.bubble.right.fill',
+            section: 3,
+            sectionTitle: 'AI 观影助手',
+          ),
+        ],
+        if (AiService.instance.config.smartDiagnosticsEnabled)
+          const AppleNativePickerOption<String>(
+            value: 'ai_diagnostics',
+            title: 'AI 播放与源智能排障',
+            subtitle: '脱敏分析卡顿、音画异常或加载失败',
+            symbol: 'wrench.and.screwdriver.fill',
+            section: 3,
+            sectionTitle: 'AI 观影助手',
+          ),
+        if (!live)
+          for (final skill in AiService.instance.config.effectiveSkills
+              .where((s) => s.target.showsInPlayer))
+            AppleNativePickerOption<String>(
+              value: 'ai_skill:${skill.id}',
+              title: 'AI 技能：${skill.name}',
+              symbol: 'sparkles',
+              section: 3,
+              sectionTitle: 'AI 观影助手',
+            ),
+      ],
     ];
 
     void handleAction(String action) {
@@ -14179,25 +15940,15 @@ class _PlayerScreenState extends State<PlayerScreen>
         case 'sleep_timer':
           _showSleepTimerSheet(anchorRect: anchorRect);
         case 'anime4k_lightweight':
-          final next = !_anime4kController.iosLightweightEnabled;
-          unawaited(() async {
-            await _anime4kController.setIosLightweightEnabled(_player, next);
-            await widget.storage.setIosAnime4kLightweightEnabled(next);
-            if (!mounted) return;
-            _showHud(
-              next
-                  ? (_usingAvPlayer
-                        ? '已开启 Anime4K 轻超分（切至 MPV 内核生效）'
-                        : '已开启 Anime4K 轻超分')
-                  : '已关闭 Anime4K 轻超分',
-            );
-          }());
+          _toggleIosAnime4kQuick();
         case 'vocal_loudness':
           _showVocalLoudnessSheet(anchorRect: anchorRect);
+        case 'engine_switch':
+          _showIosEnginePickerSheet(anchorRect: anchorRect);
         case 'quality':
           unawaited(_showQualityChoices());
         case 'audio':
-          _showAudioTracksSheet();
+          _showAudioTracksSheet(anchorRect: anchorRect);
         case 'subtitle':
           _showSubtitleTracksSheet();
         case 'skip_intro':
@@ -14222,6 +15973,17 @@ class _PlayerScreenState extends State<PlayerScreen>
           _showHud(next ? '已开启底部常驻细进度条' : '已关闭底部常驻细进度条');
         case 'double_tap':
           _showDoubleTapSettingsSheet();
+        case 'customize_toolbar':
+          unawaited(
+            showIosPlayerToolbarCustomizeSheet(
+              context,
+              storage: widget.storage,
+              onChanged: (nextItems) {
+                if (!mounted) return;
+                setState(() => _iosToolbarItems = List<String>.of(nextItems));
+              },
+            ),
+          );
         case 'replay':
           if (live) {
             unawaited(_openCurrentEpisode());
@@ -14230,6 +15992,92 @@ class _PlayerScreenState extends State<PlayerScreen>
             _seekPlayer(Duration.zero);
             _enginePlay();
             _showHud('已从头开始播放');
+          }
+        case 'ai_subtitle_studio':
+          _openAiSubtitleStudio();
+        case 'ai_danmu_match':
+          _openAiDanmuMatchSheet();
+        case 'ai_watch_brief':
+          unawaited(
+            showIosAiWatchBriefSheet(
+              context,
+              title: _activeVideo.title,
+              year: _activeVideo.year,
+              genreOrRemarks: '${_activeVideo.tag} ${_activeVideo.remarks}'.trim(),
+              overview: _activeVideo.description,
+            ),
+          );
+        case 'ai_post_credits':
+          unawaited(
+            showIosAiPostCreditsSheet(
+              context,
+              title: _activeVideo.title,
+              year: _activeVideo.year,
+              overview: _activeVideo.description,
+            ),
+          );
+        case 'ai_work_qa':
+          unawaited(
+            showIosAiWorkQaSheet(
+              context,
+              title: _activeVideo.title,
+              year: _activeVideo.year,
+              overview: _activeVideo.description,
+            ),
+          );
+        case 'ai_similar_curate':
+          _openPlayerAiSimilarCurate();
+        case 'ai_diagnostics':
+          unawaited(
+            showIosAiDiagnosticsSheet(
+              context,
+              rawErrorText: _playbackError.trim().isNotEmpty
+                  ? _playbackError
+                  : '播放流畅度与兼容性巡检',
+              engineName: _activeIosEngineBadgeLabel,
+              mediaFormatHint: _currentScrapedEpisode().rawName,
+              hasBackupLines: _lines.length > 1,
+              onExecuteAction: (act) {
+                switch (act) {
+                  case AiDiagnosticActionId.switchToMpv:
+                    unawaited(
+                      _switchIosEngineMode(IosPlaybackEngineMode.mpv),
+                    );
+                  case AiDiagnosticActionId.switchToAvPlayer:
+                    unawaited(
+                      _switchIosEngineMode(IosPlaybackEngineMode.avPlayer),
+                    );
+                  case AiDiagnosticActionId.enableVocalLoudness:
+                    _showVocalLoudnessSheet();
+                  case AiDiagnosticActionId.switchBackupLine:
+                    _showLinesSheet();
+                  case AiDiagnosticActionId.openEpisodeScrape:
+                    unawaited(_showEpisodeScrapeSheet());
+                }
+              },
+            ),
+          );
+        default:
+          if (action.startsWith('ai_skill:')) {
+            final skillId = action.substring('ai_skill:'.length);
+            final matched = AiService.instance.config.effectiveSkills
+                .where((s) => s.id == skillId)
+                .firstOrNull;
+            if (matched != null) {
+              unawaited(
+                showIosAiCustomSkillOutputSheet(
+                  context,
+                  skill: matched,
+                  title: _activeVideo.title,
+                  year: _activeVideo.year,
+                  episode: _isMultiVersionMovie
+                      ? ''
+                      : '第 ${_currentScrapedEpisode().effectiveEpisodeNumber} 集',
+                  overview: _activeVideo.description,
+                  subtitles: _player.state.subtitle.join('\n'),
+                ),
+              );
+            }
           }
       }
     }
@@ -14388,7 +16236,7 @@ class _PlayerScreenState extends State<PlayerScreen>
         anchorRect: anchorRect,
         title: '播放选项',
         maxWidth: 304,
-        maxHeight: 336,
+        maxHeight: 488,
         forceDark: true,
         contentPadding: const EdgeInsets.fromLTRB(6, 2, 6, 6),
         builder: buildContent,
@@ -14402,6 +16250,931 @@ class _PlayerScreenState extends State<PlayerScreen>
     );
   }
 
+  void _toggleIosAnime4kQuick() {
+    final next = !_anime4kController.iosLightweightEnabled;
+    unawaited(() async {
+      await _anime4kController.setIosLightweightEnabled(_player, next);
+      await widget.storage.setIosAnime4kLightweightEnabled(next);
+      if (!mounted) return;
+      setState(() {});
+      _showHud(
+        next
+            ? (_usingAvPlayer || _videoKernel.isMdk
+                  ? '已开启 Anime4K 轻超分（切至 MPV 内核生效）'
+                  : '已开启 Anime4K 轻超分')
+            : '已关闭 Anime4K 轻超分',
+      );
+    }());
+  }
+
+  bool get _canUsePlayerAi =>
+      _isIosPlayerPlatform &&
+      !_isLiveStream &&
+      !_activeSite.isEffectivelyPrivate &&
+      !widget.site.isEffectivelyPrivate &&
+      !AiService.instance.isPrivacySessionActive &&
+      AiService.instance.isLabUnlocked;
+
+  void _openAiDanmuMatchSheet() {
+    if (_isLiveStream ||
+        !_canUsePlayerAi ||
+        !AiService.instance.config.danmuMatchEnabled) {
+      return;
+    }
+    final session = _playSession;
+    final epIdx = _episodeIndex;
+    final lineIdx = _lineIndex;
+    final matchCtx = _resolveDanmuMatchContext();
+    final rawSubLines = _currentActiveEmbeddedSubtitleLines;
+    final sampleSubtitles = <({int timeMs, String text})>[
+      for (final line in rawSubLines.take(15))
+        (
+          timeMs: _position.inMilliseconds,
+          text: line,
+        ),
+    ];
+    unawaited(
+      showIosAiDanmuMatchSheet(
+        context,
+        title: matchCtx.effectiveTitle.isNotEmpty
+            ? matchCtx.effectiveTitle
+            : _activeVideo.title,
+        episodeName: _currentEpisode.name,
+        episodeNumber: matchCtx.scrapedEpisodeNumber ?? (_episodeIndex + 1),
+        year: _activeVideo.year,
+        durationSec: matchCtx.query.durationSec > 0
+            ? matchCtx.query.durationSec
+            : _duration.inSeconds,
+        currentDanmuSettings: _danmuSettings,
+        initialOffsetMs: _danmuSettings.timeOffsetMs,
+        sampleSubtitles: sampleSubtitles,
+        onApplyDanmu: (cand, items) {
+          if (!mounted ||
+              session != _playSession ||
+              epIdx != _episodeIndex ||
+              lineIdx != _lineIndex) {
+            return;
+          }
+          if (_danmuProvider == null || _danmuCache == null) {
+            _rebuildDanmuPipeline();
+          }
+          _danmuMatchToken?.cancel();
+          _danmuMatchToken = null;
+          _danmuSessionGen++;
+          final tickMs = _position.inMilliseconds > 0
+              ? _position.inMilliseconds
+              : (_pendingResumeMs > 0
+                  ? _pendingResumeMs
+                  : _lastKnownPositionMs);
+          _danmuCache?.bindPreloadedItems(
+            items,
+            sessionId: 'ai_online:${cand.sourceKey}:${cand.fetchTarget}',
+            initialPositionMs: tickMs,
+            playing: _playing,
+          );
+          _matchedDanmuCandidate = cand.toDanmuCandidate();
+          _pendingDanmuCandidates = const <DanmuCandidate>[];
+          _danmuBoundForEpisode = true;
+          if (!_danmuSettings.enabled) {
+            _applyDanmuSettings(
+              _danmuSettings.copyWith(enabled: true),
+              persist: true,
+            );
+          } else {
+            _danmuCache?.onPlaybackTick(tickMs, playing: _playing);
+            setState(() {});
+          }
+          _showHud('AI 已匹配加载 ${items.length} 条弹幕');
+        },
+        onUpdateOffsetMs: (nextOffsetMs) {
+          if (!mounted || session != _playSession) return;
+          _applyDanmuSettings(
+            _danmuSettings.copyWith(
+              timeOffsetMs: nextOffsetMs.clamp(-30000, 30000),
+            ),
+            persist: true,
+          );
+        },
+      ),
+    );
+  }
+
+  void _openAiSubtitleStudio() {
+    if (!_canUsePlayerAi) return;
+    final capturedMediaKey = _currentAiSubtitleMediaKey;
+    final capturedMediaGen = _aiSubtitleMediaGen;
+    final activeLines = _currentActiveEmbeddedSubtitleLines;
+    final currentPosMs = _position.inMilliseconds > 0
+        ? _position.inMilliseconds
+        : (_aiSubtitleClockMsNotifier.value > 0
+              ? _aiSubtitleClockMsNotifier.value
+              : _lastKnownPositionMs);
+    unawaited(
+      showIosAiSubtitleStudioSheet(
+        context,
+        seriesTitle: _activeVideo.title,
+        episodeLabel: _isMultiVersionMovie
+            ? _currentScrapedEpisode().movieVersionLabel
+            : '第 ${_currentScrapedEpisode().effectiveEpisodeNumber} 集',
+        skipIntroSeconds: _skipIntroSec,
+        currentPlaybackPosition: Duration(milliseconds: currentPosMs),
+        currentActiveCueLines: activeLines,
+        initialSession: _currentAiSubtitleSessionSnapshot,
+        getOverlayMountGen: () => _aiOverlayMountGen,
+        onSessionChanged: (session) {
+          if (!mounted ||
+              capturedMediaKey != _currentAiSubtitleMediaKey ||
+              capturedMediaGen != _aiSubtitleMediaGen) {
+            return;
+          }
+          // Studio draft edits (importing a file or pasting text) update ONLY
+          // the studio draft state and NEVER mutate the currently mounted
+          // on-screen subtitle overlay until explicitly applied/mounted.
+          setState(() {
+            _aiOverlayMediaKey = capturedMediaKey;
+            _aiStudioDraftCues = List<AiSubtitleCue>.unmodifiable(
+              session.draftCues.isNotEmpty ? session.draftCues : session.cues,
+            );
+            _aiStudioDraftGlossary = Map<String, String>.unmodifiable(
+              session.draftGlossary.isNotEmpty
+                  ? session.draftGlossary
+                  : session.glossary,
+            );
+            _aiStudioDraftOffset = session.draftMatchesOverlay
+                ? session.offset
+                : session.draftOffset;
+            _aiStudioDraftMatchesOverlay =
+                session.overlayActive && session.draftMatchesOverlay;
+            if (session.overlayActive &&
+                session.draftMatchesOverlay &&
+                _aiOverlayCues.isNotEmpty) {
+              _aiOverlayGlossary = Map<String, String>.unmodifiable(
+                session.glossary,
+              );
+              _aiOverlayBilingual = session.bilingual;
+              _aiOverlayOffset = session.offset;
+              _aiOverlayLabel = session.label;
+            }
+          });
+          _aiSubtitleStateRevision.value++;
+          _syncAvPlayerSubtitleSuppression();
+        },
+        liveEmbeddedTranslateEnabled: _aiLiveEmbeddedTranslateEnabled,
+        hasActiveSubtitleOverlay: _aiOverlayCues.isNotEmpty,
+        onToggleLiveEmbeddedTranslate: (enabled) {
+          if (!mounted ||
+              capturedMediaKey != _currentAiSubtitleMediaKey ||
+              capturedMediaGen != _aiSubtitleMediaGen) {
+            return;
+          }
+          setState(() {
+            _aiLiveEmbeddedTranslateEnabled = enabled;
+            _aiOverlayMediaKey = capturedMediaKey;
+            if (!enabled) {
+              _clearAiLiveSubtitleLine(notify: false);
+            }
+          });
+          _aiSubtitleStateRevision.value++;
+          _syncAvPlayerSubtitleSuppression();
+          if (enabled) {
+            if (_usingAvPlayer &&
+                _iosAvPlayerController != null &&
+                !_canExtractCurrentAvSubtitleText(_iosAvPlayerController!) &&
+                (_iosAvPlayerController!.currentSubtitleHasNonTextSamples ||
+                    _iosAvPlayerController!.subtitleTracks.any(
+                      (t) =>
+                          t.selected &&
+                          (t.isBitmap ||
+                              t.isTextExtractable == false ||
+                              MdkPlatformPlayer.isBitmapSubtitleCodec(t.title)),
+                    ))) {
+              _showHud('当前内嵌字幕为图形字幕，无法提取文本实时翻译，已保留原字幕显示');
+              return;
+            }
+            if (!_usingAvPlayer &&
+                MdkPlatformPlayer.isBitmapSubtitleCodec(
+                  _player.state.track.subtitle.codec,
+                )) {
+              _showHud('当前内嵌字幕为图形字幕（PGS/VobSub），无法提取文本实时翻译，已保留原字幕显示');
+              return;
+            }
+            final currentLines = _currentActiveEmbeddedSubtitleLines;
+            if (currentLines.isNotEmpty) {
+              _handleEmbeddedSubtitleLines(currentLines);
+            }
+            _showHud('已开启内封字幕实时双语显示');
+          } else {
+            _showHud('已关闭内封字幕实时双语显示');
+          }
+        },
+        onClearSubtitleOverlay: () {
+          if (!mounted ||
+              capturedMediaKey != _currentAiSubtitleMediaKey ||
+              capturedMediaGen != _aiSubtitleMediaGen) {
+            return;
+          }
+          setState(() {
+            _aiOverlayMountGen++;
+            _aiOverlayCues = const <AiSubtitleCue>[];
+            _aiOverlayGlossary = const <String, String>{};
+            _aiStudioDraftCues = const <AiSubtitleCue>[];
+            _aiStudioDraftGlossary = const <String, String>{};
+            _aiStudioDraftOffset = Duration.zero;
+            _aiStudioDraftMatchesOverlay = false;
+            _aiOverlayOffset = Duration.zero;
+            _aiOverlayLabel = '';
+            _clearAiLiveSubtitleLine(notify: false);
+          });
+          _aiSubtitleStateRevision.value++;
+          _syncAvPlayerSubtitleSuppression(force: true);
+          _showHud('已清除 AI 字幕叠层');
+        },
+        onApplySubtitleOverlay: (
+          cues, {
+          required bilingual,
+          required offset,
+          required label,
+        }) async {
+          if (!mounted ||
+              capturedMediaKey != _currentAiSubtitleMediaKey ||
+              capturedMediaGen != _aiSubtitleMediaGen) {
+            return;
+          }
+          setState(() {
+            _aiOverlayMountGen++;
+            _aiOverlayMediaKey = capturedMediaKey;
+            _aiOverlayCues = List<AiSubtitleCue>.unmodifiable(cues);
+            _aiOverlayBilingual = bilingual;
+            _aiOverlayOffset = offset;
+            _aiOverlayLabel = label;
+            if (_aiStudioDraftMatchesOverlay || _aiStudioDraftCues.isEmpty) {
+              _aiStudioDraftCues = _aiOverlayCues;
+              _aiStudioDraftOffset = offset;
+              _aiStudioDraftMatchesOverlay = true;
+            }
+          });
+          _aiSubtitleStateRevision.value++;
+          _syncAvPlayerSubtitleSuppression(force: true);
+          _showHud('已在画面启用 $label（共 ${cues.length} 条）');
+        },
+      ),
+    );
+  }
+
+  Future<void> _switchToRecommendedPick(AiCuratedPick pick) async {
+    final targetSite = pick.matchedSite;
+    final targetVideo = pick.matchedVideo;
+    if (targetSite == null || targetVideo == null) {
+      _showHud('可在首页搜索《${pick.title}》播放');
+      return;
+    }
+    if (targetSite.isEffectivelyPrivate ||
+        AiService.instance.isPrivacySessionActive) {
+      _showHud('私密片源不支持通过 AI 推荐直接切换');
+      return;
+    }
+    final prevNavGen = _userNavigationGen;
+    _showHud('正在校验《${pick.title}》播放线路…');
+    try {
+      var resolved = targetVideo;
+      final hasPlayableLines =
+          resolved.lines.any((l) => l.episodes.isNotEmpty);
+      if (!hasPlayableLines) {
+        resolved = await _client
+            .fetchDetail(targetSite, targetVideo)
+            .timeout(const Duration(seconds: 25));
+      }
+      if (!mounted || _userNavigationGen != prevNavGen) return;
+      final normalizedResolved = WoggSource.normalizeCachedVideoLabels(
+        targetSite,
+        resolved,
+      );
+      final playableLines = normalizedResolved.lines
+          .where((l) => l.episodes.isNotEmpty)
+          .toList(growable: false);
+      if (playableLines.isEmpty) {
+        _showHud('《${pick.title}》暂未获取到可播线路，已保留当前影片');
+        return;
+      }
+      // Persist Film A's exact resume record before mutating any active state.
+      await _saveProgress(
+        immediate: true,
+        syncImmediate: false,
+        allowUnconfirmedWithPosition: true,
+      );
+      if (!mounted || _userNavigationGen != prevNavGen) return;
+      _userNavigationGen++;
+
+      // Cancel in-flight Film A cross-site hydration and clear stale rollback
+      // or error states, then release Film A's source lease and pin Film B.
+      if (_crossSiteAbort?.isCompleted == false) {
+        _crossSiteAbort!.complete();
+      }
+      _crossSiteAbort = null;
+      _pendingCrossSiteRollback = null;
+      _failedLinesForEpisode.clear();
+      _failedLiveEpisodes.clear();
+      _crossSiteDetails.clear();
+      _crossSiteErrors.clear();
+      _releaseSourceSession?.call();
+      _releaseSourceSession = _client.pinPlaybackSource(targetSite);
+
+      final recommendedLineIdx = widget.storage
+          .pickRecommendedLineIndex(playableLines)
+          .clamp(0, playableLines.length - 1);
+      final nextSkipIntro = widget.storage.getVideoSkipIntroSec(
+        targetSite.key,
+        normalizedResolved.id,
+        isPrivate: targetSite.isEffectivelyPrivate,
+      );
+      final nextSkipOutro = widget.storage.getVideoSkipOutroSec(
+        targetSite.key,
+        normalizedResolved.id,
+        isPrivate: targetSite.isEffectivelyPrivate,
+      );
+      final targetRef = _workSourceRefFor(targetSite, normalizedResolved);
+
+      // Look up Film B's own watch history and restore resume time ONLY when
+      // the historical episode genuinely matches the resolved target episode.
+      WatchHistoryEntry? targetHistory;
+      for (final entry in widget.storage.getWatchHistory()) {
+        if (entry.site == targetSite.key &&
+            entry.id == normalizedResolved.id) {
+          targetHistory = entry;
+          break;
+        }
+      }
+      final resolvedTarget = PlayerScreen.resolveRecommendedSwitchTarget(
+        playableLines: playableLines,
+        recommendedLineIndex: recommendedLineIdx,
+        historyEntry: targetHistory,
+      );
+      final targetResumeMs = resolvedTarget.resumeMs;
+      final targetLineIdx = resolvedTarget.lineIndex;
+      final targetEpIdx = resolvedTarget.episodeIndex;
+
+      setState(() {
+        _activeSite = targetSite;
+        _activeVideo = normalizedResolved;
+        _lines = List<CmsLine>.of(playableLines);
+        _lineIndex = targetLineIdx;
+        _episodeIndex = targetEpIdx;
+        _crossSiteSources = <WorkSourceRef>[targetRef];
+        _crossSiteDetails[targetRef.identityKey] = normalizedResolved;
+        _skipIntroSec = nextSkipIntro;
+        _skipOutroSec = nextSkipOutro;
+        _introSkippedForSession = false;
+        _outroSkippedForSession = false;
+        _pendingResumeMs = 0;
+        _intendedStartPositionMs = 0;
+        _episodeResumeAnchorMs = 0;
+        _position = Duration.zero;
+        _duration = Duration.zero;
+        _lastKnownPositionMs = 0;
+        _lastKnownDurationMs = 0;
+        _episodeScrapeOverride = widget.storage.getEpisodeScrapeOverride(
+          siteKey: targetSite.key,
+          videoId: normalizedResolved.id,
+          videoTitle: normalizedResolved.title,
+        );
+        _isFavorite = widget.storage.isFavorite(
+          targetSite.key,
+          normalizedResolved.id,
+          forPrivate: targetSite.isEffectivelyPrivate,
+        );
+      });
+      _showHud(
+        '已为您切换至《${normalizedResolved.title.isNotEmpty ? normalizedResolved.title : pick.title}》',
+      );
+      unawaited(_openCurrentEpisode(resumeMs: targetResumeMs));
+    } catch (_) {
+      if (!mounted || _userNavigationGen != prevNavGen) return;
+      _showHud('《${pick.title}》详情加载失败，已保留当前影片');
+    }
+  }
+
+  void _openPlayerAiSimilarCurate() {
+    if (!_canUsePlayerAi) return;
+    final historyTitles = widget.storage
+        .getWatchHistory()
+        .map((e) => e.title)
+        .take(12)
+        .toList();
+    final favs = widget.storage.getFavorites();
+    final favTitles = favs.map((e) => e.title).take(12).toList();
+    final snap = <(CmsSite, CmsVideo)>[];
+    final cfg = widget.storage.loadSavedConfig();
+    final siteByKey = <String, CmsSite>{
+      if (cfg != null)
+        for (final s in cfg.availableSites)
+          if (!s.isEffectivelyPrivate) s.key: s,
+    };
+    for (final f in favs.take(30)) {
+      final s = siteByKey[f.site];
+      if (s != null) {
+        snap.add((s, CmsVideo(id: f.id, title: f.title, poster: f.poster)));
+      }
+    }
+    unawaited(
+      showIosAiMoodSommelierSheet(
+        context,
+        sheetTitle: 'AI 看完《${_activeVideo.title}》看什么',
+        initialMoodPrompt: '与《${_activeVideo.title}》气质相近的高口碑佳作',
+        recentHistoryTitles: <String>[_activeVideo.title, ...historyTitles],
+        favoriteTitles: favTitles,
+        availableLibrarySnapshot: snap,
+        onSelectPick: (pick) {
+          unawaited(_switchToRecommendedPick(pick));
+        },
+      ),
+    );
+  }
+
+  Widget _buildAiSubtitleOverlayWidget({required double bottomPadding}) {
+    return AnimatedBuilder(
+      animation: Listenable.merge(<Listenable>[
+        _aiSubtitleClockMsNotifier,
+        _aiSubtitleStateRevision,
+      ]),
+      builder: (context, _) {
+        if (_usingAvPlayer && (_iosAvPlayerController?.isPipActive == true)) {
+          return const SizedBox.shrink();
+        }
+        String primaryZh = '';
+        String secondaryRaw = '';
+        if (_aiOverlayCues.isNotEmpty) {
+          final currentPos = Duration(
+            milliseconds: _aiSubtitleClockMsNotifier.value,
+          );
+          final adjusted = currentPos - _aiOverlayOffset;
+          for (final cue in _aiOverlayCues) {
+            if (adjusted >= cue.start && adjusted <= cue.end) {
+              final zh = cue.translatedText.trim();
+              final raw = cue.text.trim();
+              if (zh.isNotEmpty) {
+                primaryZh = zh;
+                if (_aiOverlayBilingual && raw.isNotEmpty && raw != zh) {
+                  secondaryRaw = raw;
+                }
+              } else {
+                primaryZh = raw;
+              }
+              break;
+            }
+          }
+        }
+        if (primaryZh.isEmpty &&
+            _aiLiveEmbeddedTranslateEnabled &&
+            _aiLiveRawLine.isNotEmpty) {
+          if (_aiLiveTranslatedLine.isNotEmpty) {
+            primaryZh = _aiLiveTranslatedLine;
+            if (_aiOverlayBilingual && _aiLiveRawLine != _aiLiveTranslatedLine) {
+              secondaryRaw = _aiLiveRawLine;
+            }
+          } else {
+            primaryZh = _aiLiveRawLine;
+          }
+        }
+        if (primaryZh.isEmpty) return const SizedBox.shrink();
+        return Align(
+          alignment: Alignment.bottomCenter,
+          child: Padding(
+            padding: EdgeInsets.fromLTRB(
+              24,
+              0,
+              24,
+              math.max(18.0, bottomPadding + 4.0),
+            ),
+            child: Container(
+              key: const ValueKey('player-ai-subtitle-box'),
+              padding: const EdgeInsets.symmetric(horizontal: 14, vertical: 7),
+              decoration: BoxDecoration(
+                color: const Color(0xAD0B0D13),
+                borderRadius: BorderRadius.circular(12),
+                border: Border.all(
+                  color: Colors.white.withValues(alpha: 0.14),
+                  width: 0.6,
+                ),
+              ),
+              child: Column(
+                mainAxisSize: MainAxisSize.min,
+                children: [
+                  Text(
+                    primaryZh,
+                    key: const ValueKey('player-ai-subtitle-primary'),
+                    textAlign: TextAlign.center,
+                    style: const TextStyle(
+                      color: Colors.white,
+                      fontSize: 16,
+                      fontWeight: FontWeight.w700,
+                      height: 1.34,
+                      shadows: [
+                        Shadow(
+                          color: Color(0xE0000000),
+                          blurRadius: 6,
+                          offset: Offset(0, 1),
+                        ),
+                      ],
+                    ),
+                  ),
+                  if (secondaryRaw.isNotEmpty) ...[
+                    const SizedBox(height: 2.5),
+                    Text(
+                      secondaryRaw,
+                      key: const ValueKey('player-ai-subtitle-secondary'),
+                      textAlign: TextAlign.center,
+                      style: const TextStyle(
+                        color: Color(0xD8E2E8F0),
+                        fontSize: 12.5,
+                        fontWeight: FontWeight.w500,
+                        height: 1.28,
+                      ),
+                    ),
+                  ],
+                ],
+              ),
+            ),
+          ),
+        );
+      },
+    );
+  }
+
+  void _showDanmuAndSubtitleQuickPopover({Rect? anchorRect}) {
+    if (_isLiveStream) {
+      _handleDanmuSettingsTap(anchorRect: anchorRect);
+      return;
+    }
+    _cancelTransientInteractions(GestureInterruptReason.dialogOpened);
+    final danmuOn = widget.onToggleDanmu != null
+        ? widget.danmuEnabled
+        : (!OhosRuntime.isOhos && _danmuSettings.effectiveEnabled);
+    final aiUnlocked = _canUsePlayerAi &&
+        AiService.instance.config.subtitleTranslateEnabled;
+    final options = <AppleNativePickerOption<String>>[
+      AppleNativePickerOption<String>(
+        value: 'toggle_danmu',
+        title: danmuOn ? '关闭弹幕' : '开启弹幕（默认关闭）',
+        subtitle: danmuOn ? '当前弹幕已开启' : '点击立即开启实时弹幕渲染',
+        symbol: danmuOn ? 'captions.bubble.fill' : 'captions.bubble',
+        checked: danmuOn,
+        section: 0,
+        sectionTitle: '弹幕控制',
+      ),
+      const AppleNativePickerOption<String>(
+        value: 'danmu_settings',
+        title: '弹幕样式、字号与屏蔽设置',
+        symbol: 'slider.horizontal.3',
+        section: 0,
+      ),
+      if (_canUsePlayerAi && AiService.instance.config.danmuMatchEnabled)
+        const AppleNativePickerOption<String>(
+          value: 'ai_danmu_match',
+          title: 'AI 全网搜弹幕',
+          subtitle: '自动识别剧集并检索全网弹幕与时间轴校对',
+          symbol: 'sparkles',
+          section: 0,
+        ),
+      const AppleNativePickerOption<String>(
+        value: 'subtitle_tracks',
+        title: '切换片源内嵌字幕',
+        subtitle: '选择视频封装自带的中英字幕轨',
+        symbol: 'text.bubble.fill',
+        section: 1,
+        sectionTitle: '字幕与双语翻译',
+      ),
+      if (aiUnlocked)
+        AppleNativePickerOption<String>(
+          value: 'ai_subtitle',
+          title: 'AI 双语字幕（实时内封 / 外挂精译）',
+          subtitle: _hasActiveAiSubtitleOverlay
+              ? '正在画面直显双语字幕${_aiOverlayLabel.isNotEmpty ? " · $_aiOverlayLabel" : ""}'
+              : '支持外语内封字幕实时直显与 .srt/.ass 导入精翻',
+          symbol: 'sparkles',
+          checked: _hasActiveAiSubtitleOverlay,
+          section: 1,
+        ),
+    ];
+    void onSelect(String v) {
+      switch (v) {
+        case 'toggle_danmu':
+          _handleDanmuToggle();
+        case 'danmu_settings':
+          _handleDanmuSettingsTap(anchorRect: anchorRect);
+        case 'ai_danmu_match':
+          _openAiDanmuMatchSheet();
+        case 'subtitle_tracks':
+          _showSubtitleTracksSheet();
+        case 'ai_subtitle':
+          _openAiSubtitleStudio();
+      }
+    }
+    if (_canUseNativeIosSheet) {
+      final session = _playSession;
+      unawaited(() async {
+        final picked = await showAppleNativeOptionSheet<String>(
+          context,
+          title: '弹幕与字幕',
+          forceOpaque: _effectiveSheetForceOpaque,
+          anchorRect: anchorRect,
+          forceDark: true,
+          options: options,
+          fallback: () async {
+            _showIosMoreFallbackSheet(options, onSelect, anchorRect: anchorRect);
+            return null;
+          },
+        );
+        if (!mounted || session != _playSession || picked == null) return;
+        onSelect(picked);
+      }());
+      return;
+    }
+    _showIosMoreFallbackSheet(options, onSelect, anchorRect: anchorRect);
+  }
+
+  void _showSkipIntroOutroQuickPopover({Rect? anchorRect}) {
+    if (_isLiveStream) return;
+    _cancelTransientInteractions(GestureInterruptReason.dialogOpened);
+    final options = <AppleNativePickerOption<String>>[
+      AppleNativePickerOption<String>(
+        value: 'skip_intro',
+        title: _skipIntroSec > 0
+            ? '跳过片头：已设 ${_skipIntroSec}s'
+            : '设置跳过片头（可取当前播放时间）',
+        symbol: 'forward.fill',
+        checked: _skipIntroSec > 0,
+      ),
+      AppleNativePickerOption<String>(
+        value: 'skip_outro',
+        title: _skipOutroSec > 0
+            ? '跳过片尾：已设 ${_skipOutroSec}s'
+            : '设置跳过片尾',
+        symbol: 'forward.end.alt.fill',
+        checked: _skipOutroSec > 0,
+      ),
+      if (_skipIntroSec > 0 || _skipOutroSec > 0)
+        const AppleNativePickerOption<String>(
+          value: 'clear_skip',
+          title: '清除本片片头与片尾设置',
+          symbol: 'xmark.circle',
+        ),
+      if (!_isMultiVersionMovie)
+        AppleNativePickerOption<String>(
+          value: 'auto_next',
+          title: '自动连播下一集：${_autoNext ? "已开启" : "已关闭"}',
+          symbol: 'repeat',
+          checked: _autoNext,
+        ),
+    ];
+    void onSelect(String v) {
+      switch (v) {
+        case 'skip_intro':
+          _showSkipIntroSheet();
+        case 'skip_outro':
+          _showSkipOutroSheet();
+        case 'clear_skip':
+          setState(() {
+            _skipIntroSec = 0;
+            _skipOutroSec = 0;
+          });
+          widget.storage.setVideoSkipIntroSec(
+            _activeSite.key,
+            _activeVideo.id,
+            0,
+            isPrivate: _activeSite.isEffectivelyPrivate,
+          );
+          widget.storage.setVideoSkipOutroSec(
+            _activeSite.key,
+            _activeVideo.id,
+            0,
+            isPrivate: _activeSite.isEffectivelyPrivate,
+          );
+          _showHud('已清除本片跳过片头与片尾');
+        case 'auto_next':
+          _toggleAutoNext();
+      }
+    }
+    if (_canUseNativeIosSheet) {
+      final session = _playSession;
+      unawaited(() async {
+        final picked = await showAppleNativeOptionSheet<String>(
+          context,
+          title: '片头片尾与连播',
+          forceOpaque: _effectiveSheetForceOpaque,
+          anchorRect: anchorRect,
+          forceDark: true,
+          options: options,
+          fallback: () async {
+            _showIosMoreFallbackSheet(options, onSelect, anchorRect: anchorRect);
+            return null;
+          },
+        );
+        if (!mounted || session != _playSession || picked == null) return;
+        onSelect(picked);
+      }());
+      return;
+    }
+    _showIosMoreFallbackSheet(options, onSelect, anchorRect: anchorRect);
+  }
+
+  void _showIosPlayerAiPopover({Rect? anchorRect}) {
+    if (!_canUsePlayerAi) {
+      return;
+    }
+    _cancelTransientInteractions(GestureInterruptReason.dialogOpened);
+    final cfg = AiService.instance.config;
+    final options = <AppleNativePickerOption<String>>[
+      if (cfg.danmuMatchEnabled)
+        const AppleNativePickerOption<String>(
+          value: 'ai_danmu_match',
+          title: 'AI 全网搜弹幕',
+          subtitle: '自动识别剧集并检索全网弹幕与时间轴校对',
+          symbol: 'sparkles',
+          section: 0,
+          sectionTitle: 'AI 观影助手',
+        ),
+      if (cfg.subtitleTranslateEnabled)
+        AppleNativePickerOption<String>(
+          value: 'ai_subtitle_studio',
+          title: 'AI 双语字幕（实时内封 / 外挂精译）',
+          subtitle: _hasActiveAiSubtitleOverlay
+              ? '正在画面直显双语字幕'
+              : '全内核直接渲染双语台词，支持时间轴校准',
+          symbol: 'captions.bubble.fill',
+          checked: _hasActiveAiSubtitleOverlay,
+          section: 0,
+          sectionTitle: 'AI 观影助手',
+        ),
+      if (cfg.spoilerFreeRecapEnabled) ...[
+        const AppleNativePickerOption<String>(
+          value: 'ai_watch_brief',
+          title: '零剧透看点与设定背景科普',
+          subtitle: '创作渊源、世界观设定与视听看点',
+          symbol: 'film.fill',
+          section: 0,
+        ),
+        const AppleNativePickerOption<String>(
+          value: 'ai_post_credits',
+          title: '片尾彩蛋与版本差异提示',
+          subtitle: '查询是否有彩蛋及 IMAX / 杜比视界版本差异',
+          symbol: 'sparkles',
+          section: 0,
+        ),
+        const AppleNativePickerOption<String>(
+          value: 'ai_work_qa',
+          title: '自由观影问答（防剧透）',
+          subtitle: '围绕本片改编背景、设定或疑问自由提问',
+          symbol: 'bubble.left.and.bubble.right.fill',
+          section: 0,
+        ),
+      ],
+      if (cfg.moodCurationEnabled)
+        const AppleNativePickerOption<String>(
+          value: 'ai_similar_curate',
+          title: '看完这部看什么（自有源直达）',
+          subtitle: '匹配本地已配片源中气质相近的高分佳作',
+          symbol: 'wand.and.stars',
+          section: 1,
+          sectionTitle: '发现与排障',
+        ),
+      if (cfg.smartDiagnosticsEnabled)
+        const AppleNativePickerOption<String>(
+          value: 'ai_diagnostics',
+          title: '播放与源故障智能排障',
+          subtitle: '一键诊断偏色、卡顿、无声或加载失败',
+          symbol: 'wrench.and.screwdriver.fill',
+          section: 1,
+        ),
+      for (final skill
+          in cfg.effectiveSkills.where((s) => s.target.showsInPlayer))
+        AppleNativePickerOption<String>(
+          value: 'ai_skill:${skill.id}',
+          title: skill.name,
+          symbol: 'sparkles',
+          section: 2,
+          sectionTitle: '扩展技能卡',
+        ),
+    ];
+
+    void runPicked(String action) {
+      switch (action) {
+        case 'ai_danmu_match':
+          _openAiDanmuMatchSheet();
+        case 'ai_subtitle_studio':
+          _openAiSubtitleStudio();
+        case 'ai_watch_brief':
+          unawaited(
+            showIosAiWatchBriefSheet(
+              context,
+              title: _activeVideo.title,
+              year: _activeVideo.year,
+              genreOrRemarks:
+                  '${_activeVideo.tag} ${_activeVideo.remarks}'.trim(),
+              overview: _activeVideo.description,
+            ),
+          );
+        case 'ai_post_credits':
+          unawaited(
+            showIosAiPostCreditsSheet(
+              context,
+              title: _activeVideo.title,
+              year: _activeVideo.year,
+              overview: _activeVideo.description,
+            ),
+          );
+        case 'ai_work_qa':
+          unawaited(
+            showIosAiWorkQaSheet(
+              context,
+              title: _activeVideo.title,
+              year: _activeVideo.year,
+              overview: _activeVideo.description,
+            ),
+          );
+        case 'ai_similar_curate':
+          _openPlayerAiSimilarCurate();
+        case 'ai_diagnostics':
+          unawaited(
+            showIosAiDiagnosticsSheet(
+              context,
+              rawErrorText: _playbackError.trim().isNotEmpty
+                  ? _playbackError
+                  : '播放流畅度与兼容性巡检',
+              engineName: _activeIosEngineBadgeLabel,
+              mediaFormatHint: _currentScrapedEpisode().rawName,
+              hasBackupLines: _lines.length > 1,
+              onExecuteAction: (act) {
+                switch (act) {
+                  case AiDiagnosticActionId.switchToMpv:
+                    unawaited(
+                      _switchIosEngineMode(IosPlaybackEngineMode.mpv),
+                    );
+                  case AiDiagnosticActionId.switchToAvPlayer:
+                    unawaited(
+                      _switchIosEngineMode(IosPlaybackEngineMode.avPlayer),
+                    );
+                  case AiDiagnosticActionId.enableVocalLoudness:
+                    _showVocalLoudnessSheet();
+                  case AiDiagnosticActionId.switchBackupLine:
+                    _showLinesSheet();
+                  case AiDiagnosticActionId.openEpisodeScrape:
+                    unawaited(_showEpisodeScrapeSheet());
+                }
+              },
+            ),
+          );
+        default:
+          if (action.startsWith('ai_skill:')) {
+            final skillId = action.substring('ai_skill:'.length);
+            final matched = cfg.effectiveSkills
+                .where((s) => s.id == skillId)
+                .firstOrNull;
+            if (matched != null) {
+              unawaited(
+                showIosAiCustomSkillOutputSheet(
+                  context,
+                  skill: matched,
+                  title: _activeVideo.title,
+                  year: _activeVideo.year,
+                  episode: _isMultiVersionMovie
+                      ? ''
+                      : '第 ${_currentScrapedEpisode().effectiveEpisodeNumber} 集',
+                  overview: _activeVideo.description,
+                  subtitles: _player.state.subtitle.join('\n'),
+                ),
+              );
+            }
+          }
+      }
+    }
+
+    if (_canUseNativeIosSheet) {
+      final session = _playSession;
+      unawaited(() async {
+        final picked = await showAppleNativeOptionSheet<String>(
+          context,
+          title: 'AI 观影助手',
+          forceOpaque: _effectiveSheetForceOpaque,
+          anchorRect: anchorRect,
+          forceDark: true,
+          options: options,
+          fallback: () async {
+            _showIosMoreFallbackSheet(
+              options,
+              runPicked,
+              anchorRect: anchorRect,
+            );
+            return null;
+          },
+        );
+        if (!mounted || session != _playSession || picked == null) return;
+        runPicked(picked);
+      }());
+      return;
+    }
+    _showIosMoreFallbackSheet(options, runPicked, anchorRect: anchorRect);
+  }
+
   String? _episodeUnavailableReason(
     CmsEpisode episode,
     List<CmsParse> parses,
@@ -14409,7 +17182,7 @@ class _PlayerScreenState extends State<PlayerScreen>
     if (_isLiveStream) return null;
     return WebMediaResolver.episodeUnavailableReason(
       episode,
-      site: widget.site,
+      site: _activeSite,
       parses: parses,
     );
   }
@@ -14429,6 +17202,7 @@ class _PlayerScreenState extends State<PlayerScreen>
   void _switchLiveChannel(LiveChannel channel, {int lineIdx = 0}) {
     if (!mounted || channel.episodes.isEmpty) return;
     _clearPendingAutoStartPip();
+    _userNavigationGen++;
     _failedLinesForEpisode.clear();
     _failedLiveEpisodes.clear();
     _liveDirectFallbackTried = false;
@@ -14449,7 +17223,7 @@ class _PlayerScreenState extends State<PlayerScreen>
   void _showLiveChannelDrawer({Rect? anchorRect}) {
     final groups = widget.liveGroups.where((g) => g.channels.isNotEmpty).toList();
     if (groups.isEmpty) return;
-    final activeName = _activeLiveChannel?.name ?? widget.video.title;
+    final activeName = _activeLiveChannel?.name ?? _activeVideo.title;
     final activeGroup = _activeLiveChannel?.group ?? _currentLine.name;
     var selectedGroupIdx = groups.indexWhere((g) => g.name == activeGroup);
     if (selectedGroupIdx < 0) selectedGroupIdx = 0;
@@ -14681,7 +17455,876 @@ class _PlayerScreenState extends State<PlayerScreen>
     );
   }
 
+  int _currentLineSwitchResumeMs() {
+    if (_isLiveStream) return 0;
+    if (_position.inMilliseconds >= 1000) return _position.inMilliseconds;
+    if (_pendingResumeMs >= 1000) return _pendingResumeMs;
+    if (_lastKnownPositionMs >= 1000) return _lastKnownPositionMs;
+    return 0;
+  }
+
+  void _switchToLine(int targetLineIndex, {Rect? anchorRect}) {
+    if (!mounted ||
+        targetLineIndex < 0 ||
+        targetLineIndex >= _lines.length ||
+        targetLineIndex == _lineIndex) {
+      return;
+    }
+    _userNavigationGen++;
+    final originalLine = _currentLine;
+    final originalEpisodeIndex = _episodeIndex;
+    final targetLine = _lines[targetLineIndex];
+    final keepPos = _currentLineSwitchResumeMs();
+    final override = widget.storage.getSeriesScrapeOverride(
+      _activeSite.key,
+      _activeVideo.id,
+      isPrivate: _activeSite.isEffectivelyPrivate,
+    );
+    final match = SeriesScraper.matchEpisodeAcrossLines(
+      fromLine: originalLine,
+      fromEpisodeIndex: originalEpisodeIndex,
+      targetLine: targetLine,
+      seriesTitle: _activeVideo.title,
+      override: override,
+    );
+    if (!match.isMatched) {
+      final notice = match.kind == CrossLineEpisodeMatchKind.ambiguous
+          ? '「${targetLine.name}」存在多个候选剧集，请手动选择要播放的剧集'
+          : '未能在「${targetLine.name}」中唯一匹配当前剧集，请手动选集';
+      _showHud(notice);
+      _showEpisodesSheet(
+        anchorRect: anchorRect,
+        initialLineIndex: targetLineIndex,
+        initialNotice: notice,
+      );
+      return;
+    }
+    _failedLinesForEpisode.clear();
+    _failedLiveEpisodes.clear();
+    _saveProgress(immediate: true, syncImmediate: false);
+    setState(() {
+      _lineIndex = targetLineIndex;
+      _episodeIndex = match.episodeIndex!;
+    });
+    _openCurrentEpisode(resumeMs: keepPos);
+  }
+
+  WorkSourceRef _workSourceRefFor(CmsSite site, CmsVideo video) =>
+      WorkSourceRef(
+        subscriptionId: site.subscriptionId,
+        site: site,
+        videoId: video.id,
+        video: video,
+        sourceLabel: site.name,
+      );
+
+  void _seedCrossSiteSources() {
+    final currentRef = _workSourceRefFor(_activeSite, _activeVideo);
+    final activeId = WorkAggregation.extractIdentity(
+      _activeVideo,
+      site: _activeSite,
+    );
+    final seen = <String>{currentRef.identityKey};
+    final sources = <WorkSourceRef>[currentRef];
+    final refByKey = <String, WorkSourceRef>{currentRef.identityKey: currentRef};
+    for (final ref in widget.alternativeSources) {
+      if (ref.identityKey == currentRef.identityKey) continue;
+      final refId = WorkAggregation.extractIdentity(ref.video, site: ref.site);
+      if (!WorkAggregation.isSameWorkIdentity(activeId, refId)) {
+        continue;
+      }
+      if (seen.add(ref.identityKey)) {
+        sources.add(ref);
+        refByKey[ref.identityKey] = ref;
+      }
+    }
+    _crossSiteSources = sources;
+    for (final entry in widget.preloadedSourceDetails.entries) {
+      if (entry.key == currentRef.identityKey) {
+        _crossSiteDetails[entry.key] = entry.value;
+        continue;
+      }
+      final ref = refByKey[entry.key];
+      final detailId = WorkAggregation.extractIdentity(
+        entry.value,
+        site: ref?.site,
+      );
+      if (WorkAggregation.isSameWorkIdentity(activeId, detailId)) {
+        _crossSiteDetails[entry.key] = entry.value;
+      }
+    }
+    if (_activeVideo.lines.any((l) => l.episodes.isNotEmpty)) {
+      _crossSiteDetails[currentRef.identityKey] = _activeVideo;
+    }
+  }
+
+  bool _matchesActiveWorkIdentity(CmsVideo candidate, {CmsSite? site}) {
+    final activeId = WorkAggregation.extractIdentity(
+      _activeVideo,
+      site: _activeSite,
+    );
+    final candidateId = WorkAggregation.extractIdentity(candidate, site: site);
+    return WorkAggregation.isSameWorkIdentity(activeId, candidateId);
+  }
+
+  Future<void> _ensureCrossSiteSourcesLoaded(VoidCallback onSheetUpdate) async {
+    if (!mounted || _isLiveStream || _activeSite.isEmby) return;
+    if (_crossSiteAbort?.isCompleted == false) _crossSiteAbort!.complete();
+    final abort = _crossSiteAbort = Completer<void>();
+    _loadingCrossSiteSources = true;
+    onSheetUpdate();
+
+    Future<void> hydrate(WorkSourceRef ref) async {
+      if (!mounted || abort.isCompleted) return;
+      final existing = _crossSiteDetails[ref.identityKey];
+      if (existing != null && existing.lines.any((l) => l.episodes.isNotEmpty)) {
+        if (_matchesActiveWorkIdentity(existing, site: ref.site)) {
+          return;
+        }
+        _crossSiteDetails.remove(ref.identityKey);
+        _crossSiteSources = _crossSiteSources
+            .where((r) => r.identityKey != ref.identityKey)
+            .toList(growable: false);
+        _crossSiteErrors[ref.identityKey] = '目标作品版本不一致';
+        onSheetUpdate();
+        return;
+      }
+      final reqAbort = Completer<void>();
+      final timer = Timer(const Duration(seconds: 8), () {
+        if (!reqAbort.isCompleted) reqAbort.complete();
+      });
+      try {
+        final (owner, detailed) = await _client.runSourceOperation(
+          () => _client.playableDetail(ref.site, ref.video, const []),
+          cancellation: reqAbort,
+        );
+        if (!mounted || abort.isCompleted) return;
+        final normalized = WoggSource.normalizeCachedVideoLabels(owner, detailed);
+        if (!_matchesActiveWorkIdentity(normalized, site: owner)) {
+          _crossSiteDetails.remove(ref.identityKey);
+          _crossSiteSources = _crossSiteSources
+              .where((r) => r.identityKey != ref.identityKey)
+              .toList(growable: false);
+          _crossSiteErrors[ref.identityKey] = '目标作品版本不一致';
+          onSheetUpdate();
+          return;
+        }
+        if (owner.key == ref.site.key &&
+            normalized.lines.any((l) => l.episodes.isNotEmpty)) {
+          _crossSiteDetails[ref.identityKey] = normalized;
+          _crossSiteErrors.remove(ref.identityKey);
+          onSheetUpdate();
+        } else if (ref.video.lines.any((l) => l.episodes.isNotEmpty) &&
+            _matchesActiveWorkIdentity(ref.video, site: ref.site)) {
+          _crossSiteDetails[ref.identityKey] =
+              WoggSource.normalizeCachedVideoLabels(ref.site, ref.video);
+          _crossSiteErrors.remove(ref.identityKey);
+          onSheetUpdate();
+        }
+      } catch (e) {
+        if (!mounted || abort.isCompleted) return;
+        if (ref.video.lines.any((l) => l.episodes.isNotEmpty) &&
+            _matchesActiveWorkIdentity(ref.video, site: ref.site)) {
+          _crossSiteDetails[ref.identityKey] =
+              WoggSource.normalizeCachedVideoLabels(ref.site, ref.video);
+          _crossSiteErrors.remove(ref.identityKey);
+        } else {
+          _crossSiteErrors[ref.identityKey] = CmsClient.cleanErrorMessage(e);
+        }
+        onSheetUpdate();
+      } finally {
+        timer.cancel();
+      }
+    }
+
+    try {
+      // Phase 1: Hydrate sibling sources passed from Detail / Search.
+      final pending = _crossSiteSources
+          .where((r) =>
+              r.siteIdentityKey !=
+                  '${_activeSite.subscriptionId}:${_activeSite.key}' &&
+              !(_crossSiteDetails[r.identityKey]
+                      ?.lines
+                      .any((l) => l.episodes.isNotEmpty) ??
+                  false))
+          .toList();
+      for (var i = 0; i < pending.length && !abort.isCompleted; i += 2) {
+        await Future.wait(pending.skip(i).take(2).map(hydrate));
+      }
+
+      // Phase 2: If only the active site is known so far on Windows desktop,
+      // discover sibling sources across enabled searchable sites.
+      if (!mounted || abort.isCompleted) return;
+      if (_isWindowsPlayerPlatform &&
+          _crossSiteSources.length <= 1 &&
+          _activeVideo.title.trim().isNotEmpty) {
+        final keyword = WorkAggregation.searchKeywordFor(_activeVideo);
+        final primaryId = WorkAggregation.extractIdentity(
+          _activeVideo,
+          site: _activeSite,
+        );
+        final knownSiteKeys = <String>{
+          for (final r in _crossSiteSources) r.siteIdentityKey,
+        };
+        final knownRawSiteKeys = <String>{
+          for (final r in _crossSiteSources) r.site.key,
+        };
+        final savedSites = widget.storage.prioritizeSites(
+          widget.storage.loadSavedConfig()?.availableSites ?? const <CmsSite>[],
+        );
+        final targets = savedSites
+            .where((s) =>
+                s.supported &&
+                s.searchable &&
+                !s.isEmby &&
+                s.isEffectivelyPrivate == _activeSite.isEffectivelyPrivate &&
+                !knownSiteKeys.contains('${s.subscriptionId}:${s.key}') &&
+                !knownRawSiteKeys.contains(s.key))
+            .take(6)
+            .toList();
+
+        for (var i = 0; i < targets.length && !abort.isCompleted; i += 2) {
+          final batch = targets.skip(i).take(2).toList();
+          final found = <WorkSourceRef>[];
+          await Future.wait(batch.map((site) async {
+            if (abort.isCompleted) return;
+            final reqAbort = Completer<void>();
+            final timer = Timer(const Duration(seconds: 6), () {
+              if (!reqAbort.isCompleted) reqAbort.complete();
+            });
+            try {
+              final listing = await _client.runSourceOperation(
+                () => _client.fetchSearch(site, keyword),
+                cancellation: reqAbort,
+              );
+              if (!mounted || abort.isCompleted) return;
+              for (final cand in listing.videos) {
+                final candId =
+                    WorkAggregation.extractIdentity(cand, site: site);
+                if (WorkAggregation.isSameWorkIdentity(primaryId, candId)) {
+                  found.add(_workSourceRefFor(site, cand));
+                  break;
+                }
+              }
+            } catch (_) {
+            } finally {
+              timer.cancel();
+            }
+          }));
+          if (!mounted || abort.isCompleted) return;
+          if (found.isNotEmpty) {
+            final seenKeys = <String>{
+              for (final r in _crossSiteSources) r.identityKey,
+            };
+            final added = <WorkSourceRef>[
+              for (final r in found)
+                if (seenKeys.add(r.identityKey)) r,
+            ];
+            if (added.isNotEmpty) {
+              _crossSiteSources = <WorkSourceRef>[
+                ..._crossSiteSources,
+                ...added,
+              ];
+              onSheetUpdate();
+              await Future.wait(added.map(hydrate));
+            }
+          }
+        }
+      }
+    } finally {
+      _loadingCrossSiteSources = false;
+      onSheetUpdate();
+    }
+  }
+
+  void _restoreCrossSiteRollback(_CrossSiteRollbackSnapshot rb) {
+    if (!mounted) return;
+    _releaseSourceSession?.call();
+    _releaseSourceSession = _client.pinPlaybackSource(rb.site);
+    setState(() {
+      _activeSite = rb.site;
+      _activeVideo = rb.video;
+      _lines = List<CmsLine>.of(rb.lines);
+      _lineIndex = rb.lineIndex.clamp(0, math.max(0, _lines.length - 1));
+      _episodeIndex = rb.episodeIndex.clamp(
+        0,
+        math.max(0, _currentLine.episodes.length - 1),
+      );
+      _isFavorite = widget.storage.isFavorite(
+        _activeSite.key,
+        _activeVideo.id,
+        forPrivate: _activeSite.isEffectivelyPrivate,
+      );
+      _skipIntroSec = widget.storage.getVideoSkipIntroSec(
+        _activeSite.key,
+        _activeVideo.id,
+        isPrivate: _activeSite.isEffectivelyPrivate,
+      );
+      _skipOutroSec = widget.storage.getVideoSkipOutroSec(
+        _activeSite.key,
+        _activeVideo.id,
+        isPrivate: _activeSite.isEffectivelyPrivate,
+      );
+    });
+    _showHud('${rb.failedSiteName} 播放失败，已保留原片源 ${rb.site.name} 继续播放');
+    unawaited(_openCurrentEpisode(resumeMs: rb.resumeMs));
+  }
+
+  Future<void> _switchToCrossSiteSource(
+    WorkSourceRef targetRef, {
+    int? targetLineIndex,
+    int? explicitEpisodeIndex,
+    bool forceRefreshDetail = false,
+  }) async {
+    if (!mounted) return;
+    final prevSite = _activeSite;
+    final prevVideo = _activeVideo;
+    final prevLines = List<CmsLine>.of(_lines);
+    final prevLineIndex = _lineIndex;
+    final prevEpisodeIndex = _episodeIndex;
+    final prevResumeMs = _currentLineSwitchResumeMs();
+    final prevWorkId = WorkAggregation.extractIdentity(
+      prevVideo,
+      site: prevSite,
+    );
+
+    if (targetRef.siteIdentityKey ==
+            '${prevSite.subscriptionId}:${prevSite.key}' &&
+        targetRef.videoId == prevVideo.id &&
+        targetLineIndex != null) {
+      _switchToLine(targetLineIndex);
+      return;
+    }
+
+    final switchGen = ++_userNavigationGen;
+    final startPlaySession = _playSession;
+
+    bool isSuperseded() =>
+        !mounted ||
+        switchGen != _userNavigationGen ||
+        _playSession != startPlaySession;
+
+    try {
+      // 1. Verify cached detail (if any) or fetch target site's own detail.
+      CmsVideo? targetVideo = forceRefreshDetail
+          ? null
+          : _crossSiteDetails[targetRef.identityKey];
+      if (targetVideo != null &&
+          !WorkAggregation.isSameWorkIdentity(
+            prevWorkId,
+            WorkAggregation.extractIdentity(targetVideo, site: targetRef.site),
+          )) {
+        _crossSiteDetails.remove(targetRef.identityKey);
+        _crossSiteSources = _crossSiteSources
+            .where((r) => r.identityKey != targetRef.identityKey)
+            .toList(growable: false);
+        _crossSiteErrors[targetRef.identityKey] = '目标作品版本不一致';
+        _showHud('${targetRef.site.name} 详情与当前作品不一致，已保留当前播放');
+        return;
+      }
+      if (targetVideo == null ||
+          !targetVideo.lines.any((l) => l.episodes.isNotEmpty)) {
+        _showHud('正在连接 ${targetRef.site.name}…');
+        try {
+          final (owner, detailed) = await _client
+              .playableDetail(targetRef.site, targetRef.video, const [])
+              .timeout(const Duration(seconds: 15));
+          if (isSuperseded()) return;
+          final normalized =
+              WoggSource.normalizeCachedVideoLabels(owner, detailed);
+          if (!WorkAggregation.isSameWorkIdentity(
+            prevWorkId,
+            WorkAggregation.extractIdentity(normalized, site: owner),
+          )) {
+            _crossSiteDetails.remove(targetRef.identityKey);
+            _crossSiteSources = _crossSiteSources
+                .where((r) => r.identityKey != targetRef.identityKey)
+                .toList(growable: false);
+            _crossSiteErrors[targetRef.identityKey] = '目标作品版本不一致';
+            _showHud('${targetRef.site.name} 详情与当前作品不一致，已保留当前播放');
+            return;
+          }
+          if (owner.key != targetRef.site.key ||
+              !normalized.lines.any((l) => l.episodes.isNotEmpty)) {
+            throw const FormatException('目标片源未返回可播放剧集');
+          }
+          targetVideo = normalized;
+          _crossSiteDetails[targetRef.identityKey] = normalized;
+          _crossSiteErrors.remove(targetRef.identityKey);
+        } catch (e) {
+          if (isSuperseded()) return;
+          final errMsg = CmsClient.cleanErrorMessage(e);
+          _crossSiteErrors[targetRef.identityKey] = errMsg;
+          _showHud('切换至 ${targetRef.site.name} 失败：$errMsg，已保留当前播放');
+          return;
+        }
+      }
+
+      if (isSuperseded()) return;
+      if (!WorkAggregation.isSameWorkIdentity(
+        prevWorkId,
+        WorkAggregation.extractIdentity(targetVideo, site: targetRef.site),
+      )) {
+        _crossSiteDetails.remove(targetRef.identityKey);
+        _crossSiteSources = _crossSiteSources
+            .where((r) => r.identityKey != targetRef.identityKey)
+            .toList(growable: false);
+        _crossSiteErrors[targetRef.identityKey] = '目标作品版本不一致';
+        _showHud('${targetRef.site.name} 详情与当前作品不一致，已保留当前播放');
+        return;
+      }
+      final targetLines = targetVideo.lines
+          .where((l) => l.episodes.isNotEmpty)
+          .toList(growable: false);
+      if (targetLines.isEmpty) {
+        _showHud('切换至 ${targetRef.site.name} 失败：暂无可用线路，已保留当前播放');
+        return;
+      }
+      final safeTargetLineIdx =
+          (targetLineIndex ?? 0).clamp(0, targetLines.length - 1);
+      final targetLine = targetLines[safeTargetLineIdx];
+
+      // 2. Match current episode across sites using SeriesScraper identity.
+      final match = SeriesScraper.matchEpisodeAcrossLines(
+        fromLine: prevLines[prevLineIndex],
+        fromEpisodeIndex: prevEpisodeIndex,
+        targetLine: targetLine,
+        seriesTitle: targetVideo.title.isNotEmpty
+            ? targetVideo.title
+            : prevVideo.title,
+      );
+
+      late final int matchedEpIndex;
+      late final bool shouldInheritProgress;
+      if (explicitEpisodeIndex != null) {
+        matchedEpIndex =
+            explicitEpisodeIndex.clamp(0, targetLine.episodes.length - 1);
+        shouldInheritProgress =
+            match.isMatched && match.episodeIndex == matchedEpIndex;
+      } else if (!match.isMatched) {
+        final notice = match.kind == CrossLineEpisodeMatchKind.ambiguous
+            ? '「${targetRef.site.name} · ${targetLine.name}」存在多个候选剧集，请手动选择要播放的剧集'
+            : '未能在「${targetRef.site.name} · ${targetLine.name}」中唯一匹配当前剧集，请手动选集';
+        _showHud(notice);
+        _showCrossSiteEpisodeDisambiguationSheet(
+          targetRef: targetRef,
+          targetVideo: targetVideo,
+          targetLines: targetLines,
+          targetLineIndex: safeTargetLineIdx,
+          notice: notice,
+        );
+        return;
+      } else {
+        matchedEpIndex = match.episodeIndex!;
+        shouldInheritProgress = true;
+      }
+
+      // 3. Pre-resolve target episode using targetSite's OWN parser & headers
+      // BEFORE interrupting current Site A playback!
+      final targetEpisode = targetLine.episodes[matchedEpIndex];
+      final savedCfg = widget.storage.loadSavedConfig();
+      CmsEpisode resolvedTarget;
+      if (targetEpisode.isLocalFile) {
+        resolvedTarget = targetEpisode;
+      } else {
+        try {
+          resolvedTarget = await _client
+              .resolveEpisodeForPlayback(
+                targetRef.site,
+                targetEpisode,
+                parses: savedCfg?.parses ?? const [],
+                rules: savedCfg?.rules ?? const [],
+                ads: savedCfg?.ads ?? const [],
+              )
+              .timeout(const Duration(seconds: 25));
+          if (isSuperseded()) {
+            await _cloudMedia.discard(
+              PlayerCloudMediaSession.of(resolvedTarget),
+            );
+            return;
+          }
+          if (resolvedTarget.url.trim().isEmpty) {
+            await _cloudMedia.discard(
+              PlayerCloudMediaSession.of(resolvedTarget),
+            );
+            throw const FormatException('目标片源解析结果为空');
+          }
+        } catch (e) {
+          if (isSuperseded()) return;
+          final errMsg = CmsClient.cleanErrorMessage(e);
+          _crossSiteErrors[targetRef.identityKey] = errMsg;
+          _showHud('切换至 ${targetRef.site.name} 失败：$errMsg，已保留当前播放');
+          return;
+        }
+      }
+
+      // 4. Final guard before commit: reject if superseded by a newer user
+      // action or if target detail identity no longer matches active work.
+      if (isSuperseded() ||
+          !WorkAggregation.isSameWorkIdentity(
+            prevWorkId,
+            WorkAggregation.extractIdentity(targetVideo, site: targetRef.site),
+          )) {
+        await _cloudMedia.discard(PlayerCloudMediaSession.of(resolvedTarget));
+        return;
+      }
+
+      final latestResumeMs =
+          shouldInheritProgress ? _currentLineSwitchResumeMs() : 0;
+      final commitResumeMs = shouldInheritProgress
+          ? (latestResumeMs > 0 ? latestResumeMs : prevResumeMs)
+          : 0;
+
+      // Commit cross-site switch atomically with stream-failure rollback guard.
+      _saveProgress(immediate: true, syncImmediate: false);
+      _pendingCrossSiteRollback = _CrossSiteRollbackSnapshot(
+        site: prevSite,
+        video: prevVideo,
+        lines: prevLines,
+        lineIndex: prevLineIndex,
+        episodeIndex: prevEpisodeIndex,
+        resumeMs: commitResumeMs,
+        targetSession: _playSession + 1,
+        failedSiteName: targetRef.site.name,
+      );
+      _releaseSourceSession?.call();
+      _releaseSourceSession = _client.pinPlaybackSource(targetRef.site);
+      _failedLinesForEpisode.clear();
+      _failedLiveEpisodes.clear();
+      setState(() {
+        _activeSite = targetRef.site;
+        _activeVideo = targetVideo!;
+        _lines = List<CmsLine>.of(targetLines);
+        _lineIndex = safeTargetLineIdx;
+        _episodeIndex = matchedEpIndex;
+        _isFavorite = widget.storage.isFavorite(
+          _activeSite.key,
+          _activeVideo.id,
+          forPrivate: _activeSite.isEffectivelyPrivate,
+        );
+        _skipIntroSec = widget.storage.getVideoSkipIntroSec(
+          _activeSite.key,
+          _activeVideo.id,
+          isPrivate: _activeSite.isEffectivelyPrivate,
+        );
+        _skipOutroSec = widget.storage.getVideoSkipOutroSec(
+          _activeSite.key,
+          _activeVideo.id,
+          isPrivate: _activeSite.isEffectivelyPrivate,
+        );
+      });
+      _showHud(
+        '已切换至 ${_activeSite.name} · ${targetLine.name}${commitResumeMs > 0 ? '，正在续播…' : ''}',
+      );
+      unawaited(
+        _openCurrentEpisode(
+          resumeMs: commitResumeMs,
+          preResolvedEpisode: resolvedTarget,
+        ),
+      );
+    } finally {}
+  }
+
+  void _showCrossSiteEpisodeDisambiguationSheet({
+    required WorkSourceRef targetRef,
+    required CmsVideo targetVideo,
+    required List<CmsLine> targetLines,
+    required int targetLineIndex,
+    required String notice,
+  }) {
+    final targetLine = targetLines[targetLineIndex];
+    showAppleModalSheet<void>(
+      context: context,
+      title: '选择剧集 · ${targetRef.site.name} · ${targetLine.name}',
+      maxWidth: 520,
+      builder: (ctx) => ListView(
+        shrinkWrap: true,
+        padding: const EdgeInsets.all(16),
+        children: [
+          Container(
+            margin: const EdgeInsets.only(bottom: 12),
+            padding: const EdgeInsets.symmetric(horizontal: 12, vertical: 9),
+            decoration: BoxDecoration(
+              color: AppleColors.systemOrange.withValues(alpha: 0.16),
+              borderRadius: BorderRadius.circular(10),
+              border: Border.all(
+                color: AppleColors.systemOrange.withValues(alpha: 0.35),
+              ),
+            ),
+            child: Text(
+              notice,
+              style: const TextStyle(
+                color: Color(0xFFFFD8A8),
+                fontSize: 12.5,
+                height: 1.4,
+              ),
+            ),
+          ),
+          AppleGroupedSection(
+            children: List.generate(targetLine.episodes.length, (i) {
+              final ep = targetLine.episodes[i];
+              return AppleGroupedTile(
+                key: ValueKey('cross-site-disambig-ep-${targetRef.site.key}-$i'),
+                icon: CupertinoIcons.play_circle,
+                iconBgColor: AppleColors.systemBlue,
+                title: ep.name,
+                subtitle: '${targetRef.site.name} · ${targetLine.name}',
+                onTap: () {
+                  Navigator.of(ctx).pop();
+                  unawaited(
+                    _switchToCrossSiteSource(
+                      targetRef,
+                      targetLineIndex: targetLineIndex,
+                      explicitEpisodeIndex: i,
+                    ),
+                  );
+                },
+              );
+            }),
+          ),
+        ],
+      ),
+    );
+  }
+
+  void _showCrossSiteSourcesSheet({Rect? anchorRect}) {
+    _cancelTransientInteractions(GestureInterruptReason.dialogOpened);
+    if (_hasLiveChannelCatalog) {
+      _showLiveChannelDrawer(anchorRect: anchorRect);
+      return;
+    }
+    final parses = widget.storage.loadSavedConfig()?.parses ?? const [];
+    final lineReasons = List<String?>.generate(
+      _lines.length,
+      (i) => _lineUnavailableReason(_lines[i], parses),
+      growable: false,
+    );
+    var kickedOffLoad = false;
+
+    Widget buildContent(BuildContext ctx) => StatefulBuilder(
+          builder: (sheetCtx, setSheetState) {
+            if (!kickedOffLoad) {
+              kickedOffLoad = true;
+              unawaited(
+                _ensureCrossSiteSourcesLoaded(() {
+                  if (sheetCtx.mounted) setSheetState(() {});
+                }),
+              );
+            }
+            final otherSources = _crossSiteSources
+                .where((r) =>
+                    r.siteIdentityKey !=
+                        '${_activeSite.subscriptionId}:${_activeSite.key}' ||
+                    r.videoId != _activeVideo.id)
+                .toList();
+            return ListView(
+              key: const Key('cross-site-sources-sheet'),
+              shrinkWrap: true,
+              padding: EdgeInsets.all(_useIos26PlayerChrome ? 4 : 16),
+              children: [
+                Padding(
+                  padding: const EdgeInsets.fromLTRB(4, 0, 4, 8),
+                  child: Text(
+                    '当前站点 · ${_activeSite.name}',
+                    style: const TextStyle(
+                      color: AppleColors.labelSecondary,
+                      fontSize: 12.5,
+                      fontWeight: FontWeight.w600,
+                    ),
+                  ),
+                ),
+                AppleGroupedSection(
+                  children: List.generate(_lines.length, (i) {
+                    final selected = i == _lineIndex;
+                    final lineReason = lineReasons[i];
+                    final tile = AppleGroupedTile(
+                      icon: CupertinoIcons.layers_alt_fill,
+                      iconBgColor: selected
+                          ? AppleColors.systemBlue
+                          : AppleColors.groupedTertiary,
+                      title: _lines[i].name,
+                      subtitle: lineReason != null
+                          ? '${_lines[i].episodes.length} 集 · $lineReason'
+                          : '${_lines[i].episodes.length} 集',
+                      trailing: selected
+                          ? const Icon(
+                              CupertinoIcons.checkmark_alt,
+                              color: AppleColors.systemBlue,
+                              size: 18,
+                            )
+                          : null,
+                      onTap: () {
+                        if (lineReason != null) {
+                          unawaited(
+                            showAppleNativeAlert(
+                              ctx,
+                              title: _lines[i].name,
+                              message: lineReason,
+                              actions: const [
+                                AppleNativeAlertAction(
+                                  id: 'ok',
+                                  title: '我知道了',
+                                  isDefault: true,
+                                ),
+                              ],
+                            ),
+                          );
+                          return;
+                        }
+                        Navigator.of(ctx).pop();
+                        _switchToLine(i, anchorRect: anchorRect);
+                      },
+                    );
+                    return lineReason != null
+                        ? Opacity(opacity: 0.48, child: tile)
+                        : tile;
+                  }),
+                ),
+                if (otherSources.isNotEmpty || _loadingCrossSiteSources) ...[
+                  const SizedBox(height: 16),
+                  Padding(
+                    padding: const EdgeInsets.fromLTRB(4, 0, 4, 8),
+                    child: Row(
+                      children: [
+                        Expanded(
+                          child: Text(
+                            otherSources.isNotEmpty
+                                ? '其他站片源 (${otherSources.length})'
+                                : '正在查找其他站同剧片源…',
+                            style: const TextStyle(
+                              color: AppleColors.labelSecondary,
+                              fontSize: 12.5,
+                              fontWeight: FontWeight.w600,
+                            ),
+                          ),
+                        ),
+                        if (_loadingCrossSiteSources)
+                          const SizedBox(
+                            width: 14,
+                            height: 14,
+                            child: CupertinoActivityIndicator(radius: 7),
+                          ),
+                      ],
+                    ),
+                  ),
+                  if (otherSources.isNotEmpty)
+                    AppleGroupedSection(
+                      children: [
+                        for (final ref in otherSources)
+                          ...() {
+                            final hydrated = _crossSiteDetails[ref.identityKey];
+                            final err = _crossSiteErrors[ref.identityKey];
+                            if (hydrated != null && hydrated.lines.isNotEmpty) {
+                              return List<Widget>.generate(
+                                hydrated.lines.length,
+                                (lineIdx) {
+                                  final line = hydrated.lines[lineIdx];
+                                  return AppleGroupedTile(
+                                    key: ValueKey(
+                                      'cross-site-line-${ref.site.key}-$lineIdx',
+                                    ),
+                                    icon: CupertinoIcons.arrow_2_squarepath,
+                                    iconBgColor: AppleColors.systemIndigo,
+                                    title: '${ref.site.name} · ${line.name}',
+                                    subtitle:
+                                        '共 ${line.episodes.length} 集 · 点此跨站续播',
+                                    onTap: () {
+                                      Navigator.of(ctx).pop();
+                                      unawaited(
+                                        _switchToCrossSiteSource(
+                                          ref,
+                                          targetLineIndex: lineIdx,
+                                        ),
+                                      );
+                                    },
+                                  );
+                                },
+                              );
+                            }
+                            return <Widget>[
+                              AppleGroupedTile(
+                                key: ValueKey(
+                                  'cross-site-source-${ref.site.key}',
+                                ),
+                                icon: CupertinoIcons.globe,
+                                iconBgColor: err != null
+                                    ? AppleColors.systemOrange
+                                    : AppleColors.groupedTertiary,
+                                title: ref.site.name,
+                                subtitle: err != null
+                                    ? '连接失败：$err（点此重试）'
+                                    : (_loadingCrossSiteSources
+                                        ? '正在读取该站线路…（点此直接尝试切换）'
+                                        : '点此拉取该站线路并续播'),
+                                onTap: () {
+                                  Navigator.of(ctx).pop();
+                                  unawaited(
+                                    _switchToCrossSiteSource(
+                                      ref,
+                                      forceRefreshDetail: err != null,
+                                    ),
+                                  );
+                                },
+                              ),
+                            ];
+                          }(),
+                      ],
+                    ),
+                ],
+              ],
+            );
+          },
+        );
+
+    if (_useIos26PlayerChrome) {
+      showIosGlassPopover<void>(
+        context: context,
+        anchorRect: anchorRect,
+        title: '切换片源与线路',
+        maxWidth: 320,
+        maxHeight: 380,
+        forceDark: true,
+        builder: buildContent,
+      );
+      return;
+    }
+    showAppleModalSheet<void>(
+      context: context,
+      title: '切换片源与线路',
+      maxWidth: 520,
+      builder: buildContent,
+    );
+  }
+
+  Future<void> _openOhosLines() async {
+    final parses = widget.storage.loadSavedConfig()?.parses ?? const [];
+    final choices = <OhosPlaybackChoice>[];
+    for (final line in _lines) {
+      final reason = _lineUnavailableReason(line, parses);
+      choices.add(OhosPlaybackChoice(line.name,
+          detail: reason ?? '${line.episodes.length} 集', enabled: reason == null));
+    }
+    final picked = await _openOhosPanel(
+      title: '线路', choices: choices, selectedIndex: () => _lineIndex,
+      moreLabel: !_isLiveStream ? '其他片源' : null,
+    );
+    if (picked == null || !mounted) return;
+    if (picked == -1) {
+      _showCrossSiteSourcesSheet();
+    } else if (picked != _lineIndex) {
+      _switchToLineWithConflictGuard(picked);
+    }
+  }
+
   void _showLinesSheet({Rect? anchorRect}) {
+    if (_usesOhosPhonePanels && !_hasLiveChannelCatalog) {
+      unawaited(_openOhosLines());
+      return;
+    }
+    if (!_isLiveStream && !_hasLiveChannelCatalog && !_useIos26PlayerChrome) {
+      _showCrossSiteSourcesSheet(anchorRect: anchorRect);
+      return;
+    }
     _cancelTransientInteractions(GestureInterruptReason.dialogOpened);
     if (_hasLiveChannelCatalog) {
       _showLiveChannelDrawer(anchorRect: anchorRect);
@@ -14769,11 +18412,15 @@ class _PlayerScreenState extends State<PlayerScreen>
     Rect? anchorRect,
     int? initialLineIndex,
     String? initialNotice,
+    bool advanced = false,
   }) {
     _cancelTransientInteractions(GestureInterruptReason.dialogOpened);
     final screenSize = MediaQuery.sizeOf(context);
     final isLandscape = screenSize.width > screenSize.height;
     final parses = widget.storage.loadSavedConfig()?.parses ?? const [];
+    final previewLineIdx = (initialLineIndex ?? _lineIndex)
+        .clamp(0, math.max(0, _lines.length - 1))
+        .toInt();
     String? episodeChecker(CmsEpisode ep) =>
         _episodeUnavailableReason(ep, parses);
     final override = widget.storage.getSeriesScrapeOverride(
@@ -14792,40 +18439,37 @@ class _PlayerScreenState extends State<PlayerScreen>
     final startLineIndex = (initialLineIndex ?? _lineIndex)
         .clamp(0, math.max(0, _lines.length - 1))
         .toInt();
-    Widget buildPicker(BuildContext ctx) => PlayerEpisodePickerSheet(
-      lines: _lines,
-      initialLineIndex: startLineIndex,
-      activeLineIndex: _lineIndex,
-      activeEpisodeIndex: _episodeIndex,
-      episodeUnavailableReason: episodeChecker,
-      episodeScrapeOverride: _episodeScrapeOverride,
-      seriesTitle: _effectiveScrapeTitle,
-      onOpenScrape: _isLiveStream
-          ? null
-          : () {
-              Navigator.of(ctx).pop();
-              unawaited(_showEpisodeScrapeSheet());
-            },
-      lineScrapeResults: scrapeResults,
-      scrapeOverride: override,
-      initialNotice: initialNotice,
-      onCalibrateCurrent: canCalibrate
-          ? () {
-              Navigator.of(ctx).pop();
-              unawaited(_openPlayerSeriesScrapeSheet());
-            }
-          : null,
-      onSelect: (lineIdx, epIdx) {
-        Navigator.of(ctx).pop();
-        _failedLinesForEpisode.clear();
-        _failedLiveEpisodes.clear();
+    final isMovieVersions = _isMultiVersionMovie;
+    void choose(int lineIdx, int epIdx) {
+      _userNavigationGen++;
+      final originalLineIndex = _lineIndex;
+      final originalLine = _currentLine;
+      final originalEpisodeIndex = _episodeIndex;
+      final targetLine = _lines[lineIdx];
+      final keepPosCandidate = _currentLineSwitchResumeMs();
+      final override = widget.storage.getSeriesScrapeOverride(
+        _activeSite.key,
+        _activeVideo.id,
+        isPrivate: _activeSite.isEffectivelyPrivate,
+      );
+      final sameEpisode = !_isLiveStream &&
+          ((lineIdx == originalLineIndex && epIdx == originalEpisodeIndex) ||
+              SeriesScraper.isSameEpisodeAcrossLines(
+                fromLine: originalLine,
+                fromEpisodeIndex: originalEpisodeIndex,
+                targetLine: targetLine,
+                targetEpisodeIndex: epIdx,
+                seriesTitle: _activeVideo.title,
+                override: override,
+              ));
         final curInfo = _currentScrapedEpisodeInfo(override: override);
         final nextInfo = (scrapeResults != null &&
                 lineIdx >= 0 &&
                 lineIdx < scrapeResults.length)
             ? scrapeResults[lineIdx].infoForOriginalIndex(epIdx)
             : null;
-        final sameLogicalEpisode = (lineIdx == _lineIndex && epIdx == _episodeIndex) ||
+      final sameLogicalEpisode = !_isLiveStream &&
+          ((lineIdx == originalLineIndex && epIdx == originalEpisodeIndex) ||
             (curInfo != null &&
                 nextInfo != null &&
                 !curInfo.needsConfirmation &&
@@ -14833,27 +18477,76 @@ class _PlayerScreenState extends State<PlayerScreen>
                 curInfo.resolvedEpisodeNumber != null &&
                 curInfo.resolvedEpisodeNumber ==
                     nextInfo.resolvedEpisodeNumber &&
-                curInfo.seasonNumber == nextInfo.seasonNumber);
-        final keepPos = sameLogicalEpisode
-            ? (_position.inMilliseconds >= 1000
-                  ? _position.inMilliseconds
-                  : _lastKnownPositionMs)
-            : 0;
+                  curInfo.seasonNumber == nextInfo.seasonNumber));
+      final keepPos =
+          (sameEpisode || sameLogicalEpisode) ? keepPosCandidate : 0;
+      _failedLinesForEpisode.clear();
+      _failedLiveEpisodes.clear();
         _saveProgress(immediate: true, syncImmediate: false);
         setState(() {
           _lineIndex = lineIdx;
           _episodeIndex = epIdx;
         });
         _openCurrentEpisode(resumeMs: keepPos);
+    }
+
+    if (_usesOhosPhonePanels && !advanced) {
+      final episodes = _lines[previewLineIdx].episodes;
+      unawaited(_openOhosPanel(
+        title: _isLiveStream ? '信号' : '选集',
+        notice: initialNotice,
+        choices: [for (final e in episodes) OhosPlaybackChoice(e.name)],
+        selectedIndex: () => previewLineIdx == _lineIndex ? _episodeIndex : -1,
+        moreLabel: episodes.length >= 12 || _lines.length > 1 ? '全部剧集与线路' : null,
+      ).then((index) {
+        if (!mounted || index == null) return;
+        if (index == -1) {
+          _showEpisodesSheet(initialLineIndex: previewLineIdx, advanced: true);
+        } else if (previewLineIdx != _lineIndex || index != _episodeIndex) {
+          choose(previewLineIdx, index);
+        }
+      }));
+      return;
+    }
+    Widget buildPicker(BuildContext ctx) => PlayerEpisodePickerSheet(
+      lines: _lines,
+      initialLineIndex: startLineIndex,
+      activeLineIndex: _lineIndex,
+      activeEpisodeIndex: _episodeIndex,
+      initialNotice: initialNotice,
+      episodeUnavailableReason: episodeChecker,
+      episodeScrapeOverride: _episodeScrapeOverride,
+      seriesTitle: _effectiveScrapeTitle,
+      isMultiVersionMovie: isMovieVersions,
+      onOpenScrape: (_isLiveStream || isMovieVersions)
+          ? null
+          : () {
+              Navigator.of(ctx).pop();
+              unawaited(_showEpisodeScrapeSheet());
+            },
+      lineScrapeResults: scrapeResults,
+      scrapeOverride: override,
+      onCalibrateCurrent: (canCalibrate && !isMovieVersions)
+          ? () {
+              Navigator.of(ctx).pop();
+              unawaited(_openPlayerSeriesScrapeSheet());
+            }
+          : null,
+      onSelect: (lineIdx, epIdx) {
+        Navigator.of(ctx).pop();
+        choose(lineIdx, epIdx);
       },
     );
+    final pickerTitle = isMovieVersions
+        ? '切换片源版本 (${_lines[previewLineIdx].episodes.length})'
+        : '选集与线路 (${_lines[previewLineIdx].episodes.length})';
     if (_useIos26PlayerChrome) {
       showIosGlassPopover<void>(
         context: context,
         anchorRect: anchorRect,
-        title: '选集与线路 (${_currentLine.episodes.length})',
+        title: pickerTitle,
         maxWidth: math.min(screenSize.width - 32, isLandscape ? 380.0 : 320.0),
-        maxHeight: math.min(screenSize.height - 80, 320.0),
+        maxHeight: math.min(screenSize.height - 80, 340.0),
         forceDark: true,
         contentPadding: const EdgeInsets.fromLTRB(6, 4, 6, 8),
         builder: buildPicker,
@@ -14862,7 +18555,7 @@ class _PlayerScreenState extends State<PlayerScreen>
     }
     showAppleModalSheet<void>(
       context: context,
-      title: '选集与线路 (${_currentLine.episodes.length})',
+      title: pickerTitle,
       maxWidth: isLandscape ? math.min(screenSize.width - 24, 760.0) : 560.0,
       builder: buildPicker,
     );
@@ -14916,13 +18609,14 @@ class PlayerEpisodePickerSheet extends StatefulWidget {
   final int initialLineIndex;
   final int activeLineIndex;
   final int activeEpisodeIndex;
+  final String? initialNotice;
   final String? Function(CmsEpisode episode)? episodeUnavailableReason;
   final EpisodeScrapeOverride episodeScrapeOverride;
   final String seriesTitle;
+  final bool isMultiVersionMovie;
   final VoidCallback? onOpenScrape;
   final List<LineEpisodeScrapeResult>? lineScrapeResults;
   final SeriesScrapeOverride? scrapeOverride;
-  final String? initialNotice;
   final VoidCallback? onCalibrateCurrent;
   final void Function(int lineIndex, int episodeIndex) onSelect;
 
@@ -14932,13 +18626,14 @@ class PlayerEpisodePickerSheet extends StatefulWidget {
     required this.initialLineIndex,
     required this.activeLineIndex,
     required this.activeEpisodeIndex,
+    this.initialNotice,
     this.episodeUnavailableReason,
     this.episodeScrapeOverride = const EpisodeScrapeOverride(),
     this.seriesTitle = '',
+    this.isMultiVersionMovie = false,
     this.onOpenScrape,
     this.lineScrapeResults,
     this.scrapeOverride,
-    this.initialNotice,
     this.onCalibrateCurrent,
     required this.onSelect,
   });
@@ -14971,7 +18666,9 @@ class _PlayerEpisodePickerSheetState extends State<PlayerEpisodePickerSheet> {
     _previewLineIndex = widget.initialLineIndex
         .clamp(0, math.max(0, widget.lines.length - 1))
         .toInt();
-    _groupIndex = (widget.activeEpisodeIndex ~/ _groupSize);
+    _groupIndex = _previewLineIndex == widget.activeLineIndex
+        ? (widget.activeEpisodeIndex ~/ _groupSize)
+        : 0;
     _blockedEpisodeNotice = widget.initialNotice;
     _cachedLineBlockedReasons = _computeLineBlockedReasons();
   }
@@ -15078,7 +18775,11 @@ class _PlayerEpisodePickerSheetState extends State<PlayerEpisodePickerSheet> {
     final lineBlockedReason = safeLineIdx < _cachedLineBlockedReasons.length
         ? _cachedLineBlockedReasons[safeLineIdx]
         : null;
-    final activeNotice = _blockedEpisodeNotice ?? lineBlockedReason;
+    final activeNotice = _blockedEpisodeNotice ??
+        lineBlockedReason ??
+        (_previewLineIndex == widget.initialLineIndex
+            ? widget.initialNotice
+            : null);
 
     return Padding(
       padding: const EdgeInsets.fromLTRB(14, 10, 14, 14),
@@ -15438,12 +19139,14 @@ class _PlayerEpisodePickerSheetState extends State<PlayerEpisodePickerSheet> {
                       epIndex == widget.activeEpisodeIndex;
                   final parsed = _ParsedEpisodeLabel.parse(ep.name, epIndex);
                   final seriesEpInfo = lineScrape?.infoForOriginalIndex(epIndex);
-                  final numBadge = useEpisodeScraper
+                  final numBadge = widget.isMultiVersionMovie
+                      ? (epInfo?.movieVersionLabel ?? '版本 ${epIndex + 1}')
+                      : (useEpisodeScraper
                       ? (epInfo?.badgeLabel ??
                           '#${(epIndex + 1).toString().padLeft(2, '0')}')
                       : (seriesEpInfo != null
                           ? seriesEpInfo.formattedSeasonEpisode
-                          : '#${(epIndex + 1).toString().padLeft(2, '0')}');
+                                  : '#${(epIndex + 1).toString().padLeft(2, '0')}'));
                   final tileTitle = !useEpisodeScraper &&
                           seriesEpInfo != null &&
                           seriesEpInfo.originalFileName.isNotEmpty

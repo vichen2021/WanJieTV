@@ -71,7 +71,7 @@ public struct NetdiskAccountSheetView: View {
 
     private var headerRow: some View {
         HStack(alignment: .center, spacing: 18) {
-            MarcoBrandLogo(iconSize: 42, fontSize: 24)
+            MarcoBrandLogo(height: 42)
 
             Rectangle()
                 .fill(TvTheme.glassStroke)

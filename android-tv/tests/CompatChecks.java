@@ -97,6 +97,51 @@ public final class CompatChecks {
                         "{\"url\":\"https://media.test/movie.mp4\",\"UA\":\"source-agent\",\"header\":{\"Referer\":\"https://catalog.test/\"},\"subt\":[{\"url\":\"subtitle.vtt\",\"name\":\"中文\"}],\"drm\":{\"scheme\":\"widevine\",\"licenseUrl\":\"https://license.test/\"}}");
         Cms.Episode normalized = MediaOptions.episode(site, ep, response);
         check(
+                "分享已失效"
+                        .equals(
+                                MediaOptions.playerMessage(
+                                        new JSONObject()
+                                                .put("msg", JSONObject.NULL)
+                                                .put("message", " ")
+                                                .put("tip", " 分享已失效 "))),
+                "blank and null player messages do not hide the source's reason");
+        check(
+                MediaOptions.playerMessage(new JSONObject().put("msg", 401)).isEmpty(),
+                "a numeric status alone does not request account login");
+        String sharePage = "https://pan.quark.cn/s/test";
+        String stream = "https://media.example/bytes?id=1";
+        JSONObject qualityList =
+                new JSONObject()
+                        .put("url", new JSONArray().put("分享").put(sharePage).put("直连").put(stream));
+        Cms.Episode selected = MediaOptions.episode(site, ep, qualityList);
+        check(
+                stream.equals(selected.url)
+                        && selected.media.getJSONArray("qualities").length() == 1,
+                "a share landing page cannot mask a valid extensionless quality");
+        check(
+                MediaOptions.episode(site, ep, new JSONObject().put("url", sharePage))
+                        .url
+                        .isEmpty(),
+                "a share page alone is not a direct playback address");
+        check(
+                sharePage.equals(
+                        MediaOptions.episode(
+                                        site,
+                                        ep,
+                                        new JSONObject().put("jx", 1).put("url", sharePage))
+                                .url),
+                "a source can explicitly hand a share page to a parser");
+        check(
+                MediaOptions.episode(
+                                site,
+                                ep,
+                                new JSONObject()
+                                        .put("parse", 1)
+                                        .put("playUrl", "https://parser.example/?url="))
+                        .url
+                        .isEmpty(),
+                "a parser prefix without an input is not a video");
+        check(
                 normalized.headers.get("User-Agent").equals("source-agent")
                         && !normalized.headers.containsKey("user-agent"),
                 "player UA overrides inherited header case-insensitively");
@@ -530,6 +575,13 @@ public final class CompatChecks {
                 Path classesDir = Files.createDirectories(tempRoot.resolve("classes"));
                 Path stubPkg =
                         Files.createDirectories(tempRoot.resolve("stubs/com/pilipala/marcomovie"));
+                // This isolated bridge fixture does not initialize the Android crash reporter.
+                Path stubCrashReportStore = stubPkg.resolve("CrashReportStore.java");
+                Files.write(
+                        stubCrashReportStore,
+                        ("package com.pilipala.marcomovie; final class CrashReportStore {"
+                                        + " static String sanitize(String ignored) { return \"[redacted]\"; } }")
+                                .getBytes(StandardCharsets.UTF_8));
                 Path stubMain = stubPkg.resolve("MainActivity.java");
                 Files.write(
                         stubMain,
@@ -542,7 +594,17 @@ public final class CompatChecks {
                                         + "    public PlaybackControlsStub playbackControls;\n"
                                         + "    public static class PlaybackControlsStub {\n"
                                         + "        public void applyExternalDanmaku(String url) {}\n"
+                                        + "        public void applyExternalDanmaku(\n"
+                                        + "                String url, DanmuOwnership.RequestContext owner) {}\n"
                                         + "    }\n"
+                                        + "}\n")
+                                .getBytes(StandardCharsets.UTF_8));
+                Path stubAccountPanel = stubPkg.resolve("AccountPanel.java");
+                Files.write(
+                        stubAccountPanel,
+                        ("package com.pilipala.marcomovie;\n"
+                                        + "final class AccountPanel {\n"
+                                        + "    static void onPluginConfigRefreshed() {}\n"
                                         + "}\n")
                                 .getBytes(StandardCharsets.UTF_8));
                 Path stubSourceController = stubPkg.resolve("SourceController.java");
@@ -555,37 +617,24 @@ public final class CompatChecks {
                                         + "    }\n"
                                         + "}\n")
                                 .getBytes(StandardCharsets.UTF_8));
-                Path aarClasses = tempRoot.resolve("wrapper-android-classes.jar");
-                try (ZipFile aar =
-                        new ZipFile(
-                                root.resolve("tools/java-dependencies/wrapper-android-3.2.3.aar")
-                                        .toFile())) {
-                    ZipEntry entry = aar.getEntry("classes.jar");
-                    try (InputStream in = aar.getInputStream(entry)) {
-                        Files.copy(in, aarClasses, StandardCopyOption.REPLACE_EXISTING);
-                    }
+                Path stubNetdiskCookieSync = stubPkg.resolve("NetdiskCookieSync.java");
+                Files.write(
+                        stubNetdiskCookieSync,
+                        ("package com.pilipala.marcomovie;\n"
+                                        + "import android.content.Context;\n"
+                                        + "import java.util.*;\n"
+                                        + "final class NetdiskCookieSync {\n"
+                                        + "    static Map<String, String> approvedCredentials(Context c, Cms.Config cfg, Cms.Site s) { return Collections.emptyMap(); }\n"
+                                        + "    static Object approvedExt(Context c, Cms.Config cfg, Cms.Site s) { return s == null ? null : s.ext; }\n"
+                                        + "    static Object panFileExt(Context c, Object o, Map<String, String> a) { return o; }\n"
+                                        + "    static String readScriptCredential(Map<String, String> a, String k, char sep, String local) { return local; }\n"
+                                        + "}\n")
+                                .getBytes(StandardCharsets.UTF_8));
+                List<Path> cpEntries = new ArrayList<>();
+                for (String entry :
+                        System.getProperty("marco.compat.classpath").split(File.pathSeparator)) {
+                    cpEntries.add(Paths.get(entry));
                 }
-
-                Path deps = root.resolve("tools/java-dependencies");
-                Path jsonJar = root.resolve("android-tv/tests/lib/json-20240303.jar");
-                String envAndroidJar = System.getenv("MARCOMOVIE_ANDROID_JAR");
-                Path androidJar =
-                        (envAndroidJar != null
-                                        && !envAndroidJar.trim().isEmpty()
-                                        && Files.isRegularFile(Paths.get(envAndroidJar)))
-                                ? Paths.get(envAndroidJar)
-                                : root.resolve("tools/android-35/android.jar");
-                List<Path> cpEntries =
-                        Arrays.asList(
-                                jsonJar,
-                                androidJar,
-                                deps.resolve("okhttp-3.14.9.jar"),
-                                deps.resolve("okio-1.17.2.jar"),
-                                deps.resolve("gson-2.10.1.jar"),
-                                deps.resolve("jsoup-1.18.3.jar"),
-                                deps.resolve("jlibtorrent-2.0.12.9.jar"),
-                                deps.resolve("wrapper-java-3.2.3.jar"),
-                                aarClasses);
                 StringBuilder cp = new StringBuilder();
                 for (Path entry : cpEntries) {
                     if (cp.length() > 0) cp.append(File.pathSeparator);
@@ -614,7 +663,11 @@ public final class CompatChecks {
                                 root.resolve("shared/java/com/pilipala/catpaw/NodeRuntime.java")
                                         .toString(),
                                 stubMain.toString(),
+                                stubCrashReportStore.toString(),
+                                pkg.resolve("PlaybackFailure.java").toString(),
+                                stubAccountPanel.toString(),
                                 stubSourceController.toString(),
+                                stubNetdiskCookieSync.toString(),
                                 pkg.resolve("TvLayoutPolicy.java").toString(),
                                 pkg.resolve("Prefs.java").toString(),
                                 pkg.resolve("AppLog.java").toString(),
@@ -636,6 +689,8 @@ public final class CompatChecks {
                                                 "android-tv/src/main/java/com/github/catvod/crawler/SpiderApi.java")
                                         .toString(),
                                 pkg.resolve("Cms.java").toString(),
+                                pkg.resolve("DanmuProvider.java").toString(),
+                                pkg.resolve("DanmuOwnership.java").toString(),
                                 pkg.resolve("JsEngine.java").toString(),
                                 pkg.resolve("CspEngine.java").toString());
                 JavaCompiler compiler = ToolProvider.getSystemJavaCompiler();

@@ -126,7 +126,9 @@ final class TvDetailHost {
     private static void mergeListingFallback(Cms.Video target, Cms.Video fallback) {
         if (target == null || fallback == null) return;
         if (target.id == null || target.id.trim().isEmpty()) target.id = fallback.id;
-        if (target.title == null || target.title.isEmpty()) target.title = fallback.title;
+        if (Cms.isPlaceholderTitle(target.title) && !Cms.isPlaceholderTitle(fallback.title)) {
+            target.title = fallback.title;
+        }
         if (target.poster == null || target.poster.isEmpty()) target.poster = fallback.poster;
         if (target.year == null || target.year.isEmpty()) target.year = fallback.year;
         if (target.area == null || target.area.isEmpty()) target.area = fallback.area;
@@ -554,7 +556,7 @@ final class TvDetailHost {
         String api = site.api == null ? "" : site.api;
         return site.supported()
                 || HttpT4Engine.eligible(site)
-                || api.startsWith(com.pilipala.emby.EmbyLibrary.PREFIX)
+                || api.startsWith(MobileEmbyLibrary.PREFIX)
                 || api.startsWith(AlistEngine.PREFIX);
     }
 

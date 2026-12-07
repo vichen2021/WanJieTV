@@ -1130,7 +1130,7 @@ void main() {
       expect(parsed, hasLength(1));
       expect(
         parsed.first.poster,
-        contains('/m_ratio_poster/'),
+        contains('/l_ratio_poster/'),
       );
       expect(
         CuratedDiscoveryService.backdropFor(parsed.first),

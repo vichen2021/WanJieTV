@@ -7,7 +7,7 @@ import tempfile
 import urllib.request
 import zipfile
 
-from build_lite import API14, BUILD, JDK, ROOT, SDK, exe, run
+from build_lite import API14, BUILD, JDK, ROOT, SDK, exe, prepare_lite_runtime_jars, run
 
 JSON_JAR_URL = 'https://repo.maven.apache.org/maven2/org/json/json/20240303/json-20240303.jar'
 JSON_JAR_SHA256 = '3cf6cd6892e32e2b4c1c39e0f52f5248a2f5b37646fdfbb79a66b46b618414ed'
@@ -195,13 +195,14 @@ def main():
         probe_classes.mkdir()
         probe_dex.mkdir()
 
+        runtime_jars = [str(p) for p in prepare_lite_runtime_jars()]
         # 1. Verify LiteProbe.java & LiteUpgradeProbe.java compile cleanly against API 14 + classes.jar and dex for min-api 14
         run(
             exe(JDK / 'bin', 'javac'),
             '-encoding', 'UTF-8',
             '-source', '8', '-target', '8',
             '-bootclasspath', API14,
-            '-classpath', BUILD / 'classes.jar',
+            '-classpath', os.pathsep.join([str(BUILD / 'classes.jar'), *runtime_jars]),
             '-d', probe_classes,
             ROOT / 'lite/tests/LiteProbe.java',
             ROOT / 'lite/tests/LiteUpgradeProbe.java',
@@ -237,7 +238,7 @@ def main():
         jvm_classes.mkdir()
         json_jar = prepare_json_jar()
         sep = os.pathsep
-        compile_cp = sep.join([str(BUILD / 'classes.jar'), str(json_jar), str(API14)])
+        compile_cp = sep.join([str(BUILD / 'classes.jar'), *runtime_jars, str(json_jar), str(API14)])
         run(
             exe(JDK / 'bin', 'javac'),
             '-encoding', 'UTF-8',
@@ -252,13 +253,13 @@ def main():
             ROOT / 'lite/tests/LiteCredentialProbe.java',
             ROOT / 'lite/tests/LiteTlsChecks.java',
         )
-        run_cp = sep.join([str(jvm_classes), str(BUILD / 'classes.jar'), str(json_jar), str(API14)])
+        run_cp = sep.join([str(jvm_classes), str(BUILD / 'classes.jar'), *runtime_jars, str(json_jar), str(API14)])
         out = run(exe(JDK / 'bin', 'java'), '-cp', run_cp, 'com.pilipala.marcomovie.lite.LiteJvmChecks', capture=True)
         print(out.strip())
         # Pin the exact check count so accidentally skipped or deleted checks fail CI;
         # update this number in lockstep whenever checks are added to or removed from LiteJvmChecks.java.
-        assert 'PASS 280 TV Lite JVM checks (194 baseline + 86 new regressions [37 R1-stage + 25 R2-rework + 12 R3-rework + 10 R4-rework + 2 v0.5.10]; 0 failed, 0 skipped)' in out, (
-            f'Expected 280 TV Lite JVM checks (194 baseline + 86 new), got: {out.strip()}'
+        assert 'PASS 298 TV Lite JVM checks (194 baseline + 104 new regressions [37 R1-stage + 25 R2-rework + 12 R3-rework + 10 R4-rework + 2 v0.5.10 + 18 compat-backport]; 0 failed, 0 skipped)' in out, (
+            f'Expected 298 TV Lite JVM checks (194 baseline + 104 new), got: {out.strip()}'
         )
         print(run(exe(JDK / 'bin', 'java'), '-cp', run_cp, 'com.pilipala.marcomovie.lite.LiteCredentialProbe', capture=True).strip())
         print(run(exe(JDK / 'bin', 'java'), '-cp', run_cp, 'com.pilipala.marcomovie.lite.LiteTlsChecks', capture=True).strip())

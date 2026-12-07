@@ -6,7 +6,6 @@ import java.io.IOException;
 import java.io.InputStream;
 import java.io.OutputStream;
 import java.io.SequenceInputStream;
-import java.net.HttpURLConnection;
 import java.net.URI;
 import java.net.URL;
 import java.nio.charset.StandardCharsets;
@@ -21,14 +20,15 @@ import java.util.concurrent.ConcurrentHashMap;
 import java.util.concurrent.atomic.AtomicInteger;
 import java.util.regex.Matcher;
 import java.util.regex.Pattern;
+import java.util.zip.GZIPInputStream;
 
 /**
- * Loopback HLS proxy with real-time 64 KiB MPEG-TS sync detection (strips fake PNG/GIF/JPEG
+ * Loopback HLS proxy with real-time 256 KiB MPEG-TS sync detection (strips fake PNG/GIF/JPEG
  * disguise headers without full-segment buffering), nested playlist/key URI rewriting, and opt-in
  * heuristic discontinuity ad-block stripping.
  */
 public final class HlsStreamProxy {
-    static final int PROBE_LIMIT = 64 * 1024;
+    static final int PROBE_LIMIT = 256 * 1024;
     static final int TS_PACKET_SIZE = 188;
     private static final int MAX_SESSIONS = 64;
     private static final Pattern URI_ATTR = Pattern.compile("URI=\"([^\"]+)\"");
@@ -151,6 +151,34 @@ public final class HlsStreamProxy {
         }
     }
 
+    /** Returns the captured upstream request headers for an active {@code /hls?sid=...} URL. */
+    public static Map<String, String> headersForLocalUrl(String localUrl) {
+        if (localUrl == null || localUrl.trim().isEmpty()) return Collections.emptyMap();
+        try {
+            URI u = new URI(localUrl.trim());
+            String path = u.getPath();
+            if (path == null || !path.startsWith("/hls")) return Collections.emptyMap();
+            String query = u.getRawQuery();
+            if (query == null || query.isEmpty()) return Collections.emptyMap();
+            String sid = "";
+            for (String pair : query.split("&")) {
+                int eq = pair.indexOf('=');
+                if (eq <= 0) continue;
+                if ("sid".equals(pair.substring(0, eq))) {
+                    sid = pair.substring(eq + 1);
+                    break;
+                }
+            }
+            if (sid.isEmpty()) return Collections.emptyMap();
+            Session session = SESSIONS.get(sid);
+            return session != null && session.headers != null
+                    ? session.headers
+                    : Collections.emptyMap();
+        } catch (Throwable ignored) {
+            return Collections.emptyMap();
+        }
+    }
+
     static String buildLocalUrl(String route, String sid, int targetId, boolean raw) {
         StringBuilder sb =
                 new StringBuilder(ProxyAddress.base())
@@ -200,9 +228,12 @@ public final class HlsStreamProxy {
         if (relative == null) return "";
         String trimmed = relative.trim();
         if (trimmed.isEmpty()) return "";
-        if (trimmed.startsWith("http://") || trimmed.startsWith("https://")) return trimmed;
+        if (trimmed.startsWith("http://") || trimmed.startsWith("https://")) {
+            return ProxyAddress.normalizeMediaHttpUrl(trimmed);
+        }
         try {
-            return new URL(new URL(baseUrl), trimmed).toString();
+            return ProxyAddress.normalizeMediaHttpUrl(
+                    new URL(new URL(baseUrl), trimmed).toString());
         } catch (Exception ignored) {
             return trimmed;
         }
@@ -243,9 +274,7 @@ public final class HlsStreamProxy {
                     StringBuffer sb = new StringBuffer();
                     while (m.find()) {
                         String resolved = resolveUrl(baseUrl, m.group(1));
-                        boolean isPlaylist =
-                                isMediaPlaylistTag
-                                        && resolved.toLowerCase(Locale.ROOT).contains(".m3u");
+                        boolean isPlaylist = isMediaPlaylistTag;
                         String replacement =
                                 Cms.isHttp(resolved)
                                         ? rewriter.rewrite(resolved, isPlaylist, !isPlaylist)
@@ -261,11 +290,11 @@ public final class HlsStreamProxy {
             } else {
                 String resolved = resolveUrl(baseUrl, trimmed);
                 if (Cms.isHttp(resolved)) {
+                    String cleanExt = resolved.split("[?#]", 2)[0].toLowerCase(Locale.ROOT);
                     boolean isPlaylist =
                             nextIsVariantPlaylist
-                                    || resolved.split("[?#]", 2)[0]
-                                            .toLowerCase(Locale.ROOT)
-                                            .endsWith(".m3u8");
+                                    || cleanExt.endsWith(".m3u8")
+                                    || cleanExt.endsWith(".m3u");
                     out.append(rewriter.rewrite(resolved, isPlaylist, false));
                 } else {
                     out.append(line);
@@ -470,47 +499,148 @@ public final class HlsStreamProxy {
         return serveSegment(session, targetUrl, method, raw, requestHeaders, out);
     }
 
+    static boolean servePlaylistPayload(
+            byte[] rawBytes,
+            String finalUrl,
+            Map<String, String> headers,
+            boolean stripAds,
+            String method,
+            OutputStream out)
+            throws IOException {
+        byte[] decoded = Cms.gunzipIfNeeded(rawBytes);
+        String text = new String(decoded, StandardCharsets.UTF_8);
+        if (!isValidM3uPayload(text)) {
+            AppLog.w("HlsStreamProxy", "upstream returned non-M3U payload", null);
+            LocalProxy.simple(out, 502, "Upstream returned non-M3U payload");
+            return false;
+        }
+        LocalProxy.hlsRouteHandler = HlsStreamProxy::handle;
+        String sid = UUID.randomUUID().toString().replace("-", "").substring(0, 16);
+        Session session = new Session(sid, headers, stripAds);
+        SESSIONS.put(sid, session);
+        return writeRewrittenPlaylist(session, text, finalUrl, method, out);
+    }
+
+    static boolean isValidM3uPayload(String text) {
+        if (text == null) return false;
+        String trimmed = text.replaceFirst("^\\uFEFF", "").trim();
+        if (trimmed.isEmpty() || Cms.isHtml(trimmed)) return false;
+        return trimmed.startsWith("#EXTM3U")
+                || trimmed.contains("#EXTINF:")
+                || trimmed.contains("#EXT-X-STREAM-INF");
+    }
+
+    private static boolean writeRewrittenPlaylist(
+            Session session, String text, String finalUrl, String method, OutputStream out)
+            throws IOException {
+        String rewritten =
+                rewritePlaylist(
+                        text,
+                        finalUrl,
+                        session.stripAds,
+                        (resolved, isPlaylist, isRaw) -> {
+                            int id = session.registerUrl(resolved);
+                            return buildLocalUrl(
+                                    isPlaylist ? "/hls" : "/seg", session.id, id, isRaw);
+                        });
+        byte[] payload = rewritten.getBytes(StandardCharsets.UTF_8);
+        String headers =
+                "HTTP/1.1 200 OK\r\n"
+                        + "Content-Type: application/vnd.apple.mpegurl; charset=utf-8\r\n"
+                        + "Cache-Control: no-store\r\n"
+                        + "Connection: close\r\n"
+                        + "Content-Length: "
+                        + payload.length
+                        + "\r\n\r\n";
+        out.write(headers.getBytes(StandardCharsets.ISO_8859_1));
+        if (!"HEAD".equals(method)) {
+            out.write(payload);
+        }
+        out.flush();
+        return false;
+    }
+
     private static boolean servePlaylist(
             Session session, String targetUrl, String method, OutputStream out) throws IOException {
-        HttpURLConnection conn = openUpstream(targetUrl, session.headers, null);
+        MediaDiskCache.UpstreamCall up;
         try {
-            int code = conn.getResponseCode();
-            String finalUrl = conn.getURL() != null ? conn.getURL().toString() : targetUrl;
+            up = openPooledCall(targetUrl, session.headers, null, true);
+        } catch (IOException err) {
+            AppLog.w("HlsStreamProxy", "playlist upstream failed", err);
+            throw err;
+        }
+        try (MediaDiskCache.UpstreamCall ignored = up) {
+            int code = up.response.code();
+            String finalUrl = up.response.request().url().toString();
             if (code >= 400) {
+                AppLog.w("HlsStreamProxy", "playlist upstream HTTP " + code, null);
                 LocalProxy.simple(out, code, "Upstream playlist HTTP " + code);
                 return false;
             }
-            byte[] rawBytes = readAllBounded(conn.getInputStream(), 8 * 1024 * 1024);
-            String text = new String(rawBytes, StandardCharsets.UTF_8);
-            String rewritten =
-                    rewritePlaylist(
-                            text,
-                            finalUrl,
-                            session.stripAds,
-                            (resolved, isPlaylist, isRaw) -> {
-                                int id = session.registerUrl(resolved);
-                                return buildLocalUrl(
-                                        isPlaylist ? "/hls" : "/seg", session.id, id, isRaw);
-                            });
-            byte[] payload = rewritten.getBytes(StandardCharsets.UTF_8);
-            String headers =
-                    "HTTP/1.1 200 OK\r\n"
-                            + "Content-Type: application/vnd.apple.mpegurl; charset=utf-8\r\n"
-                            + "Cache-Control: no-store\r\n"
-                            + "Connection: close\r\n"
-                            + "Content-Length: "
-                            + payload.length
-                            + "\r\n\r\n";
-            out.write(headers.getBytes(StandardCharsets.ISO_8859_1));
-            if (!"HEAD".equals(method)) {
-                out.write(payload);
+            okhttp3.ResponseBody body = up.response.body();
+            byte[] rawBytes;
+            try (InputStream in =
+                    body != null ? body.byteStream() : new ByteArrayInputStream(new byte[0])) {
+                rawBytes = Cms.gunzipIfNeeded(readAllBounded(in, 8 * 1024 * 1024));
             }
-            out.flush();
-            return false;
-        } finally {
-            RequestScope.detach(conn);
-            conn.disconnect();
+            String text = new String(rawBytes, StandardCharsets.UTF_8);
+            if (!isValidM3uPayload(text)) {
+                AppLog.w("HlsStreamProxy", "upstream returned non-M3U payload", null);
+                LocalProxy.simple(out, 502, "Upstream returned non-M3U payload");
+                return false;
+            }
+            return writeRewrittenPlaylist(session, text, finalUrl, method, out);
         }
+    }
+
+    static String resolveSegmentMime(
+            byte[] probe,
+            int filled,
+            int strippedOffset,
+            String upstreamContentType,
+            String lowerPath) {
+        if (lowerPath != null && lowerPath.endsWith(".vtt")) {
+            return "text/vtt";
+        }
+        if (strippedOffset > 0) {
+            return "video/mp2t";
+        }
+        if (probe != null
+                && ((filled >= TS_PACKET_SIZE + 1
+                                && (probe[0] & 0xFF) == 0x47
+                                && (probe[TS_PACKET_SIZE] & 0xFF) == 0x47)
+                        || (filled > 0
+                                && filled < TS_PACKET_SIZE + 1
+                                && (probe[0] & 0xFF) == 0x47))) {
+            return "video/mp2t";
+        }
+        if (probe != null
+                && filled >= 8
+                && ((probe[4] == 'f' && probe[5] == 't' && probe[6] == 'y' && probe[7] == 'p')
+                        || (probe[4] == 's'
+                                && probe[5] == 't'
+                                && probe[6] == 'y'
+                                && probe[7] == 'p')
+                        || (probe[4] == 's'
+                                && probe[5] == 'i'
+                                && probe[6] == 'd'
+                                && probe[7] == 'x')
+                        || (probe[4] == 'm'
+                                && probe[5] == 'o'
+                                && probe[6] == 'o'
+                                && probe[7] == 'f'))) {
+            return "video/mp4";
+        }
+        if (upstreamContentType != null && LocalProxy.safe(upstreamContentType)) {
+            String ctLower = upstreamContentType.toLowerCase(Locale.ROOT);
+            if (ctLower.startsWith("image/")
+                    || ctLower.contains("text/html")
+                    || ctLower.contains("text/plain")) {
+                return "video/mp2t";
+            }
+            return upstreamContentType;
+        }
+        return "video/mp2t";
     }
 
     private static boolean serveSegment(
@@ -522,16 +652,23 @@ public final class HlsStreamProxy {
             OutputStream out)
             throws IOException {
         String range = requestHeaders != null ? requestHeaders.get("range") : null;
-        HttpURLConnection conn = openUpstream(targetUrl, session.headers, range);
+        MediaDiskCache.UpstreamCall up;
         try {
-            int code = conn.getResponseCode();
+            up = openPooledCall(targetUrl, session.headers, range, false);
+        } catch (IOException err) {
+            AppLog.w("HlsStreamProxy", "segment upstream failed", err);
+            throw err;
+        }
+        try (MediaDiskCache.UpstreamCall ignored = up) {
+            int code = up.response.code();
             if (code >= 400) {
+                AppLog.w("HlsStreamProxy", "segment upstream HTTP " + code, null);
                 LocalProxy.simple(out, code, "Upstream segment HTTP " + code);
                 return false;
             }
-            String contentType = conn.getContentType();
-            long upstreamLength = parseContentLength(conn);
-            String contentRange = conn.getHeaderField("Content-Range");
+            String contentType = up.response.header("Content-Type");
+            long upstreamLength = parseOkHttpContentLength(up.response);
+            String contentRange = up.response.header("Content-Range");
             if ("HEAD".equals(method)) {
                 StringBuilder head =
                         new StringBuilder("HTTP/1.1 ")
@@ -552,7 +689,8 @@ public final class HlsStreamProxy {
                 return false;
             }
 
-            String lowerPath = targetUrl.split("[?#]", 2)[0].toLowerCase(Locale.ROOT);
+            String finalUrl = up.response.request().url().toString();
+            String lowerPath = finalUrl.split("[?#]", 2)[0].toLowerCase(Locale.ROOT);
             boolean skipProbe =
                     raw
                             || range != null
@@ -561,12 +699,16 @@ public final class HlsStreamProxy {
                             || lowerPath.endsWith(".key")
                             || lowerPath.endsWith(".vtt");
 
-            try (InputStream upstream = conn.getInputStream()) {
+            okhttp3.ResponseBody body = up.response.body();
+            try (InputStream upstream =
+                    body != null ? body.byteStream() : new ByteArrayInputStream(new byte[0])) {
                 InputStream bodyStream = upstream;
+                byte[] probe = null;
+                int filled = 0;
                 int strippedOffset = 0;
                 if (!skipProbe) {
-                    byte[] probe = new byte[PROBE_LIMIT];
-                    int filled = readFullyUpTo(upstream, probe, probe.length);
+                    probe = new byte[PROBE_LIMIT];
+                    filled = readFullyUpTo(upstream, probe, probe.length);
                     strippedOffset = findTsSyncOffset(probe, filled);
                     ByteArrayInputStream prefixStream =
                             new ByteArrayInputStream(
@@ -575,11 +717,7 @@ public final class HlsStreamProxy {
                 }
 
                 String responseMime =
-                        strippedOffset > 0
-                                ? "video/mp2t"
-                                : (contentType != null && LocalProxy.safe(contentType)
-                                        ? contentType
-                                        : "video/mp2t");
+                        resolveSegmentMime(probe, filled, strippedOffset, contentType, lowerPath);
                 long finalLength =
                         upstreamLength >= 0 ? Math.max(0L, upstreamLength - strippedOffset) : -1L;
                 StringBuilder head =
@@ -625,46 +763,60 @@ public final class HlsStreamProxy {
                 out.flush();
                 return false;
             }
-        } finally {
-            RequestScope.detach(conn);
-            conn.disconnect();
         }
     }
 
-    private static long parseContentLength(HttpURLConnection conn) {
-        String header = conn.getHeaderField("Content-Length");
+    private static MediaDiskCache.UpstreamCall openPooledCall(
+            String targetUrl, Map<String, String> headers, String range, boolean allowGzip)
+            throws IOException {
+        if (!allowGzip) {
+            return MediaDiskCache.openUpstreamCall(targetUrl, headers, range);
+        }
+        String normalized = ProxyAddress.normalizeMediaHttpUrl(targetUrl);
+        if (!Cms.isHttp(normalized)) {
+            throw new IOException("不支持的媒体地址");
+        }
+        RequestScope.checkCurrent();
+        okhttp3.OkHttpClient client = MoviePlayer.mediaHttpClient();
+        okhttp3.Request.Builder rb = new okhttp3.Request.Builder().url(normalized);
+        boolean hasUa = false;
+        if (headers != null) {
+            for (Map.Entry<String, String> e : headers.entrySet()) {
+                String k = e.getKey();
+                String v = e.getValue();
+                if (k == null || v == null || k.equalsIgnoreCase("Host")) continue;
+                if (k.equalsIgnoreCase("User-Agent")) hasUa = true;
+                rb.header(k, v);
+            }
+        }
+        if (!hasUa) {
+            rb.header("User-Agent", Cms.USER_AGENT);
+        }
+        if (range != null && !range.isEmpty()) {
+            rb.header("Range", range);
+        }
+        okhttp3.Call call = client.newCall(rb.build());
+        Runnable cancelHook = call::cancel;
+        RequestScope.onCancel(cancelHook);
+        try {
+            okhttp3.Response resp = call.execute();
+            return new MediaDiskCache.UpstreamCall(call, resp, cancelHook);
+        } catch (IOException err) {
+            RequestScope.offCancel(cancelHook);
+            throw err;
+        }
+    }
+
+    private static long parseOkHttpContentLength(okhttp3.Response resp) {
+        String header = resp.header("Content-Length");
         if (header != null) {
             try {
                 return Long.parseLong(header.trim());
             } catch (NumberFormatException ignored) {
             }
         }
-        int legacy = conn.getContentLength();
-        return legacy >= 0 ? legacy : -1L;
-    }
-
-    private static HttpURLConnection openUpstream(
-            String url, Map<String, String> headers, String range) throws IOException {
-        HttpURLConnection conn = (HttpURLConnection) new URL(url).openConnection();
-        RequestScope.attach(conn);
-        conn.setConnectTimeout(15000);
-        conn.setReadTimeout(25000);
-        conn.setInstanceFollowRedirects(true);
-        boolean hasUa = false;
-        for (Map.Entry<String, String> entry : headers.entrySet()) {
-            String k = entry.getKey();
-            String v = entry.getValue();
-            if (k == null || v == null || k.equalsIgnoreCase("Host")) continue;
-            if (k.equalsIgnoreCase("User-Agent")) hasUa = true;
-            conn.setRequestProperty(k, v);
-        }
-        if (!hasUa) {
-            conn.setRequestProperty("User-Agent", "MarcoMovie/0.2.0");
-        }
-        if (range != null && !range.isEmpty()) {
-            conn.setRequestProperty("Range", range);
-        }
-        return conn;
+        okhttp3.ResponseBody body = resp.body();
+        return body != null ? body.contentLength() : -1L;
     }
 
     private static int readFullyUpTo(InputStream in, byte[] dst, int maxBytes) throws IOException {

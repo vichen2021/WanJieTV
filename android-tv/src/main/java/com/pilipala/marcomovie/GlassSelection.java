@@ -39,8 +39,8 @@ final class GlassSelection {
         this.cornerDp = cornerDp;
         this.subtle = subtle;
         this.navigationLens = navigationLens;
-        float speed = (a != null && a.isTvDevice()) ? 30f : 38f;
-        float settle = (a != null && a.isTvDevice()) ? 0.35f : 0.25f;
+        float speed = (a != null && a.isTvDevice()) ? 19.5f : 38f;
+        float settle = (a != null && a.isTvDevice()) ? 0.25f : 0.25f;
         left = new MotionSpring(0, speed, settle);
         top = new MotionSpring(0, speed, settle);
         right = new MotionSpring(0, speed, settle);
@@ -53,7 +53,7 @@ final class GlassSelection {
                                 1,
                                 1,
                                 navigationLens
-                                        ? new int[] {0x42e6f0ff, 0x1ac6d8ec, 0x29d6e8ff}
+                                        ? new int[] {0x78e6f0ff, 0x45c6d8ec, 0x57d6e8ff}
                                         : new int[] {0x2affffff, 0x16ffffff, 0x1effffff},
                                 new float[] {0, .55f, 1},
                                 Shader.TileMode.CLAMP)
@@ -203,6 +203,18 @@ final class GlassSelection {
                             ? (activeFocus ? 0xf2f5faff : 0x5ce8f2ff)
                             : (activeFocus ? 0xa0ffffff : 0x54ffffff));
             canvas.drawRoundRect(drawing, radius, radius, paint);
+            if (!a.prefs.getBoolean(Prefs.REDUCED_TRANSPARENCY, false)) {
+                paint.setStrokeWidth(Math.max(1, a.dp(0.85f)));
+                paint.setColor(activeFocus ? 0x36ffffff : 0x1affffff);
+                float lineInset =
+                        Math.min(drawing.width() * 0.25f, Math.max(a.dp(6), radius * 0.6f));
+                canvas.drawLine(
+                        drawing.left + lineInset,
+                        drawing.top + Math.max(1, a.dp(1.5f)),
+                        drawing.right - lineInset,
+                        drawing.top + Math.max(1, a.dp(1.5f)),
+                        paint);
+            }
             return;
         }
         float w = Math.max(1f, drawing.width()), h = Math.max(1f, drawing.height());

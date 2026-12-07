@@ -50,10 +50,14 @@ public final class CloudSyncChecks {
         testLanPeerSyncRoundtrip();
         testWebdavMkcolAndRoundtrip();
         testWebdavEtagAndConcurrency();
+        testWebdavLibraryWriteback();
+        testWebdavLibrarySizeLimit();
         testWatchHistoryCorruptionBackupAndLockout();
         testMainActivityRestartWatchHistoryBackup();
         testUiLatchTimeoutAndErrorPropagation();
         testRound2WebdavRobustness();
+        testWebdavBindCryptoAndLanEndpoint();
+        testWebdavInitialGet409AndNonAsciiUrl();
         System.out.println("ALL PASS (" + checks + " checks)");
     }
 
@@ -550,6 +554,142 @@ public final class CloudSyncChecks {
         }
     }
 
+    private static void testWebdavLibraryWriteback() throws Exception {
+        String[] libraries = {
+            "[{\"id\":\"apple\",\"folders\":[null,\"cinema\"]}]",
+            "{\"desktop\":{\"disabled\":false,\"id\":18446744073709551615}}",
+            "null"
+        };
+        for (String library : libraries) {
+            String json =
+                    "{\"schema\":\"marco-movie-sync\",\"version\":2,\"emby_accounts\":"
+                            + library
+                            + ",\"libraries_v3\":{\"nested\":[1,true,null]},\"extension_null\":null}";
+            for (boolean subs : new boolean[] {true, false}) {
+                for (boolean history : new boolean[] {true, false}) {
+                    CloudSync.MergeResult local =
+                            CloudSync.merge(
+                                    "[]",
+                                    "[]",
+                                    "{}",
+                                    Collections.emptyList(),
+                                    subs,
+                                    history,
+                                    json,
+                                    1234L);
+                    String wire = CloudSync.webdavWritePayload(json, local.payloadJson);
+                    JSONObject out = new JSONObject(wire);
+                    check(
+                            wire.contains("\"emby_accounts\":" + library)
+                                    && out.has("extension_null")
+                                    && out.isNull("extension_null")
+                                    && out.getJSONObject("libraries_v3")
+                                            .getJSONArray("nested")
+                                            .isNull(2),
+                            "same WebDAV file retains remote library shape, numeric ID and nulls");
+                    check(
+                            !local.payloadJson.contains("emby_accounts")
+                                    && !CloudSync.webdavWritePayload(null, local.payloadJson)
+                                            .contains("libraries_v3"),
+                            "remote library is not retained in local/LAN or new file payload");
+                    check(
+                            out.optLong("updated") == 1234
+                                    && out.has("favorites")
+                                    && out.has("watch_history"),
+                            "TV continues to control its own merged sections");
+                }
+            }
+        }
+        for (String schema : new String[] {"", "\"schema\":\"marco-movie-backup\","}) {
+            String backup =
+                    "{"
+                            + schema
+                            + "\"emby_accounts\":[],\"prefs\":{\"private_setting\":\"fixture\"}}";
+            String migrated =
+                    CloudSync.webdavWritePayload(
+                            backup, CloudSync.merge("[]", "[]", "{}", backup, 10).payloadJson);
+            check(
+                    migrated.contains("emby_accounts") && !migrated.contains("private_setting"),
+                    "legacy backup does not transfer private preferences into sync document");
+        }
+        String tombDoc =
+                "{\"schema\":\"marco-movie-sync\",\"version\":1,\"tombstones\":{"
+                        + "\"library:new\":{\"ids\":[42]},\"library:removed\":125,\"hist:old\":500}}";
+        for (boolean history : new boolean[] {false, true}) {
+            CloudSync.MergeResult merged =
+                    CloudSync.merge(
+                            "[]",
+                            "[]",
+                            "{}",
+                            Collections.emptyList(),
+                            true,
+                            history,
+                            tombDoc,
+                            1234L);
+            JSONObject wireTombs =
+                    new JSONObject(CloudSync.webdavWritePayload(tombDoc, merged.payloadJson))
+                            .getJSONObject("tombstones");
+            check(
+                    wireTombs.getJSONObject("library:new").getJSONArray("ids").getInt(0) == 42
+                            && wireTombs.getLong("library:removed") == 125
+                            && wireTombs.getLong("hist:old") == 500,
+                    "sync v1 and opaque library tombstones retain their original values");
+            check(
+                    !merged.tombstonesJson.contains("library:")
+                            && !merged.payloadJson.contains("library:"),
+                    "opaque deletion sections remain scoped to the same DAV resource");
+        }
+        try {
+            CloudSync.merge(
+                    "[]", "[]", "{}", "{\"schema\":\"marco-movie-sync\",\"version\":99}", 1L);
+            check(false, "unknown future sync version must not be overwritten");
+        } catch (IllegalArgumentException expected) {
+            check(expected.getMessage().contains("版本"), "unknown future sync version left intact");
+        }
+    }
+
+    private static void testWebdavLibrarySizeLimit() throws Exception {
+        String start = "{\"schema\":\"marco-movie-sync\",\"emby_accounts\":\"";
+        byte[] body = new byte[CloudSync.MAX_SYNC_BYTES];
+        java.util.Arrays.fill(body, (byte) 'a');
+        byte[] prefix = start.getBytes(StandardCharsets.US_ASCII);
+        System.arraycopy(prefix, 0, body, 0, prefix.length);
+        body[body.length - 2] = '"';
+        body[body.length - 1] = '}';
+        AtomicInteger puts = new AtomicInteger();
+        HttpServer dav = HttpServer.create(new InetSocketAddress("127.0.0.1", 0), 0);
+        dav.createContext(
+                "/large.json",
+                ex -> {
+                    try {
+                        if ("GET".equals(ex.getRequestMethod())) {
+                            ex.sendResponseHeaders(200, body.length);
+                            ex.getResponseBody().write(body);
+                        } else {
+                            puts.incrementAndGet();
+                            ex.sendResponseHeaders(204, -1);
+                        }
+                    } finally {
+                        ex.close();
+                    }
+                });
+        dav.start();
+        try {
+            CloudSync.syncWebdav(
+                    "http://127.0.0.1:" + dav.getAddress().getPort() + "/large.json",
+                    "",
+                    "",
+                    remote -> CloudSync.merge("[]", "[]", "{}", remote, 1));
+            check(false, "the write limit includes remote sections");
+        } catch (java.io.IOException expected) {
+            check(
+                    expected.getMessage().contains("8 MB") && puts.get() == 0,
+                    "oversize merged library leaves the original DAV file untouched");
+        } finally {
+            dav.stop(0);
+        }
+    }
+
     private static void testWebdavEtagAndConcurrency() throws Exception {
         HttpServer dav = HttpServer.create(new InetSocketAddress("127.0.0.1", 0), 0);
         final AtomicReference<String> lastIfMatch = new AtomicReference<>();
@@ -603,7 +743,7 @@ public final class CloudSyncChecks {
                             if (return412Once.compareAndSet(true, false)) {
                                 serverEtag.set("\"etag-v2\"");
                                 storedPayload.set(
-                                        "{\"schema\":\"marco-movie-sync\",\"version\":2,\"updated\":8000,\"watch_history\":[]}"
+                                        "{\"schema\":\"marco-movie-sync\",\"version\":2,\"updated\":8000,\"watch_history\":[],\"emby_accounts\":{\"fromPeer\":[2]}}"
                                                 .getBytes(StandardCharsets.UTF_8));
                                 ex.sendResponseHeaders(412, -1);
                                 return;
@@ -680,6 +820,14 @@ public final class CloudSyncChecks {
             check(
                     putCount.get() == 2 && "\"etag-v2\"".equals(lastIfMatch.get()),
                     "WebDAV 412 triggers retry loop, re-fetches updated ETag and succeeds");
+
+            check(
+                    new JSONObject(new String(storedPayload.get(), StandardCharsets.UTF_8))
+                                    .getJSONObject("emby_accounts")
+                                    .getJSONArray("fromPeer")
+                                    .getInt(0)
+                            == 2,
+                    "retry keeps the peer library from the latest GET");
 
             // 5. Persistent HTTP 412 exhausts retries and throws actionable IOException
             always412.set(true);
@@ -1285,6 +1433,7 @@ public final class CloudSyncChecks {
                         "{\"schema\":\"marco-movie-sync\",\"version\":2,\"updated\":100,\"watch_history\":[]}"
                                 .getBytes(StandardCharsets.UTF_8));
         final AtomicReference<byte[]> noInmStore = new AtomicReference<>(null);
+        final AtomicReference<String> existingIfMatch = new AtomicReference<>();
         final AtomicReference<byte[]> cond412Store =
                 new AtomicReference<>(
                         "{\"schema\":\"marco-movie-sync\",\"version\":2,\"updated\":200,\"watch_history\":[]}"
@@ -1331,6 +1480,7 @@ public final class CloudSyncChecks {
                             if (b == null) {
                                 ex.sendResponseHeaders(404, -1);
                             } else {
+                                ex.getResponseHeaders().set("ETag", "\"created\"");
                                 ex.sendResponseHeaders(200, b.length);
                                 try (OutputStream os = ex.getResponseBody()) {
                                     os.write(b);
@@ -1342,6 +1492,7 @@ public final class CloudSyncChecks {
                             String inm = ex.getRequestHeaders().getFirst("If-None-Match");
                             byte[] body = readAll(ex.getRequestBody());
                             putHistory.add("inm=" + inm);
+                            existingIfMatch.set(ex.getRequestHeaders().getFirst("If-Match"));
                             if (inm != null) {
                                 ex.sendResponseHeaders(501, -1);
                                 return;
@@ -1544,35 +1695,45 @@ public final class CloudSyncChecks {
                             CloudSync.resolveWebdavFileUrl(rejectInmUrl)),
                     "M-W1 host is remembered as not supporting conditional writes after If-None-Match fallback");
 
-            // M-W1c: 412 retries exhausted -> 1 unconditional PUT + per-host memory on next sync
+            CloudSync.syncWebdav(
+                    rejectInmUrl,
+                    "alice",
+                    "pass",
+                    remote -> CloudSync.merge("[]", "[]", "{}", remote, 1201));
+            check(
+                    "\"created\"".equals(existingIfMatch.get()),
+                    "broken conditional create never disables strong ETag updates on this host");
+
+            // A rejected strong ETag must not be bypassed, even on a subsequent sync.
             CloudSync.clearNoConditionalWriteHostsForTest();
-            cond412Headers.clear();
             String cond412Url = "http://127.0.0.1:" + port412 + "/gzip-etag/";
-            CloudSync.syncWebdav(
-                    cond412Url,
-                    "alice",
-                    "pass",
-                    remote ->
-                            CloudSync.merge(
-                                    "[]", "[]", "", Collections.emptyList(), false, remote, 1300L));
-            check(
-                    cond412Headers.size() == 4 && "im=null,inm=null".equals(cond412Headers.get(3)),
-                    "M-W1 412 retries exhausted performs one unconditional PUT");
-            check(
-                    CloudSync.isHostMarkedNoConditionalWrite(
-                            CloudSync.resolveWebdavFileUrl(cond412Url)),
-                    "M-W1 host remembered after 412 unconditional PUT succeeds");
-            cond412Headers.clear();
-            CloudSync.syncWebdav(
-                    cond412Url,
-                    "alice",
-                    "pass",
-                    remote ->
-                            CloudSync.merge(
-                                    "[]", "[]", "", Collections.emptyList(), false, remote, 1400L));
-            check(
-                    cond412Headers.size() == 1 && "im=null,inm=null".equals(cond412Headers.get(0)),
-                    "M-W1 subsequent sync to remembered host skips conditional headers immediately");
+            byte[] beforeConflict = cond412Store.get();
+            for (int run = 0; run < 2; run++) {
+                cond412Headers.clear();
+                try {
+                    CloudSync.syncWebdav(
+                            cond412Url,
+                            "alice",
+                            "pass",
+                            remote ->
+                                    CloudSync.merge(
+                                            "[]",
+                                            "[]",
+                                            "",
+                                            Collections.emptyList(),
+                                            false,
+                                            remote,
+                                            1300L));
+                    check(false, "conflicts on an existing library must remain visible");
+                } catch (java.io.IOException conflict) {
+                    check(
+                            conflict.getMessage().contains("412")
+                                    && cond412Headers.size() == 3
+                                    && !cond412Headers.contains("im=null,inm=null")
+                                    && cond412Store.get() == beforeConflict,
+                            "persistent ETag conflicts never overwrite a peer's document");
+                }
+            }
 
             // M-W2a: /dav/ returns 403 on MKCOL -> continues to /dav/MarcoMovie/ (201) and succeeds
             CloudSync.clearNoConditionalWriteHostsForTest();
@@ -1802,6 +1963,230 @@ public final class CloudSyncChecks {
         } finally {
             r2Server.stop(0);
             cond412Server.stop(0);
+        }
+    }
+
+    private static byte[] hexToBytes(String hex) {
+        byte[] out = new byte[hex.length() / 2];
+        for (int i = 0; i < out.length; i++) {
+            out[i] = (byte) Integer.parseInt(hex.substring(i * 2, i * 2 + 2), 16);
+        }
+        return out;
+    }
+
+    private static void testWebdavBindCryptoAndLanEndpoint() throws Exception {
+        byte[] key = hexToBytes("000102030405060708090a0b0c0d0e0f101112131415161718191a1b1c1d1e1f");
+        byte[] nonce = hexToBytes("a0a1a2a3a4a5a6a7a8a9aaabacadaeaf");
+        String plaintext =
+                "{\"v\":1,\"type\":\"webdav_bind\",\"mode\":\"push\",\"url\":\"https://dav.example/dav/\",\"username\":\"alice\",\"password\":\"secret\"}";
+
+        String envJson =
+                com.pilipala.source.WebdavBindCrypto.sealPlaintextWithNonce(key, nonce, plaintext);
+        JSONObject env = new JSONObject(envJson);
+        check(
+                env.optInt("v") == 1
+                        && com.pilipala.source.WebdavBindCrypto.ALG.equals(env.optString("alg"))
+                        && "oKGio6SlpqeoqaqrrK2urw".equals(env.optString("n"))
+                        && "xfDx9RrOpL1khU7sInR6r_FEkaUAWr2Gb1uRwQsipYvnlQXfmuWnU5fb1UB1NCg2Qgx2MIpAZ8fkGJgZrE4XXZddPAUF7j81s4Zo6uyIPLCLJTUuJuCXD8uI9zvN0-9vg3Kk1yHHvQGjKt_1Ol9xDa6I"
+                                .equals(env.optString("c"))
+                        && "RFROaISW8WSfiPGKWfQ6WwsFqQIsJsoJ3h7w0hgUPOM".equals(env.optString("t")),
+                "WebdavBindCrypto deterministic cross-platform vector matches");
+
+        JSONObject opened = com.pilipala.source.WebdavBindCrypto.openJson(key, envJson);
+        check(
+                "https://dav.example/dav/".equals(opened.optString("url"))
+                        && "alice".equals(opened.optString("username"))
+                        && "secret".equals(opened.optString("password")),
+                "WebdavBindCrypto openJson decrypts fields accurately");
+
+        boolean tamperedRejected = false;
+        try {
+            JSONObject badEnv = new JSONObject(envJson);
+            badEnv.put("t", "AAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAA");
+            com.pilipala.source.WebdavBindCrypto.openJson(key, badEnv.toString());
+        } catch (java.security.GeneralSecurityException expected) {
+            tamperedRejected = true;
+        }
+        check(tamperedRejected, "WebdavBindCrypto rejects tampered authentication tag");
+
+        com.pilipala.source.WebdavBindCrypto.ParsedBindTarget parsedQr =
+                com.pilipala.source.WebdavBindCrypto.parseBindQrInput(
+                        com.pilipala.source.WebdavBindCrypto.buildBindQrUrl(
+                                "http://127.0.0.1:18080/configure/abcd", key));
+        check(
+                parsedQr != null
+                        && "http://127.0.0.1:18080/configure/abcd/bind".equals(parsedQr.bindUrl)
+                        && "http://127.0.0.1:18080/configure/abcd/sync".equals(parsedQr.syncUrl),
+                "WebdavBindCrypto QR URI codec resolves /bind and /sync endpoints");
+
+        final AtomicReference<String> serverUrl = new AtomicReference<>("");
+        ConfigTransferServer server =
+                new ConfigTransferServer(null, remoteJson -> "{}")
+                        .withBindHandler(
+                                (method, bindKey, body) -> {
+                                    if ("GET".equals(method)) {
+                                        JSONObject cfg = new JSONObject();
+                                        cfg.put("v", 1);
+                                        cfg.put("type", "webdav_bind");
+                                        cfg.put(
+                                                "mode",
+                                                serverUrl.get().isEmpty()
+                                                        ? "unconfigured"
+                                                        : "config");
+                                        cfg.put("url", serverUrl.get());
+                                        return com.pilipala.source.WebdavBindCrypto.sealJson(
+                                                bindKey, cfg);
+                                    }
+                                    JSONObject req =
+                                            com.pilipala.source.WebdavBindCrypto.openJson(
+                                                    bindKey, body);
+                                    serverUrl.set(req.optString("url", ""));
+                                    JSONObject ack = new JSONObject();
+                                    ack.put("v", 1);
+                                    ack.put("type", "webdav_bind_ack");
+                                    ack.put("ok", true);
+                                    return com.pilipala.source.WebdavBindCrypto.sealJson(
+                                            bindKey, ack);
+                                });
+        try {
+            com.pilipala.source.WebdavBindCrypto.ParsedBindTarget target =
+                    com.pilipala.source.WebdavBindCrypto.parseBindQrInput(
+                            server.bindQrAddress("127.0.0.1"));
+            check(target != null, "ConfigTransferServer emits parseable bind QR address");
+
+            JSONObject push = new JSONObject();
+            push.put("v", 1);
+            push.put("type", "webdav_bind");
+            push.put("url", "https://dav.example/dav/");
+            String reqEnv = com.pilipala.source.WebdavBindCrypto.sealJson(target.key, push);
+            java.net.HttpURLConnection postConn =
+                    (java.net.HttpURLConnection) new java.net.URL(target.bindUrl).openConnection();
+            postConn.setRequestMethod("POST");
+            postConn.setDoOutput(true);
+            postConn.setRequestProperty("Content-Type", "application/json; charset=utf-8");
+            try (OutputStream os = postConn.getOutputStream()) {
+                os.write(reqEnv.getBytes(StandardCharsets.UTF_8));
+            }
+            check(postConn.getResponseCode() == 200, "POST /bind returns HTTP 200");
+            JSONObject ack =
+                    com.pilipala.source.WebdavBindCrypto.openJson(
+                            target.key,
+                            new String(readAll(postConn.getInputStream()), StandardCharsets.UTF_8));
+            check(
+                    ack.optBoolean("ok") && "https://dav.example/dav/".equals(serverUrl.get()),
+                    "POST /bind delivers encrypted WebDAV config");
+
+            java.net.HttpURLConnection getConn =
+                    (java.net.HttpURLConnection) new java.net.URL(target.bindUrl).openConnection();
+            getConn.setRequestMethod("GET");
+            check(getConn.getResponseCode() == 200, "GET /bind returns HTTP 200");
+            JSONObject got =
+                    com.pilipala.source.WebdavBindCrypto.openJson(
+                            target.key,
+                            new String(readAll(getConn.getInputStream()), StandardCharsets.UTF_8));
+            check(
+                    "config".equals(got.optString("mode"))
+                            && "https://dav.example/dav/".equals(got.optString("url")),
+                    "GET /bind returns sealed WebDAV configuration");
+        } finally {
+            server.close();
+        }
+    }
+
+    private static void testWebdavInitialGet409AndNonAsciiUrl() throws Exception {
+        String encoded =
+                CloudSync.toAsciiRequestUrl(
+                        "https://dav.jianguoyun.com/dav/我的 坚果云/marco-movie-sync.json");
+        check(
+                encoded.startsWith("https://dav.jianguoyun.com/dav/")
+                        && encoded.contains("%20")
+                        && !encoded.contains("坚"),
+                "CloudSync.toAsciiRequestUrl encodes non-ASCII path and spaces for HTTP requests");
+
+        final java.util.concurrent.atomic.AtomicBoolean dirCreated =
+                new java.util.concurrent.atomic.AtomicBoolean(false);
+        final AtomicReference<String> storedPayload = new AtomicReference<>("");
+        final AtomicInteger getCount = new AtomicInteger(0);
+        HttpServer dav409 = HttpServer.create(new InetSocketAddress("127.0.0.1", 0), 0);
+        try {
+            dav409.createContext(
+                    "/dav/",
+                    exchange -> {
+                        String method = exchange.getRequestMethod();
+                        String path = exchange.getRequestURI().getRawPath();
+                        if ("MKCOL".equals(method) && path.startsWith("/dav/MarcoMovie")) {
+                            dirCreated.set(true);
+                            exchange.sendResponseHeaders(201, -1);
+                            exchange.close();
+                            return;
+                        }
+                        if ("GET".equals(method)) {
+                            getCount.incrementAndGet();
+                            if (!dirCreated.get()) {
+                                exchange.sendResponseHeaders(409, 0);
+                                exchange.close();
+                                return;
+                            }
+                            if (storedPayload.get().isEmpty()) {
+                                exchange.sendResponseHeaders(404, -1);
+                                exchange.close();
+                                return;
+                            }
+                            byte[] body = storedPayload.get().getBytes(StandardCharsets.UTF_8);
+                            exchange.sendResponseHeaders(200, body.length);
+                            exchange.getResponseBody().write(body);
+                            exchange.close();
+                            return;
+                        }
+                        if ("PUT".equals(method)) {
+                            if (!dirCreated.get()) {
+                                exchange.sendResponseHeaders(409, -1);
+                                exchange.close();
+                                return;
+                            }
+                            storedPayload.set(
+                                    new String(
+                                            readAll(exchange.getRequestBody()),
+                                            StandardCharsets.UTF_8));
+                            exchange.sendResponseHeaders(201, -1);
+                            exchange.close();
+                            return;
+                        }
+                        exchange.sendResponseHeaders(405, -1);
+                        exchange.close();
+                    });
+            dav409.start();
+            String baseUrl =
+                    "http://127.0.0.1:"
+                            + dav409.getAddress().getPort()
+                            + "/dav/MarcoMovie/marco-movie-sync.json";
+            CloudSync.MergeResult res =
+                    CloudSync.syncWebdav(
+                            baseUrl,
+                            "user@example.com",
+                            "pass123",
+                            remote -> {
+                                check(
+                                        remote == null,
+                                        "Initial GET 409 treats missing remote parent as empty library");
+                                return CloudSync.merge(
+                                        "[]",
+                                        "[]",
+                                        "",
+                                        Collections.emptyList(),
+                                        false,
+                                        remote,
+                                        9000L);
+                            });
+            check(
+                    res != null
+                            && dirCreated.get()
+                            && getCount.get() >= 2
+                            && !storedPayload.get().isEmpty(),
+                    "Jianguoyun initial GET HTTP 409 auto-creates parent collection and uploads initial sync payload");
+        } finally {
+            dav409.stop(0);
+            CloudSync.clearNoConditionalWriteHostsForTest();
         }
     }
 }

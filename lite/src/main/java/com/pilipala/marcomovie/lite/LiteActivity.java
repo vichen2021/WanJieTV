@@ -127,6 +127,28 @@ public final class LiteActivity extends Activity {
     FrameLayout playback;
     LinearLayout playerTopBar, playerBottomPanel, playerControlRow;
     TextView aspectBtnView, pauseResumeBtnView, proxyBtnView, switchLineBtnView, retryBtnView;
+    TextView speedBtnView, skipBtnView, subtitleBtnView, danmakuBtnView;
+    LiteSpecBadgeView playerBadgeView;
+    TextView playerTitleView, playerSublineView, playerSubtitleView, playerEpgView;
+    LiteDanmakuView playerDanmakuView;
+    LiteSubtitleEngine activeSubtitleEngine;
+    LiteLiveDrawer liveDrawer;
+    final LiteLiveEpg liveEpg = new LiteLiveEpg();
+    List<LiteCatalog.LiveGroup> lastLoadedLiveGroups = Collections.emptyList();
+    int lastLiveFocusChannelIndex = -1;
+    String activeLiveEpgUrl = "";
+    int hudStyle = 0;
+    float playbackSpeed = 1.0f;
+    boolean subtitleEnabled = true;
+    boolean danmakuEnabled = true;
+    int autoRecoveryHops = 0;
+    boolean autoProxyRetried = false;
+    boolean introSkippedForSession = false;
+    boolean outroSkippedForSession = false;
+    String pendingHistoryFallbackTitle = "";
+    String pendingDanmakuUrl = "";
+    String pendingSubtitleUrl = "";
+    Map<String, LiteSourceHealth.ProbeResult> lastHealthResults = Collections.emptyMap();
     TextView currentSiteNavPill;
     int videoWidth, videoHeight, aspectMode;
     java.util.List<LiteCatalog.Site> sites = new ArrayList<LiteCatalog.Site>();
@@ -878,10 +900,40 @@ public final class LiteActivity extends Activity {
                             }
                             if (clockView != null)
                                 clockView.setText(formatTime(pos) + " / " + formatTime(dur));
+                            if (playerSubtitleView != null) {
+                                if (subtitleEnabled && activeSubtitleEngine != null) {
+                                    String sub = activeSubtitleEngine.textAt(pos);
+                                    playerSubtitleView.setText(sub);
+                                    playerSubtitleView.setVisibility(
+                                            sub.length() > 0 ? View.VISIBLE : View.GONE);
+                                } else {
+                                    playerSubtitleView.setVisibility(View.GONE);
+                                }
+                            }
+                            if (playerDanmakuView != null && danmakuEnabled) {
+                                playerDanmakuView.updatePosition(pos);
+                            }
+                            if (activeSession != null
+                                    && activeSession.kind == PlaybackSession.KIND_VOD
+                                    && !outroSkippedForSession
+                                    && dur > 0
+                                    && shouldAutoAdvanceNextEpisode(activeSession)) {
+                                LiteSkipStore.Rule skipRule =
+                                        LiteSkipStore.getRule(
+                                                LiteActivity.this,
+                                                activeSession.siteKey,
+                                                activeSession.vodId);
+                                if (LiteSkipStore.shouldSkipOutro(skipRule, pos, dur)) {
+                                    outroSkippedForSession = true;
+                                    if (status != null) status.setText("已自动跳过片尾，切换下一集…");
+                                    playNextEpisodeFromSession(activeSession);
+                                    return;
+                                }
+                            }
                         } catch (Exception ignored) {
                         }
                     }
-                    ui.postDelayed(this, 1000);
+                    ui.postDelayed(this, playerDanmakuView != null && danmakuEnabled && playerDanmakuView.count() > 0 ? 120 : 500);
                 }
             };
 
@@ -896,6 +948,35 @@ public final class LiteActivity extends Activity {
         com.pilipala.wjcms.CmsAccountSession cmsAccount = LiteCmsAccountScreen.session(this);
         if (cmsAccount != null) cmsAccount.start(false);
         aspectMode = getPreferences(0).getInt("aspect_mode", 0);
+        hudStyle = getPreferences(0).getInt("hud_style", 0);
+        subtitleEnabled = getPreferences(0).getBoolean("subtitle_enabled", true);
+        danmakuEnabled = getPreferences(0).getBoolean("danmaku_enabled", true);
+        LiteCspEngine.attachActivity(this);
+        LiteCspEngine.setMediaCallback(
+                new LiteCspEngine.PluginMediaCallback() {
+                    @Override
+                    public void onDanmaku(final String urlOrPath) {
+                        if (urlOrPath != null && urlOrPath.length() > 0) {
+                            loadDanmakuAsync(urlOrPath, null);
+                        }
+                    }
+
+                    @Override
+                    public void onSubtitle(final String urlOrPath) {
+                        if (urlOrPath != null && urlOrPath.length() > 0) {
+                            loadSubtitleAsync(urlOrPath, null);
+                        }
+                    }
+                });
+        io.execute(
+                new Runnable() {
+                    public void run() {
+                        try {
+                            LiteCacheManager.enforceAutoLimit(getApplicationContext());
+                        } catch (Throwable ignored) {
+                        }
+                    }
+                });
         String crashedSite = getPreferences(0).getString("loading_site", "");
         if (crashedSite != null && crashedSite.length() > 0) {
             getPreferences(0)
@@ -1520,12 +1601,27 @@ public final class LiteActivity extends Activity {
             }
         } catch (Exception ignored) {
         }
+        try {
+            List<LiteStore.DriveEntry> drives = LiteStore.getDrives(this);
+            for (int i = 0; i < drives.size(); i++) {
+                rawSites.add(drives.get(i).toLiteSite());
+            }
+        } catch (Exception ignored) {
+        }
         return rawSites;
     }
 
     String currentConfigSignature() {
         if (LiteCmsLibrary.enabled(this)) return catalogOrigin() + "\n" + officialConfig;
         android.content.SharedPreferences sp = getPreferences(0);
+        int drivesHash = 0;
+        try {
+            drivesHash = LiteStore.getDrives(this).size() * 31
+                    + getSharedPreferences("marco_lite_store", MODE_PRIVATE)
+                            .getString("custom_drives_v1", "[]")
+                            .hashCode();
+        } catch (Exception ignored) {
+        }
         return sp.getString("address", "")
                 + "\n"
                 + sp.getLong("sub_updated_at", 0L)
@@ -1533,6 +1629,8 @@ public final class LiteActivity extends Activity {
                 + sp.getString("config", "").hashCode()
                 + "\n"
                 + sp.getString("emby_libraries", "{}").hashCode()
+                + "\n"
+                + drivesHash
                 + "\n"
                 + sp.getString(sitePrefsKey(), "{}").hashCode();
     }
@@ -1858,6 +1956,24 @@ public final class LiteActivity extends Activity {
                                     importUrlPage();
                                 }
                             }));
+        quickBtns.add(
+                makeActionButton(
+                        "多订阅管理 (" + LiteStore.getSubscriptions(this).size() + ")",
+                        false,
+                        new Runnable() {
+                            public void run() {
+                                subscriptionsPage();
+                            }
+                        }));
+        quickBtns.add(
+                makeActionButton(
+                        "个人网盘 (AList/WebDAV)",
+                        false,
+                        new Runnable() {
+                            public void run() {
+                                drivesPage();
+                            }
+                        }));
         }
         try {
             if (!managed && raw.length() > 0
@@ -2154,6 +2270,7 @@ public final class LiteActivity extends Activity {
                 LiteCatalog.resolveSiteForRecord(sites, siteKey, siteApi, siteName, uniqueSite);
         if (res.matchedSite != null) {
             selected = res.matchedSite;
+            pendingHistoryFallbackTitle = vodName == null ? "" : vodName.trim();
             detail(vodId);
         } else if (!res.ambiguousCandidates.isEmpty()) {
             dismissActiveRecordSourceDialog();
@@ -2507,10 +2624,14 @@ public final class LiteActivity extends Activity {
     }
 
     void livePage() {
-        livePage(0, 0);
+        livePage(0, 0, -1);
     }
 
     void livePage(final int sourceIdx, final int groupIdx) {
+        livePage(sourceIdx, groupIdx, -1);
+    }
+
+    void livePage(final int sourceIdx, final int groupIdx, final int focusChannelIdx) {
         base("电视直播");
         final int id = epoch;
         String raw = catalogConfig();
@@ -2550,7 +2671,7 @@ public final class LiteActivity extends Activity {
                         i == safeSourceIdx,
                         new Runnable() {
                             public void run() {
-                                livePage(idx, 0);
+                                livePage(idx, 0, -1);
                             }
                         });
             }
@@ -2561,6 +2682,19 @@ public final class LiteActivity extends Activity {
                     public void run() throws Exception {
                         final List<LiteCatalog.LiveGroup> groups =
                                 LiteCatalog.fetchLiveGroups(activeSource);
+                        final String epgUrl =
+                                activeSource.epgUrl != null ? activeSource.epgUrl.trim() : "";
+                        if (epgUrl.length() > 0 && !liveEpg.isLoadedFor(epgUrl)) {
+                            io.execute(
+                                    new Runnable() {
+                                        public void run() {
+                                            try {
+                                                liveEpg.loadXmltvUrl(epgUrl, activeSource.headers);
+                                            } catch (Throwable ignored) {
+                                            }
+                                        }
+                                    });
+                        }
                         ui.post(
                                 new Runnable() {
                                     public void run() {
@@ -2569,6 +2703,8 @@ public final class LiteActivity extends Activity {
                                             status.setText("未能解析出有效直播频道。");
                                             return;
                                         }
+                                        lastLoadedLiveGroups = groups;
+                                        activeLiveEpgUrl = epgUrl;
                                         int safeGrp =
                                                 Math.max(0, Math.min(groupIdx, groups.size() - 1));
                                         lastLiveSourceIndex = safeSourceIdx;
@@ -2588,7 +2724,7 @@ public final class LiteActivity extends Activity {
                                                     i == safeGrp,
                                                     new Runnable() {
                                                         public void run() {
-                                                            livePage(safeSourceIdx, gIdx);
+                                                            livePage(safeSourceIdx, gIdx, -1);
                                                         }
                                                     });
                                         }
@@ -2600,36 +2736,58 @@ public final class LiteActivity extends Activity {
                                                         + currentGrp.name
                                                         + "（共 "
                                                         + currentGrp.channels.size()
-                                                        + " 个频道 · 播放中可按上下键换台）");
+                                                        + " 个频道 · 播放中按菜单/左键打开透明频道栏，上下键换台）");
                                         List<View> chBtns = new ArrayList<View>();
+                                        long nowMs = System.currentTimeMillis();
                                         for (int i = 0; i < currentGrp.channels.size(); i++) {
                                             final int chIdx = i;
                                             final LiteCatalog.LiveChannel ch =
                                                     currentGrp.channels.get(i);
+                                            String epgBrief =
+                                                    liveEpg.formatBrief(ch.name, ch.tvgId, nowMs);
                                             String label =
                                                     (i + 1)
                                                             + ". "
                                                             + ch.name
                                                             + (ch.urls.size() > 1
                                                                     ? " [" + ch.urls.size() + "源]"
+                                                                    : "")
+                                                            + (epgBrief.length() > 0
+                                                                    ? ("\n" + epgBrief)
                                                                     : "");
-                                            chBtns.add(
+                                            TextView chBtn =
                                                     makeActionButton(
                                                             label,
-                                                            false,
+                                                            chIdx == focusChannelIdx,
                                                             new Runnable() {
                                                                 public void run() {
+                                                                    lastLiveFocusChannelIndex = chIdx;
                                                                     playLiveChannel(
                                                                             currentGrp, chIdx, 0,
                                                                             activeSource.headers);
                                                                 }
-                                                            }));
+                                                            });
+                                            if (epgBrief.length() > 0) {
+                                                chBtn.setSingleLine(false);
+                                                chBtn.setMaxLines(2);
+                                            }
+                                            chBtns.add(chBtn);
                                         }
                                         addGridViews(
                                                 page,
                                                 chBtns,
                                                 isTvOrLandscape() ? 4 : 2,
-                                                46);
+                                                52);
+                                        if (focusChannelIdx >= 0
+                                                && focusChannelIdx < chBtns.size()) {
+                                            final View targetBtn = chBtns.get(focusChannelIdx);
+                                            targetBtn.post(
+                                                    new Runnable() {
+                                                        public void run() {
+                                                            targetBtn.requestFocus();
+                                                        }
+                                                    });
+                                        }
                                     }
                                 });
                     }
@@ -2680,6 +2838,7 @@ public final class LiteActivity extends Activity {
         int safeCh =
                 ((channelIndex % group.channels.size()) + group.channels.size())
                         % group.channels.size();
+        lastLiveFocusChannelIndex = safeCh;
         LiteCatalog.LiveChannel ch = group.channels.get(safeCh);
         if (ch.urls.isEmpty()) return;
         int safeUrl = ((urlIndex % ch.urls.size()) + ch.urls.size()) % ch.urls.size();
@@ -2787,6 +2946,27 @@ public final class LiteActivity extends Activity {
         List<View> topActions = new ArrayList<View>();
         topActions.add(
                 makeActionButton(
+                        "一键核验片源",
+                        true,
+                        new Runnable() {
+                            public void run() {
+                                runOneClickHealthCheck();
+                            }
+                        }));
+        int deadCount = countProbedDeadSites();
+        if (deadCount > 0) {
+            topActions.add(
+                    makeActionButton(
+                            "一键清理失效 (" + deadCount + ")",
+                            false,
+                            new Runnable() {
+                                public void run() {
+                                    hideProbedDeadSites();
+                                }
+                            }));
+        }
+        topActions.add(
+                makeActionButton(
                         "批量移动分组",
                         false,
                         new Runnable() {
@@ -2817,7 +2997,7 @@ public final class LiteActivity extends Activity {
         topActions.add(
                 makeActionButton(
                         "返回首页",
-                        true,
+                        false,
                         new Runnable() {
                             public void run() {
                                 home();
@@ -2872,11 +3052,17 @@ public final class LiteActivity extends Activity {
             final LiteCatalog.Site site = sites.get(i);
             String g = site.group == null || site.group.length() == 0 ? "默认分组" : site.group;
             if (selectedSiteGroup.length() > 0 && !selectedSiteGroup.equals(g)) continue;
+            LiteSourceHealth.ProbeResult pr = lastHealthResults.get(site.siteId());
+            String healthTag =
+                    pr == null
+                            ? ""
+                            : (pr.alive ? (" · ✓" + pr.latencyMs + "ms") : " · ✗失效");
             String label =
                     site.name
                             + " ["
-                            + g
+                            + LiteSourceEngine.engineBadge(site)
                             + "]"
+                            + healthTag
                             + (site.supported ? "" : " · 未兼容");
             btns.add(
                     makeActionButton(
@@ -2889,6 +3075,526 @@ public final class LiteActivity extends Activity {
                             }));
         }
         addGridViews(page, btns, siteColumns(), 46);
+    }
+
+    int countProbedDeadSites() {
+        if (lastHealthResults == null || lastHealthResults.isEmpty()) return 0;
+        int deadCnt = 0;
+        for (int i = 0; i < sites.size(); i++) {
+            LiteSourceHealth.ProbeResult pr = lastHealthResults.get(sites.get(i).siteId());
+            if (pr != null && !pr.alive) deadCnt++;
+        }
+        return deadCnt;
+    }
+
+    void runOneClickHealthCheck() {
+        if (sites == null || sites.isEmpty()) return;
+        final List<LiteCatalog.Site> targets = new ArrayList<LiteCatalog.Site>(sites);
+        final int id = epoch;
+        status.setText("正在并发核验 " + targets.size() + " 个片源（4 线程）…");
+        work(
+                new Job() {
+                    public void run() throws Exception {
+                        final Map<String, LiteSourceHealth.ProbeResult> res =
+                                LiteSourceHealth.probeBatch(
+                                        LiteActivity.this,
+                                        targets,
+                                        new LiteSourceHealth.ProgressListener() {
+                                            @Override
+                                            public void onProgress(
+                                                    final int checked,
+                                                    final int total,
+                                                    final LiteSourceHealth.ProbeResult latest) {
+                                                ui.post(
+                                                        new Runnable() {
+                                                            public void run() {
+                                                                if (dead
+                                                                        || id != epoch
+                                                                        || status == null) return;
+                                                                String latestName =
+                                                                        latest != null
+                                                                                        && latest.site
+                                                                                                != null
+                                                                                ? latest.site.name
+                                                                                : "";
+                                                                status.setText(
+                                                                        "片源核验中 "
+                                                                                + checked
+                                                                                + "/"
+                                                                                + total
+                                                                                + " · "
+                                                                                + latestName);
+                                                            }
+                                                        });
+                                            }
+                                        });
+                        ui.post(
+                                new Runnable() {
+                                    public void run() {
+                                        if (dead || id != epoch) return;
+                                        lastHealthResults = res;
+                                        int alive = 0;
+                                        int deadCnt = 0;
+                                        for (LiteSourceHealth.ProbeResult pr : res.values()) {
+                                            if (pr.alive) alive++;
+                                            else deadCnt++;
+                                        }
+                                        manageSites();
+                                        if (status != null) {
+                                            status.setText(
+                                                    "核验完成：可用 "
+                                                            + alive
+                                                            + " 个，失效 "
+                                                            + deadCnt
+                                                            + " 个。"
+                                                            + (deadCnt > 0
+                                                                    ? "可点击「一键清理失效」隐藏失效源（随时可恢复）。"
+                                                                    : "全部片源状态良好。"));
+                                        }
+                                    }
+                                });
+                    }
+                });
+    }
+
+    void hideProbedDeadSites() {
+        if (lastHealthResults == null || lastHealthResults.isEmpty()) return;
+        try {
+            JSONObject data = readSiteEditsJson();
+            JSONArray hidden = data.optJSONArray("hidden");
+            if (hidden == null) hidden = new JSONArray();
+            java.util.Set<String> hiddenSet = new java.util.HashSet<String>();
+            for (int i = 0; i < hidden.length(); i++) {
+                hiddenSet.add(hidden.optString(i, ""));
+            }
+            int added = 0;
+            for (int i = 0; i < sites.size(); i++) {
+                LiteCatalog.Site s = sites.get(i);
+                LiteSourceHealth.ProbeResult pr = lastHealthResults.get(s.siteId());
+                if (pr != null && !pr.alive && hiddenSet.add(s.siteId())) {
+                    hidden.put(s.siteId());
+                    added++;
+                }
+            }
+            data.put("hidden", hidden);
+            writeSiteEditsJson(data);
+            lastHealthResults = Collections.emptyMap();
+            loadConfiguredSites();
+            manageSites();
+            if (status != null) {
+                status.setText("已清理隐藏 " + added + " 个失效片源（可随时在「恢复已删线路」中还原）。");
+            }
+        } catch (Exception err) {
+            if (status != null) status.setText("清理失败：" + err.getMessage());
+        }
+    }
+
+    void subscriptionsPage() {
+        base("多订阅管理");
+        String currentAddr = getPreferences(0).getString("address", "").trim();
+        final List<LiteStore.SubscriptionEntry> subs = LiteStore.getSubscriptions(this);
+        status.setText("已保存 " + subs.size() + " 条订阅配置，点击即可一键切换导入：");
+        List<View> topBtns = new ArrayList<View>();
+        topBtns.add(
+                makeActionButton(
+                        "新增订阅地址",
+                        true,
+                        new Runnable() {
+                            public void run() {
+                                importUrlPage();
+                            }
+                        }));
+        topBtns.add(
+                makeActionButton(
+                        "手机扫码控制台",
+                        false,
+                        new Runnable() {
+                            public void run() {
+                                configure();
+                            }
+                        }));
+        topBtns.add(
+                makeActionButton(
+                        "返回首页",
+                        false,
+                        new Runnable() {
+                            public void run() {
+                                home();
+                            }
+                        }));
+        addGridViews(page, topBtns, isTvOrLandscape() ? 3 : 2, 46);
+
+        if (subs.isEmpty()) {
+            page.addView(text("暂无已保存的历史订阅。导入任意配置地址后将自动记录在此。", 14));
+            return;
+        }
+        for (int i = 0; i < subs.size(); i++) {
+            final LiteStore.SubscriptionEntry entry = subs.get(i);
+            boolean active = entry.url.equals(currentAddr);
+            LinearLayout row = new LinearLayout(this);
+            row.setOrientation(LinearLayout.HORIZONTAL);
+            TextView useBtn =
+                    makeActionButton(
+                            (active ? "★ [当前] " : "")
+                                    + (entry.name.length() > 0 ? entry.name : "订阅")
+                                    + " · "
+                                    + truncate(entry.url, 38),
+                            active,
+                            new Runnable() {
+                                public void run() {
+                                    importSubscriptionUrlAsync(entry.name, entry.url);
+                                }
+                            });
+            row.addView(useBtn, new LinearLayout.LayoutParams(0, dp(46), 1f));
+            TextView delBtn =
+                    makeActionButton(
+                            "删除",
+                            false,
+                            new Runnable() {
+                                public void run() {
+                                    LiteStore.removeSubscription(LiteActivity.this, entry.url);
+                                    subscriptionsPage();
+                                }
+                            });
+            LinearLayout.LayoutParams delLp = new LinearLayout.LayoutParams(dp(84), dp(46));
+            delLp.leftMargin = dp(8);
+            row.addView(delBtn, delLp);
+            LinearLayout.LayoutParams rowLp = new LinearLayout.LayoutParams(-1, -2);
+            rowLp.bottomMargin = dp(8);
+            page.addView(row, rowLp);
+        }
+    }
+
+    void importSubscriptionUrlAsync(final String subName, final String rawAddr) {
+        status.setText("正在拉取并切换订阅…");
+        work(
+                new Job() {
+                    public void run() throws Exception {
+                        final String normalized = LiteCatalog.http(rawAddr);
+                        final String raw =
+                                LiteCatalog.importConfig(
+                                        LiteCatalog.fetchConfig(normalized), normalized);
+                        LiteCatalog.parse(raw, normalized);
+                        synchronized (importLock) {
+                            long ts = System.currentTimeMillis();
+                            getPreferences(0)
+                                    .edit()
+                                    .putString("address", normalized)
+                                    .putString("config", raw)
+                                    .putLong("sub_updated_at", ts)
+                                    .commit();
+                            clearSubTombstone(normalized, raw);
+                            LiteStore.saveSubscription(LiteActivity.this, subName, normalized);
+                        }
+                        ui.post(
+                                new Runnable() {
+                                    public void run() {
+                                        if (dead) return;
+                                        onSubscriptionReplaced(true);
+                                        scheduleAutoPush(true);
+                                        home();
+                                    }
+                                });
+                    }
+                });
+    }
+
+    void drivesPage() {
+        base("个人网盘 (AList / WebDAV)");
+        final List<LiteStore.DriveEntry> drives = LiteStore.getDrives(this);
+        status.setText("挂载个人 AList 或 WebDAV 目录，添加后将直接出现在片源列表中，支持目录浏览与播放：");
+        List<View> topBtns = new ArrayList<View>();
+        topBtns.add(
+                makeActionButton(
+                        "添加 AList 网盘",
+                        true,
+                        new Runnable() {
+                            public void run() {
+                                addDrivePage("alist");
+                            }
+                        }));
+        topBtns.add(
+                makeActionButton(
+                        "添加 WebDAV 网盘",
+                        false,
+                        new Runnable() {
+                            public void run() {
+                                addDrivePage("webdav");
+                            }
+                        }));
+        topBtns.add(
+                makeActionButton(
+                        "手机扫码添加",
+                        false,
+                        new Runnable() {
+                            public void run() {
+                                configure();
+                            }
+                        }));
+        topBtns.add(
+                makeActionButton(
+                        "返回首页",
+                        false,
+                        new Runnable() {
+                            public void run() {
+                                home();
+                            }
+                        }));
+        addGridViews(page, topBtns, isTvOrLandscape() ? 4 : 2, 46);
+
+        if (drives.isEmpty()) {
+            page.addView(text("尚未挂载个人网盘，可点击上方添加或使用手机扫码控制台快速输入。", 14));
+            return;
+        }
+        for (int i = 0; i < drives.size(); i++) {
+            final LiteStore.DriveEntry d = drives.get(i);
+            LinearLayout row = new LinearLayout(this);
+            row.setOrientation(LinearLayout.HORIZONTAL);
+            TextView openBtn =
+                    makeActionButton(
+                            "[" + d.kind.toUpperCase(Locale.ROOT) + "] " + d.name + " · " + truncate(d.url, 32),
+                            false,
+                            new Runnable() {
+                                public void run() {
+                                    loadConfiguredSites();
+                                    LiteCatalog.Site site = d.toLiteSite();
+                                    selected = site;
+                                    catalog("", "", 1);
+                                }
+                            });
+            row.addView(openBtn, new LinearLayout.LayoutParams(0, dp(46), 1f));
+            TextView delBtn =
+                    makeActionButton(
+                            "移除",
+                            false,
+                            new Runnable() {
+                                public void run() {
+                                    LiteStore.removeDrive(LiteActivity.this, d.id);
+                                    loadConfiguredSites();
+                                    drivesPage();
+                                }
+                            });
+            LinearLayout.LayoutParams delLp = new LinearLayout.LayoutParams(dp(84), dp(46));
+            delLp.leftMargin = dp(8);
+            row.addView(delBtn, delLp);
+            LinearLayout.LayoutParams rowLp = new LinearLayout.LayoutParams(-1, -2);
+            rowLp.bottomMargin = dp(8);
+            page.addView(row, rowLp);
+        }
+    }
+
+    void addDrivePage(final String kind) {
+        final boolean isDav = "webdav".equals(kind);
+        base(isDav ? "添加 WebDAV 媒体库" : "添加 AList 网盘");
+        status.setText(isDav ? "请输入 WebDAV 目录地址及账号（公开只读可留空）：" : "请输入 AList 站点地址（支持 v2/v3）：");
+
+        final EditText nameEt = new EditText(this);
+        nameEt.setSingleLine();
+        nameEt.setTextColor(0xffffffff);
+        nameEt.setHint("显示名称（如：家庭 NAS）");
+        page.addView(nameEt);
+
+        final EditText urlEt = new EditText(this);
+        urlEt.setSingleLine();
+        urlEt.setTextColor(0xffffffff);
+        urlEt.setHint(isDav ? "https://…/dav" : "https://…");
+        page.addView(urlEt);
+
+        final EditText userEt = new EditText(this);
+        userEt.setSingleLine();
+        userEt.setTextColor(0xffffffff);
+        userEt.setHint("用户名（可选）");
+        page.addView(userEt);
+
+        final EditText passEt = new EditText(this);
+        passEt.setSingleLine();
+        passEt.setTextColor(0xffffffff);
+        passEt.setHint("密码（可选）");
+        passEt.setInputType(
+                android.text.InputType.TYPE_CLASS_TEXT
+                        | android.text.InputType.TYPE_TEXT_VARIATION_PASSWORD);
+        page.addView(passEt);
+
+        button(
+                "保存并挂载网盘",
+                new Runnable() {
+                    public void run() {
+                        String u = urlEt.getText().toString().trim();
+                        try {
+                            u = LiteCatalog.http(u);
+                        } catch (Exception e) {
+                            status.setText("请输入有效的 HTTP(S) 网盘地址");
+                            return;
+                        }
+                        LiteStore.DriveEntry entry = new LiteStore.DriveEntry();
+                        entry.kind = isDav ? "webdav" : "alist";
+                        entry.name = nameEt.getText().toString().trim();
+                        if (entry.name.length() == 0) {
+                            entry.name = isDav ? "WebDAV 网盘" : "AList 网盘";
+                        }
+                        entry.url = u;
+                        entry.user = userEt.getText().toString().trim();
+                        entry.pass = passEt.getText().toString();
+                        LiteStore.saveDrive(LiteActivity.this, entry);
+                        loadConfiguredSites();
+                        drivesPage();
+                    }
+                });
+        button(
+                "返回网盘列表",
+                new Runnable() {
+                    public void run() {
+                        drivesPage();
+                    }
+                });
+    }
+
+    ConfigServer.AdminHandler createPhoneAdminHandler() {
+        return new ConfigServer.AdminHandler() {
+            @Override
+            public String renderSummaryHtml() {
+                LiteCacheManager.CacheStats cs = LiteCacheManager.inspect(LiteActivity.this);
+                int subCnt = LiteStore.getSubscriptions(LiteActivity.this).size();
+                int drvCnt = LiteStore.getDrives(LiteActivity.this).size();
+                return "<p>当前已加载片源：<strong>"
+                        + sites.size()
+                        + "</strong> 个 · 已存订阅：<strong>"
+                        + subCnt
+                        + "</strong> 条 · 个人网盘：<strong>"
+                        + drvCnt
+                        + "</strong> 个 · 本地缓存：<strong>"
+                        + LiteCacheManager.formatBytes(cs.totalBytes)
+                        + "</strong></p>";
+            }
+
+            @Override
+            public String handleAdminAction(String action, Map<String, String> params)
+                    throws Exception {
+                if ("import_sub".equals(action)) {
+                    String u = params.get("url");
+                    String n = params.get("name");
+                    if (u == null || u.trim().length() == 0) {
+                        throw new java.io.IOException("请输入配置地址");
+                    }
+                    final String normalized = LiteCatalog.http(u.trim());
+                    final String raw =
+                            LiteCatalog.importConfig(
+                                    LiteCatalog.fetchConfig(normalized), normalized);
+                    LiteCatalog.parse(raw, normalized);
+                    synchronized (importLock) {
+                        getPreferences(0)
+                                .edit()
+                                .putString("address", normalized)
+                                .putString("config", raw)
+                                .putLong("sub_updated_at", System.currentTimeMillis())
+                                .commit();
+                        clearSubTombstone(normalized, raw);
+                        LiteStore.saveSubscription(LiteActivity.this, n, normalized);
+                    }
+                    ui.post(
+                            new Runnable() {
+                                public void run() {
+                                    if (!dead) {
+                                        onSubscriptionReplaced(false);
+                                        scheduleAutoPush(true);
+                                    }
+                                }
+                            });
+                    return "订阅配置已保存并导入到电视！";
+                }
+                if ("add_drive".equals(action)) {
+                    String u = params.get("url");
+                    if (u == null || u.trim().length() == 0) {
+                        throw new java.io.IOException("请输入网盘地址");
+                    }
+                    LiteStore.DriveEntry entry = new LiteStore.DriveEntry();
+                    entry.kind = "webdav".equalsIgnoreCase(params.get("kind")) ? "webdav" : "alist";
+                    entry.name = params.get("name") != null ? params.get("name").trim() : "";
+                    if (entry.name.length() == 0) {
+                        entry.name = "webdav".equals(entry.kind) ? "WebDAV 网盘" : "AList 网盘";
+                    }
+                    entry.url = LiteCatalog.http(u.trim());
+                    entry.user = params.get("user") != null ? params.get("user").trim() : "";
+                    entry.pass = params.get("pass") != null ? params.get("pass") : "";
+                    LiteStore.saveDrive(LiteActivity.this, entry);
+                    ui.post(
+                            new Runnable() {
+                                public void run() {
+                                    if (!dead) loadConfiguredSites();
+                                }
+                            });
+                    return "已挂载网盘「" + entry.name + "」到电视片源列表！";
+                }
+                if ("clear_cache".equals(action)) {
+                    long freed = LiteCacheManager.clearAll(LiteActivity.this);
+                    return "已清理电视端缓存：" + LiteCacheManager.formatBytes(freed);
+                }
+                throw new java.io.IOException("未知操作");
+            }
+        };
+    }
+
+    void loadDanmakuAsync(final String danmakuUrl, final Map<String, String> headers) {
+        if (danmakuUrl == null || danmakuUrl.trim().length() == 0) return;
+        final int ticket = epoch;
+        io.execute(
+                new Runnable() {
+                    public void run() {
+                        try {
+                            final List<LiteDanmakuView.DanmakuItem> loaded =
+                                    LiteDanmakuView.loadFromUrl(danmakuUrl.trim(), headers);
+                            ui.post(
+                                    new Runnable() {
+                                        public void run() {
+                                            if (dead
+                                                    || ticket != epoch
+                                                    || playerDanmakuView == null) return;
+                                            playerDanmakuView.setItems(loaded);
+                                            playerDanmakuView.setDanmakuEnabled(danmakuEnabled);
+                                            if (danmakuBtnView != null) {
+                                                danmakuBtnView.setText(
+                                                        "弹幕："
+                                                                + (danmakuEnabled ? "开" : "关")
+                                                                + "("
+                                                                + loaded.size()
+                                                                + ")");
+                                            }
+                                        }
+                                    });
+                        } catch (Throwable ignored) {
+                        }
+                    }
+                });
+    }
+
+    void loadSubtitleAsync(final String subtitleUrl, final Map<String, String> headers) {
+        if (subtitleUrl == null || subtitleUrl.trim().length() == 0) return;
+        final int ticket = epoch;
+        io.execute(
+                new Runnable() {
+                    public void run() {
+                        try {
+                            final LiteSubtitleEngine engine =
+                                    LiteSubtitleEngine.loadUrl(subtitleUrl.trim(), headers);
+                            ui.post(
+                                    new Runnable() {
+                                        public void run() {
+                                            if (dead || ticket != epoch) return;
+                                            activeSubtitleEngine = engine;
+                                            if (subtitleBtnView != null) {
+                                                subtitleBtnView.setText(
+                                                        "字幕："
+                                                                + (subtitleEnabled ? "开" : "关")
+                                                                + "("
+                                                                + engine.size()
+                                                                + ")");
+                                            }
+                                        }
+                                    });
+                        } catch (Throwable ignored) {
+                        }
+                    }
+                });
     }
 
     void editSite(final LiteCatalog.Site site) {
@@ -3637,6 +4343,8 @@ public final class LiteActivity extends Activity {
                                                     .putLong("sub_updated_at", ts)
                                                     .commit();
                                             clearSubTombstone(normalized, raw);
+                                            LiteStore.saveSubscription(
+                                                    LiteActivity.this, "", normalized);
                                         }
                                         ui.post(
                                                 new Runnable() {
@@ -3787,6 +4495,7 @@ public final class LiteActivity extends Activity {
                                                         System.currentTimeMillis())
                                                 .commit()) throw new java.io.IOException();
                                         clearSubTombstone(address, raw);
+                                        LiteStore.saveSubscription(LiteActivity.this, "", address);
                                     }
                                     ui.post(
                                             new Runnable() {
@@ -3809,7 +4518,9 @@ public final class LiteActivity extends Activity {
                                             });
                                 }
                             },
-                            createLanSyncHandler());
+                            createLanSyncHandler())
+                            .withBindHandler(createLanBindHandler())
+                            .withAdminHandler(createPhoneAdminHandler());
             String host = null;
             Enumeration<NetworkInterface> nets = NetworkInterface.getNetworkInterfaces();
             while (nets.hasMoreElements()) {
@@ -3823,8 +4534,9 @@ public final class LiteActivity extends Activity {
             }
             if (host == null) throw new java.io.IOException();
             String url = "http://" + host + ":" + pairing.port() + "/" + pairing.token;
+            String qrPayload = pairing.bindQrUrl(host);
             BitMatrix matrix =
-                    new MultiFormatWriter().encode(url, BarcodeFormat.QR_CODE, 320, 320);
+                    new MultiFormatWriter().encode(qrPayload, BarcodeFormat.QR_CODE, 320, 320);
             Bitmap bitmap = Bitmap.createBitmap(320, 320, Bitmap.Config.RGB_565);
             for (int y = 0; y < 320; y++)
                 for (int x = 0; x < 320; x++)
@@ -4131,6 +4843,45 @@ public final class LiteActivity extends Activity {
 
         addSectionHeader("播放与系统设置");
         List<View> settingBtns = new ArrayList<View>();
+        settingBtns.add(
+                makeActionButton(
+                        hudStyle == 0 ? "播控 HUD：艺术堆叠影院风" : "播控 HUD：经典顶栏徽章风",
+                        true,
+                        new Runnable() {
+                            public void run() {
+                                hudStyle = (hudStyle + 1) % 2;
+                                getPreferences(0).edit().putInt("hud_style", hudStyle).commit();
+                                settingsPage();
+                            }
+                        }));
+        settingBtns.add(
+                makeActionButton(
+                        subtitleEnabled ? "外挂字幕：默认开启" : "外挂字幕：默认关闭",
+                        false,
+                        new Runnable() {
+                            public void run() {
+                                subtitleEnabled = !subtitleEnabled;
+                                getPreferences(0)
+                                        .edit()
+                                        .putBoolean("subtitle_enabled", subtitleEnabled)
+                                        .commit();
+                                settingsPage();
+                            }
+                        }));
+        settingBtns.add(
+                makeActionButton(
+                        danmakuEnabled ? "弹幕叠加：默认开启" : "弹幕叠加：默认关闭",
+                        false,
+                        new Runnable() {
+                            public void run() {
+                                danmakuEnabled = !danmakuEnabled;
+                                getPreferences(0)
+                                        .edit()
+                                        .putBoolean("danmaku_enabled", danmakuEnabled)
+                                        .commit();
+                                settingsPage();
+                            }
+                        }));
         int proxyMode = getPreferences(0).getInt("proxy_mode", LiteMediaProxy.MODE_AUTO);
         settingBtns.add(
                 makeActionButton(
@@ -4172,7 +4923,25 @@ public final class LiteActivity extends Activity {
         }
         settingBtns.add(
                 makeActionButton(
-                        "手机扫码配置",
+                        "多订阅管理 (" + LiteStore.getSubscriptions(this).size() + ")",
+                        false,
+                        new Runnable() {
+                            public void run() {
+                                subscriptionsPage();
+                            }
+                        }));
+        settingBtns.add(
+                makeActionButton(
+                        "个人网盘 (AList/WebDAV)",
+                        false,
+                        new Runnable() {
+                            public void run() {
+                                drivesPage();
+                            }
+                        }));
+        settingBtns.add(
+                makeActionButton(
+                        "手机扫码控制台",
                         false,
                         new Runnable() {
                             public void run() {
@@ -4200,7 +4969,7 @@ public final class LiteActivity extends Activity {
         if (!sites.isEmpty()) {
             settingBtns.add(
                     makeActionButton(
-                            "管理线路",
+                            "管理线路 / 一键核验",
                             false,
                             new Runnable() {
                                 public void run() {
@@ -4208,7 +4977,74 @@ public final class LiteActivity extends Activity {
                                 }
                             }));
         }
-        settingBtns.add(
+        addGridViews(page, settingBtns, isTvOrLandscape() ? 3 : 2, 46);
+
+        // Built-in Cache Manager section
+        addSectionHeader("缓存管理（图片 / 插件 JAR / 临时文件）");
+        LiteCacheManager.CacheStats cacheStats = LiteCacheManager.inspect(this);
+        final boolean autoClean = LiteCacheManager.isAutoCleanEnabled(this);
+        final int maxMb = LiteCacheManager.getMaxCacheMb(this);
+        TextView cacheInfo =
+                text(
+                        "当前已用缓存："
+                                + LiteCacheManager.formatBytes(cacheStats.totalBytes)
+                                + "（插件 JAR/SO："
+                                + LiteCacheManager.formatBytes(cacheStats.spiderBytes)
+                                + " · 海报及其他："
+                                + LiteCacheManager.formatBytes(cacheStats.otherCacheBytes)
+                                + " · 共 "
+                                + cacheStats.fileCount
+                                + " 个文件）",
+                        13);
+        cacheInfo.setTextColor(COLOR_MUTED);
+        page.addView(cacheInfo);
+        List<View> cacheBtns = new ArrayList<View>();
+        cacheBtns.add(
+                makeActionButton(
+                        autoClean ? "自动清理缓存：开启" : "自动清理缓存：关闭",
+                        false,
+                        new Runnable() {
+                            public void run() {
+                                LiteCacheManager.setAutoCleanEnabled(LiteActivity.this, !autoClean);
+                                settingsPage();
+                            }
+                        }));
+        cacheBtns.add(
+                makeActionButton(
+                        "缓存上限：" + LiteCacheManager.formatLimitLabel(maxMb),
+                        false,
+                        new Runnable() {
+                            public void run() {
+                                int[] opts = LiteCacheManager.LIMIT_OPTIONS_MB;
+                                int nextVal = opts[0];
+                                for (int i = 0; i < opts.length; i++) {
+                                    if (opts[i] == maxMb) {
+                                        nextVal = opts[(i + 1) % opts.length];
+                                        break;
+                                    }
+                                }
+                                LiteCacheManager.setMaxCacheMb(LiteActivity.this, nextVal);
+                                if (nextVal > 0 && LiteCacheManager.isAutoCleanEnabled(LiteActivity.this)) {
+                                    LiteCacheManager.enforceAutoLimit(LiteActivity.this);
+                                }
+                                settingsPage();
+                            }
+                        }));
+        cacheBtns.add(
+                makeActionButton(
+                        "立即手动清理缓存",
+                        true,
+                        new Runnable() {
+                            public void run() {
+                                long freed = LiteCacheManager.clearAll(LiteActivity.this);
+                                settingsPage();
+                                if (status != null) {
+                                    status.setText(
+                                            "已释放本地缓存 " + LiteCacheManager.formatBytes(freed));
+                                }
+                            }
+                        }));
+        cacheBtns.add(
                 makeActionButton(
                         "重置观看历史",
                         false,
@@ -4224,7 +5060,7 @@ public final class LiteActivity extends Activity {
                                         });
                             }
                         }));
-        settingBtns.add(
+        cacheBtns.add(
                 makeActionButton(
                         "返回片库",
                         false,
@@ -4233,7 +5069,7 @@ public final class LiteActivity extends Activity {
                                 home();
                             }
                         }));
-        addGridViews(page, settingBtns, isTvOrLandscape() ? 3 : 2, 46);
+        addGridViews(page, cacheBtns, isTvOrLandscape() ? 3 : 2, 46);
     }
 
     boolean isWebdavConfigured() {
@@ -4488,6 +5324,145 @@ public final class LiteActivity extends Activity {
                 return merged.payloadJson;
             }
         };
+    }
+
+    private static boolean isValidLiteHttpUrl(String rawUrl) {
+        if (rawUrl == null) return false;
+        String trimmed = rawUrl.trim();
+        if (trimmed.length() == 0) return false;
+        try {
+            java.net.URI uri = java.net.URI.create(trimmed);
+            String scheme = uri.getScheme();
+            return ("http".equalsIgnoreCase(scheme) || "https".equalsIgnoreCase(scheme))
+                    && uri.getHost() != null
+                    && uri.getHost().trim().length() > 0;
+        } catch (Exception ignored) {
+            return false;
+        }
+    }
+
+    ConfigServer.BindHandler createLanBindHandler() {
+        return new ConfigServer.BindHandler() {
+            public String handleBind(String method, byte[] bindKey, String requestBody)
+                    throws Exception {
+                if ("GET".equalsIgnoreCase(method)) {
+                    String url = getPreferences(0).getString("webdav_url", "").trim();
+                    org.json.JSONObject out = new org.json.JSONObject();
+                    out.put("v", 1);
+                    out.put("type", "webdav_bind");
+                    if (isValidLiteHttpUrl(url)) {
+                        String user = getPreferences(0).getString("webdav_user", "").trim();
+                        String pass = SecureStorage.getWebdavPass(LiteActivity.this);
+                        if (pass == null) pass = "";
+                        out.put("mode", "config");
+                        out.put("url", url);
+                        out.put("username", user);
+                        out.put("password", pass);
+                        out.put("auto", getPreferences(0).getBoolean("webdav_auto", true));
+                        out.put(
+                                "syncSubs",
+                                getPreferences(0).getBoolean("webdav_sync_subs", true));
+                        out.put("syncHistory", true);
+                    } else {
+                        out.put("mode", "unconfigured");
+                    }
+                    return com.pilipala.source.WebdavBindCrypto.sealJson(bindKey, out);
+                }
+                if ("POST".equalsIgnoreCase(method)) {
+                    org.json.JSONObject req =
+                            com.pilipala.source.WebdavBindCrypto.openJson(bindKey, requestBody);
+                    if (!"webdav_bind".equals(req.optString("type", ""))) {
+                        throw new java.io.IOException("Unsupported bind payload");
+                    }
+                    final String url = req.optString("url", "").trim();
+                    if (!isValidLiteHttpUrl(url)) {
+                        throw new java.io.IOException("Invalid WebDAV URL");
+                    }
+                    final String user = req.optString("username", "").trim();
+                    final String pass = req.optString("password", "");
+                    final boolean auto = req.optBoolean("auto", true);
+                    final boolean syncSubs = req.optBoolean("syncSubs", true);
+                    getPreferences(0)
+                            .edit()
+                            .putString("webdav_url", url)
+                            .putString("webdav_user", user)
+                            .putBoolean("webdav_auto", auto)
+                            .putBoolean("webdav_sync_subs", syncSubs)
+                            .commit();
+                    SecureStorage.setWebdavPass(LiteActivity.this, pass == null ? "" : pass);
+                    ui.post(
+                            new Runnable() {
+                                public void run() {
+                                    if (dead) return;
+                                    if (status != null) {
+                                        status.setText("已通过局域网扫码自动绑定 WebDAV：" + url);
+                                    }
+                                    if (auto) {
+                                        runBackgroundWebdavSync(true);
+                                    }
+                                }
+                            });
+                    org.json.JSONObject ack = new org.json.JSONObject();
+                    ack.put("v", 1);
+                    ack.put("type", "webdav_bind_ack");
+                    ack.put("ok", true);
+                    ack.put("url", url);
+                    return com.pilipala.source.WebdavBindCrypto.sealJson(bindKey, ack);
+                }
+                throw new java.io.IOException("Unsupported bind method");
+            }
+        };
+    }
+
+    private static String exchangeLiteLanBindHttp(String url, String method, String jsonBody)
+            throws Exception {
+        java.net.HttpURLConnection conn =
+                (java.net.HttpURLConnection) new java.net.URL(url).openConnection();
+        conn.setInstanceFollowRedirects(false);
+        conn.setConnectTimeout(8000);
+        conn.setReadTimeout(8000);
+        conn.setUseCaches(false);
+        conn.setRequestMethod(method);
+        conn.setRequestProperty("User-Agent", "MarcoMovie-Sync/2.0");
+        conn.setRequestProperty("Accept", "application/json");
+        try {
+            if ("POST".equals(method)) {
+                byte[] bytes = (jsonBody == null ? "" : jsonBody).getBytes("UTF-8");
+                conn.setDoOutput(true);
+                conn.setFixedLengthStreamingMode(bytes.length);
+                conn.setRequestProperty("Content-Type", "application/json; charset=utf-8");
+                java.io.OutputStream os = conn.getOutputStream();
+                try {
+                    os.write(bytes);
+                } finally {
+                    os.close();
+                }
+            }
+            int code = conn.getResponseCode();
+            if (code == 410) {
+                throw new java.io.IOException("对方设备二维码已过期，请刷新后再试");
+            }
+            if (code < 200 || code >= 300) {
+                throw new java.io.IOException("绑定请求失败 (HTTP " + code + ")");
+            }
+            java.io.InputStream is = conn.getInputStream();
+            java.io.ByteArrayOutputStream bos = new java.io.ByteArrayOutputStream();
+            try {
+                byte[] buf = new byte[4096];
+                int n;
+                while ((n = is.read(buf)) != -1) {
+                    if (bos.size() + n > 65536) {
+                        throw new java.io.IOException("绑定响应超出大小限制");
+                    }
+                    bos.write(buf, 0, n);
+                }
+                return new String(bos.toByteArray(), "UTF-8");
+            } finally {
+                is.close();
+            }
+        } finally {
+            conn.disconnect();
+        }
     }
 
     void scheduleAutoPush(boolean immediate) {
@@ -4793,9 +5768,106 @@ public final class LiteActivity extends Activity {
                                 new Runnable() {
                                     public void run() {
                                         try {
+                                            com.pilipala.source.WebdavBindCrypto.ParsedBindTarget
+                                                    bindTarget =
+                                                            com.pilipala.source.WebdavBindCrypto
+                                                                    .parseBindQrInput(peer);
+                                            String syncEndpoint = peer;
+                                            String bindPrefix = "局域网同步完成";
+                                            if (bindTarget != null) {
+                                                syncEndpoint = bindTarget.syncUrl;
+                                                String localUrl =
+                                                        getPreferences(0)
+                                                                .getString("webdav_url", "")
+                                                                .trim();
+                                                if (isValidLiteHttpUrl(localUrl)) {
+                                                    String localUser =
+                                                            getPreferences(0)
+                                                                    .getString("webdav_user", "")
+                                                                    .trim();
+                                                    String localPass =
+                                                            SecureStorage.getWebdavPass(
+                                                                    LiteActivity.this);
+                                                    if (localPass == null) localPass = "";
+                                                    org.json.JSONObject push =
+                                                            new org.json.JSONObject();
+                                                    push.put("v", 1);
+                                                    push.put("type", "webdav_bind");
+                                                    push.put("mode", "push");
+                                                    push.put("url", localUrl);
+                                                    push.put("username", localUser);
+                                                    push.put("password", localPass);
+                                                    push.put(
+                                                            "auto",
+                                                            getPreferences(0)
+                                                                    .getBoolean(
+                                                                            "webdav_auto", true));
+                                                    push.put(
+                                                            "syncSubs",
+                                                            getPreferences(0)
+                                                                    .getBoolean(
+                                                                            "webdav_sync_subs",
+                                                                            true));
+                                                    push.put("syncHistory", true);
+                                                    String reqEnv =
+                                                            com.pilipala.source.WebdavBindCrypto
+                                                                    .sealJson(bindTarget.key, push);
+                                                    String ackEnv =
+                                                            exchangeLiteLanBindHttp(
+                                                                    bindTarget.bindUrl,
+                                                                    "POST",
+                                                                    reqEnv);
+                                                    org.json.JSONObject ack =
+                                                            com.pilipala.source.WebdavBindCrypto
+                                                                    .openJson(
+                                                                            bindTarget.key, ackEnv);
+                                                    if (!ack.optBoolean("ok", false)) {
+                                                        throw new java.io.IOException(
+                                                                "对方拒绝了 WebDAV 绑定");
+                                                    }
+                                                    bindPrefix = "已推送 WebDAV 至对方设备并同步";
+                                                } else {
+                                                    String getEnv =
+                                                            exchangeLiteLanBindHttp(
+                                                                    bindTarget.bindUrl,
+                                                                    "GET",
+                                                                    null);
+                                                    org.json.JSONObject remote =
+                                                            com.pilipala.source.WebdavBindCrypto
+                                                                    .openJson(
+                                                                            bindTarget.key, getEnv);
+                                                    String rUrl =
+                                                            remote.optString("url", "").trim();
+                                                    if ("config".equals(remote.optString("mode", ""))
+                                                            && isValidLiteHttpUrl(rUrl)) {
+                                                        getPreferences(0)
+                                                                .edit()
+                                                                .putString("webdav_url", rUrl)
+                                                                .putString(
+                                                                        "webdav_user",
+                                                                        remote.optString(
+                                                                                        "username",
+                                                                                        "")
+                                                                                .trim())
+                                                                .putBoolean(
+                                                                        "webdav_auto",
+                                                                        remote.optBoolean(
+                                                                                "auto", true))
+                                                                .putBoolean(
+                                                                        "webdav_sync_subs",
+                                                                        remote.optBoolean(
+                                                                                "syncSubs", true))
+                                                                .commit();
+                                                        SecureStorage.setWebdavPass(
+                                                                LiteActivity.this,
+                                                                remote.optString("password", ""));
+                                                        bindPrefix = "已导入绑定 WebDAV 并同步";
+                                                    }
+                                                }
+                                            }
                                             final LiteSync.MergeResult res =
                                                     LiteSync.syncLanPeer(
-                                                            peer,
+                                                            syncEndpoint,
                                                             new LiteSync.LanPeerCallback() {
                                                                 public String exportLocalPayload() {
                                                                     boolean syncSubs =
@@ -4836,7 +5908,8 @@ public final class LiteActivity extends Activity {
                                                     getPreferences(0)
                                                             .getBoolean("webdav_sync_subs", true);
                                             final String msg =
-                                                    "局域网同步完成 · 历史 "
+                                                    bindPrefix
+                                                            + " · 历史 "
                                                             + res.historyCount
                                                             + " / 收藏 "
                                                             + res.favoriteCount
@@ -4943,40 +6016,75 @@ public final class LiteActivity extends Activity {
                                         ? com.pilipala.emby.EmbyAccounts.open(
                                                 LiteActivity.this, site.api)
                                         : null;
+                        final JSONObject response;
+                        if (emby != null) {
                         if (needCategoriesFetch) {
                             try {
-                                String homeRaw =
-                                        emby != null
-                                                ? emby.home().toString()
-                                                : LiteCatalog.fetch(
-                                                        LiteCatalog.cmsCategoriesUrl(site),
-                                                        site.headers);
                                 List<LiteCatalog.Category> parsedCats =
-                                        LiteCatalog.categories(homeRaw);
+                                            LiteCatalog.categories(emby.home().toString());
                                 if (!parsedCats.isEmpty()) loadedCategories = parsedCats;
                             } catch (Throwable ignored) {
                             }
                         }
-                        String url =
-                                emby != null
-                                        ? ""
-                                        : LiteCatalog.cmsListUrl(
-                                                site,
+                            response =
+                                    emby.list(
                                                 effectiveCategoryId,
                                                 effectiveKeyword,
                                                 effectivePage);
-                        final JSONObject response =
-                                emby != null
-                                        ? emby.list(effectiveCategoryId, effectiveKeyword, effectivePage)
-                                        : LiteCatalog.parseCmsResponse(
-                                                LiteCatalog.fetch(url, site.headers));
+                        } else if (effectiveKeyword.length() > 0) {
+                            response =
+                                    LiteSourceEngine.search(
+                                            LiteActivity.this,
+                                            site,
+                                            effectiveKeyword,
+                                            effectivePage);
+                        } else if (effectiveCategoryId.length() > 0) {
+                            response =
+                                    LiteSourceEngine.loadCategory(
+                                            LiteActivity.this,
+                                            site,
+                                            effectiveCategoryId,
+                                            effectivePage,
+                                            null);
+                        } else if (needCategoriesFetch || effectivePage == 1) {
+                            JSONObject homeResp =
+                                    LiteSourceEngine.loadHome(LiteActivity.this, site);
+                            List<LiteCatalog.Category> parsedCats =
+                                    LiteCatalog.categories(homeResp.toString());
+                            if (!parsedCats.isEmpty()) loadedCategories = parsedCats;
+                            JSONArray homeList = homeResp.optJSONArray("list");
+                            if ((homeList == null || homeList.length() == 0)
+                                    && !loadedCategories.isEmpty()) {
+                                // Many T4 / CSP / AList / XBPQ sites only return classes in homeContent
+                                response =
+                                        LiteSourceEngine.loadCategory(
+                                                LiteActivity.this,
+                                                site,
+                                                loadedCategories.get(0).id,
+                                                1,
+                                                null);
+                            } else {
+                                response = homeResp;
+                            }
+                        } else {
+                            response =
+                                    LiteSourceEngine.loadCategory(
+                                            LiteActivity.this,
+                                            site,
+                                            "",
+                                            effectivePage,
+                                            null);
+                        }
                         final List<LiteCatalog.Category> fetchedCategories = loadedCategories;
                         final JSONArray list = response.optJSONArray("list");
-                        if (list == null) throw new java.io.IOException();
                         final List<JSONObject> items = new ArrayList<JSONObject>();
-                        for (int i = 0; i < Math.min(list.length(), 60); i++) {
+                        if (list != null) {
+                            for (int i = 0; i < Math.min(list.length(), 80); i++) {
                             JSONObject video = list.optJSONObject(i);
                             if (video != null) items.add(video);
+                        }
+                        } else if (fetchedCategories.isEmpty()) {
+                            throw new java.io.IOException("片源未返回有效影片列表");
                         }
                         final int pageCount = Math.max(1, response.optInt("pagecount", 1));
                         ui.post(
@@ -5126,6 +6234,11 @@ public final class LiteActivity extends Activity {
                                                     pageCount,
                                                     items);
                                     selected = site;
+                                    if ("folder".equalsIgnoreCase(video.optString("vod_tag", ""))) {
+                                        catalog("", vodId, 1);
+                                        return;
+                                    }
+                                    pendingHistoryFallbackTitle = "";
                                     detail(vodId);
                                 }
                             }));
@@ -5628,13 +6741,12 @@ public final class LiteActivity extends Activity {
                                                                     s, false, found, "cancelled");
                                                         }
                                                         try {
-                                                            String u =
-                                                                    LiteCatalog.cmsListUrl(
-                                                                            s, "", cleanKeyword, 1);
                                                             JSONObject resp =
-                                                                    LiteCatalog.parseCmsResponse(
-                                                                            LiteCatalog.fetch(
-                                                                                    u, s.headers));
+                                                                    LiteSourceEngine.search(
+                                                                            LiteActivity.this,
+                                                                            s,
+                                                                            cleanKeyword,
+                                                                            1);
                                                             JSONArray arr =
                                                                     resp.optJSONArray("list");
                                                             if (arr == null) {
@@ -5796,22 +6908,89 @@ public final class LiteActivity extends Activity {
         currentPageKind = "detail";
         final int id = epoch;
         final LiteCatalog.Site site = selected;
+        final String fallbackTitle = pendingHistoryFallbackTitle;
+        pendingHistoryFallbackTitle = "";
         work(
                 new Job() {
                     public void run() throws Exception {
-                        final JSONObject video =
+                        JSONObject video = null;
+                        Exception primaryError = null;
+                        try {
+                            JSONObject detResp =
                                 site.api.startsWith("emby://account/")
                                         ? com.pilipala.emby.EmbyAccounts.open(
                                                         LiteActivity.this, site.api)
                                                 .detail(videoId)
-                                                .getJSONArray("list")
-                                                .getJSONObject(0)
-                                        : LiteCatalog.list(
-                                                        LiteCatalog.fetch(
-                                                                LiteCatalog.cmsDetailUrl(
-                                                                        site, videoId),
-                                                                site.headers))
-                                                .getJSONObject(0);
+                                            : LiteSourceEngine.loadDetail(
+                                                    LiteActivity.this, site, videoId);
+                            JSONArray arr = detResp != null ? detResp.optJSONArray("list") : null;
+                            if (arr != null && arr.length() > 0) {
+                                video = arr.optJSONObject(0);
+                            }
+                        } catch (Exception ex) {
+                            primaryError = ex;
+                        }
+                        // History/Favorite recovery: if stale vod_id expired, re-search same site by title
+                        if (video == null
+                                && fallbackTitle != null
+                                && fallbackTitle.length() > 0
+                                && !site.api.startsWith("emby://account/")) {
+                            try {
+                                JSONObject sr =
+                                        LiteSourceEngine.search(
+                                                LiteActivity.this, site, fallbackTitle, 1);
+                                JSONArray sArr = sr != null ? sr.optJSONArray("list") : null;
+                                if (sArr != null && sArr.length() > 0) {
+                                    JSONObject best = sArr.optJSONObject(0);
+                                    for (int i = 0; i < sArr.length(); i++) {
+                                        JSONObject cand = sArr.optJSONObject(i);
+                                        if (cand != null
+                                                && fallbackTitle.equalsIgnoreCase(
+                                                        cand.optString("vod_name", "").trim())) {
+                                            best = cand;
+                                            break;
+                                        }
+                                    }
+                                    String freshId =
+                                            best != null ? best.optString("vod_id", "").trim() : "";
+                                    if (freshId.length() > 0) {
+                                        JSONObject freshDet =
+                                                LiteSourceEngine.loadDetail(
+                                                        LiteActivity.this, site, freshId);
+                                        JSONArray fArr =
+                                                freshDet != null
+                                                        ? freshDet.optJSONArray("list")
+                                                        : null;
+                                        if (fArr != null && fArr.length() > 0) {
+                                            video = fArr.optJSONObject(0);
+                                        }
+                                    }
+                                }
+                            } catch (Exception ignored) {
+                            }
+                        }
+                        if (video == null) {
+                            if (fallbackTitle != null && fallbackTitle.length() > 0) {
+                                ui.post(
+                                        new Runnable() {
+                                            public void run() {
+                                                if (!dead && epoch == id) {
+                                                    globalSearch(fallbackTitle);
+                                                    if (status != null) {
+                                                        status.setText(
+                                                                "原片源记录已失效，已自动为你全站搜索「"
+                                                                        + fallbackTitle
+                                                                        + "」的可用新线路：");
+                                                    }
+                                                }
+                                            }
+                                        });
+                                return;
+                            }
+                            if (primaryError != null) throw primaryError;
+                            throw new java.io.IOException("未获取到影片详情");
+                        }
+                        final JSONObject finalVideo = video;
                         ui.post(
                                 new Runnable() {
                                     public void run() {
@@ -5819,7 +6998,7 @@ public final class LiteActivity extends Activity {
                                             activeDetailLine = -1;
                                             activeEpisodeGroup = 0;
                                             episodeReversed = false;
-                                            showDetail(video);
+                                            showDetail(finalVideo);
                                         }
                                     }
                                 });
@@ -7100,6 +8279,18 @@ public final class LiteActivity extends Activity {
 
     static boolean needsAsyncPlayResolve(String address, LiteCatalog.Site source) {
         if (address == null || address.trim().length() == 0) return true;
+        if (source != null) {
+            int kind = LiteSourceEngine.engineKind(source);
+            if (kind == LiteSourceEngine.ENGINE_EMBY
+                    || kind == LiteSourceEngine.ENGINE_CSP
+                    || kind == LiteSourceEngine.ENGINE_T4
+                    || kind == LiteSourceEngine.ENGINE_DECLARATIVE) {
+                return true;
+            }
+            if (!source.webParses.isEmpty() && !LiteCatalog.isDirectStreamUrl(address)) {
+                return true;
+            }
+        }
         if (LiteCatalog.isDirectStreamUrl(address)) return false;
         if (source == null) return false;
         if (source.api != null && source.api.startsWith(com.pilipala.emby.EmbyLibrary.PREFIX)) {
@@ -7222,9 +8413,16 @@ public final class LiteActivity extends Activity {
                                     return;
                                 }
                                 try {
+                                    final LiteSourceEngine.PlayResolution pr =
+                                            LiteSourceEngine.resolvePlay(
+                                                    LiteActivity.this,
+                                                    source,
+                                                    lineRoutingKeySnap,
+                                                    lineFromSnap,
+                                                    address);
                                     final LiteCatalog.ResolvedPlay resolved =
-                                            LiteCatalog.resolvePlayUrl(
-                                                    address, source, lineRoutingKeySnap);
+                                            new LiteCatalog.ResolvedPlay(
+                                                    pr.url, pr.headers, pr.mode, pr.parseName);
                                     ui.post(
                                             new Runnable() {
                                                 public void run() {
@@ -7234,6 +8432,8 @@ public final class LiteActivity extends Activity {
                                                         return;
                                                     }
                                                     pendingResolvedPlay = resolved;
+                                                    pendingDanmakuUrl = pr.danmakuUrl;
+                                                    pendingSubtitleUrl = pr.subtitleUrl;
                                                     if (status != null) {
                                                         status.setText("解析完成，正在准备播放…");
                                                     }
@@ -7260,13 +8460,17 @@ public final class LiteActivity extends Activity {
                                                             || activeSession != pendingSession) {
                                                         return;
                                                     }
+                                                    if (tryAutoRecoverPlayback(
+                                                            pendingSession, errMsg)) {
+                                                        return;
+                                                    }
                                                     ready = false;
                                                     playbackFailed = true;
                                                     setOsdVisibility(View.VISIBLE);
                                                     enableToolbarFocusAndSelect(true);
                                                     if (status != null) {
                                                         status.setText(
-                                                                errMsg + " · 可按方向键换线路/重试或按返回键退出");
+                                                                errMsg + " · 可按方向键换线路/换源搜/重试或按返回键退出");
                                                     }
                                                 }
                                             });
@@ -7416,23 +8620,85 @@ public final class LiteActivity extends Activity {
         playback.setBackgroundColor(0xff000000);
         setContentView(playback);
 
+        activeSubtitleEngine = null;
+        introSkippedForSession = false;
+        outroSkippedForSession = false;
+        autoProxyRetried = false;
+
         surface = new SurfaceView(this);
         surface.setFocusable(false);
         playback.addView(surface, new FrameLayout.LayoutParams(-1, -1, Gravity.CENTER));
 
+        // Lightweight Canvas Danmaku overlay
+        playerDanmakuView = new LiteDanmakuView(this);
+        playerDanmakuView.setFocusable(false);
+        playerDanmakuView.setDanmakuEnabled(danmakuEnabled);
+        playback.addView(playerDanmakuView, new FrameLayout.LayoutParams(-1, -1));
+
+        // Pure-Java Subtitle overlay
+        playerSubtitleView = new TextView(this);
+        playerSubtitleView.setGravity(Gravity.CENTER_HORIZONTAL);
+        playerSubtitleView.setTextColor(0xFFFDFEFE);
+        playerSubtitleView.setTextSize(20f);
+        playerSubtitleView.setTypeface(Typeface.DEFAULT_BOLD);
+        playerSubtitleView.setShadowLayer(dp(4), 0f, dp(2), 0xEE000000);
+        playerSubtitleView.setPadding(dp(32), dp(4), dp(32), dp(4));
+        playerSubtitleView.setVisibility(View.GONE);
+        FrameLayout.LayoutParams subLp =
+                new FrameLayout.LayoutParams(-1, -2, Gravity.BOTTOM | Gravity.CENTER_HORIZONTAL);
+        subLp.bottomMargin = dp(hudStyle == 0 ? 226 : 138);
+        playback.addView(playerSubtitleView, subLp);
+
+        String primaryTitle =
+                session.kind == PlaybackSession.KIND_VOD && session.vodName.length() > 0
+                        ? session.vodName
+                        : name;
+        String detailRouteSubline = "";
+        if (session.kind == PlaybackSession.KIND_VOD) {
+            StringBuilder sb = new StringBuilder();
+            if (session.lineName.length() > 0) sb.append(session.lineName);
+            if (name.length() > 0 && !name.equals(primaryTitle)) {
+                if (sb.length() > 0) sb.append(" · ");
+                sb.append(name);
+            }
+            detailRouteSubline = sb.toString();
+        } else if (session.kind == PlaybackSession.KIND_LIVE && session.liveGroup != null) {
+            LiteCatalog.LiveChannel liveCh =
+                    session.liveChannelIndex >= 0
+                                    && session.liveChannelIndex < session.liveGroup.channels.size()
+                            ? session.liveGroup.channels.get(session.liveChannelIndex)
+                            : null;
+            if (liveCh != null) {
+                detailRouteSubline =
+                        liveEpg.formatCurrentAndNext(
+                                liveCh.name, liveCh.tvgId, System.currentTimeMillis());
+            }
+        }
+
+        playerBadgeView = new LiteSpecBadgeView(this);
+        playerBadgeView.updateFromMedia(
+                0,
+                0,
+                primaryTitle + " " + detailRouteSubline,
+                session.lineName,
+                session.streamUrl,
+                getPreferences(0).getBoolean("experimental_decoder", false) ? "IJK 软解" : "系统硬解",
+                session.kind == PlaybackSession.KIND_LIVE);
+
+        // Top Bar
         playerTopBar = new LinearLayout(this);
         playerTopBar.setOrientation(LinearLayout.HORIZONTAL);
         playerTopBar.setGravity(Gravity.CENTER_VERTICAL);
-        com.pilipala.glass.GlassworkSurface.attach(
-                playerTopBar,
-                playback,
-                0,
-                new com.pilipala.glass.GlassworkSurface.Options() {
-                    public boolean reduceTransparency() {
-                        return true;
-                    }
-                });
-        TextView backBtn = text("← 返回", 16);
+        playerTopBar.setPadding(dp(18), dp(10), dp(22), dp(14));
+        GradientDrawable topScrim =
+                new GradientDrawable(
+                        GradientDrawable.Orientation.TOP_BOTTOM,
+                        new int[] {0xD8060A12, 0x88060A12, 0x00060A12});
+        playerTopBar.setBackgroundDrawable(topScrim);
+
+        TextView backBtn = text("← 返回", 15);
+        backBtn.setTextColor(0xE8F1F5F9);
+        backBtn.setShadowLayer(dp(3), 0f, dp(1), 0xCC000000);
         backBtn.setClickable(true);
         backBtn.setOnClickListener(
                 new View.OnClickListener() {
@@ -7442,28 +8708,85 @@ public final class LiteActivity extends Activity {
                 });
         playerTopBar.addView(backBtn, new LinearLayout.LayoutParams(-2, -2));
 
-        String fullHeading =
-                session.kind == PlaybackSession.KIND_VOD && session.vodName.length() > 0
-                        ? (session.vodName + " · " + name)
-                        : name;
-        TextView heading = text(fullHeading, 19);
-        heading.setSingleLine(true);
-        heading.setEllipsize(TextUtils.TruncateAt.END);
-        playerTopBar.addView(heading, new LinearLayout.LayoutParams(0, -2, 1));
-        playback.addView(playerTopBar, new FrameLayout.LayoutParams(-1, dp(54), Gravity.TOP));
+        if (hudStyle == 1) {
+            // Style 1: Clean Title + Resolution Subline + Frameless Cinema Badges at Top-Left
+            LinearLayout topTitleCol = new LinearLayout(this);
+            topTitleCol.setOrientation(LinearLayout.VERTICAL);
+            topTitleCol.setPadding(dp(14), 0, dp(12), 0);
 
+            playerTitleView = text(primaryTitle, 22);
+            playerTitleView.setTypeface(Typeface.create(Typeface.SERIF, Typeface.BOLD));
+            playerTitleView.setTextColor(0xFFFFFFFF);
+            playerTitleView.setSingleLine(true);
+            playerTitleView.setEllipsize(TextUtils.TruncateAt.END);
+            playerTitleView.setShadowLayer(dp(5), 0f, dp(2), 0xDD000000);
+            topTitleCol.addView(playerTitleView);
+
+            playerSublineView =
+                    text(
+                            detailRouteSubline.length() > 0 ? detailRouteSubline : "正在探测视频规格…",
+                            12);
+            playerSublineView.setTextColor(0xC8CBD5E1);
+            playerSublineView.setSingleLine(true);
+            playerSublineView.setEllipsize(TextUtils.TruncateAt.END);
+            playerSublineView.setPadding(0, dp(1), 0, dp(2));
+            topTitleCol.addView(playerSublineView);
+
+            topTitleCol.addView(playerBadgeView, new LinearLayout.LayoutParams(-1, dp(26)));
+            playerTopBar.addView(topTitleCol, new LinearLayout.LayoutParams(0, -2, 1));
+            playback.addView(playerTopBar, new FrameLayout.LayoutParams(-1, -2, Gravity.TOP));
+        } else {
+            // Style 0: Minimal Top Bar + Stacked Lifted Artistic Title & Full-Width Route Name in Bottom Cinema Scrim
+            playerEpgView =
+                    text(
+                            session.kind == PlaybackSession.KIND_LIVE
+                                    ? "按菜单 / 左键呼出透明频道栏 · 上下键换台"
+                                    : (session.siteName.length() > 0 ? session.siteName : ""),
+                            13);
+            playerEpgView.setTextColor(0xC8CBD5E1);
+            playerEpgView.setGravity(Gravity.RIGHT);
+            playerEpgView.setSingleLine(true);
+            playerEpgView.setEllipsize(TextUtils.TruncateAt.END);
+            playerTopBar.addView(playerEpgView, new LinearLayout.LayoutParams(0, -2, 1));
+            playback.addView(playerTopBar, new FrameLayout.LayoutParams(-1, dp(52), Gravity.TOP));
+        }
+
+        // Bottom Panel
         playerBottomPanel = new LinearLayout(this);
         playerBottomPanel.setOrientation(LinearLayout.VERTICAL);
-        com.pilipala.glass.GlassworkSurface.attach(
-                playerBottomPanel,
-                playback,
-                0,
-                new com.pilipala.glass.GlassworkSurface.Options() {
-                    public boolean reduceTransparency() {
-                        return true;
+        GradientDrawable botScrim =
+                new GradientDrawable(
+                        GradientDrawable.Orientation.BOTTOM_TOP,
+                        new int[] {0xE8060A12, 0xCC060A12, 0x80060A12, 0x00060A12});
+        playerBottomPanel.setBackgroundDrawable(botScrim);
+        playerBottomPanel.setPadding(dp(22), dp(26), dp(22), dp(14));
+
+        if (hudStyle == 0) {
+            // Lifted Artistic Title stacked above full-width multi-line route filename + cinema badges
+            playerTitleView = text(primaryTitle, 25);
+            playerTitleView.setTypeface(Typeface.create(Typeface.SERIF, Typeface.BOLD));
+            playerTitleView.setTextColor(0xFFFFFFFF);
+            playerTitleView.setSingleLine(true);
+            playerTitleView.setEllipsize(TextUtils.TruncateAt.END);
+            playerTitleView.setShadowLayer(dp(6), 0f, dp(2), 0xEE000000);
+            playerTitleView.setPadding(0, 0, 0, dp(4));
+            playerBottomPanel.addView(playerTitleView, new LinearLayout.LayoutParams(-1, -2));
+
+            playerSublineView = text(detailRouteSubline, 13);
+            playerSublineView.setTextColor(0xD8CBD5E1);
+            playerSublineView.setSingleLine(false);
+            playerSublineView.setMaxLines(2);
+            playerSublineView.setEllipsize(TextUtils.TruncateAt.END);
+            playerSublineView.setShadowLayer(dp(3), 0f, dp(1), 0xCC000000);
+            playerSublineView.setPadding(0, 0, 0, dp(4));
+            playerSublineView.setVisibility(
+                    detailRouteSubline.length() > 0 ? View.VISIBLE : View.GONE);
+            playerBottomPanel.addView(playerSublineView, new LinearLayout.LayoutParams(-1, -2));
+
+            LinearLayout.LayoutParams badgeLp = new LinearLayout.LayoutParams(-1, dp(26));
+            badgeLp.bottomMargin = dp(4);
+            playerBottomPanel.addView(playerBadgeView, badgeLp);
                     }
-                });
-        playerBottomPanel.setPadding(dp(16), dp(8), dp(16), dp(10));
 
         LinearLayout progressRow = new LinearLayout(this);
         progressRow.setOrientation(LinearLayout.HORIZONTAL);
@@ -7510,16 +8833,44 @@ public final class LiteActivity extends Activity {
         controlScroll.setFocusable(false);
         playerControlRow = new LinearLayout(this);
         playerControlRow.setOrientation(LinearLayout.HORIZONTAL);
-        playerControlRow.setGravity(Gravity.CENTER_VERTICAL);
+        playerControlRow.setGravity(Gravity.LEFT | Gravity.CENTER_VERTICAL);
         playerControlRow.setPadding(0, dp(4), 0, dp(2));
         buildPlayerControlButtons(session);
         controlScroll.addView(playerControlRow, new FrameLayout.LayoutParams(-2, -2));
         playerBottomPanel.addView(controlScroll, new LinearLayout.LayoutParams(-1, -2));
 
-        status = text("正在准备播放… 可按上下/菜单键打开工具栏换线，或按返回键退出", 14);
+        status = text("正在准备播放… 可按上下/菜单键打开工具栏换线，或按返回键退出", 13);
         status.setTextColor(COLOR_MUTED);
         playerBottomPanel.addView(status, new LinearLayout.LayoutParams(-1, -2));
         playback.addView(playerBottomPanel, new FrameLayout.LayoutParams(-1, -2, Gravity.BOTTOM));
+
+        // Zero-Box Transparent Left Live Channel Drawer (for Live TV playback)
+        liveDrawer =
+                new LiteLiveDrawer(
+                        this,
+                        new LiteLiveDrawer.Listener() {
+                            @Override
+                            public void onChannelPicked(
+                                    int groupIndex,
+                                    int channelIndex,
+                                    LiteCatalog.LiveChannel channel) {
+                                if (groupIndex >= 0 && groupIndex < lastLoadedLiveGroups.size()) {
+                                    lastLiveGroupIndex = groupIndex;
+                                    lastLiveFocusChannelIndex = channelIndex;
+                                    playLiveChannel(
+                                            lastLoadedLiveGroups.get(groupIndex),
+                                            channelIndex,
+                                            0,
+                                            playingLiveSourceHeaders);
+                                }
+                            }
+
+                            @Override
+                            public void onDismiss() {
+                                scheduleOsdHide();
+                            }
+                        });
+        playback.addView(liveDrawer, new FrameLayout.LayoutParams(-1, -1));
 
         bindTouchSeekGesture(playerTopBar, playerBottomPanel);
         surface.getHolder()
@@ -7556,13 +8907,19 @@ public final class LiteActivity extends Activity {
         final Map<String, String> headers = resolved.headers;
         cancelSlowPrepareTimer();
         try {
+            if (!LiteSourceEngine.isNonHttpMediaScheme(address)) {
             LiteCatalog.http(address);
+            }
             boolean useCandidate = getPreferences(0).getBoolean("experimental_decoder", false);
             int proxyMode = getPreferences(0).getInt("proxy_mode", LiteMediaProxy.MODE_AUTO);
+            if (autoProxyRetried) {
+                proxyMode = LiteMediaProxy.MODE_ALWAYS;
+            }
             player = PlayerFactory.create(useCandidate);
             final LitePlayer expected = player;
             boolean isIjk = expected.name().contains("IJK");
-            String streamUrl = LiteMediaProxy.wrapIfNeeded(address, headers, proxyMode, isIjk);
+            final String streamUrl =
+                    LiteMediaProxy.wrapIfNeeded(address, headers, proxyMode, isIjk);
             Map<String, String> openHeaders =
                     streamUrl.startsWith("http://127.0.0.1:")
                             ? Collections.<String, String>emptyMap()
@@ -7583,24 +8940,51 @@ public final class LiteActivity extends Activity {
                             cancelSlowPrepareTimer();
                             ready = true;
                             playbackFailed = false;
+                            autoRecoveryHops = 0;
                             if (session.kind == PlaybackSession.KIND_VOD) {
                                 int resumeMs =
                                         session.carryResumeMs > 0
                                                 ? session.carryResumeMs
                                                 : findSavedResumeMs(session, identity);
                                 int duration = expected.getDuration();
+                                LiteSkipStore.Rule skipRule =
+                                        LiteSkipStore.getRule(
+                                                LiteActivity.this,
+                                                session.siteKey,
+                                                session.vodId);
+                                if (!introSkippedForSession
+                                        && LiteSkipStore.shouldSkipIntro(
+                                                skipRule, resumeMs, duration)) {
+                                    resumeMs = skipRule.introMs;
+                                    introSkippedForSession = true;
+                                }
                                 if (resumeMs > 0
                                         && duration > 0
                                         && resumeMs < duration - 2000) {
                                     expected.seekTo(resumeMs);
                                 }
                             }
+                            if (playbackSpeed != 1.0f && expected.supportsSpeed()) {
+                                expected.setSpeed(playbackSpeed);
+                            }
+                            if (pendingDanmakuUrl != null && pendingDanmakuUrl.length() > 0) {
+                                String dm = pendingDanmakuUrl;
+                                pendingDanmakuUrl = "";
+                                loadDanmakuAsync(dm, headers);
+                            }
+                            if (pendingSubtitleUrl != null && pendingSubtitleUrl.length() > 0) {
+                                String sub = pendingSubtitleUrl;
+                                pendingSubtitleUrl = "";
+                                loadSubtitleAsync(sub, headers);
+                            }
+                            refreshPlayerBadges(expected.name());
                             expected.start();
                             updateKeepScreenOn(true);
                             updatePauseResumeLabel();
                             status.setText(
                                     expected.name()
-                                            + " · 确认键暂停/播放 · 左右键快进快退(长按加速) · 上下/菜单键呼出工具栏");
+                                            + (autoProxyRetried ? " (代理兜底)" : "")
+                                            + " · 确认键暂停/播放 · 左右键快进快退 · 上下/菜单键呼出工具栏");
                             ui.removeCallbacks(clockTick);
                             ui.post(clockTick);
                             scheduleOsdHide();
@@ -7615,9 +8999,29 @@ public final class LiteActivity extends Activity {
                             }
                             cancelSlowPrepareTimer();
                             ready = false;
-                            playbackFailed = true;
                             updateKeepScreenOn(false);
                             stopEmbySession();
+                            // Recovery Step 1: auto-retry once through LiteMediaProxy MODE_ALWAYS if direct failed
+                            if (!autoProxyRetried
+                                    && !streamUrl.startsWith("http://127.0.0.1:")
+                                    && !LiteSourceEngine.isNonHttpMediaScheme(address)) {
+                                autoProxyRetried = true;
+                                releasePlayerInstanceOnly(false);
+                                if (status != null) {
+                                    status.setText("直连播放失败，正在自动切换本地代理重试…");
+                                }
+                                if (activeSurfaceHolder != null) {
+                                    startPlayerOnSurface(session, resolved, activeSurfaceHolder, id);
+                                    return;
+                                }
+                            }
+                            // Recovery Step 2: smart 3-hop sibling line / multi-source auto-hop
+                            if (tryAutoRecoverPlayback(
+                                    session,
+                                    expected.name() + "播放失败(" + what + "/" + extra + ")")) {
+                                return;
+                            }
+                            playbackFailed = true;
                             setOsdVisibility(View.VISIBLE);
                             enableToolbarFocusAndSelect(true);
                             status.setText(
@@ -7626,7 +9030,7 @@ public final class LiteActivity extends Activity {
                                             + what
                                             + "/"
                                             + extra
-                                            + "），可按方向键与确认键切换线路/重试或按返回键退出。");
+                                            + "），可按方向键切换线路/全站换源/重试或按返回键退出。");
                         }
 
                         public void size(final int w, final int h) {
@@ -7642,6 +9046,18 @@ public final class LiteActivity extends Activity {
                                             videoWidth = w;
                                             videoHeight = h;
                                             applyVideoSize();
+                                            refreshPlayerBadges(expected.name());
+                                            if (hudStyle == 1 && playerSublineView != null) {
+                                                String resTag =
+                                                        w >= 3600 || h >= 2000
+                                                                ? " · 4K"
+                                                                : (w >= 1800 || h >= 1000
+                                                                        ? " · 1080P"
+                                                                        : (w >= 1200 || h >= 700
+                                                                                ? " · 720P"
+                                                                                : ""));
+                                                playerSublineView.setText(w + "×" + h + resTag);
+                                            }
                                         }
                                     });
                         }
@@ -7732,6 +9148,13 @@ public final class LiteActivity extends Activity {
                 && session.liveGroup != null
                 && !session.liveGroup.channels.isEmpty()) {
             addPlayerToolbarButton(
+                    "频道列表",
+                    new Runnable() {
+                        public void run() {
+                            openLiveQuickDrawer();
+                        }
+                    });
+            addPlayerToolbarButton(
                     "上一台",
                     new Runnable() {
                         public void run() {
@@ -7801,12 +9224,100 @@ public final class LiteActivity extends Activity {
                                     }
                                 });
             }
+            if (session.vodName.length() > 0) {
+                addPlayerToolbarButton(
+                        "换源搜",
+                        new Runnable() {
+                            public void run() {
+                                saveResume();
+                                release();
+                                inPlayback = false;
+                                globalSearch(session.vodName);
         }
+                        });
+            }
+        }
+        speedBtnView =
+                addPlayerToolbarButton(
+                        "倍速：" + String.format(Locale.US, "%.2gx", playbackSpeed),
+                        new Runnable() {
+                            public void run() {
+                                cyclePlaybackSpeed();
+                            }
+                        });
+        if (session.kind == PlaybackSession.KIND_VOD) {
+            LiteSkipStore.Rule r =
+                    LiteSkipStore.getRule(this, session.siteKey, session.vodId);
+            skipBtnView =
+                    addPlayerToolbarButton(
+                            "片头/尾"
+                                    + (r.introMs > 0 || r.outroMs > 0 ? "✓" : ""),
+                            new Runnable() {
+                                public void run() {
+                                    showSkipSettingsDialog(session);
+                                }
+                            });
+            subtitleBtnView =
+                    addPlayerToolbarButton(
+                            "字幕：" + (subtitleEnabled ? "开" : "关"),
+                            new Runnable() {
+                                public void run() {
+                                    subtitleEnabled = !subtitleEnabled;
+                                    getPreferences(0)
+                                            .edit()
+                                            .putBoolean("subtitle_enabled", subtitleEnabled)
+                                            .commit();
+                                    if (subtitleBtnView != null) {
+                                        subtitleBtnView.setText(
+                                                "字幕：" + (subtitleEnabled ? "开" : "关"));
+                                    }
+                                    if (!subtitleEnabled && playerSubtitleView != null) {
+                                        playerSubtitleView.setVisibility(View.GONE);
+                                    }
+                                }
+                            });
+            danmakuBtnView =
+                    addPlayerToolbarButton(
+                            "弹幕：" + (danmakuEnabled ? "开" : "关"),
+                            new Runnable() {
+                                public void run() {
+                                    danmakuEnabled = !danmakuEnabled;
+                                    getPreferences(0)
+                                            .edit()
+                                            .putBoolean("danmaku_enabled", danmakuEnabled)
+                                            .commit();
+                                    if (danmakuBtnView != null) {
+                                        danmakuBtnView.setText(
+                                                "弹幕：" + (danmakuEnabled ? "开" : "关"));
+                                    }
+                                    if (playerDanmakuView != null) {
+                                        playerDanmakuView.setDanmakuEnabled(danmakuEnabled);
+                                    }
+                                }
+                            });
+        }
+        addPlayerToolbarButton(
+                hudStyle == 0 ? "HUD:影院" : "HUD:经典",
+                new Runnable() {
+                    public void run() {
+                        hudStyle = (hudStyle + 1) % 2;
+                        getPreferences(0).edit().putInt("hud_style", hudStyle).commit();
+                        int curPos = 0;
+                        try {
+                            if (player != null && ready) curPos = player.getCurrentPosition();
+                        } catch (Exception ignored) {
+                        }
+                        if (curPos > 0) session.carryResumeMs = curPos;
+                        rebuildPlaybackSession(session);
+                    }
+                });
         retryBtnView =
                 addPlayerToolbarButton(
                         "重试",
                         new Runnable() {
                             public void run() {
+                                autoRecoveryHops = 0;
+                                autoProxyRetried = false;
                                 rebuildPlaybackSession(session);
                             }
                         });
@@ -7848,6 +9359,198 @@ public final class LiteActivity extends Activity {
                         onBackPressed();
                     }
                 });
+    }
+
+    void refreshPlayerBadges(String decoderName) {
+        if (playerBadgeView == null || activeSession == null) return;
+        String dec =
+                decoderName != null && decoderName.contains("IJK") ? "IJK 软解" : "系统硬解";
+        playerBadgeView.updateFromMedia(
+                videoWidth,
+                videoHeight,
+                activeSession.vodName + " " + activeSession.epName + " " + activeSession.displayTitle,
+                activeSession.lineName,
+                activeSession.streamUrl,
+                dec,
+                activeSession.kind == PlaybackSession.KIND_LIVE);
+    }
+
+    boolean tryAutoRecoverPlayback(PlaybackSession session, String reason) {
+        if (session == null) return false;
+        // Live multi-URL auto-hop
+        if (session.kind == PlaybackSession.KIND_LIVE && session.liveGroup != null) {
+            if (session.liveChannelIndex >= 0
+                    && session.liveChannelIndex < session.liveGroup.channels.size()) {
+                LiteCatalog.LiveChannel ch =
+                        session.liveGroup.channels.get(session.liveChannelIndex);
+                if (ch.urls.size() > 1 && autoRecoveryHops < Math.min(3, ch.urls.size() - 1)) {
+                    autoRecoveryHops++;
+                    int nextUrlIdx = (session.liveUrlIndex + 1) % ch.urls.size();
+                    if (status != null) {
+                        status.setText(
+                                reason
+                                        + "，正在自动切换备用直播源 ("
+                                        + (nextUrlIdx + 1)
+                                        + "/"
+                                        + ch.urls.size()
+                                        + ")…");
+                    }
+                    playLiveChannel(
+                            session.liveGroup,
+                            session.liveChannelIndex,
+                            nextUrlIdx,
+                            session.liveSourceHeaders);
+                    return true;
+                }
+            }
+            return false;
+        }
+        // VOD 3-hop sibling line auto-hop (skipping dead GO原画 / 10078 lines, preserving resumePos)
+        if (session.kind == PlaybackSession.KIND_VOD
+                && currentDetail != null
+                && autoRecoveryHops < 3) {
+            List<PlayLine> playLines =
+                    extractPlayLines(
+                            currentDetail, getPreferences(0).getString("preferred_line", ""));
+            if (playLines.size() > 1) {
+                for (int step = 1; step < playLines.size(); step++) {
+                    int candidateIdx = (activeDetailLine + step) % playLines.size();
+                    PlayLine cand = playLines.get(candidateIdx);
+                    if (cand.episodes.isEmpty()) continue;
+                    if (LiteCspEngine.isDeadGoProxyLine(cand.name)
+                            || LiteCspEngine.isDeadGoProxyLine(cand.rawFrom)) {
+                        continue;
+                    }
+                    autoRecoveryHops++;
+                    if (status != null) {
+                        status.setText(
+                                reason
+                                        + "，正在自动切换线路「"
+                                        + cand.name
+                                        + "」("
+                                        + autoRecoveryHops
+                                        + "/3)…");
+                    }
+                    switchToPlayLineInPlayer(playLines, candidateIdx);
+                    return true;
+                }
+            }
+        }
+        return false;
+    }
+
+    void cyclePlaybackSpeed() {
+        float[] speeds = new float[] {0.75f, 1.0f, 1.25f, 1.5f, 2.0f};
+        float next = 1.0f;
+        for (int i = 0; i < speeds.length; i++) {
+            if (Math.abs(speeds[i] - playbackSpeed) < 0.05f) {
+                next = speeds[(i + 1) % speeds.length];
+                break;
+            }
+        }
+        playbackSpeed = next;
+        boolean applied = player != null && player.supportsSpeed() && player.setSpeed(next);
+        if (speedBtnView != null) {
+            speedBtnView.setText("倍速：" + String.format(Locale.US, "%.2gx", playbackSpeed));
+        }
+        if (status != null) {
+            status.setText(
+                    applied
+                            ? ("已切换播放倍速：" + String.format(Locale.US, "%.2gx", playbackSpeed))
+                            : "当前系统解码版本低于 Android 6.0，需切换 IJK 解码或升级系统以支持倍速");
+        }
+        scheduleOsdHide();
+    }
+
+    void showSkipSettingsDialog(final PlaybackSession session) {
+        if (session == null) return;
+        dismissActiveInPlayerDialog();
+        final LiteSkipStore.Rule cur =
+                LiteSkipStore.getRule(this, session.siteKey, session.vodId);
+        int curPos = 0;
+        int curDur = 0;
+        try {
+            if (player != null && ready) {
+                curPos = Math.max(0, player.getCurrentPosition());
+                curDur = Math.max(0, player.getDuration());
+            }
+        } catch (Exception ignored) {
+        }
+        final int snapPos = curPos;
+        final int snapDur = curDur;
+        String[] items =
+                new String[] {
+                    "将当前时间 (" + formatTime(snapPos) + ") 设为片头跳过",
+                    "片头跳过：90 秒",
+                    "将当前剩余 ("
+                            + (snapDur > snapPos ? formatTime(snapDur - snapPos) : "90秒")
+                            + ") 设为片尾跳过",
+                    "片尾跳过：90 秒",
+                    "清除本片片头/片尾跳过"
+                };
+        activeInPlayerDialog =
+                new AlertDialog.Builder(this)
+                        .setTitle(
+                                "片头/片尾跳过（当前：片头 "
+                                        + LiteSkipStore.formatDurationShort(cur.introMs)
+                                        + " · 片尾 "
+                                        + LiteSkipStore.formatDurationShort(cur.outroMs)
+                                        + "）")
+                        .setItems(
+                                items,
+                                new DialogInterface.OnClickListener() {
+                                    public void onClick(DialogInterface dialog, int which) {
+                                        int nextIntro = cur.introMs;
+                                        int nextOutro = cur.outroMs;
+                                        if (which == 0 && snapPos > 0) nextIntro = snapPos;
+                                        else if (which == 1) nextIntro = 90000;
+                                        else if (which == 2) {
+                                            nextOutro =
+                                                    snapDur > snapPos
+                                                            ? (snapDur - snapPos)
+                                                            : 90000;
+                                        } else if (which == 3) nextOutro = 90000;
+                                        else if (which == 4) {
+                                            nextIntro = 0;
+                                            nextOutro = 0;
+                                        }
+                                        LiteSkipStore.saveRule(
+                                                LiteActivity.this,
+                                                session.siteKey,
+                                                session.vodId,
+                                                nextIntro,
+                                                nextOutro);
+                                        if (skipBtnView != null) {
+                                            skipBtnView.setText(
+                                                    "片头/尾"
+                                                            + (nextIntro > 0 || nextOutro > 0
+                                                                    ? "✓"
+                                                                    : ""));
+                                        }
+                                        if (status != null) {
+                                            status.setText(
+                                                    "已保存跳过设置：片头 "
+                                                            + LiteSkipStore.formatDurationShort(
+                                                                    nextIntro)
+                                                            + " · 片尾 "
+                                                            + LiteSkipStore.formatDurationShort(
+                                                                    nextOutro));
+                                        }
+                                    }
+                                })
+                        .setNegativeButton("关闭", null)
+                        .show();
+    }
+
+    void openLiveQuickDrawer() {
+        if (liveDrawer == null || lastLoadedLiveGroups.isEmpty()) return;
+        setOsdVisibility(View.GONE);
+        disableToolbarFocus();
+        liveDrawer.show(
+                lastLoadedLiveGroups,
+                liveEpg,
+                lastLiveGroupIndex,
+                Math.max(0, playingLiveChannelIndex));
     }
 
     TextView addPlayerToolbarButton(String label, final Runnable action) {
@@ -7953,6 +9656,17 @@ public final class LiteActivity extends Activity {
     void setOsdVisibility(int visibility) {
         if (playerTopBar != null) playerTopBar.setVisibility(visibility);
         if (playerBottomPanel != null) playerBottomPanel.setVisibility(visibility);
+        if (playerSubtitleView != null
+                && playerSubtitleView.getLayoutParams() instanceof FrameLayout.LayoutParams) {
+            FrameLayout.LayoutParams lp =
+                    (FrameLayout.LayoutParams) playerSubtitleView.getLayoutParams();
+            int targetMargin =
+                    visibility == View.VISIBLE ? dp(hudStyle == 0 ? 226 : 138) : dp(44);
+            if (lp.bottomMargin != targetMargin) {
+                lp.bottomMargin = targetMargin;
+                playerSubtitleView.setLayoutParams(lp);
+            }
+        }
         if (visibility != View.VISIBLE) {
             disableToolbarFocus();
         }
@@ -8400,6 +10114,15 @@ public final class LiteActivity extends Activity {
     public boolean dispatchKeyEvent(KeyEvent e) {
         int k = e.getKeyCode();
         if (inPlayback) {
+            if (liveDrawer != null && liveDrawer.isShowing()) {
+                if ((k == KeyEvent.KEYCODE_BACK || k == KeyEvent.KEYCODE_MENU)
+                        && e.getAction() == KeyEvent.ACTION_DOWN
+                        && e.getRepeatCount() == 0) {
+                    liveDrawer.hide();
+                    return true;
+                }
+                return super.dispatchKeyEvent(e);
+            }
             if (isToolbarButtonFocused()) {
                 if (ready) {
                     scheduleOsdHide();
@@ -8413,6 +10136,17 @@ public final class LiteActivity extends Activity {
                     return true;
                 }
                 return super.dispatchKeyEvent(e);
+            }
+            if (playingLiveGroup != null
+                    && !lastLoadedLiveGroups.isEmpty()
+                    && e.getAction() == KeyEvent.ACTION_DOWN
+                    && e.getRepeatCount() == 0
+                    && (k == KeyEvent.KEYCODE_MENU
+                            || (k == KeyEvent.KEYCODE_DPAD_LEFT
+                                    && (playerTopBar == null
+                                            || playerTopBar.getVisibility() != View.VISIBLE)))) {
+                openLiveQuickDrawer();
+                return true;
             }
             if (k == KeyEvent.KEYCODE_DPAD_UP
                     || k == KeyEvent.KEYCODE_DPAD_DOWN
@@ -9189,13 +10923,17 @@ public final class LiteActivity extends Activity {
             finish();
             return;
         }
+        if (inPlayback && liveDrawer != null && liveDrawer.isShowing()) {
+            liveDrawer.hide();
+            return;
+        }
         if (inPlayback && inCastPlayback) {
             inCastPlayback = false;
             castPage();
             return;
         }
         if (inPlayback && playingLiveGroup != null) {
-            livePage(lastLiveSourceIndex, lastLiveGroupIndex);
+            livePage(lastLiveSourceIndex, lastLiveGroupIndex, lastLiveFocusChannelIndex);
             return;
         }
         if (inPlayback && currentDetail != null) {
@@ -9235,6 +10973,7 @@ public final class LiteActivity extends Activity {
     @Override
     protected void onStart() {
         super.onStart();
+        LiteCspEngine.attachActivity(this);
         exitPushSubmitted = false;
         syncCastServer();
         if (backgrounded) {
@@ -9247,7 +10986,7 @@ public final class LiteActivity extends Activity {
             } else if (inPlayback && (playingLiveGroup != null || (suspended != null && suspended.kind == PlaybackSession.KIND_LIVE))) {
                 int sIdx = suspended != null ? suspended.liveSourceIndex : lastLiveSourceIndex;
                 int gIdx = suspended != null ? suspended.liveGroupIndex : lastLiveGroupIndex;
-                livePage(sIdx, gIdx);
+                livePage(sIdx, gIdx, lastLiveFocusChannelIndex);
             } else if (inPlayback && currentDetail != null) {
                 showDetail(currentDetail);
             } else {

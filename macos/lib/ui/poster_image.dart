@@ -2,6 +2,7 @@ import 'dart:async';
 import '../core/emby_library.dart';
 import '../core/catpaw_host.dart';
 import '../core/series_scraper.dart';
+import '../core/stylized_clearlogo_service.dart';
 import 'dart:collection';
 import 'dart:convert';
 import 'dart:io';
@@ -283,7 +284,10 @@ class PosterLoader {
           .replaceFirst('/m_ratio_poster/', '/l_ratio_poster/')
           .replaceFirst('/view/photo/spic/', '/view/photo/lpic/')
           .replaceFirst('/view/photo/mpic/', '/view/photo/lpic/')
+          .replaceFirst('/view/photo/raw/', '/view/photo/l/')
           .replaceFirst('/view/photo/sqxs/', '/view/photo/l/')
+          .replaceFirst('/view/photo/small/', '/view/photo/l/')
+          .replaceFirst('/view/photo/medium/', '/view/photo/l/')
           .replaceFirst('/view/photo/s/', '/view/photo/l/')
           .replaceFirst('/view/photo/m/', '/view/photo/l/')
           .replaceFirst('/view/subject/s/', '/view/subject/l/')
@@ -291,6 +295,10 @@ class PosterLoader {
       if (u.endsWith('.webp')) {
         u = '${u.substring(0, u.length - 5)}.jpg';
       }
+    } else if (u.contains('/t/p/w300/') || u.contains('/t/p/w780/')) {
+      u = u
+          .replaceFirst('/t/p/w300/', '/t/p/w1280/')
+          .replaceFirst('/t/p/w780/', '/t/p/w1280/');
     } else if (u.contains('hdslb.com') || u.contains('biliimg.com')) {
       if (u.startsWith('http://')) {
         u = u.replaceFirst('http://', 'https://');
@@ -302,6 +310,16 @@ class PosterLoader {
       if (atResize != null) {
         u = u.substring(0, atResize.start);
       }
+    } else if (u.contains('puui.qpic.cn') || u.contains('vpic.video.qq.com')) {
+      u = u.replaceFirst(RegExp(r'/(?:160|220|260|332|350|496)(?=(?:\?|$))'), '/0');
+    } else if (u.contains('iqiyipic.com')) {
+      u = u.replaceFirst(
+        RegExp(
+          r'_\d{2,4}_\d{2,4}(?=\.(?:jpg|jpeg|webp|png)(?:\?|$))',
+          caseSensitive: false,
+        ),
+        '',
+      );
     } else if (u.contains('bkimg.cdn.bcebos.com/pic/') ||
         (u.contains('bcebos.com') && u.contains('x-bce-process='))) {
       final qIdx = u.indexOf('?');
@@ -1455,8 +1473,8 @@ class PosterLoader {
       return false;
     }
     final ratio = dims.width / dims.height;
-    final ok = dims.width >= 560 &&
-        dims.height >= 300 &&
+    final ok = dims.width >= 720 &&
+        dims.height >= 400 &&
         ratio >= 1.15 &&
         ratio <= 2.65;
     _landscapeDimensionCache[fp] = ok;
@@ -1676,6 +1694,99 @@ class PosterLoader {
     _remember('landscape_hd:$scoped', bytes);
   }
 
+  /// Synchronously peeks cached clean textless backdrop bytes for [rawUrl]
+  /// (0ms hit shared between Home Hero and Detail Hero).
+  static Uint8List? peekCleanBackdropMemory(String rawUrl) {
+    final trimmed = rawUrl.trim();
+    if (trimmed.isEmpty) return null;
+    for (final key in <String>[
+      'clean_backdrop:$trimmed',
+      upgradeUrlToHd(trimmed),
+      trimmed,
+    ]) {
+      if (key.isEmpty) continue;
+      final hit = _memory.remove(key);
+      if (hit != null) {
+        _memory[key] = hit;
+        return hit;
+      }
+    }
+    return null;
+  }
+
+  /// Fetches and caches clean textless backdrop image bytes for [rawUrl] using
+  /// [headers] returned by [StylizedClearLogoService], deduplicating in-flight
+  /// requests across Home and Detail widgets.
+  static Future<Uint8List> loadCleanBackdropUrl(
+    String rawUrl, {
+    Map<String, String> headers = const <String, String>{},
+  }) {
+    final trimmed = rawUrl.trim();
+    if (trimmed.isEmpty) {
+      return Future<Uint8List>.error(const FormatException('空背景图地址'));
+    }
+    final hit = peekCleanBackdropMemory(trimmed);
+    if (hit != null) {
+      return SynchronousFuture<Uint8List>(hit);
+    }
+    final cacheKey = 'clean_backdrop:$trimmed';
+    final pending = _inflight[cacheKey];
+    if (pending != null) return pending;
+
+    final future = () async {
+      final diskFile = await _diskFileFor(cacheKey);
+      if (diskFile != null) {
+        try {
+          if (await diskFile.exists()) {
+            final diskBytes = await diskFile.readAsBytes();
+            if (_looksLikeImage(diskBytes)) {
+              _remember(cacheKey, diskBytes);
+              return diskBytes;
+            }
+          }
+        } catch (_) {}
+      }
+
+      final mergedHeaders = <String, String>{
+        'User-Agent': _desktopSafariUa,
+        'Accept': 'image/avif,image/webp,image/apng,image/*,*/*;q=0.8',
+        ...headers,
+      };
+      try {
+        final bytes = await _fetch(
+          trimmed,
+          mergedHeaders,
+          timeout: const Duration(milliseconds: 3500),
+        );
+        _remember(cacheKey, bytes);
+        if (diskFile != null) unawaited(_writeDisk(diskFile, bytes));
+        return bytes;
+      } catch (_) {
+        for (final attempt in _attemptsFor(trimmed).take(2)) {
+          try {
+            final fallbackHeaders = <String, String>{
+              ...attempt.$2,
+              ...headers,
+            };
+            final bytes = await _fetch(
+              attempt.$1,
+              fallbackHeaders,
+              timeout: const Duration(milliseconds: 3500),
+            );
+            _remember(cacheKey, bytes);
+            if (diskFile != null) unawaited(_writeDisk(diskFile, bytes));
+            return bytes;
+          } catch (_) {}
+        }
+        rethrow;
+      }
+    }()
+        .whenComplete(() => _inflight.remove(cacheKey));
+
+    _inflight[cacheKey] = future;
+    return future;
+  }
+
   /// Resolves a true high-resolution horizontal/landscape poster or official
   /// key-art still (`width >= 640`, `4:3`–`16:9`) for [rawTitle] using only
   /// approved domestic endpoints in strict trust order:
@@ -1721,8 +1832,8 @@ class PosterLoader {
     if (pending != null) return pending;
 
     final future = () async {
-      // 1. Check disk cache first.
-      final diskFile = await _diskFileFor(cacheKey);
+      // 1. Check disk cache first (hd3 namespace invalidates legacy low-res/w1280 thumbnails).
+      final diskFile = await _diskFileFor('hd3:$cacheKey');
       if (diskFile != null) {
         try {
           if (await diskFile.exists()) {
@@ -1736,21 +1847,29 @@ class PosterLoader {
         } catch (_) {}
       }
 
-      // 2. If user bound a specific backdrop URL, fetch it directly first.
+      // 2. If user bound a specific backdrop URL, fetch it directly first
+      // (with automatic TMDB /t/p/original/ -> /t/p/w1280/ fallback before secondary sources).
       if (prefBackdrop.isNotEmpty && !_isKnownDeadPosterHost(prefBackdrop)) {
-        for (final attempt in _attemptsFor(prefBackdrop).take(3)) {
-          try {
-            final bytes = await _fetch(
-              attempt.$1,
-              attempt.$2,
-              timeout: const Duration(milliseconds: 3800),
-            );
-            if (await isLandscapeHdPoster(bytes)) {
-              _remember(cacheKey, bytes);
-              if (diskFile != null) unawaited(_writeDisk(diskFile, bytes));
-              return bytes;
-            }
-          } catch (_) {}
+        final prefCandidates = <String>[
+          prefBackdrop,
+          if (prefBackdrop.contains('/t/p/original/'))
+            prefBackdrop.replaceFirst('/t/p/original/', '/t/p/w1280/'),
+        ];
+        for (final candidate in prefCandidates) {
+          for (final attempt in _attemptsFor(candidate).take(3)) {
+            try {
+              final bytes = await _fetch(
+                attempt.$1,
+                attempt.$2,
+                timeout: const Duration(milliseconds: 5200),
+              );
+              if (await isLandscapeHdPoster(bytes)) {
+                _remember(cacheKey, bytes);
+                if (diskFile != null) unawaited(_writeDisk(diskFile, bytes));
+                return bytes;
+              }
+            } catch (_) {}
+          }
         }
       }
 
@@ -1781,6 +1900,7 @@ class PosterLoader {
         List<String> urls, {
         required int maxItems,
         required int fastWidthThreshold,
+        required int fastMinBytes,
       }) async {
         Uint8List? bestBytes;
         int bestPixels = 0;
@@ -1803,7 +1923,7 @@ class PosterLoader {
               }
               if (dims != null &&
                   dims.width >= fastWidthThreshold &&
-                  bytes.length >= 36 * 1024) {
+                  bytes.length >= fastMinBytes) {
                 return bytes;
               }
               break;
@@ -1817,7 +1937,8 @@ class PosterLoader {
       final officialBytes = await probeTier(
         tiered.officialUrls,
         maxItems: 10,
-        fastWidthThreshold: 800,
+        fastWidthThreshold: 1600,
+        fastMinBytes: 64 * 1024,
       );
       if (officialBytes != null) {
         _remember(cacheKey, officialBytes);
@@ -1828,7 +1949,8 @@ class PosterLoader {
       final bingBytes = await probeTier(
         tiered.fallbackUrls,
         maxItems: 10,
-        fastWidthThreshold: 960,
+        fastWidthThreshold: 1600,
+        fastMinBytes: 72 * 1024,
       );
       if (bingBytes != null) {
         _remember(cacheKey, bingBytes);
@@ -2068,7 +2190,7 @@ class PosterLoader {
           for (final kind in kinds) {
             final photoBody = await _getRatingTextUrl(
               Uri.parse(
-                'https://m.douban.com/rexxar/api/v2/$kind/${subject.id}/photos?type=S&start=0&count=8',
+                'https://m.douban.com/rexxar/api/v2/$kind/${subject.id}/photos?type=S&start=0&count=16',
               ),
               headers: {
                 'User-Agent': _mobileSafariUa,
@@ -2083,25 +2205,31 @@ class PosterLoader {
               final decoded = jsonDecode(photoBody);
               final photos = decoded is Map ? decoded['photos'] : null;
               if (photos is List) {
-                final wideCandidates = <({String url, int area})>[];
+                final wideCandidates = <({String url, int tier, int area})>[];
                 for (final p in photos.whereType<Map>()) {
                   final img = p['image'];
                   if (img is! Map) continue;
-                  final large = img['large'] ?? img['normal'];
-                  if (large is Map) {
-                    final w = (large['width'] as num?)?.toInt() ?? 0;
-                    final h = (large['height'] as num?)?.toInt() ?? 0;
-                    final u = (large['url'] ?? '').toString().trim();
+                  // Always prefer public `large` (`/view/photo/l/public/`) over login-gated `raw`.
+                  final targetImg = img['large'] ?? img['normal'];
+                  if (targetImg is Map) {
+                    final w = (targetImg['width'] as num?)?.toInt() ?? 0;
+                    final h = (targetImg['height'] as num?)?.toInt() ?? 0;
+                    final u = (targetImg['url'] ?? '').toString().trim();
                     if (u.isNotEmpty &&
                         (w == 0 ||
                             (w > h &&
-                                w >= 640 &&
+                                w >= 720 &&
                                 (w / math.max(1, h)) <= 2.65))) {
-                      wideCandidates.add((url: u, area: w * h));
+                      final tier = w >= 1200 ? 2 : (w >= 960 ? 1 : 0);
+                      wideCandidates.add((url: u, tier: tier, area: w * h));
                     }
                   }
                 }
-                wideCandidates.sort((a, b) => b.area.compareTo(a.area));
+                wideCandidates.sort((a, b) {
+                  final tc = b.tier.compareTo(a.tier);
+                  if (tc != 0) return tc;
+                  return b.area.compareTo(a.area);
+                });
                 for (final entry in wideCandidates) {
                   addTo(doubanUrls, entry.url);
                 }
@@ -2259,24 +2387,18 @@ class PosterLoader {
                       _isNonEntertainmentBingCaption(cardJsonAttr)) {
                     continue;
                   }
+                  final wMatch = RegExp(r'&quot;w&quot;:(\d+)').firstMatch(cardJsonAttr);
+                  final hMatch = RegExp(r'&quot;h&quot;:(\d+)').firstMatch(cardJsonAttr);
+                  final candW = wMatch != null ? (int.tryParse(wMatch.group(1)!) ?? 0) : 0;
+                  final candH = hMatch != null ? (int.tryParse(hMatch.group(1)!) ?? 0) : 0;
+                  if (candW > 0 && candH > 0 && (candW < 900 || candW <= candH * 1.25)) {
+                    continue;
+                  }
                   if (rawMurl.isNotEmpty && !isPersonOrAvatarImageUrl(rawMurl)) {
                     if (_isFastDomesticHost(rawMurl)) {
                       addTo(bingPrimaryUrls, rawMurl);
                     } else {
                       addTo(bingSecondaryUrls, rawMurl);
-                    }
-                  }
-                  final oipMatch = RegExp(
-                    r'OIP(?:-C)?\.([A-Za-z0-9_-]+)',
-                  ).firstMatch(cardJsonAttr);
-                  if (oipMatch != null) {
-                    final fullId = oipMatch.group(0)!;
-                    final coreId = oipMatch.group(1)!;
-                    if (!RegExp(r'Ha[KNLMP][A-Za-z0-9]$').hasMatch(coreId)) {
-                      addTo(
-                        bingSecondaryUrls,
-                        'https://tse1-mm.cn.bing.net/th/id/$fullId?w=1280&h=720&c=7&r=0&o=5&pid=1.7',
-                      );
                     }
                   }
                 }
@@ -5462,6 +5584,12 @@ class LandscapePosterImage extends StatefulWidget {
   final bool preferredDoubanIsTv;
   /// Explicit work-form disambiguation (`true` = 动态漫画, `false` = regular).
   final bool? wantMotionComic;
+  /// When `true` (default) and no manual [preferredBackdropUrl] is bound,
+  /// consults [StylizedClearLogoService] for a cached Clean Textless 16:9
+  /// backdrop at 0ms and cross-dissolves in 200ms on revision updates.
+  final bool preferCleanTextlessBackdrop;
+  /// Optional override for [StylizedClearLogoService.instance] (for tests).
+  final StylizedClearLogoService? clearLogoService;
 
   const LandscapePosterImage({
     super.key,
@@ -5480,6 +5608,8 @@ class LandscapePosterImage extends StatefulWidget {
     this.preferredDoubanId = '',
     this.preferredDoubanIsTv = true,
     this.wantMotionComic,
+    this.preferCleanTextlessBackdrop = true,
+    this.clearLogoService,
   });
 
   @override
@@ -5488,14 +5618,29 @@ class LandscapePosterImage extends StatefulWidget {
 
 class _LandscapePosterImageState extends State<LandscapePosterImage>
     with AutomaticKeepAliveClientMixin {
+  Uint8List? _cleanBackdropBytes;
+  String _cleanBackdropUrl = '';
+  bool _cleanBackdropSync = false;
+  int _cleanBackdropToken = 0;
+
   Uint8List? _landscapeBytes;
   Uint8List? _fallbackBytes;
   bool _loadedSync = false;
   bool? _lastNotifiedLandscape;
   String _subscribedKey = '';
 
+  StylizedClearLogoService get _clearLogoService =>
+      widget.clearLogoService ?? StylizedClearLogoService.instance;
+
+  bool get _canUseCleanBackdrop =>
+      widget.allowExternalLookup &&
+      widget.preferCleanTextlessBackdrop &&
+      widget.title.trim().isNotEmpty &&
+      widget.preferredBackdropUrl.trim().isEmpty;
+
   @override
-  bool get wantKeepAlive => _landscapeBytes != null;
+  bool get wantKeepAlive =>
+      _cleanBackdropBytes != null || _landscapeBytes != null;
 
   String _computeKey() {
     if (!widget.allowExternalLookup) return '';
@@ -5533,6 +5678,7 @@ class _LandscapePosterImageState extends State<LandscapePosterImage>
   @override
   void initState() {
     super.initState();
+    _clearLogoService.revision.addListener(_onStylizedBackdropRevision);
     _resubscribe();
     _initLoad();
   }
@@ -5540,6 +5686,13 @@ class _LandscapePosterImageState extends State<LandscapePosterImage>
   @override
   void didUpdateWidget(covariant LandscapePosterImage oldWidget) {
     super.didUpdateWidget(oldWidget);
+    final oldService =
+        oldWidget.clearLogoService ?? StylizedClearLogoService.instance;
+    final newService = _clearLogoService;
+    if (!identical(oldService, newService)) {
+      oldService.revision.removeListener(_onStylizedBackdropRevision);
+      newService.revision.addListener(_onStylizedBackdropRevision);
+    }
     if (oldWidget.url.trim() != widget.url.trim() ||
         oldWidget.title.trim() != widget.title.trim() ||
         oldWidget.year.trim() != widget.year.trim() ||
@@ -5548,7 +5701,10 @@ class _LandscapePosterImageState extends State<LandscapePosterImage>
             widget.preferredBackdropUrl.trim() ||
         oldWidget.preferredDoubanId.trim() != widget.preferredDoubanId.trim() ||
         oldWidget.preferredDoubanIsTv != widget.preferredDoubanIsTv ||
-        oldWidget.wantMotionComic != widget.wantMotionComic) {
+        oldWidget.wantMotionComic != widget.wantMotionComic ||
+        oldWidget.preferCleanTextlessBackdrop !=
+            widget.preferCleanTextlessBackdrop ||
+        !identical(oldService, newService)) {
       _resubscribe();
       _initLoad();
     }
@@ -5556,10 +5712,65 @@ class _LandscapePosterImageState extends State<LandscapePosterImage>
 
   @override
   void dispose() {
+    _clearLogoService.revision.removeListener(_onStylizedBackdropRevision);
     if (_subscribedKey.isNotEmpty) {
       PosterLoader.removeKeyListener(_subscribedKey, _onLandscapeUpdated);
     }
     super.dispose();
+  }
+
+  void _onStylizedBackdropRevision() {
+    if (!mounted || !_canUseCleanBackdrop) return;
+    final art = _clearLogoService.peekCached(
+      title: widget.title,
+      year: widget.year,
+    );
+    if (art == null || !art.hasCleanBackdrop) return;
+    final url = art.cleanBackdropUrl.trim();
+    if (url.isEmpty) return;
+    if (url == _cleanBackdropUrl && _cleanBackdropBytes != null) return;
+
+    _cleanBackdropUrl = url;
+    final token = ++_cleanBackdropToken;
+    final memHit = PosterLoader.peekCleanBackdropMemory(url);
+    if (memHit != null) {
+      if (!identical(_cleanBackdropBytes, memHit)) {
+        setState(() {
+          _cleanBackdropBytes = memHit;
+          _cleanBackdropSync = false;
+        });
+        updateKeepAlive();
+        _notifyLandscapeStatus(true);
+        _notify(memHit);
+      }
+      return;
+    }
+    unawaited(_fetchCleanBackdrop(url, art.cleanBackdropHeaders, token));
+  }
+
+  Future<void> _fetchCleanBackdrop(
+    String url,
+    Map<String, String> headers,
+    int token,
+  ) async {
+    try {
+      final bytes = await PosterLoader.loadCleanBackdropUrl(
+        url,
+        headers: headers,
+      );
+      if (!mounted || token != _cleanBackdropToken || url != _cleanBackdropUrl) {
+        return;
+      }
+      if (!identical(_cleanBackdropBytes, bytes)) {
+        setState(() {
+          _cleanBackdropBytes = bytes;
+          _cleanBackdropSync = false;
+        });
+        updateKeepAlive();
+        _notifyLandscapeStatus(true);
+        _notify(bytes);
+      }
+    } catch (_) {}
   }
 
   void _notifyLandscapeStatus(bool hasLandscape) {
@@ -5604,7 +5815,7 @@ class _LandscapePosterImageState extends State<LandscapePosterImage>
       setState(() => _fallbackBytes = data);
     }
     _notify(data);
-    if (_landscapeBytes != null) return;
+    if (_cleanBackdropBytes != null || _landscapeBytes != null) return;
     final reqUrl = widget.url.trim();
     final reqTitle = widget.title.trim();
     unawaited(
@@ -5612,6 +5823,7 @@ class _LandscapePosterImageState extends State<LandscapePosterImage>
         if (!mounted ||
             widget.url.trim() != reqUrl ||
             widget.title.trim() != reqTitle ||
+            _cleanBackdropBytes != null ||
             _landscapeBytes != null) {
           return;
         }
@@ -5629,6 +5841,39 @@ class _LandscapePosterImageState extends State<LandscapePosterImage>
   void _initLoad() {
     _lastNotifiedLandscape = null;
     _fallbackBytes = null;
+    _cleanBackdropBytes = null;
+    _cleanBackdropUrl = '';
+    _cleanBackdropSync = false;
+    final cleanToken = ++_cleanBackdropToken;
+
+    // 0ms synchronous Clean Textless Backdrop lookup via shared ClearLogo cache.
+    if (_canUseCleanBackdrop) {
+      final art = _clearLogoService.peekCached(
+        title: widget.title,
+        year: widget.year,
+      );
+      if (art != null && art.hasCleanBackdrop) {
+        final cleanUrl = art.cleanBackdropUrl.trim();
+        if (cleanUrl.isNotEmpty) {
+          _cleanBackdropUrl = cleanUrl;
+          final memHit = PosterLoader.peekCleanBackdropMemory(cleanUrl);
+          if (memHit != null) {
+            _cleanBackdropBytes = memHit;
+            _cleanBackdropSync = true;
+            _landscapeBytes = memHit;
+            _loadedSync = true;
+            updateKeepAlive();
+            _notifyLandscapeStatus(true);
+            _notify(memHit);
+            return;
+          }
+          unawaited(
+            _fetchCleanBackdrop(cleanUrl, art.cleanBackdropHeaders, cleanToken),
+          );
+        }
+      }
+    }
+
     final hasPreferred = widget.preferredBackdropUrl.trim().isNotEmpty ||
         widget.preferredDoubanId.trim().isNotEmpty;
     if (!widget.allowExternalLookup ||
@@ -5694,6 +5939,43 @@ class _LandscapePosterImageState extends State<LandscapePosterImage>
   @override
   Widget build(BuildContext context) {
     super.build(context);
+    final cleanBytes = _cleanBackdropBytes;
+    if (cleanBytes != null) {
+      final cleanImg = Image(
+        key: ValueKey<String>('landscape-clean-backdrop-$_cleanBackdropUrl'),
+        image: MemoryImage(cleanBytes),
+        fit: widget.fit,
+        alignment: widget.alignment,
+        gaplessPlayback: true,
+        isAntiAlias: true,
+        filterQuality: FilterQuality.high,
+        errorBuilder: (_, __, ___) => _buildStandardLandscapeOrFallback(),
+      );
+      if (_cleanBackdropSync || MediaQuery.disableAnimationsOf(context)) {
+        return cleanImg;
+      }
+      return TweenAnimationBuilder<double>(
+        key: ValueKey<String>(
+          'landscape-clean-backdrop-fade-$_cleanBackdropUrl',
+        ),
+        tween: Tween<double>(begin: 0.0, end: 1.0),
+        duration: const Duration(milliseconds: 200),
+        curve: Curves.easeOutCubic,
+        builder: (context, opacity, child) => Stack(
+          fit: StackFit.expand,
+          children: [
+            if (opacity < 0.99)
+              Positioned.fill(child: _buildStandardLandscapeOrFallback()),
+            Opacity(opacity: opacity, child: child),
+          ],
+        ),
+        child: cleanImg,
+      );
+    }
+    return _buildStandardLandscapeOrFallback();
+  }
+
+  Widget _buildStandardLandscapeOrFallback() {
     final bytes = _landscapeBytes;
     if (bytes != null) {
       final img = Image(

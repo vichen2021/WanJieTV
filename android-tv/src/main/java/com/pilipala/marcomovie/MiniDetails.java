@@ -11,6 +11,7 @@ import android.text.TextUtils;
 import android.util.TypedValue;
 import android.view.Gravity;
 import android.view.View;
+import android.view.ViewTreeObserver;
 import android.widget.Button;
 import android.widget.FrameLayout;
 import android.widget.LinearLayout;
@@ -30,15 +31,33 @@ final class MiniDetails {
     static final boolean INLINE_EPISODES_COLLAPSED = true;
     static final String TAG_EPISODES_TRIGGER = "mini-episodes-trigger";
     static final String TAG_SEASONS_TRIGGER = "mini-seasons-trigger";
+    static final int TOP_BAR_CLEARANCE_DP = 68;
+
+    static int computeTopBarClearancePx(int measuredTopBarHeightPx, float density) {
+        int minPx = Math.max(1, Math.round(TOP_BAR_CLEARANCE_DP * Math.max(1f, density)));
+        int pad = Math.max(1, Math.round(4f * Math.max(1f, density)));
+        return measuredTopBarHeightPx > 0 ? Math.max(minPx, measuredTopBarHeightPx + pad) : minPx;
+    }
+
+    static int computeShowcaseHeightDp(float screenHeightDp, int topClearanceDp) {
+        float remaining = Math.max(0f, screenHeightDp - Math.max(0, topClearanceDp));
+        return Math.max(92, Math.min(200, Math.round(remaining * 0.30f)));
+    }
 
     final MainActivity a;
     final FrameLayout page;
+    final TvScrollView list;
+    final LinearLayout content;
+    final LinearLayout topBar;
     final View hit;
     final PlaybackControls controls;
 
     MiniDetails(MainActivity host) {
         a = host;
         controls = a.playbackControls;
+        if (a.playerChrome != null && a.playerChrome.startSpecBanner != null) {
+            a.playerChrome.startSpecBanner.setMiniModeSuppressed(true);
+        }
         final Cms.Video video = controls.video;
         final Cms.Site site = controls.site;
 
@@ -66,28 +85,74 @@ final class MiniDetails {
         page.addView(cover, coverSize);
         cover.load(video.poster, video.title, video.year, video.actor, video.director, false);
 
-        final TvScrollView list = new TvScrollView(a);
-        list.setFillViewport(true);
-        list.setClipChildren(false);
-        list.setClipToPadding(false);
-        list.setVerticalScrollBarEnabled(false);
-        list.getViewTreeObserver()
-                .addOnScrollChangedListener(() -> scrim.setScrollOffset(list.getScrollY()));
-        page.addView(list, new FrameLayout.LayoutParams(-1, -1));
+        final float density = a.getResources().getDisplayMetrics().density;
+        final int initialClearancePx = computeTopBarClearancePx(0, density);
 
-        LinearLayout content = a.vertical();
+        list = new TvScrollView(a);
+        list.setFillViewport(true);
+        list.setClipChildren(true);
+        list.setClipToPadding(true);
+        list.setVerticalScrollBarEnabled(false);
+        final ViewTreeObserver.OnScrollChangedListener scrimScrollSync =
+                () -> scrim.setScrollOffset(list.getScrollY());
+        list.addOnAttachStateChangeListener(
+                new View.OnAttachStateChangeListener() {
+                    @Override
+                    public void onViewAttachedToWindow(View v) {
+                        ViewTreeObserver vto = v.getViewTreeObserver();
+                        if (vto != null && vto.isAlive()) {
+                            vto.removeOnScrollChangedListener(scrimScrollSync);
+                            vto.addOnScrollChangedListener(scrimScrollSync);
+                        }
+                    }
+
+                    @Override
+                    public void onViewDetachedFromWindow(View v) {
+                        ViewTreeObserver vto = v.getViewTreeObserver();
+                        if (vto != null && vto.isAlive()) {
+                            vto.removeOnScrollChangedListener(scrimScrollSync);
+                        }
+                    }
+                });
+        try {
+            ViewTreeObserver initVto = list.getViewTreeObserver();
+            if (initVto != null && initVto.isAlive()) {
+                initVto.addOnScrollChangedListener(scrimScrollSync);
+            }
+        } catch (Throwable ignored) {
+        }
+        final FrameLayout.LayoutParams listLp = new FrameLayout.LayoutParams(-1, -1);
+        listLp.topMargin = initialClearancePx;
+        page.addView(list, listLp);
+
+        content = a.vertical();
         content.setClipChildren(false);
         content.setClipToPadding(false);
         list.addView(content, new ScrollView.LayoutParams(-1, -2));
 
-        // 1. Top Liquid Glass Navigation Bar (Back on left, Favorite on right)
-        LinearLayout topBar = a.row();
+        // Subtle top gradient scrim separating pinned topBar from scrolled hero content
+        final View topBarScrim = new View(a);
+        topBarScrim.setFocusable(false);
+        topBarScrim.setClickable(false);
+        topBarScrim.setImportantForAccessibility(View.IMPORTANT_FOR_ACCESSIBILITY_NO);
+        topBarScrim.setBackground(
+                new GradientDrawable(
+                        GradientDrawable.Orientation.TOP_BOTTOM,
+                        new int[] {0xb8090c14, 0x5c090c14, 0x00090c14}));
+        final FrameLayout.LayoutParams topScrimLp =
+                new FrameLayout.LayoutParams(-1, initialClearancePx + a.dp(18), Gravity.TOP);
+        page.addView(topBarScrim, topScrimLp);
+
+        // 1. Pinned Top Liquid Glass Navigation Bar (outside TvScrollView so it never scrolls
+        // off-screen or collides with title at 110%/120% scale)
+        topBar = a.row();
+        topBar.setTag("mini-top-bar");
         topBar.setClipChildren(false);
         topBar.setClipToPadding(false);
         topBar.setGravity(Gravity.CENTER_VERTICAL);
-        topBar.setPadding(a.dp(38), a.dp(20), a.dp(38), a.dp(8));
+        topBar.setPadding(a.dp(38), a.dp(18), a.dp(38), a.dp(10));
 
-        Button back =
+        final Button back =
                 DetailScreen.glassNavButton(a, "‹ 退出播放", "mini-back", false, a::onBackPressed);
         back.setId(View.generateViewId());
         topBar.addView(back, new LinearLayout.LayoutParams(-2, a.dp(38)));
@@ -97,7 +162,7 @@ final class MiniDetails {
 
         boolean initialFav =
                 Favorites.contains(a.prefs.getString(Prefs.FAVORITES, "[]"), site.key, video.id);
-        Button favorite =
+        final Button favorite =
                 DetailScreen.glassNavButton(
                         a, initialFav ? "♥ 已收藏" : "♡ 加入收藏", "mini-favorite", initialFav, () -> {});
         favorite.setId(View.generateViewId());
@@ -105,12 +170,55 @@ final class MiniDetails {
         favorite.setNextFocusLeftId(back.getId());
         DetailScreen.bindFavoriteAction(a, site, video, favorite);
         topBar.addView(favorite, new LinearLayout.LayoutParams(-2, a.dp(38)));
-        content.addView(topBar, new LinearLayout.LayoutParams(-1, -2));
+        page.addView(topBar, new FrameLayout.LayoutParams(-1, -2, Gravity.TOP));
+
+        topBar.addOnLayoutChangeListener(
+                (v, l, t, r, b, ol, ot, or, ob) -> {
+                    int h = b - t;
+                    if (h <= 0) return;
+                    int nextClearance = computeTopBarClearancePx(h, density);
+                    if (listLp.topMargin != nextClearance) {
+                        listLp.topMargin = nextClearance;
+                        list.setLayoutParams(listLp);
+                        topScrimLp.height = nextClearance + a.dp(18);
+                        topBarScrim.setLayoutParams(topScrimLp);
+                    }
+                });
+        final ViewTreeObserver.OnGlobalFocusChangeListener topBarFocusSync =
+                (oldFocus, newFocus) -> {
+                    if ((newFocus == back || newFocus == favorite)
+                            && a.miniMode
+                            && list.isAttachedToWindow()) {
+                        list.moveTo(0);
+                    }
+                };
+        topBar.addOnAttachStateChangeListener(
+                new View.OnAttachStateChangeListener() {
+                    @Override
+                    public void onViewAttachedToWindow(View v) {
+                        ViewTreeObserver vto = v.getViewTreeObserver();
+                        if (vto != null && vto.isAlive()) {
+                            vto.addOnGlobalFocusChangeListener(topBarFocusSync);
+                        }
+                    }
+
+                    @Override
+                    public void onViewDetachedFromWindow(View v) {
+                        ViewTreeObserver vto = v.getViewTreeObserver();
+                        if (vto != null && vto.isAlive()) {
+                            vto.removeOnGlobalFocusChangeListener(topBarFocusSync);
+                        }
+                    }
+                });
 
         // 2. Generous Upper Live Video Showcase Window (clicking it returns to full-screen
         // playback)
-        float screenHeightDp = a.windowHeight() / a.getResources().getDisplayMetrics().density;
-        int videoShowcaseDp = Math.max(132, Math.min(220, Math.round(screenHeightDp * 0.30f)));
+        float screenHeightDp = a.windowHeight() / density;
+        int topClearanceDp =
+                Math.max(
+                        TOP_BAR_CLEARANCE_DP,
+                        Math.round(initialClearancePx / Math.max(1f, density)));
+        int videoShowcaseDp = computeShowcaseHeightDp(screenHeightDp, topClearanceDp);
         View videoTouchZone = new View(a);
         videoTouchZone.setFocusable(false);
         videoTouchZone.setOnClickListener(v -> a.expandPlayback());
@@ -121,7 +229,8 @@ final class MiniDetails {
         hero.setGravity(Gravity.LEFT);
         hero.setClipChildren(false);
         hero.setClipToPadding(false);
-        hero.setPadding(a.dp(48), a.dp(4), a.dp(48), a.dp(36));
+        int side = TvV17DetailScreen.heroSidePaddingDp(a.windowWidth() / density);
+        hero.setPadding(a.dp(side), a.dp(4), a.dp(side), a.dp(28));
         content.addView(hero, new LinearLayout.LayoutParams(-1, -2));
 
         // Live playing episode badge pill
@@ -149,15 +258,20 @@ final class MiniDetails {
             hero.addView(liveBadge, badgeLp);
         }
 
-        TextView title = a.text(video.title, 28, MainActivity.WHITE);
-        title.setTypeface(null, Typeface.BOLD);
-        title.setGravity(Gravity.LEFT);
-        title.setMaxLines(2);
-        title.setEllipsize(TextUtils.TruncateAt.END);
-        title.setShadowLayer(a.dp(12), 0, a.dp(3), 0xcc000000);
-        LinearLayout.LayoutParams titleLp = new LinearLayout.LayoutParams(-2, -2);
+        final TvArtisticTitleView titleView = new TvArtisticTitleView(a);
+        titleView.setTag("mini-title");
+        titleView.setCompactMode(true);
+        titleView.setBaseTextSizeSp(28f);
+        titleView.setMaxTextWidthPx(a.dp(620));
+        String initLogo = ImmersivePoster.peekResolvedLogoUrl(a, video);
+        titleView.setTitleContent(
+                video.title,
+                TvArtisticTitleView.extractEnglishSubtitle(video),
+                video.year,
+                initLogo);
+        LinearLayout.LayoutParams titleLp = new LinearLayout.LayoutParams(a.dp(620), -2);
         titleLp.gravity = Gravity.LEFT;
-        hero.addView(title, titleLp);
+        hero.addView(titleView, titleLp);
 
         LinearLayout metaRow = a.row();
         metaRow.setGravity(Gravity.LEFT);
@@ -191,7 +305,7 @@ final class MiniDetails {
             synopsis.setMaxLines(2);
             synopsis.setEllipsize(TextUtils.TruncateAt.END);
             synopsis.setMaxWidth(a.dp(760));
-            synopsis.setShadowLayer(a.dp(6), 0, a.dp(1), 0x88000000);
+            UiCompat.setShadowLayer(synopsis, a.dp(6), 0, a.dp(1), 0x88000000);
             synopsisRow.addView(synopsis, new LinearLayout.LayoutParams(-2, -2));
 
             Button moreBtn =
@@ -286,6 +400,12 @@ final class MiniDetails {
         epBtnLp.leftMargin = a.dp(12);
         actionRow.addView(episodesBtn, epBtnLp);
 
+        final Button switchSourceBtn = TvInPlayerSourceSwitcher.buildMiniSwitchButton(a, controls);
+        switchSourceBtn.setId(View.generateViewId());
+        LinearLayout.LayoutParams swLp = new LinearLayout.LayoutParams(-2, a.dp(46));
+        swLp.leftMargin = a.dp(12);
+        actionRow.addView(switchSourceBtn, swLp);
+
         final DetailScreen.RelatedSeasons[] discoveredSeasons = {null};
         final Button seasonsBtn =
                 DetailScreen.glassNavButton(
@@ -316,7 +436,7 @@ final class MiniDetails {
             TextView captionView = a.text("当前播放：" + routeCaption, 12.5f, 0xb8ebebf5);
             captionView.setSingleLine(true);
             captionView.setEllipsize(TextUtils.TruncateAt.END);
-            captionView.setShadowLayer(a.dp(6), 0, a.dp(1), 0x80000000);
+            UiCompat.setShadowLayer(captionView, a.dp(6), 0, a.dp(1), 0x80000000);
             LinearLayout.LayoutParams capLp = new LinearLayout.LayoutParams(-1, -2);
             capLp.topMargin = a.dp(10);
             hero.addView(captionView, capLp);
@@ -326,6 +446,7 @@ final class MiniDetails {
         final int aboveActionId = synopsisBtn != null ? synopsisBtn.getId() : back.getId();
         expand.setNextFocusUpId(aboveActionId);
         episodesBtn.setNextFocusUpId(aboveActionId);
+        switchSourceBtn.setNextFocusUpId(aboveActionId);
         seasonsBtn.setNextFocusUpId(aboveActionId);
         if (synopsisBtn != null) {
             synopsisBtn.setNextFocusUpId(back.getId());
@@ -359,8 +480,17 @@ final class MiniDetails {
                     if (a.miniMode) {
                         controls.resize(controls.videoWidth, controls.videoHeight);
                         hit.requestFocus();
+                        list.scrollTo(0, 0);
                     }
                 });
+    }
+
+    LinearLayout getContentRoot() {
+        return content;
+    }
+
+    LinearLayout getTopBar() {
+        return topBar;
     }
 
     void remove() {

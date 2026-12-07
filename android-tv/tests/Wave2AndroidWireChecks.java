@@ -779,7 +779,7 @@ public final class Wave2AndroidWireChecks {
                 playbackControls.contains("DanmuSegmentCache"),
                 "playbackControls.wiresDanmuSegmentCache");
         check(
-                playbackControls.contains("DanmuSettingsPanel.showDialog("),
+                playbackControls.contains("DanmuSettingsPanel.showAppDialog("),
                 "playbackControls.wiresDanmuSettingsPanel");
         check(
                 playbackControls.contains("FirstPlayGestureHint"),
@@ -828,7 +828,7 @@ public final class Wave2AndroidWireChecks {
         // Settings entries in both TV/Legacy SettingsScreen and MobileIosSettings.
         String settingsScreen = readUtf8(src.resolve("SettingsScreen.java"));
         check(
-                settingsScreen.contains("DanmuSettingsPanel.showDialog("),
+                settingsScreen.contains("DanmuSettingsPanel.showAppDialog("),
                 "settingsScreen.wiresDanmuPanel");
         check(
                 settingsScreen.contains("a.isFinishing()")
@@ -841,7 +841,7 @@ public final class Wave2AndroidWireChecks {
 
         String mobileSettings = readUtf8(src.resolve("MobileIosSettings.java"));
         check(
-                mobileSettings.contains("DanmuSettingsPanel.showDialog("),
+                mobileSettings.contains("DanmuSettingsPanel.showAppDialog("),
                 "mobileSettings.wiresDanmuPanel");
         check(
                 mobileSettings.contains("a.isFinishing()")

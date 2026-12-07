@@ -5,12 +5,12 @@ import android.content.*;
 import android.graphics.*;
 import android.graphics.drawable.*;
 import android.media.*;
-import android.net.Uri;
 import android.os.*;
+import android.util.LruCache;
 import android.view.*;
 import android.view.animation.DecelerateInterpolator;
 import android.widget.*;
-import android.util.LruCache;
+
 import java.io.*;
 import java.net.*;
 import java.util.*;
@@ -19,16 +19,51 @@ import java.util.concurrent.*;
 /** Independent first native build. No original APK code or artwork is embedded. */
 public final class MainActivity extends Activity {
     static final int WHITE = 0xfff5f5f7, MUTED = 0xffa1a1aa, DARK = 0xff101013;
+
+    private static ThreadPoolExecutor boundedTvPool(int maxThreads, final String threadName) {
+        ThreadPoolExecutor pool =
+                new ThreadPoolExecutor(
+                        maxThreads,
+                        maxThreads,
+                        25L,
+                        TimeUnit.SECONDS,
+                        new LinkedBlockingQueue<Runnable>(),
+                        new ThreadFactory() {
+                            @Override
+                            public Thread newThread(final Runnable r) {
+                                Thread t =
+                                        new Thread(
+                                                () -> {
+                                                    try {
+                                                        android.os.Process.setThreadPriority(
+                                                                android.os.Process
+                                                                        .THREAD_PRIORITY_BACKGROUND);
+                                                    } catch (Throwable ignored) {
+                                                    }
+                                                    r.run();
+                                                },
+                                                threadName);
+                                t.setDaemon(true);
+                                return t;
+                            }
+                        });
+        pool.allowCoreThreadTimeOut(true);
+        return pool;
+    }
+
     final Handler ui = new Handler(Looper.getMainLooper());
-    final ExecutorService worker = Executors.newFixedThreadPool(4);
-    final ExecutorService details = Executors.newFixedThreadPool(4);
+    final ExecutorService worker = boundedTvPool(4, "tv-worker");
+    final ExecutorService pageWorker = boundedTvPool(3, "tv-page");
+    final ExecutorService details = boundedTvPool(4, "tv-details");
     final DetailCache detailCache = new DetailCache();
     final SingleFlight<String> detailFlights = new SingleFlight<>();
     Future<?> detailPrefetch;
     final List<Future<?>> pageRequests = new ArrayList<>();
-    final ExecutorService artwork = Executors.newFixedThreadPool(8);
+    final ExecutorService artwork = boundedTvPool(10, "tv-artwork");
     final List<Future<?>> artworkRequests = new ArrayList<>();
-    final ExecutorService phoneticWork = Executors.newSingleThreadExecutor();
+    final ExecutorService phoneticWork = boundedTvPool(1, "tv-phonetic");
+    final java.util.concurrent.atomic.AtomicBoolean phoneticInitScheduled =
+            new java.util.concurrent.atomic.AtomicBoolean(false);
     final LinkedHashSet<String> pendingTitles = new LinkedHashSet<>();
     final Runnable learnPendingTitles = this::learnPendingTitles;
 
@@ -41,6 +76,14 @@ public final class MainActivity extends Activity {
             new Runnable() {
                 public void run() {
                     if (!foreground) return;
+                    if (!layoutReady
+                            || isOwnModalDialogShowing()
+                            || (lastUserInteractionUptimeMs > 0L
+                                    && SystemClock.uptimeMillis() - lastUserInteractionUptimeMs
+                                            < 3500L)) {
+                        ui.postDelayed(this, 4000);
+                        return;
+                    }
                     if (current != null && current.home && appDialog == null) {
                         UpdateManager updates = UpdateManager.get(MainActivity.this);
                         updates.automatic();
@@ -52,14 +95,20 @@ public final class MainActivity extends Activity {
     PlaybackLoading playbackLoading;
     View playbackLoadingFocus;
     int playbackResolveSerial;
+    DanmuOwnership.RequestContext activeDanmuContext;
+    final TvSourceCheck tvSourceCheck = new TvSourceCheck();
     GlobalSearchScreen searchScreen;
     Dialog sourceDialog, accountDialog;
+    SourcePicker.Origin activePickerOrigin;
+    final HomeSourceSwitchAnchor.LoadingGuardTracker loadingGuard =
+            new HomeSourceSwitchAnchor.LoadingGuardTracker();
     MagnetStream magnetStream;
     // Assets only. Never publish an Activity's learned/private index into this template.
     private static volatile PhoneticSearchIndex sharedPhoneticDictionary;
     volatile PhoneticSearchIndex phonetic;
     final CountDownLatch phoneticReady = new CountDownLatch(1);
     ConfigStore configStore;
+    TvMultiSourceStore multiSourceStore;
     PhoneConfigDialog phoneConfig;
     CastService castService;
     CastScreen activeCastScreen;
@@ -80,7 +129,8 @@ public final class MainActivity extends Activity {
     String cmsResumeOwner = "";
     WatchHistory.Entry historyFallbackBookmark;
     boolean historyFallbackInFlight;
-    String migratingHistoryOldKey;
+    WatchHistory.PendingMigration pendingHistoryMigration;
+    boolean deferPlayingBookmarkUntilMigrationCommit;
     long lastBookmarkSave;
     final ArrayDeque<Screen> back = new ArrayDeque<>();
     final LruCache<String, Bitmap> images =
@@ -165,8 +215,8 @@ public final class MainActivity extends Activity {
         /**
          * Preserves real user {@code Prefs.REDUCED_TRANSPARENCY} without forcing frozen glass
          * surfaces to snap from their cached blurred {@code material} bitmaps to solid {@code
-         * DARK_TINT}. Backdrop resampling is intercepted via {@link GlassFreezeFrameLayout}
-         * ({@link com.pilipala.glass.GlassworkSurface.FrameSource}).
+         * DARK_TINT}. Backdrop resampling is intercepted via {@link GlassFreezeFrameLayout} ({@link
+         * com.pilipala.glass.GlassworkSurface.FrameSource}).
          */
         boolean shouldReduceTransparency(boolean userReducedTransparency) {
             return userReducedTransparency;
@@ -315,7 +365,21 @@ public final class MainActivity extends Activity {
     final Map<ViewGroup, Integer> savedOnboardingFocusability = new IdentityHashMap<>();
     final Map<View, Boolean> savedOnboardingViewFocusable = new IdentityHashMap<>();
     StartupIntro startupIntro;
-    boolean introSkipKey;
+    long startupCreatedAt,
+            startupFirstFrameAt,
+            startupReadMs,
+            startupNavigationAt,
+            startupContentAt;
+    long startupSourceStartMs, startupCuratedBuildMs;
+    int startupDramaCards;
+    long startupCacheWaitMs, startupBuildMs;
+    HomeScreen.StartupCache startupHomeCache;
+    private Runnable pendingStartupHome;
+    private Thread startupSourceThread;
+    private boolean startupResumed;
+    private static boolean codecWarmupSubmitted;
+    private volatile boolean codecWarmupAllowed;
+    private int attachedScalePercent;
     HomeAmbient homeAmbient;
     HomeDock homeDock;
     FrameLayout root;
@@ -496,6 +560,16 @@ public final class MainActivity extends Activity {
 
     @Override
     public void startActivity(Intent intent, Bundle options) {
+        if (isTvDevice()
+                && intent != null
+                && Intent.ACTION_VIEW.equals(intent.getAction())
+                && intent.getData() != null) {
+            String rawUrl = intent.getDataString();
+            if (TvLanConfigBridge.isLocalProxyConfigUrl(rawUrl)) {
+                ui.post(() -> showLanProxyConfigQr(rawUrl, "手机扫码网页配置"));
+                return;
+            }
+        }
         if (intent != null && isManageAllFilesAction(intent.getAction())) {
             try {
                 if (intent.resolveActivity(getPackageManager()) != null) {
@@ -511,10 +585,46 @@ public final class MainActivity extends Activity {
         super.startActivity(intent, options);
     }
 
+    void showLanProxyConfigQr(final String rawUrl, final String title) {
+        if (!isTvDevice() || rawUrl == null || rawUrl.trim().isEmpty()) return;
+        worker.execute(
+                () -> {
+                    try {
+                        ensureProxy(config);
+                    } catch (Throwable ignored) {
+                    }
+                    final String lanUrl =
+                            TvLanConfigBridge.armAndRewriteUrl(
+                                    getApplication(),
+                                    config,
+                                    CspEngine::proxy,
+                                    ProxyAddress.port,
+                                    rawUrl);
+                    ui.post(
+                            () -> {
+                                if (isFinishing()) return;
+                                if (lanUrl != null && !lanUrl.isEmpty()) {
+                                    TvQrInputHelper.showLanConfigQrDialog(this, title, lanUrl);
+                                } else {
+                                    toast("未检测到局域网 IP，请确认电视已连接 Wi-Fi 或有线网络");
+                                }
+                            });
+                });
+    }
+
     @Override
     public void onRequestPermissionsResult(
             int requestCode, String[] permissions, int[] grantResults) {
         super.onRequestPermissionsResult(requestCode, permissions, grantResults);
+        if (requestCode == LocalConfigBrowser.REQUEST_READ) {
+            boolean granted =
+                    grantResults != null
+                            && grantResults.length > 0
+                            && grantResults[0]
+                                    == android.content.pm.PackageManager.PERMISSION_GRANTED;
+            LocalConfigBrowser.resumeAfterPermission(this, granted);
+            return;
+        }
         if (requestCode == REQ_STORAGE_PERMISSION) {
             boolean granted = false;
             if (grantResults != null && grantResults.length > 0) {
@@ -556,6 +666,10 @@ public final class MainActivity extends Activity {
 
     boolean reduced, prepared, playing, foreground;
     int generation;
+    int playbackSessionId;
+    PlaybackController.StoppedPlayback stoppedTvPlayback;
+    int blackScreenRecoveryCount;
+    PlaybackOutputState playbackOutputState;
     static final int MAX_HOME_SNAPSHOTS = 8;
     final LinkedHashMap<String, SourceEngine> engines = new LinkedHashMap<>(16, 0.75f, true);
     final SingleFlight<SourceEngine> engineInitializations = new SingleFlight<>();
@@ -589,6 +703,10 @@ public final class MainActivity extends Activity {
     TextView playStatus, playClock;
     final SeekGesture seekGesture = new SeekGesture();
     String seekStatus = "";
+    boolean seekLightCapsuleMode;
+    int seekGestureSerial;
+    boolean suppressBackUpAfterSeekCancel;
+    int activeSeekKeyCode;
     final Runnable seekPulse =
             new Runnable() {
                 public void run() {
@@ -604,7 +722,9 @@ public final class MainActivity extends Activity {
                     }
                     seekGesture.advance(SystemClock.uptimeMillis());
                     previewSeek();
+                    if (!seekLightCapsuleMode) {
                     scheduleHide();
+                    }
                     ui.postDelayed(this, 100);
                 }
             };
@@ -618,8 +738,10 @@ public final class MainActivity extends Activity {
         String episodeFocusLine = "";
         final EpisodeSelection selection = new EpisodeSelection();
         boolean player, home;
+        String explicitlySelectedHomeSite;
         HomeScreen.State homeState;
         HomeScreen retainedHome;
+        GlobalSearchScreen retainedSearch;
 
         /** True while a listing redirect (folder / action / cross-search) has not drawn a page. */
         boolean redirect;
@@ -760,19 +882,94 @@ public final class MainActivity extends Activity {
         return false;
     }
 
+    /**
+     * Returns true when a TV listing card represents a metadata-only / cross-search entry (such as
+     * {@code msearch:} from Douban/catalog spiders) that should open directly into {@link
+     * TvDetailHost#openCurated} rather than jumping into {@link GlobalSearchScreen}.
+     */
+    static boolean shouldOpenAsTvCuratedDetail(boolean tvMode, Cms.Site site, Cms.Video v) {
+        if (!tvMode || v == null) return false;
+        String id = v.id == null ? "" : v.id.trim();
+        String action = v.action == null ? "" : v.action.trim();
+        if (id.startsWith("msearch:")
+                || "msearch".equalsIgnoreCase(id)
+                || action.startsWith("msearch:")) {
+            return true;
+        }
+        if (site != null
+                && !"folder".equalsIgnoreCase(v.tag)
+                && !SourceController.isConfigOrNetdiskActionCard(site, v)) {
+            String api = site.api == null ? "" : site.api.toLowerCase(Locale.ROOT);
+            if (!site.searchable
+                    && (api.contains("douban")
+                            || api.contains("rexxar")
+                            || api.contains("tmdblist"))) {
+                return true;
+            }
+        }
+        return false;
+    }
+
+    /**
+     * Copies card metadata into a clean curated item so {@link TvDetailHost#openCurated} resolves
+     * HD posters & sources.
+     */
+    static Cms.Video toCuratedDetailVideo(Cms.Video v) {
+        Cms.Video out = new Cms.Video();
+        if (v == null) return out;
+        String cleanTitle = Cms.searchTitle(v);
+        out.title =
+                (cleanTitle != null && !cleanTitle.trim().isEmpty())
+                        ? cleanTitle.trim()
+                        : (v.title == null ? "" : v.title.trim());
+        out.poster = v.poster == null ? "" : v.poster;
+        out.year = v.year == null ? "" : v.year;
+        out.area = v.area == null ? "" : v.area;
+        out.genre = v.genre == null ? "" : v.genre;
+        out.actor = v.actor == null ? "" : v.actor;
+        out.director = v.director == null ? "" : v.director;
+        out.description = v.description == null ? "" : v.description;
+        out.tag = v.tag == null ? "" : v.tag;
+        out.remarks = v.remarks == null ? "" : v.remarks;
+        out.doubanScore = v.doubanScore == null ? "" : v.doubanScore;
+        String dId = v.doubanId == null ? "" : v.doubanId.trim();
+        if (dId.isEmpty() && v.id != null) {
+            String rawId = v.id.trim();
+            if (rawId.startsWith("msearch:")) {
+                String rest = rawId.substring("msearch:".length()).trim();
+                int split = rest.indexOf("###");
+                if (split >= 0) rest = rest.substring(0, split).trim();
+                if (rest.matches("\\d{6,10}")) dId = rest;
+            } else if (rawId.matches("\\d{6,10}")) {
+                dId = rawId;
+            }
+        }
+        out.doubanId = dId;
+        out.id = dId;
+        return out;
+    }
+
     /** Opens a list card without leaving an invisible redirect page in the back stack. */
     void openListing(Cms.Site s, Cms.Video v) {
         if (v == null) return;
+        TvEpisodeFirstPaint.fromClick(() -> routeListing(s, v));
+    }
+
+    private void routeListing(Cms.Site s, Cms.Video v) {
+        if ("folder".equalsIgnoreCase(v.tag)) {
+            open(new Screen(() -> videos(s, v.id, v.title, 1, null)), true);
+            return;
+        }
+        if (shouldOpenAsTvCuratedDetail(isTvDevice(), s, v)) {
+            TvDetailHost.openCurated(this, toCuratedDetailVideo(v));
+            return;
+        }
         if (v.action != null && !v.action.isEmpty()) {
             sourceAction(s, v.action);
             return;
         }
         if ("action".equalsIgnoreCase(v.tag) && v.id != null && !v.id.isEmpty()) {
             sourceAction(s, v.id);
-            return;
-        }
-        if ("folder".equalsIgnoreCase(v.tag)) {
-            open(new Screen(() -> videos(s, v.id, v.title, 1, null)), true);
             return;
         }
         if (v.id != null && v.id.startsWith("msearch:")) {
@@ -787,8 +984,8 @@ public final class MainActivity extends Activity {
     }
 
     /**
-     * Called by a detail redirect that will not draw its own page. Restores the page underneath
-     * so Back never re-runs the redirect forever.
+     * Called by a detail redirect that will not draw its own page. Restores the page underneath so
+     * Back never re-runs the redirect forever.
      */
     void dropRedirect() {
         if (current != null && current.redirect && !back.isEmpty()) current = back.pop();
@@ -835,7 +1032,6 @@ public final class MainActivity extends Activity {
                 densityDpi > 0
                         ? Math.round(Math.min(widthPixels, heightPixels) * 160f / densityDpi)
                         : 360;
-        if (viewportHint == null) {
             try {
                 android.content.pm.ApplicationInfo appInfo =
                         base.getPackageManager()
@@ -855,7 +1051,6 @@ public final class MainActivity extends Activity {
                 }
             } catch (Exception ignored) {
             }
-        }
         boolean tvMode = false;
         try {
             UiModeManager uiMode = (UiModeManager) base.getSystemService(Context.UI_MODE_SERVICE);
@@ -876,8 +1071,30 @@ public final class MainActivity extends Activity {
         return TvLayoutPolicy.formFactor(tvMode, hasTouch, smallestDp);
     }
 
+    private Boolean lowRamTvCached;
+
     boolean isTvDevice() {
         return formFactor == TvLayoutPolicy.FORM_TV;
+    }
+
+    boolean isLowRamTv() {
+        if (!isTvDevice()) return false;
+        if (lowRamTvCached == null) {
+            boolean lowRam = false;
+            try {
+                ActivityManager am = (ActivityManager) getSystemService(Context.ACTIVITY_SERVICE);
+                if (am != null) {
+                    lowRam =
+                            GlobalSearchScreen.isLowRamMemoryClass(
+                                    am.isLowRamDevice(),
+                                    am.getMemoryClass(),
+                                    Runtime.getRuntime().maxMemory());
+                }
+            } catch (Exception ignored) {
+            }
+            lowRamTvCached = lowRam;
+        }
+        return lowRamTvCached;
     }
 
     boolean isPortrait() {
@@ -985,7 +1202,9 @@ public final class MainActivity extends Activity {
                 .getMetrics(screen);
         int detectedForm =
                 detectFormFactor(base, screen.widthPixels, screen.heightPixels, screen.densityDpi);
+        formFactor = detectedForm;
         int percent = base.getSharedPreferences(Prefs.FILE, 0).getInt(Prefs.UI_SCALE_PERCENT, 100);
+        attachedScalePercent = percent;
         int[] hint = viewportHint;
         if (hint != null && hint[0] == screen.widthPixels && hint[1] == screen.heightPixels) {
             screen.widthPixels = hint[2];
@@ -1012,84 +1231,74 @@ public final class MainActivity extends Activity {
 
     @Override
     public void onCreate(Bundle b) {
+        setTheme(R.style.AppTheme);
         super.onCreate(b);
+        startupCreatedAt = SystemClock.elapsedRealtime();
+        if (getWindow() != null) {
+            getWindow().setFormat(android.graphics.PixelFormat.RGBA_8888);
+        }
         privateMode = PrivacySpace.active;
         if (privateMode) getWindow().addFlags(android.view.WindowManager.LayoutParams.FLAG_SECURE);
         activeActivity = this;
         installPluginCrashGuard();
-        android.util.DisplayMetrics rawScreen = new android.util.DisplayMetrics();
-        getWindowManager().getDefaultDisplay().getMetrics(rawScreen);
-        formFactor =
-                detectFormFactor(
-                        this, rawScreen.widthPixels, rawScreen.heightPixels, rawScreen.densityDpi);
         setRequestedOrientation(
                 isTvDevice()
                         ? android.content.pm.ActivityInfo.SCREEN_ORIENTATION_LANDSCAPE
                         : android.content.pm.ActivityInfo.SCREEN_ORIENTATION_USER);
         configStore = new ConfigStore(getFilesDir());
+        multiSourceStore = new TvMultiSourceStore(getFilesDir());
         if (isTvDevice()) {
             getWindow().getDecorView().setSystemUiVisibility(5894);
         } else {
             applyMobileSystemBars(false);
         }
         prefs = getSharedPreferences(privateMode ? "movie-private" : Prefs.FILE, MODE_PRIVATE);
+        // Keep the watch guard tiny and ordered with onPause/onDestroy cleanup. The actual
+        // restore, recursive cache cleanup, reads and subscription parsing run on a worker.
         final int priorBootCrashes = recordStartupBootGuard(getCacheDir());
-        final boolean priorLoadingCrash = !prefs.getString(Prefs.LOADING_SITE, "").isEmpty();
-        if (priorBootCrashes >= 1 || priorLoadingCrash) {
-            purgeVolatileCrashCaches(getCacheDir());
-            if (priorBootCrashes >= 2) {
-                clearRecoveredCrashSite(prefs);
-            }
-        }
-        if (isTvDevice() && !prefs.getBoolean("tv_top_nav_default_v1", false)) {
-            prefs.edit()
-                    .putInt(Prefs.TV_NAVIGATION_MODE, 0)
-                    .putInt(Prefs.TV_DOCK_POSITION, 1)
-                    .putBoolean("tv_top_nav_default_v1", true)
-                    .apply();
-        }
         cmsConfigured = com.pilipala.wjcms.CmsNoticeConfig.client(this).isConfigured();
-        WatchHistory.historyCorrupted = prefs.getBoolean(WatchHistory.CORRUPTED_PREF, false);
-        if (WatchHistory.historyCorrupted && !CmsLibraryScreen.enabled(this)) {
-            ui.post(() -> toast("检测到观看历史数据损坏，已自动备份至本地。为保护数据，已暂停历史更新与云端覆盖。"));
-        }
         reduced = prefs.getBoolean(Prefs.REDUCED, false);
-        configOrigin = prefs.getString("origin", "");
-        if (CmsLibraryScreen.enabled(this)) {
-            if (!privateMode) reloadOfficialContent();
-            com.pilipala.wjcms.CmsAccountSession account = CmsAccountScreen.session(this);
-            if (account != null) account.start(privateMode);
-        }
-        try {
-            ActivityManager am = (ActivityManager) getSystemService(Context.ACTIVITY_SERVICE);
-            if (am != null) {
-                int memClass = am.getMemoryClass();
-                images.resize(ImageDecodePolicy.cacheBytes(memClass));
-                ImmersivePoster.applyMemoryBudget(memClass);
-            }
-        } catch (Exception ignored) {
-        }
-        try {
-            File f = new File(getFilesDir(), "config.json");
-            if (f.exists() && !CmsLibraryScreen.enabled(this))
-                try (InputStream i = new FileInputStream(f)) {
-                    config = Cms.parseConfig(Cms.read(i, Cms.MAX_JSON), configOrigin);
-                    SourcePicker.applyEdits(this, config, configOrigin);
-                    if (priorBootCrashes == 0 && !priorLoadingCrash) {
-                        SourcePreferences.restoreDefault(this);
-                    }
-                }
-        } catch (Exception e) {
-            AppLog.w("MainActivity", "load saved config failed", e);
-            config = null;
-        }
         // Phone / tablet only: restore the offline download queue (never started on TV).
         if (!isTvDevice()) DownloadManager.get(this);
-        initializePhonetic();
+        if (isTvDevice()) {
+            // Defer heavy cold-start pinyin/YAML parsing past initial TV navigation and any open
+            // modal picker so worker & GC never starve the UI/RenderThread during cold opens.
+            final Runnable deferredPhonetic =
+                    new Runnable() {
+                        private int deferCount;
+
+                        @Override
+                        public void run() {
+                            if (isFinishing() || (Build.VERSION.SDK_INT >= 17 && isDestroyed())) {
+                                return;
+                            }
+                            if (isOwnModalDialogShowing()
+                                    || (isRecentlyInteracting(3500L) && deferCount < 6)) {
+                                deferCount++;
+                                ui.postDelayed(this, 2500L);
+                                return;
+                            }
+                            ensurePhoneticInitialized();
+                        }
+                    };
+            ui.postDelayed(deferredPhonetic, 5500L);
+        } else {
+            ensurePhoneticInitialized();
+        }
         layoutIntro = b == null || b.getBoolean("layout_initial_launch", false);
         root = newGlassBackdropRoot();
         root.setBackgroundColor(DARK);
-        setContentView(root);
+        presentRoot(root, false);
+        if (isTvDevice()) {
+            StartupIntro.show(this);
+            observeStartupDraw();
+            TvFocusSound.prewarm(this);
+            root.getViewTreeObserver()
+                    .addOnGlobalFocusChangeListener(
+                            (oldFocus, newFocus) ->
+                                    TvFocusSound.onFocusMoved(
+                                            MainActivity.this, oldFocus, newFocus));
+        }
         root.addOnLayoutChangeListener(
                 new View.OnLayoutChangeListener() {
                     public void onLayoutChange(
@@ -1124,25 +1333,240 @@ public final class MainActivity extends Activity {
                             recreate();
                             return;
                         }
+                        // Resolving enabled sources gates every actionable home entry. The
+                        // general worker pool runs at background priority alongside cache jobs.
+                        startupSourceThread =
+                                new Thread(
+                                        () -> {
+                                            try {
+                                                android.os.Process.setThreadPriority(
+                                                        android.os.Process.THREAD_PRIORITY_DEFAULT);
+                                            } catch (SecurityException ignored) {
+                                                // Some vendor builds keep the priority inherited
+                                                // from the UI thread.
+                                            }
+                                            loadStartupSources(priorBootCrashes);
+                                        },
+                                        "tv-startup-sources");
+                        startupSourceThread.start();
+                    }
+                });
+    }
+
+    private void loadStartupSources(int priorBootCrashes) {
+        if (CmsLibraryScreen.enabled(this)) {
+            ui.post(() -> {
+                if (isFinishing() || isDestroyed()) return;
+                pendingStartupHome = () -> {
+                    finishStartup(priorBootCrashes);
+                    if (!privateMode) reloadOfficialContent();
+                    com.pilipala.wjcms.CmsAccountSession account = CmsAccountScreen.session(this);
+                    if (account != null) account.start(privateMode);
+                };
+                openStartupHomeIfResumed();
+            });
+            return;
+        }
+        long start = SystemClock.elapsedRealtime();
+        if (!privateMode) {
+            ConfigLibrary.recoverInterruptedRestoreIfNeeded(
+                    getFilesDir(),
+                    newPrefs -> SettingsScreen.applyRestorablePrefsSnapshot(prefs, newPrefs, true),
+                    txId ->
+                            txId != null
+                                    && txId.equals(
+                                            prefs.getString(
+                                                    ConfigLibrary.RESTORE_TX_APPLIED_ID_PREF, "")));
+        }
+        final boolean priorLoadingCrash = !prefs.getString(Prefs.LOADING_SITE, "").isEmpty();
+        if (priorBootCrashes >= 1 || priorLoadingCrash) {
+            purgeVolatileCrashCaches(getCacheDir());
+        }
+        // The public recommendation and history caches are independent of subscription parsing.
+        // Start after transaction recovery, so restored preferences take precedence.
+        final String cachedSite = prefs.getString(Prefs.SELECTED_SITE, "");
+        Future<HomeScreen.StartupCache> homeCache = null;
+        if (isTvDevice() && !privateMode && !cachedSite.isEmpty()) {
+            homeCache =
+                    worker.submit(
+                            () -> {
+                                prewarmWatchHistoryCacheAsync();
+                                return HomeScreen.readStartupCache(this, cachedSite);
+                            });
+        }
+        String configOrigin = prefs.getString("origin", "");
+        Cms.Config config = null;
+        boolean restoreDefault = false;
+        try {
+            boolean loadedFromMultiSource = false;
+            if (isTvDevice() && !privateMode && multiSourceStore != null) {
+                ConfigLibrary lib = new ConfigLibrary(configStore.directory);
+                TvMultiSourceStore.State msState = multiSourceStore.readState();
+                if (msState.initialized) {
+                    loadedFromMultiSource = true;
+                    TvMultiSourceStore.EffectiveBuild built =
+                            multiSourceStore.buildEffectiveConfig(
+                                    lib,
+                                    prefs.getString(Prefs.PREFERRED_SITE, ""),
+                                    (cfg, site) -> SourceController.available(this, cfg, site),
+                                    msState);
+                    if (built.totalSubscriptionCount == 0) {
+                        config = null;
+                        configOrigin = "";
+                        prefs.edit().putString(Prefs.SELECTED_SITE, "").apply();
+                    } else if (built.enabledSubscriptionCount == 0) {
+                        config = built.config;
+                        configOrigin = "";
+                        prefs.edit().putString(Prefs.SELECTED_SITE, "").apply();
+                    } else if (built.config != null && !built.config.sites.isEmpty()) {
+                        config = built.config;
+                        configOrigin = built.effectiveOrigin;
+                        SourcePicker.applyEdits(this, config, configOrigin);
+                        if (!built.resolvedCurrentSiteKey.isEmpty()
+                                && priorBootCrashes == 0
+                                && !priorLoadingCrash) {
+                            prefs.edit()
+                                    .putString(Prefs.SELECTED_SITE, built.resolvedCurrentSiteKey)
+                                    .apply();
+                        }
+                    } else {
+                        // Enabled subscription(s) exist but zero VOD sites remain enabled (e.g.
+                        // last VOD line disabled or pure-live subscription). Keep runtime config
+                        // (including valid lives) and NEVER fall back to stale config.json.
+                        config = built.config;
+                        configOrigin = built.effectiveOrigin;
+                        prefs.edit().putString(Prefs.SELECTED_SITE, "").apply();
+                    }
+                }
+            }
+            if (!loadedFromMultiSource) {
+                File f = new File(getFilesDir(), "config.json");
+                String storedRaw = "";
+                if (f.exists()) {
+                    try (InputStream i = new FileInputStream(f)) {
+                        storedRaw = Cms.read(i, Cms.MAX_JSON);
+                    }
+                }
+                if (!storedRaw.isEmpty()) {
+                    config = Cms.parseConfig(storedRaw, configOrigin);
+                    SourcePicker.applyEdits(this, config, configOrigin);
+                    if (priorBootCrashes == 0 && !priorLoadingCrash) {
+                        restoreDefault = true;
+                    }
+                }
+            }
+        } catch (Exception e) {
+            AppLog.w("MainActivity", "load saved config failed", e);
+            config = null;
+        }
+        final Cms.Config loaded = config;
+        final String origin = configOrigin;
+        final boolean applyDefault = restoreDefault;
+        final long readElapsed = SystemClock.elapsedRealtime() - start;
+        HomeScreen.StartupCache prepared = null;
+        long waitStart = SystemClock.elapsedRealtime();
+        if (homeCache != null && loaded != null && !loaded.sites.isEmpty()) {
+            try {
+                prepared = homeCache.get();
+            } catch (InterruptedException interrupted) {
+                Thread.currentThread().interrupt();
+                return;
+            } catch (ExecutionException | CancellationException unavailable) {
+                // The normal home still reads local data if preloading failed.
+            }
+        }
+        final HomeScreen.StartupCache localCache = prepared;
+        final long waited = SystemClock.elapsedRealtime() - waitStart;
                         ui.post(
                                 () -> {
                                     if (isFinishing() || isDestroyed()) return;
+                    startupSourceStartMs = start - startupCreatedAt;
+                    startupReadMs = readElapsed;
+                    startupCacheWaitMs = waited;
+                    startupHomeCache = localCache;
+                    pendingStartupHome =
+                            () -> {
+                                // A restore interrupted while committing preferences may replay a
+                                // different UI scale.
+                                if (!privateMode
+                                        && prefs.getInt(Prefs.UI_SCALE_PERCENT, 100)
+                                                != attachedScalePercent) {
+                                    recreate();
+                                    return;
+                                }
+                                this.config = loaded;
+                                this.configOrigin = origin;
+                                if (applyDefault) SourcePreferences.restoreDefault(this);
+                                finishStartup(priorBootCrashes);
+                            };
+                    openStartupHomeIfResumed();
+                });
+    }
+
+    private void openStartupHomeIfResumed() {
+        if (!startupResumed || pendingStartupHome == null || isFinishing() || isDestroyed()) return;
+        Runnable ready = pendingStartupHome;
+        pendingStartupHome = null;
+        ready.run();
+    }
+
+    static void resizeStartupArtworkPool(ThreadPoolExecutor pool, int cap) {
+        if (cap > pool.getMaximumPoolSize()) pool.setMaximumPoolSize(cap);
+        pool.setCorePoolSize(cap);
+        if (cap < pool.getMaximumPoolSize()) pool.setMaximumPoolSize(cap);
+    }
+
+    private void finishStartup(int priorBootCrashes) {
+        if (isTvDevice() && !prefs.getBoolean("tv_top_nav_default_v1", false)) {
+            SharedPreferences.Editor migration = prefs.edit();
+            if (!prefs.contains(Prefs.TV_NAVIGATION_MODE)) {
+                migration.putInt(Prefs.TV_NAVIGATION_MODE, 0).putInt(Prefs.TV_DOCK_POSITION, 1);
+            }
+            migration.putBoolean("tv_top_nav_default_v1", true).apply();
+        }
+        WatchHistory.historyCorrupted = prefs.getBoolean(WatchHistory.CORRUPTED_PREF, false);
+        if (WatchHistory.historyCorrupted && !CmsLibraryScreen.enabled(this)) {
+            ui.post(() -> toast("检测到观看历史数据损坏，已自动备份至本地。为保护数据，已暂停历史更新与云端覆盖。"));
+        }
+        reduced = prefs.getBoolean(Prefs.REDUCED, false);
+        try {
+            ActivityManager am = (ActivityManager) getSystemService(Context.ACTIVITY_SERVICE);
+            if (am != null) {
+                int memClass = am.getMemoryClass();
+                images.resize(ImageDecodePolicy.cacheBytes(memClass));
+                ImmersivePoster.applyMemoryBudget(memClass);
+                if (isTvDevice() && artwork instanceof ThreadPoolExecutor) {
+                    boolean lowRam =
+                            GlobalSearchScreen.isLowRamMemoryClass(
+                                    am.isLowRamDevice(),
+                                    memClass,
+                                    Runtime.getRuntime().maxMemory());
+                    int cap = lowRam ? 8 : 12;
+                    ThreadPoolExecutor artPool = (ThreadPoolExecutor) artwork;
+                    resizeStartupArtworkPool(artPool, cap);
+                }
+            }
+            if (isTvDevice()) {
+                ImageLoader.prewarmDiskIndexAsync(this);
+                ImmersivePoster.prewarmDiskIndexAsync(this);
+            }
+        } catch (Exception ignored) {
+        }
+        if (startupIntro != null) startupIntro.cancel();
                                     String crashedSite = prefs.getString(Prefs.LOADING_SITE, "");
-                                    boolean recoveredFromCrash =
-                                            crashedSite != null && !crashedSite.isEmpty();
-                                    if (recoveredFromCrash) {
+        boolean recoveredFromCrash = crashedSite != null && !crashedSite.isEmpty();
+        if (recoveredFromCrash || priorBootCrashes >= 2) {
+            String selected = prefs.getString(Prefs.SELECTED_SITE, "");
+            if (HomeScreen.canRestoreDeferredLibrary(
+                    isTvDevice() && !privateMode, config, selected, crashedSite)) {
+                // The public home can show this source without executing the failed operation.
+                prefs.edit().putString(Prefs.LOADING_SITE, "").apply();
+            } else {
                                         clearRecoveredCrashSite(prefs);
                                     }
-                                    worker.execute(
-                                            () ->
-                                                    MagnetStream.cleanStaleSessions(
-                                                            MainActivity.this));
-                                    if (!reduced
-                                            && !recoveredFromCrash
-                                            && priorBootCrashes == 0
-                                            && config != null) {
-                                        final String savedKey =
-                                                prefs.getString(Prefs.SELECTED_SITE, "");
+        }
+        if (!reduced && !recoveredFromCrash && priorBootCrashes == 0 && config != null) {
+            final String savedKey = prefs.getString(Prefs.SELECTED_SITE, "");
                                         if (savedKey != null && !savedKey.isEmpty()) {
                                             for (final Cms.Site s : config.sites) {
                                                 if (s != null
@@ -1161,38 +1585,201 @@ public final class MainActivity extends Activity {
                                             }
                                         }
                                     }
+        long buildStart = SystemClock.elapsedRealtime();
                                     open(new Screen(() -> home()), false);
+        startupBuildMs = SystemClock.elapsedRealtime() - buildStart;
+        startupHomeCache = null;
                                     layoutReady = true;
+        ui.postDelayed(() -> clearStartupBootGuard(getCacheDir()), 3500);
                                     ui.postDelayed(
-                                            () -> clearStartupBootGuard(getCacheDir()), 3500);
+                () -> {
+                    if (isFinishing() || isDestroyed()) return;
+                    worker.execute(() -> MagnetStream.cleanStaleSessions(MainActivity.this));
+                    TvCacheManager.runStartupAutoCleanAsync(MainActivity.this);
+                    if (isTvDevice() && !privateMode) {
+                        CatalogScreen.prewarmTvHistoryThemeAsync(MainActivity.this);
+                    }
                                     if (!privateMode) {
                                         CloudSyncDialog.pullOnStartup(MainActivity.this);
                                         CrashReportDialog.maybePromptOnStartup(MainActivity.this);
                                         if (priorBootCrashes < 2) {
-                                            ui.postDelayed(
-                                                    () ->
-                                                            SourceController
-                                                                    .runDailyAutoUpdateIfNeeded(
-                                                                            MainActivity.this,
-                                                                            false),
-                                                    3800);
+                            SourceController.runDailyAutoUpdateIfNeeded(MainActivity.this, false);
                                         }
                                     }
+                },
+                4200L);
                                     if (recoveredFromCrash) {
                                         toast("上次加载该片源时异常退出，已自动重置片源选择");
                                     } else if (priorBootCrashes >= 2) {
                                         toast("检测到连续异常退出，已清理临时缓存并重置片源");
                                     } else if (priorBootCrashes == 1) {
                                         toast("检测到上次异常退出，已自动清理临时缓存");
-                                    } else if (!privateMode
-                                            && OnboardingScreen.shouldShow(MainActivity.this)) {
+        } else if (!privateMode && OnboardingScreen.shouldShow(MainActivity.this)) {
                                         showOnboarding(false);
-                                    } else if (layoutIntro && isTvDevice()) {
-                                        StartupIntro.show(MainActivity.this);
+        } else if (!privateMode
+                && isTvDevice()
+                && TvOfficialNotice.shouldShowOnLaunch(MainActivity.this)) {
+            TvOfficialNotice.showFirstLaunchDialog(MainActivity.this);
+        }
+    }
+
+    static boolean startupHomeReady(
+            boolean libraryReady, boolean libraryOnDemand, boolean visibleRecommendation) {
+        return libraryReady || (libraryOnDemand && visibleRecommendation);
+    }
+
+    private static boolean visibleStartupAction(View action, Rect visible) {
+        return action != null
+                && action.isClickable()
+                && action.isFocusable()
+                && action.isEnabled()
+                && action.isShown()
+                && action.getGlobalVisibleRect(visible);
+    }
+
+    private static boolean visibleStartupRecommendation(HomeScreen home, Rect visible) {
+        if (visibleStartupAction(home.curatedHeroBtn, visible)) return true;
+        for (View poster : home.curatedDramaCards)
+            if (visibleStartupAction(poster, visible)) return true;
+        for (View poster : home.curatedMovieCards)
+            if (visibleStartupAction(poster, visible)) return true;
+        return false;
+    }
+
+    private void observeStartupDraw() {
+        View decor = getWindow().getDecorView();
+        final Rect visible = new Rect();
+        decor.getViewTreeObserver()
+                .addOnPreDrawListener(
+                        new ViewTreeObserver.OnPreDrawListener() {
+                            @Override
+                            public boolean onPreDraw() {
+                                if (startupFirstFrameAt == 0)
+                                    startupFirstFrameAt = SystemClock.elapsedRealtime();
+                                boolean modal = appDialog != null && appDialog.isShowing();
+                                View focus =
+                                        modal ? appDialog.getCurrentFocus() : getCurrentFocus();
+                                if (!layoutReady
+                                        || !foreground
+                                        || startupIntro != null
+                                        || current == null
+                                        || focus == null
+                                        || !focus.isShown()
+                                        || !focus.isFocusable()) return true;
+                                if (startupNavigationAt == 0)
+                                    startupNavigationAt = SystemClock.elapsedRealtime();
+                                if (!current.home && activeOnboarding == null && !modal)
+                                    return true;
+                                if (current.homeState != null
+                                        && activeOnboarding == null
+                                        && !modal) {
+                                    HomeScreen home = current.retainedHome;
+                                    boolean libraryOnDemand =
+                                            home != null
+                                                    && home.libraryAction != null
+                                                    && home.libraryAction.isShown()
+                                                    && home.libraryAction.isEnabled();
+                                    if (!startupHomeReady(
+                                            current.homeState.ready,
+                                            libraryOnDemand,
+                                            !current.homeState.ready
+                                                    && libraryOnDemand
+                                                    && visibleStartupRecommendation(home, visible)))
+                                        return true;
+                                }
+                                startupContentAt = SystemClock.elapsedRealtime();
+                                decor.getViewTreeObserver().removeOnPreDrawListener(this);
+                                if (android.util.Log.isLoggable(
+                                        "MarcoStartupPerf", android.util.Log.DEBUG)) {
+                                    android.util.Log.i(
+                                            "MarcoStartupPerf",
+                                            "first_frame_ms="
+                                                    + (startupFirstFrameAt - startupCreatedAt)
+                                                    + " nav_ms="
+                                                    + (startupNavigationAt - startupCreatedAt)
+                                                    + " home_ms="
+                                                    + (startupContentAt - startupCreatedAt)
+                                                    + " source_read_ms="
+                                                    + startupReadMs
+                                                    + " cache_wait_ms="
+                                                    + startupCacheWaitMs
+                                                    + " home_build_ms="
+                                                    + startupBuildMs
+                                                    + " source_start_ms="
+                                                    + startupSourceStartMs
+                                                    + " curated_build_ms="
+                                                    + startupCuratedBuildMs
+                                                    + " first_shelf_cards="
+                                                    + startupDramaCards);
+                                }
+                                reportFullyDrawn();
+                                if (current.home && !modal && activeOnboarding == null) {
+                                    schedulePlaybackCodecWarmup(decor);
+                                }
+                                return true;
                                     }
                                 });
                     }
-                });
+
+    private void schedulePlaybackCodecWarmup(View decor) {
+        if (codecWarmupSubmitted) return;
+        codecWarmupAllowed = true;
+        // The pre-draw observer has found the real home content. Leave the entire next second
+        // to rendering and remote input, then only dispatch from an idle main queue.
+        decor.postDelayed(
+                () ->
+                        Looper.myQueue()
+                                .addIdleHandler(
+                                        () -> {
+                                            if (codecWarmupSubmitted
+                                                    || !codecWarmupAllowed
+                                                    || !startupResumed
+                                                    || !hasWindowFocus()
+                                                    || isOwnModalDialogShowing()
+                                                    || current == null
+                                                    || !current.home
+                                                    || playbackLoading != null
+                                                    || isRecentlyInteracting(1000L)) return false;
+                                            int engine = prefs.getInt(Prefs.PLAYER_ENGINE, 0);
+                                            if ((engine != 0 && engine != 2)
+                                                    || (engine == 0
+                                                            && prefs.getBoolean(
+                                                                    Prefs.TUNNELED_PLAYBACK,
+                                                                    false))) return false;
+                                            codecWarmupSubmitted = true;
+                                            worker.execute(this::warmPlaybackCodecs);
+                                            return false;
+                                        }),
+                1000L);
+    }
+
+    private void warmPlaybackCodecs() {
+        try {
+            ActivityManager am = (ActivityManager) getSystemService(ACTIVITY_SERVICE);
+            if (!codecWarmupAllowed
+                    || am == null
+                    || am.isLowRamDevice()
+                    || am.getMemoryClass() <= 128) return;
+            ActivityManager.MemoryInfo memory = new ActivityManager.MemoryInfo();
+            am.getMemoryInfo(memory);
+            Runtime heap = Runtime.getRuntime();
+            if (memory.lowMemory
+                    || memory.availMem <= memory.threshold
+                    || heap.maxMemory() - (heap.totalMemory() - heap.freeMemory())
+                            < 32L * 1024 * 1024) return;
+            // Media3 serializes codec queries. Do not put a second query in front of playback
+            // if a user navigates, presses a key or backgrounds the app during the first query.
+            for (String mime : new String[] {"video/avc", "audio/mp4a-latm"}) {
+                if (!codecWarmupAllowed || isRecentlyInteracting(1000L)) return;
+                androidx.media3.exoplayer.mediacodec.MediaCodecUtil.getDecoderInfos(
+                        mime, false, false);
+                TvPlatformCodecList.onPlatformListUsed();
+            }
+        } catch (androidx.media3.exoplayer.mediacodec.MediaCodecUtil.DecoderQueryException
+                | RuntimeException
+                | LinkageError ignored) {
+            // The playback renderer will perform its usual decoder selection on demand.
+        }
     }
 
     @Override
@@ -1297,6 +1884,7 @@ public final class MainActivity extends Activity {
     LinearLayout row() {
         LinearLayout v = new LinearLayout(this);
         v.setOrientation(LinearLayout.HORIZONTAL);
+        v.setBaselineAligned(false);
         v.setGravity(Gravity.CENTER_VERTICAL);
         return v;
     }
@@ -1336,7 +1924,16 @@ public final class MainActivity extends Activity {
         b.setOnFocusChangeListener(
                 (v, f) ->
                         FocusMotion.style(
-                                this, b, f, 0xff242429, WHITE, 12, WHITE, DARK, false, 1.025f));
+                                this,
+                                b,
+                                f,
+                                0xff242429,
+                                WHITE,
+                                12,
+                                WHITE,
+                                DARK,
+                                false,
+                                isTvDevice() ? 1f : 1.025f));
         return b;
     }
 
@@ -1377,6 +1974,10 @@ public final class MainActivity extends Activity {
         b.setPadding(dp(14), dp(6), dp(14), dp(6));
         b.setMinHeight(dp(38));
         b.setMinimumHeight(dp(38));
+        if (isTvDevice()) {
+            TvPageSurface.button(this, b, 20);
+            return b;
+        }
         GradientDrawable pill = bg(0xff282832, 19);
         pill.setStroke(Math.max(1, dp(1)), 0x26ffffff);
         b.setBackground(pill);
@@ -1384,11 +1985,24 @@ public final class MainActivity extends Activity {
         b.setOnFocusChangeListener(
                 (v, f) ->
                         FocusMotion.style(
-                                this, b, f, 0xff282832, WHITE, 19, 0xffe6e6ee, DARK, false, 1.02f));
+                                this,
+                                b,
+                                f,
+                                0xff282832,
+                                WHITE,
+                                19,
+                                0xffe6e6ee,
+                                DARK,
+                                false,
+                                isTvDevice() ? 1f : 1.02f));
         return b;
     }
 
     void chooseOrImport() {
+        if (hasZeroEnabledSubscriptions() || hasNoEnabledVodSitesWithEnabledSubscriptions()) {
+            SourcePicker.showManageSubscriptions(this);
+            return;
+        }
         if (config == null) importDialog();
         else chooseSources();
     }
@@ -1436,8 +2050,359 @@ public final class MainActivity extends Activity {
         return best;
     }
 
+    /**
+     * Persistent TV stage host that switches between retained fullscreen roots (Home / Search /
+     * History) without toggling {@code View.INVISIBLE} <-> {@code View.VISIBLE}: on Android 9,
+     * toggling visibility dispatches {@code Drawable.setVisible} across ~450 Home views and
+     * invalidates every hardware RenderNode (~52 ms DrawStart->SyncQueued stall on every BACK).
+     * Instead, retained siblings stay {@code VISIBLE} with preserved hardware DisplayLists while
+     * {@link #dispatchDraw}, {@link #onMeasure}, {@link #onLayout}, {@link #addFocusables}, {@link
+     * #addChildrenForAccessibility}, and {@link #dispatchTouchEvent} route strictly to {@link
+     * #activeRoot}.
+     */
+    static final class TvStageLayout extends FrameLayout {
+        View activeRoot;
+
+        TvStageLayout(Context context) {
+            super(context);
+        }
+
+        void setActiveRoot(View nextActive) {
+            if (activeRoot == nextActive) return;
+            activeRoot = nextActive;
+            invalidate();
+        }
+
+        @Override
+        public void onViewRemoved(View child) {
+            super.onViewRemoved(child);
+            if (activeRoot == child) {
+                activeRoot = null;
+            }
+        }
+
+        @Override
+        protected void dispatchDraw(android.graphics.Canvas canvas) {
+            View active = activeRoot;
+            if (active != null && active.getParent() == this && active.getVisibility() == VISIBLE) {
+                drawChild(canvas, active, getDrawingTime());
+                return;
+            }
+            super.dispatchDraw(canvas);
+        }
+
+        @Override
+        public boolean dispatchTouchEvent(android.view.MotionEvent ev) {
+            View active = activeRoot;
+            if (active != null && active.getParent() == this && active.getVisibility() == VISIBLE) {
+                return active.dispatchTouchEvent(ev);
+            }
+            return super.dispatchTouchEvent(ev);
+        }
+
+        @Override
+        public void addFocusables(ArrayList<View> views, int direction, int focusableMode) {
+            View active = activeRoot;
+            if (active != null && active.getParent() == this && active.getVisibility() == VISIBLE) {
+                active.addFocusables(views, direction, focusableMode);
+                return;
+            }
+            super.addFocusables(views, direction, focusableMode);
+        }
+
+        @Override
+        public void addChildrenForAccessibility(ArrayList<View> outChildren) {
+            View active = activeRoot;
+            if (active != null && active.getParent() == this && active.getVisibility() == VISIBLE) {
+                outChildren.add(active);
+                return;
+            }
+            super.addChildrenForAccessibility(outChildren);
+        }
+
+        @Override
+        protected void onMeasure(int widthMeasureSpec, int heightMeasureSpec) {
+            int w = MeasureSpec.getSize(widthMeasureSpec);
+            int h = MeasureSpec.getSize(heightMeasureSpec);
+            int wMode = MeasureSpec.getMode(widthMeasureSpec);
+            int hMode = MeasureSpec.getMode(heightMeasureSpec);
+            if (wMode == MeasureSpec.EXACTLY && hMode == MeasureSpec.EXACTLY && w > 0 && h > 0) {
+                setMeasuredDimension(w, h);
+                int childWSpec = MeasureSpec.makeMeasureSpec(w, MeasureSpec.EXACTLY);
+                int childHSpec = MeasureSpec.makeMeasureSpec(h, MeasureSpec.EXACTLY);
+                for (int i = 0, count = getChildCount(); i < count; i++) {
+                    View child = getChildAt(i);
+                    int vis = child.getVisibility();
+                    if (vis == GONE) continue;
+                    if (child != activeRoot
+                            && child.getMeasuredWidth() == w
+                            && child.getMeasuredHeight() == h) {
+                        continue;
+                    }
+                    child.measure(childWSpec, childHSpec);
+                }
+                return;
+            }
+            super.onMeasure(widthMeasureSpec, heightMeasureSpec);
+        }
+
+        @Override
+        protected void onLayout(boolean changed, int left, int top, int right, int bottom) {
+            int w = right - left;
+            int h = bottom - top;
+            for (int i = 0, count = getChildCount(); i < count; i++) {
+                View child = getChildAt(i);
+                int vis = child.getVisibility();
+                if (vis == GONE) continue;
+                if (child != activeRoot
+                        && !changed
+                        && child.getLeft() == 0
+                        && child.getTop() == 0
+                        && child.getRight() == w
+                        && child.getBottom() == h) {
+                    continue;
+                }
+                child.layout(0, 0, w, h);
+            }
+        }
+    }
+
+    TvStageLayout tvStage;
+    Object tvHistoryHostCache;
+    FrameLayout retainedHistoryRoot;
+
+    void attachPrewarmedHistoryRoot(FrameLayout historyRoot) {
+        if (!isTvDevice() || privateMode || historyRoot == null || tvStage == null) return;
+        if (retainedHistoryRoot != null && retainedHistoryRoot != historyRoot) {
+            if (retainedHistoryRoot.getParent() == tvStage && retainedHistoryRoot != root) {
+                tvStage.removeView(retainedHistoryRoot);
+            }
+        }
+        retainedHistoryRoot = historyRoot;
+        if (historyRoot.getParent() == null) {
+            historyRoot.setVisibility(View.VISIBLE);
+            historyRoot.setDescendantFocusability(ViewGroup.FOCUS_BLOCK_DESCENDANTS);
+            historyRoot.setImportantForAccessibility(
+                    View.IMPORTANT_FOR_ACCESSIBILITY_NO_HIDE_DESCENDANTS);
+            tvStage.addView(historyRoot, 0, new FrameLayout.LayoutParams(-1, -1));
+        }
+    }
+
+    /**
+     * Measures and lays out an occluded pre-warmed TV history root in place without disturbing
+     * {@link TvStageLayout#activeRoot} or invalidating Home's hardware RenderNodes.
+     */
+    void layoutPrewarmedHistoryRoot(FrameLayout historyRoot) {
+        if (!isTvDevice() || privateMode || historyRoot == null || tvStage == null) return;
+        if (historyRoot.getParent() != tvStage || tvStage.activeRoot == historyRoot) return;
+        int w = tvStage.getWidth();
+        int h = tvStage.getHeight();
+        if (w <= 0 || h <= 0) return;
+        int wSpec = View.MeasureSpec.makeMeasureSpec(w, View.MeasureSpec.EXACTLY);
+        int hSpec = View.MeasureSpec.makeMeasureSpec(h, View.MeasureSpec.EXACTLY);
+        historyRoot.measure(wSpec, hSpec);
+        historyRoot.layout(0, 0, w, h);
+    }
+
+    void detachRetainedHistoryRoot() {
+        FrameLayout old = retainedHistoryRoot;
+        retainedHistoryRoot = null;
+        tvHistoryHostCache = null;
+        if (old != null && old != root && old.getParent() instanceof ViewGroup) {
+            ((ViewGroup) old.getParent()).removeView(old);
+        }
+    }
+
+    private boolean hasRetainedHomeInBackStack() {
+        for (Screen s : back) {
+            if (s != null
+                    && s.home
+                    && s.retainedHome != null
+                    && s.retainedHome.retainedRoot != null) {
+                return true;
+            }
+        }
+        return false;
+    }
+
+    private FrameLayout retainedHomeRootInBackStack() {
+        for (Screen s : back) {
+            if (s != null
+                    && s.home
+                    && s.retainedHome != null
+                    && s.retainedHome.retainedRoot != null) {
+                return s.retainedHome.retainedRoot;
+            }
+        }
+        return null;
+    }
+
+    private FrameLayout retainedSearchRootInBackStack() {
+        for (Screen s : back) {
+            if (s != null && s.retainedSearch != null && s.retainedSearch.retainedRoot != null) {
+                return s.retainedSearch.retainedRoot;
+            }
+        }
+        return null;
+    }
+
+    private boolean isSearchRetainedInBackStack(GlobalSearchScreen screen) {
+        if (screen == null) return false;
+        for (Screen s : back) {
+            if (s != null && s.retainedSearch == screen && screen.retainedRoot != null) {
+                return true;
+            }
+        }
+        return false;
+    }
+
+    /**
+     * Presents {@code nextRoot} inside a persistent TV stage container so navigating from Home to
+     * secondary pages (History / Settings / Search / Detail) keeps {@code HomeScreen.retainedRoot}
+     * (and any {@code GlobalSearchScreen.retainedRoot} under Detail) attached underneath (INVISIBLE
+     * + FOCUS_BLOCK_DESCENDANTS), eliminating full-tree rebuilds on BACK.
+     */
+    void presentRoot(FrameLayout nextRoot, boolean preserveRetainedHome) {
+        if (nextRoot == null) return;
+        if (!isTvDevice()) {
+            if (nextRoot.getParent() instanceof ViewGroup) {
+                ((ViewGroup) nextRoot.getParent()).removeView(nextRoot);
+            }
+            setContentView(nextRoot);
+            return;
+        }
+        if (tvStage == null) {
+            tvStage = new TvStageLayout(this);
+            tvStage.setBackgroundColor(TvV17Theme.BACKGROUND);
+            tvStage.setClipChildren(false);
+            tvStage.setClipToPadding(false);
+            setContentView(tvStage);
+        }
+        FrameLayout keepHome = preserveRetainedHome ? retainedHomeRootInBackStack() : null;
+        FrameLayout keepSearch = preserveRetainedHome ? retainedSearchRootInBackStack() : null;
+        boolean keepHistoryAllowed =
+                !privateMode && retainedHistoryRoot != null && (current == null || !current.player);
+        FrameLayout keepHistory = keepHistoryAllowed ? retainedHistoryRoot : null;
+        if (nextRoot.getParent() == tvStage) {
+            // Fast resume path: occlude preserved siblings in place without toggling
+            // View.INVISIBLE (so Android 9 hardware RenderNodes stay valid) and remove transient
+            // screens.
+            for (int i = tvStage.getChildCount() - 1; i >= 0; i--) {
+                View child = tvStage.getChildAt(i);
+                if (child == nextRoot) continue;
+                if ((keepHome != null && child == keepHome)
+                        || (keepSearch != null && child == keepSearch)
+                        || (keepHistory != null && child == keepHistory)) {
+                    if (child instanceof ViewGroup) {
+                        ViewGroup vg = (ViewGroup) child;
+                        if (vg.getDescendantFocusability() != ViewGroup.FOCUS_BLOCK_DESCENDANTS) {
+                            vg.setDescendantFocusability(ViewGroup.FOCUS_BLOCK_DESCENDANTS);
+                        }
+                    }
+                    if (child.getImportantForAccessibility()
+                            != View.IMPORTANT_FOR_ACCESSIBILITY_NO_HIDE_DESCENDANTS) {
+                        child.setImportantForAccessibility(
+                                View.IMPORTANT_FOR_ACCESSIBILITY_NO_HIDE_DESCENDANTS);
+                    }
+                } else {
+                    tvStage.removeViewAt(i);
+                }
+            }
+            if (nextRoot.getVisibility() != View.VISIBLE) {
+                nextRoot.setVisibility(View.VISIBLE);
+            }
+            if (nextRoot.getDescendantFocusability() != ViewGroup.FOCUS_AFTER_DESCENDANTS) {
+                nextRoot.setDescendantFocusability(ViewGroup.FOCUS_AFTER_DESCENDANTS);
+            }
+            if (nextRoot.getImportantForAccessibility() != View.IMPORTANT_FOR_ACCESSIBILITY_AUTO) {
+                nextRoot.setImportantForAccessibility(View.IMPORTANT_FOR_ACCESSIBILITY_AUTO);
+            }
+            tvStage.setActiveRoot(nextRoot);
+            return;
+        }
+        for (int i = tvStage.getChildCount() - 1; i >= 0; i--) {
+            View child = tvStage.getChildAt(i);
+            if ((keepHome != null && child == keepHome)
+                    || (keepSearch != null && child == keepSearch)
+                    || (keepHistory != null && child == keepHistory)) {
+                if (child instanceof ViewGroup) {
+                    ViewGroup vg = (ViewGroup) child;
+                    if (vg.getDescendantFocusability() != ViewGroup.FOCUS_BLOCK_DESCENDANTS) {
+                        vg.setDescendantFocusability(ViewGroup.FOCUS_BLOCK_DESCENDANTS);
+                    }
+                }
+                if (child.getImportantForAccessibility()
+                        != View.IMPORTANT_FOR_ACCESSIBILITY_NO_HIDE_DESCENDANTS) {
+                    child.setImportantForAccessibility(
+                            View.IMPORTANT_FOR_ACCESSIBILITY_NO_HIDE_DESCENDANTS);
+                }
+            } else {
+                tvStage.removeViewAt(i);
+            }
+        }
+        if (nextRoot.getParent() instanceof ViewGroup) {
+            ((ViewGroup) nextRoot.getParent()).removeView(nextRoot);
+        }
+        if (nextRoot.getVisibility() != View.VISIBLE) {
+            nextRoot.setVisibility(View.VISIBLE);
+        }
+        if (nextRoot.getDescendantFocusability() != ViewGroup.FOCUS_AFTER_DESCENDANTS) {
+            nextRoot.setDescendantFocusability(ViewGroup.FOCUS_AFTER_DESCENDANTS);
+        }
+        if (nextRoot.getImportantForAccessibility() != View.IMPORTANT_FOR_ACCESSIBILITY_AUTO) {
+            nextRoot.setImportantForAccessibility(View.IMPORTANT_FOR_ACCESSIBILITY_AUTO);
+        }
+        tvStage.setActiveRoot(nextRoot);
+        tvStage.addView(nextRoot, new FrameLayout.LayoutParams(-1, -1));
+    }
+
+    /**
+     * Fast TV page host for split-pane screens (e.g. GlobalSearchScreen) that manage their own
+     * internal scrolling: skips creating a redundant outer TvScrollView and full-screen HomeAmbient
+     * to avoid nested ScrollView double-measure stalls on Mali-450 TVs.
+     */
+    void renderDirectTvPage() {
+        preparePage(false);
+        root = newGlassBackdropRoot();
+        root.setClipChildren(false);
+        root.setClipToPadding(false);
+        root.setBackgroundColor(TvV17Theme.BACKGROUND);
+        homeAmbient = null;
+        scroll = null;
+        homeDock = null;
+        body = vertical();
+        body.setClipChildren(false);
+        body.setClipToPadding(false);
+        root.addView(body, new FrameLayout.LayoutParams(-1, -1));
+        presentRoot(root, isTvDevice() && hasRetainedHomeInBackStack());
+        watchRootLayout(root);
+    }
+
+    /**
+     * Reuses a pre-built or retained direct TV page root (such as {@link CatalogScreen}'s history
+     * host) without allocating a fresh backdrop root or duplicate layout-change listeners.
+     */
+    void presentDirectTvRoot(
+            FrameLayout existingRoot, LinearLayout existingBody, boolean attachLayoutWatcher) {
+        preparePage(false);
+        root = existingRoot;
+        homeAmbient = null;
+        scroll = null;
+        homeDock = null;
+        body = existingBody;
+        presentRoot(root, isTvDevice() && hasRetainedHomeInBackStack());
+        if (attachLayoutWatcher) {
+            watchRootLayout(root);
+        }
+    }
+
     void renderPage(String title, String eyebrow) {
         renderPage(title, eyebrow, false);
+    }
+
+    private void pauseOccludedHomeAnimations() {
+        if (homeAmbient != null) homeAmbient.setStagePaused(true);
+        if (scroll instanceof TvScrollView) ((TvScrollView) scroll).cancelMotion();
     }
 
     void preparePage(boolean navigation) {
@@ -1450,12 +2415,18 @@ public final class MainActivity extends Activity {
         tvInitialFocus = null;
         activeCastScreen = null;
         if (searchScreen != null) {
+            if (isTvDevice() && !navigation && isSearchRetainedInBackStack(searchScreen)) {
+                searchScreen.pauseForChildPage();
+            } else {
             searchScreen.close();
+            }
             searchScreen = null;
         }
         stopWeb();
         stopMagnet();
         releasePlayer();
+        if (navigation) pendingHistoryMigration = null;
+        else pauseOccludedHomeAnimations();
         if (!isTvDevice()) {
             applyMobileSystemBars(false);
         }
@@ -1510,15 +2481,18 @@ public final class MainActivity extends Activity {
         root = newGlassBackdropRoot();
         root.setClipChildren(false);
         root.setClipToPadding(false);
-        root.setBackgroundColor(isTvDevice() ? 0xff0d0f14 : DARK);
+        root.setBackgroundColor(isTvDevice() ? TvV17Theme.BACKGROUND : DARK);
         int tvBgMode = HomeAmbient.effectiveBgMode(this);
+        if (isTvDevice() && !navigation) TvPageSurface.applyBackdrop(this, root, tvBgMode);
         if (!isTvDevice() || tvBgMode == Prefs.BG_MODE_WALLPAPER) {
             root.addView(ImageLoader.createAtmosphere(this), new FrameLayout.LayoutParams(-1, -1));
         }
         homeAmbient = null;
         boolean wantAmbient =
                 isTvDevice()
-                        ? (tvBgMode == Prefs.BG_MODE_ADAPTIVE || tvBgMode == Prefs.BG_MODE_GRADIENT)
+                        ? (navigation
+                                && (tvBgMode == Prefs.BG_MODE_ADAPTIVE
+                                        || tvBgMode == Prefs.BG_MODE_GRADIENT))
                         : (navigation
                                 && prefs.getBoolean(Prefs.HOME_AMBIENT, true)
                                 && !prefs.getBoolean(Prefs.WALLPAPER_ENABLED, false));
@@ -1532,7 +2506,10 @@ public final class MainActivity extends Activity {
         scroll.setClipChildren(false);
         scroll.setClipToPadding(false);
         scroll.setFillViewport(true);
-        body = vertical();
+        body =
+                (isTvDevice() && navigation)
+                        ? new TvScrollView.ViewportLinearLayout(this, (TvScrollView) scroll)
+                        : vertical();
         body.setClipChildren(false);
         body.setClipToPadding(false);
         if (!isTvDevice()) {
@@ -1543,7 +2520,7 @@ public final class MainActivity extends Activity {
         }
         scroll.addView(body, new ScrollView.LayoutParams(-1, -2));
         root.addView(scroll, new FrameLayout.LayoutParams(-1, -1));
-        setContentView(root);
+        presentRoot(root, isTvDevice() && !navigation && hasRetainedHomeInBackStack());
         watchRootLayout(root);
         homeDock = null;
         if (navigation) {
@@ -1604,15 +2581,17 @@ public final class MainActivity extends Activity {
             }
         }
         if (!title.isEmpty()) {
+            if (!isTvDevice() && eyebrow != null && !eyebrow.isEmpty()) {
             TextView eye = text(eyebrow, 12, 0xffa9c9f3);
             eye.setLetterSpacing(.15f);
             body.addView(eye);
             gap(body, 10);
-            TextView heading = text(title, 36, WHITE);
+            }
+            TextView heading = text(title, isTvDevice() ? 28 : 36, TvV17Theme.TEXT);
             heading.setTypeface(null, Typeface.BOLD);
             if (backHeading) addTvBackHeading(body, heading, this::onBackPressed);
             else body.addView(heading);
-            gap(body, 16);
+            gap(body, isTvDevice() ? 14 : 16);
         }
         if (!reduced) {
             body.setTranslationY(dp(4));
@@ -1625,8 +2604,8 @@ public final class MainActivity extends Activity {
     }
 
     /**
-     * Soft home backdrop: a cool light from the top, deepening toward the bottom, with gentle
-     * side shading. Sits above the poster colors or wallpaper and below all content.
+     * Soft home backdrop: a cool light from the top, deepening toward the bottom, with gentle side
+     * shading. Sits above the poster colors or wallpaper and below all content.
      */
     View homeGradient() {
         boolean glowActive = homeAmbient != null && homeAmbient.getVisibility() == View.VISIBLE;
@@ -1826,6 +2805,9 @@ public final class MainActivity extends Activity {
     }
 
     void openScreenNow(Screen s, boolean history) {
+        if (layoutReady && history && current != null && current.home) {
+            clearStartupBootGuard(getCacheDir());
+        }
         capture();
         if (history && current != null) back.push(current);
         current = s;
@@ -1834,6 +2816,7 @@ public final class MainActivity extends Activity {
     }
 
     void open(Screen s, boolean history) {
+        codecWarmupAllowed = false;
         dismissOnboarding();
         cancelActiveTransition();
         boolean detailToPlayer =
@@ -2062,6 +3045,17 @@ public final class MainActivity extends Activity {
                                             if (current != null) {
                                                 restore(current);
                                             }
+                                            if (!isReplay
+                                                    && !privateMode
+                                                    && isTvDevice()
+                                                    && TvOfficialNotice.shouldShowOnLaunch(
+                                                            MainActivity.this)) {
+                                                ui.post(
+                                                        () ->
+                                                                TvOfficialNotice
+                                                                        .showFirstLaunchDialog(
+                                                                                MainActivity.this));
+                                            }
                                         });
                             }
                         });
@@ -2126,21 +3120,33 @@ public final class MainActivity extends Activity {
     /** Last focus placed by the app rather than the user; late content may replace only this. */
     View autoFocus;
 
-    /** Explicit initial TV focus target set by the current page renderer (e.g. left settings rail or Update primary CTA). */
+    /**
+     * Explicit initial TV focus target set by the current page renderer (e.g. left settings rail or
+     * Update primary CTA).
+     */
     View tvInitialFocus;
 
     void restore(Screen s) {
         ui.post(
                 () -> {
                     if (current != s) return;
-                    if (scroll != null) scroll.scrollTo(0, s.scroll);
+                    if (scroll != null && scroll.getScrollY() != s.scroll) {
+                        scroll.scrollTo(0, s.scroll);
+                        if (homeDock != null && s.home) {
+                            homeDock.syncScrollYImmediate(s.scroll);
+                        }
+                    }
                     if (!isTvDevice()) return;
                     View target = s.focus == null ? null : root.findViewWithTag(s.focus);
                     if (target != null
-                            && (!target.isShown() || !target.isFocusable() || !target.isEnabled()))
-                        target = null;
+                            && (!target.isShown()
+                                    || !target.isFocusable()
+                                    || !target.isEnabled()
+                                    || isInsideBlockedDescendant(target))) {
+                        target = findVisibleFocusableByTag(root, s.focus);
+                    }
                     if (target != null) {
-                        target.requestFocus();
+                        if (!target.hasFocus()) target.requestFocus();
                         autoFocus = target;
                     } else {
                         View first = tvInitialFocus;
@@ -2171,6 +3177,41 @@ public final class MainActivity extends Activity {
                 });
     }
 
+    private static boolean isInsideBlockedDescendant(View view) {
+        android.view.ViewParent p = view == null ? null : view.getParent();
+        while (p instanceof ViewGroup) {
+            ViewGroup vg = (ViewGroup) p;
+            if (vg.getDescendantFocusability() == ViewGroup.FOCUS_BLOCK_DESCENDANTS) {
+                return true;
+            }
+            p = vg.getParent();
+        }
+        return false;
+    }
+
+    /**
+     * Finds a visible, enabled, focusable descendant matching {@code tag}, skipping hidden/blocked
+     * subtrees.
+     */
+    static View findVisibleFocusableByTag(View node, Object tag) {
+        if (node == null || tag == null) return null;
+        if (node.getVisibility() != View.VISIBLE || !node.isShown()) return null;
+        if (tag.equals(node.getTag()) && node.isFocusable() && node.isEnabled()) {
+            return node;
+        }
+        if (node instanceof ViewGroup) {
+            ViewGroup vg = (ViewGroup) node;
+            if (vg.getDescendantFocusability() == ViewGroup.FOCUS_BLOCK_DESCENDANTS) {
+                return null;
+            }
+            for (int i = 0; i < vg.getChildCount(); i++) {
+                View found = findVisibleFocusableByTag(vg.getChildAt(i), tag);
+                if (found != null) return found;
+            }
+        }
+        return null;
+    }
+
     void refresh() {
         capture();
         Screen s = current;
@@ -2179,6 +3220,13 @@ public final class MainActivity extends Activity {
     }
 
     void renderReturn(Screen screen) {
+        if (isTvDevice()
+                && (screen == null
+                        || screen.home
+                        || screen.retainedHome != null
+                        || screen.retainedSearch != null)) {
+            PlaybackControls.resetTvSessionSpeed();
+        }
         if (!isTvDevice() && screen.mobileHome != null && screen.mobileHome.resume()) return;
         if (isTvDevice() && screen.retainedHome != null && screen.retainedHome.resume()) return;
         screen.render.run();
@@ -2186,8 +3234,15 @@ public final class MainActivity extends Activity {
 
     @Override
     public void onBackPressed() {
+        if (!layoutReady && current == null) {
+            super.onBackPressed();
+            return;
+        }
         if (activeOnboarding != null) {
             activeOnboarding.handleBackPressed();
+            return;
+        }
+        if (searchScreen != null && searchScreen.handleBackPressed()) {
             return;
         }
         if (pendingPlayerTransition) {
@@ -2205,6 +3260,7 @@ public final class MainActivity extends Activity {
         }
         if (playbackLoading != null) {
             changingMiniEpisode = false;
+            pendingHistoryMigration = null;
             clearPlaybackLoading();
             cancelPageRequests();
             stopWeb();
@@ -2217,6 +3273,14 @@ public final class MainActivity extends Activity {
         }
         if (current != null && current.player) {
             if (!miniMode && playbackControls != null) {
+                if (!prepared && playerChrome != null && playerChrome.terminalError) {
+                    leavePlayback();
+                    return;
+                }
+                if (playerChrome != null && playerChrome.terminalError) {
+                    leavePlayback();
+                    return;
+                }
                 if (controlsVisible) showControls(false);
                 else if (isLive() || isCast() || !isTvDevice()) leavePlayback();
                 else minimizePlayback();
@@ -2224,7 +3288,10 @@ public final class MainActivity extends Activity {
             }
             if (miniMode) {
                 releasePlayer();
-                if (!back.isEmpty()) back.pop();
+                pendingHistoryMigration = null;
+                if (!back.isEmpty() && !back.peek().home && back.peek().retainedSearch == null) {
+                    back.pop();
+                }
                 if (!back.isEmpty()) {
                     current = back.pop();
                     renderReturn(current);
@@ -2237,6 +3304,9 @@ public final class MainActivity extends Activity {
             }
         }
         if (current != null && current.home) {
+            if (isTvDevice()
+                    && current.retainedHome != null
+                    && current.retainedHome.returnLibraryToCategories()) return;
             if (!isTvDevice() && MobileShell.activeTab == 4) {
                 if (MobileIosSettings.navigateBack(this)) {
                     return;
@@ -2280,37 +3350,71 @@ public final class MainActivity extends Activity {
         }
     }
 
+    private long firstBackUp, lastBackUp = -1;
+    private int quickBackCount;
+    private final Runnable pendingExitConfirmation =
+            () -> {
+                if (!isFinishing() && hasWindowFocus()) showExitConfirmation();
+            };
+
+    boolean handleQuickExit(KeyEvent event) {
+        if (event == null || !isTvDevice()) return false;
+        if (event.getKeyCode() != KeyEvent.KEYCODE_BACK) {
+            if (event.getAction() == KeyEvent.ACTION_DOWN) {
+                quickBackCount = 0;
+                ui.removeCallbacks(pendingExitConfirmation);
+            }
+            return false;
+        }
+        if (event.getAction() != KeyEvent.ACTION_UP || event.isCanceled()) return false;
+        long now = event.getEventTime();
+        if (now == lastBackUp) return false;
+        if (quickBackCount == 0 || now - lastBackUp > 420 || now - firstBackUp > 800) {
+            firstBackUp = now;
+            quickBackCount = 0;
+        }
+        lastBackUp = now;
+        if (++quickBackCount < 3) return false;
+        quickBackCount = 0;
+        ui.removeCallbacks(pendingExitConfirmation);
+        if (player != null) savePlaybackHistory(true);
+        releasePlayer();
+        exitApp();
+        return true;
+    }
+
     void confirmExitApp() {
+        if (quickBackCount > 0 && android.os.SystemClock.uptimeMillis() - lastBackUp < 420) {
+            ui.removeCallbacks(pendingExitConfirmation);
+            ui.postDelayed(pendingExitConfirmation, 425);
+            return;
+        }
+        showExitConfirmation();
+    }
+
+    private void showExitConfirmation() {
         if (appDialog != null && appDialog.isShowing()) return;
         AppDialog dialog =
                 new AppDialog.Builder(this)
                         .setTitle("退出应用")
                         .setMessage("确定要退出 玩界影视 吗？")
-                        .setNegativeButton("取消", null)
                         .setPositiveButton(
-                                "退出应用",
+                                "确认退出",
                                 (d, w) -> {
                                     releasePlayer();
                                     exitApp();
                                 })
                         .setDefaultFocusButton(android.content.DialogInterface.BUTTON_POSITIVE)
                         .show();
-        Button cancelBtn = dialog.getButton(android.content.DialogInterface.BUTTON_NEGATIVE);
         Button exitBtn = dialog.getButton(android.content.DialogInterface.BUTTON_POSITIVE);
-        if (cancelBtn != null && exitBtn != null) {
-            if (cancelBtn.getId() == View.NO_ID) cancelBtn.setId(View.generateViewId());
+        if (exitBtn != null) {
             if (exitBtn.getId() == View.NO_ID) exitBtn.setId(View.generateViewId());
-            cancelBtn.setNextFocusLeftId(cancelBtn.getId());
-            cancelBtn.setNextFocusRightId(exitBtn.getId());
-            cancelBtn.setNextFocusUpId(cancelBtn.getId());
-            cancelBtn.setNextFocusDownId(cancelBtn.getId());
-            exitBtn.setNextFocusLeftId(cancelBtn.getId());
+            exitBtn.setNextFocusLeftId(exitBtn.getId());
             exitBtn.setNextFocusRightId(exitBtn.getId());
             exitBtn.setNextFocusUpId(exitBtn.getId());
             exitBtn.setNextFocusDownId(exitBtn.getId());
-        }
-        if (exitBtn != null) {
             exitBtn.requestFocus();
+            exitBtn.post(exitBtn::requestFocus);
         }
     }
 
@@ -2321,35 +3425,13 @@ public final class MainActivity extends Activity {
         super.finish();
     }
 
-    static boolean shouldPopScreenOnPluginFinish(
-            boolean isHome, boolean isPlayer, boolean hasBackStack) {
-        return !isHome && !isPlayer && hasBackStack;
-    }
-
-    private void interceptPluginFinish() {
+    private void interceptPluginFinish(String method) {
+        // Source extensions share the host Activity. A failed or stale source request can
+        // call finish from any thread, even after the user has opened a different screen.
         AppLog.w(
                 "PluginGuard",
-                "intercepted unexpected Activity.finish() from extension",
+                "ignored unexpected Activity." + method + "() from extension",
                 new Throwable());
-        // Never disrupt an active playback session when a background spider/netdisk extension
-        // unexpectedly calls Activity.finish().
-        if (current != null && current.player) {
-            return;
-        }
-        generation++;
-        ui.post(
-                () -> {
-                    if (isDestroyed() || allowSystemFinish) return;
-                    if (current != null
-                            && shouldPopScreenOnPluginFinish(
-                                    current.home, current.player, !back.isEmpty())) {
-                        cancelPageRequests();
-                        generation++;
-                        current = back.pop();
-                        renderReturn(current);
-                        restore(current);
-                    }
-                });
     }
 
     @Override
@@ -2358,7 +3440,7 @@ public final class MainActivity extends Activity {
             super.finish();
             return;
         }
-        interceptPluginFinish();
+        interceptPluginFinish("finish");
     }
 
     @Override
@@ -2367,7 +3449,7 @@ public final class MainActivity extends Activity {
             super.finishAffinity();
             return;
         }
-        interceptPluginFinish();
+        interceptPluginFinish("finishAffinity");
     }
 
     @Override
@@ -2376,7 +3458,7 @@ public final class MainActivity extends Activity {
             super.finishAndRemoveTask();
             return;
         }
-        interceptPluginFinish();
+        interceptPluginFinish("finishAndRemoveTask");
     }
 
     void minimizePlayback() {
@@ -2499,12 +3581,13 @@ public final class MainActivity extends Activity {
     void cancelPageRequests() {
         for (Future<?> request : pageRequests) request.cancel(true);
         pageRequests.clear();
+        ((ThreadPoolExecutor) pageWorker).purge();
         ((ThreadPoolExecutor) worker).purge();
         ((ThreadPoolExecutor) details).purge();
     }
 
     Future<?> submitPage(Runnable task) {
-        Future<?> request = RequestScope.submit(worker, task);
+        Future<?> request = RequestScope.submit(pageWorker, task);
         for (int i = pageRequests.size() - 1; i >= 0; i--) {
             if (pageRequests.get(i).isDone()) pageRequests.remove(i);
         }
@@ -2536,11 +3619,27 @@ public final class MainActivity extends Activity {
         SourceController.learnTitles(this, videos);
     }
 
+    void ensurePhoneticInitialized() {
+        if (phoneticInitScheduled.compareAndSet(false, true)) {
+            initializePhonetic();
+            if (!privateMode) {
+                HotTitleCatalog.ensureLoadedAsync(this, null);
+            }
+        }
+    }
+
     void initializePhonetic() {
         final boolean publicSpace = !privateMode;
         final SharedPreferences target = prefs;
-        worker.execute(
+        phoneticWork.execute(
                 () -> {
+                    try {
+                        if (!PinyinKeyboardModel.hasWarmSharedDictionary()) {
+                            PinyinKeyboardModel.warmSharedDictionary(
+                                    getAssets().open("search/pinyin-characters.tsv"));
+                        }
+                    } catch (Exception ignored) {
+                    }
                     try {
                         PhoneticSearchIndex dictionary;
                         synchronized (MainActivity.class) {
@@ -2611,11 +3710,12 @@ public final class MainActivity extends Activity {
             MobileShell.show(this);
             return;
         }
+        PlaybackControls.resetTvSessionSpeed();
         Cms.Site selected = null;
+        String selectedKey = prefs.getString(Prefs.SELECTED_SITE, "");
         if (config != null)
             for (Cms.Site s : config.sites)
-                if (s.key.equals(prefs.getString(Prefs.SELECTED_SITE, "")) && available(s))
-                    selected = s;
+                if (s.key.equals(selectedKey) && available(s)) selected = s;
         if (selected != null) {
             contentHome(selected);
             return;
@@ -2638,11 +3738,97 @@ public final class MainActivity extends Activity {
             MobileShell.show(this);
             return;
         }
+        PlaybackControls.resetTvSessionSpeed();
         new HomeScreen(this, site).show();
     }
 
     void chooseSources() {
         SourcePicker.show(this);
+    }
+
+    long multiSourceRevision() {
+        return multiSourceStore != null ? multiSourceStore.currentRevision() : 0L;
+    }
+
+    boolean hasZeroEnabledSubscriptions() {
+        if (!isTvDevice() || privateMode || multiSourceStore == null) return false;
+        TvMultiSourceStore.State st = multiSourceStore.readState();
+        return st.initialized && !st.subscriptions.isEmpty() && st.enabledCount() == 0;
+    }
+
+    boolean hasNoEnabledVodSitesWithEnabledSubscriptions() {
+        if (!isTvDevice() || privateMode || multiSourceStore == null) return false;
+        TvMultiSourceStore.State st = multiSourceStore.readState();
+        if (!st.initialized || st.enabledCount() <= 0) return false;
+        return config == null || config.sites == null || config.sites.isEmpty();
+    }
+
+    boolean isSiteEnabledInMultiSource(String siteKey) {
+        if (multiSourceStore == null || privateMode) return true;
+        return multiSourceStore.isSiteCurrentlyEnabled(siteKey);
+    }
+
+    /**
+     * Applies a newly built multi-source effective configuration on the UI thread, preserving
+     * active playback sessions while updating browsing, search, and home catalog anchor cleanly.
+     */
+    void applyMultiSourceEffectiveBuild(
+            TvMultiSourceStore.EffectiveBuild built,
+            boolean keepCatalogAnchor,
+            int anchorRelTopPx,
+            int fallbackScrollY,
+            String statusToast) {
+        if (built == null || isFinishing()) return;
+        if (multiSourceStore != null
+                && (built.stale || built.revision != multiSourceStore.currentRevision())) {
+            return;
+        }
+        String prevSelected = prefs != null ? prefs.getString(Prefs.SELECTED_SITE, "") : "";
+        boolean playingNow = player != null || (current != null && current.player);
+        closeEngines();
+        GlobalSearchScreen.invalidateContext(this);
+        config = built.config;
+        configOrigin = built.effectiveOrigin;
+        if (config != null) {
+            SourcePicker.applyEdits(this, config, configOrigin);
+        }
+        String nextSiteKey = built.resolvedCurrentSiteKey;
+        if (prefs != null) {
+            prefs.edit()
+                    .putString(Prefs.SELECTED_SITE, nextSiteKey)
+                    .putString(Prefs.ORIGIN, configOrigin)
+                    .apply();
+        }
+        if (statusToast != null && !statusToast.isEmpty()) {
+            toast(statusToast);
+        }
+        if (playingNow) {
+            // Active playback session is allowed to finish uninterrupted.
+            return;
+        }
+        if (current != null && current.home) {
+            if (built.enabledSubscriptionCount == 0 || nextSiteKey.isEmpty()) {
+                open(new Screen(this::home), false);
+                return;
+            }
+            Cms.Site nextSite = null;
+            if (config != null) {
+                for (Cms.Site s : config.sites) {
+                    if (s != null && nextSiteKey.equals(s.key) && available(s)) {
+                        nextSite = s;
+                        break;
+                    }
+                }
+            }
+            if (nextSite != null
+                    && keepCatalogAnchor
+                    && current.retainedHome != null
+                    && !nextSiteKey.equals(prevSelected)) {
+                current.retainedHome.switchSiteInPlace(nextSite, anchorRelTopPx, fallbackScrollY);
+            } else if (nextSite != null && current.retainedHome == null) {
+                open(new Screen(this::home), false);
+            }
+        }
     }
 
     void importDialog() {
@@ -2679,7 +3865,7 @@ public final class MainActivity extends Activity {
 
     void pickConfig() {
         if (CmsLibraryScreen.enabled(this)) { reloadOfficialContent(); return; }
-        SourceController.pickDocument(this, 41, "这台电视没有系统文件选择器。请安装文件管理器，或使用配置地址导入。");
+        SourceController.pickDocument(this, 41, "请用手机扫码选择配置文件");
     }
 
     @Override
@@ -2761,6 +3947,7 @@ public final class MainActivity extends Activity {
     }
 
     void castScreen() {
+        syncCastService();
         CastScreen screen = new CastScreen(this);
         activeCastScreen = screen;
         screen.show();
@@ -2924,6 +4111,7 @@ public final class MainActivity extends Activity {
     }
 
     boolean liveKey(KeyEvent event) {
+        if (liveSession == null || miniMode || current == null || !current.player) return false;
         return LiveController.liveKey(this, event);
     }
 
@@ -2932,6 +4120,8 @@ public final class MainActivity extends Activity {
     }
 
     void openSearch(String initial) {
+        markUserInteraction();
+        ensurePhoneticInitialized();
         if (config == null) {
             importDialog();
             return;
@@ -2940,14 +4130,16 @@ public final class MainActivity extends Activity {
             MobileShell.openSearchTab(this, initial);
             return;
         }
+        PlaybackControls.resetTvSessionSpeed();
         GlobalSearchScreen screen = new GlobalSearchScreen(this, initial);
-        open(
+        Screen s =
                 new Screen(
                         () -> {
-                            screen.show();
+                            screen.resumeOrShow();
                             searchScreen = screen;
-                        }),
-                true);
+                        });
+        s.retainedSearch = screen;
+        open(s, true);
     }
 
     void crossSearch(String keyword) {
@@ -2955,15 +4147,21 @@ public final class MainActivity extends Activity {
     }
 
     void minePage() {
-        if (isTvDevice()) new TvV17MineScreen(this).show();
-        else new FavoritesScreen(this).show();
+        if (isTvDevice()) {
+            PlaybackControls.resetTvSessionSpeed();
+            new TvV17MineScreen(this).show();
+        } else {
+            new FavoritesScreen(this).show();
+        }
     }
 
     void stopMagnet() {
+        if (magnetStream == null) return;
         PlaybackController.stopMagnet(this);
     }
 
     void stopWeb() {
+        if (webResolver == null) return;
         PlaybackController.stopWeb(this);
     }
 
@@ -2972,14 +4170,18 @@ public final class MainActivity extends Activity {
     }
 
     void clearPlaybackLoading() {
+        if (playbackLoading == null && playbackLoadingFocus == null) return;
         PlaybackController.clearPlaybackLoading(this);
     }
 
     void openPlayer(Cms.Site s, Cms.Video v, Cms.Episode e) {
+        codecWarmupAllowed = false;
         PlaybackController.openPlayer(this, s, v, e);
     }
 
     void playerPage(Cms.Site s, Cms.Video v, Cms.Episode ep) {
+        MediaOptions.copyRecoveryState(null, activeEpisode);
+        MediaOptions.copyRecoveryState(null, ep);
         PlaybackController.playerPage(this, s, v, ep);
     }
 
@@ -3140,22 +4342,75 @@ public final class MainActivity extends Activity {
         };
     }
 
+    private static final Object WATCH_HISTORY_CACHE_LOCK = new Object();
+    private String cachedWatchHistoryRaw;
+    private java.util.List<WatchHistory.Entry> cachedWatchHistoryEntries;
+
+    void invalidateWatchHistoryCache() {
+        synchronized (WATCH_HISTORY_CACHE_LOCK) {
+            cachedWatchHistoryRaw = null;
+            cachedWatchHistoryEntries = null;
+        }
+    }
+
+    private void prewarmWatchHistoryCacheAsync() {
+        if (privateMode || prefs == null) return;
+        try {
+            if (prefs.getBoolean(WatchHistory.CORRUPTED_PREF, false)) return;
+            String raw = prefs.getString(Prefs.WATCH_HISTORY, "[]");
+            if (raw == null) raw = "[]";
+            synchronized (WATCH_HISTORY_CACHE_LOCK) {
+                if (cachedWatchHistoryEntries != null && raw.equals(cachedWatchHistoryRaw)) {
+                    return;
+                }
+            }
+            if (WatchHistory.isMalformed(raw)) return;
+            java.util.List<WatchHistory.Entry> parsed = WatchHistory.read(raw, null);
+            synchronized (WATCH_HISTORY_CACHE_LOCK) {
+                if (!WatchHistory.isCorrupted()) {
+                    cachedWatchHistoryRaw = raw;
+                    cachedWatchHistoryEntries = parsed;
+                }
+            }
+        } catch (Throwable ignored) {
+        }
+    }
+
     java.util.List<WatchHistory.Entry> watchHistory() {
         if (CmsLibraryScreen.enabled(this)) return java.util.Collections.emptyList();
         if (privateMode) return java.util.Collections.emptyList();
         if (prefs.getBoolean(WatchHistory.CORRUPTED_PREF, false)) {
             WatchHistory.setCorrupted(true);
         }
-        return WatchHistory.read(
-                prefs.getString(Prefs.WATCH_HISTORY, "[]"),
-                (key, raw) -> {
+        String raw = prefs.getString(Prefs.WATCH_HISTORY, "[]");
+        if (raw == null) raw = "[]";
+        synchronized (WATCH_HISTORY_CACHE_LOCK) {
+            if (cachedWatchHistoryEntries != null
+                    && !WatchHistory.isCorrupted()
+                    && raw.equals(cachedWatchHistoryRaw)) {
+                return cachedWatchHistoryEntries;
+            }
+        }
+        java.util.List<WatchHistory.Entry> parsed =
+                WatchHistory.read(
+                        raw,
+                        (key, corruptedRaw) -> {
                     if (!prefs.getBoolean(WatchHistory.CORRUPTED_PREF, false)) {
                         prefs.edit()
-                                .putString(key, raw)
+                                        .putString(key, corruptedRaw)
                                 .putBoolean(WatchHistory.CORRUPTED_PREF, true)
                                 .apply();
                     }
                 });
+        if (WatchHistory.isCorrupted()) {
+            invalidateWatchHistoryCache();
+        } else {
+            synchronized (WATCH_HISTORY_CACHE_LOCK) {
+                cachedWatchHistoryRaw = raw;
+                cachedWatchHistoryEntries = parsed;
+            }
+        }
+        return parsed;
     }
 
     void clearWatchHistory() {
@@ -3163,6 +4418,7 @@ public final class MainActivity extends Activity {
     }
 
     void clearWatchHistory(final Runnable onUiComplete) {
+        invalidateWatchHistoryCache();
         WatchHistory.setCorrupted(false);
         WatchHistory.enqueueClear(
                 historyPersistence(),
@@ -3178,6 +4434,7 @@ public final class MainActivity extends Activity {
     }
 
     void removeWatchHistory(final String key, final Runnable onUiComplete) {
+        invalidateWatchHistoryCache();
         WatchHistory.enqueueRemove(
                 historyPersistence(),
                 key,
@@ -3195,6 +4452,7 @@ public final class MainActivity extends Activity {
     boolean overwriteWatchHistory(String validJson) {
         String validated = WatchHistory.validateBackupJson(validJson);
         if (validated == null) return false;
+        invalidateWatchHistoryCache();
         WatchHistory.enqueueBackupRestore(historyPersistence(), validated, null);
         return true;
     }
@@ -3224,6 +4482,14 @@ public final class MainActivity extends Activity {
     }
 
     void releasePlayer() {
+        if (player == null
+                && playbackControls == null
+                && playerChrome == null
+                && playbackSessionId == 0
+                && !prepared
+                && !playing) {
+            return;
+        }
         PlaybackController.releasePlayer(this);
     }
 
@@ -3256,22 +4522,30 @@ public final class MainActivity extends Activity {
         return !canceled || mitvSynthetic;
     }
 
+    void markUserInteraction() {
+        lastUserInteractionUptimeMs = SystemClock.uptimeMillis();
+    }
+
+    boolean isRecentlyInteracting(long windowMs) {
+        long last = lastUserInteractionUptimeMs;
+        if (last <= 0L) return false;
+        long delta = SystemClock.uptimeMillis() - last;
+        return delta >= 0L && delta < windowMs;
+    }
+
+    @Override
+    public void onUserInteraction() {
+        super.onUserInteraction();
+        markUserInteraction();
+    }
+
     @Override
     public boolean dispatchKeyEvent(KeyEvent event) {
-        if (introSkipKey && event.getAction() == KeyEvent.ACTION_UP) {
-            introSkipKey = false;
-            return true;
-        }
-        if (startupIntro != null) {
-            int key = event.getKeyCode();
-            if (event.getAction() == KeyEvent.ACTION_DOWN
-                    && (key == KeyEvent.KEYCODE_DPAD_CENTER
-                            || key == KeyEvent.KEYCODE_ENTER
-                            || key == KeyEvent.KEYCODE_BACK)) {
-                introSkipKey = true;
-                startupIntro.finish(true);
-            }
-            return true;
+        if (event != null && event.getAction() == KeyEvent.ACTION_DOWN && playbackControls != null)
+            playbackControls.cancelCommittedSeekPreview();
+        if (handleQuickExit(event)) return true;
+        if (event != null && event.getAction() == KeyEvent.ACTION_DOWN) {
+            markUserInteraction();
         }
         if (activeOnboarding != null) {
             return super.dispatchKeyEvent(event);
@@ -3285,9 +4559,16 @@ public final class MainActivity extends Activity {
 
         if (markerHost != null && markerHost.key(event)) return true;
 
-        if (!isTvDevice() && shortcutScreen != current) {
+        if (shortcutScreen != current) {
             homeKeys.reset();
             shortcutScreen = current;
+        }
+        if (searchScreen != null
+                && searchScreen.current()
+                && !isOwnModalDialogShowing()
+                && event.getKeyCode() == KeyEvent.KEYCODE_MENU) {
+            homeKeys.reset();
+            return searchScreen.handleMenuKey(event);
         }
         if (current != null && current.home) {
             int key = event.getKeyCode();
@@ -3302,8 +4583,19 @@ public final class MainActivity extends Activity {
                 }
                 return true;
             }
-            // TV directional taps always follow focus; the legacy non-TV shortcut is unchanged.
-            if (!isTvDevice() && event.getAction() == KeyEvent.ACTION_DOWN) {
+            if (isTvDevice() && event.getAction() == KeyEvent.ACTION_DOWN) {
+                if (key == KeyEvent.KEYCODE_DPAD_UP
+                        && current.retainedHome != null
+                        && current.retainedHome.canReturnToCategoriesOnUp()) {
+                    if (homeKeys.up(event.getEventTime(), event.getRepeatCount())) {
+                        if (current.retainedHome.returnLibraryToCategories()) {
+                            return true;
+                        }
+                    }
+                } else {
+                    homeKeys.reset();
+                }
+            } else if (!isTvDevice() && event.getAction() == KeyEvent.ACTION_DOWN) {
                 if (key == KeyEvent.KEYCODE_DPAD_UP) {
                     if (homeKeys.up(event.getEventTime(), event.getRepeatCount())) {
                         jumpHomeTop();
@@ -3315,10 +4607,26 @@ public final class MainActivity extends Activity {
         if (liveKey(event)) return true;
         View feedbackFocus = getCurrentFocus();
         if (feedbackFocus != null) FocusMotion.key(this, feedbackFocus, event.getKeyCode(), event);
+        if (isTvDevice()
+                && event.getAction() == KeyEvent.ACTION_DOWN
+                && event.getRepeatCount() == 0
+                && (event.getKeyCode() == KeyEvent.KEYCODE_DPAD_CENTER
+                        || event.getKeyCode() == KeyEvent.KEYCODE_ENTER)) {
+            TvFocusSound.onConfirmKey(this);
+        }
         if (current != null && current.home && homeDock != null && homeDock.key(event)) return true;
         if (current != null && current.home && HomeScreen.navigationKey(this, event)) return true;
-        if (PlaybackController.dispatchPlaybackKey(this, event)) return true;
+        if (current != null
+                && current.player
+                && !miniMode
+                && PlaybackController.dispatchPlaybackKey(this, event)) return true;
         return super.dispatchKeyEvent(event);
+    }
+
+    boolean isOwnModalDialogShowing() {
+        return (sourceDialog != null && sourceDialog.isShowing())
+                || (appDialog != null && appDialog.isShowing())
+                || (accountDialog != null && accountDialog.isShowing());
     }
 
     @Override
@@ -3328,7 +4636,9 @@ public final class MainActivity extends Activity {
             if (markerHost != null) markerHost.abort();
             if (playerChrome != null) playerChrome.cancelEpisodeHoldSwitch();
             finishSeek(false);
+            if (!isOwnModalDialogShowing()) {
             PluginDialogStyler.watch(this);
+        }
         }
         SourceController.onActivityFocusChanged(this, focus);
     }
@@ -3337,24 +4647,69 @@ public final class MainActivity extends Activity {
     public void onTrimMemory(int level) {
         super.onTrimMemory(level);
         ImageLoader.trimMemory(this, level);
+        if (level >= TRIM_MEMORY_RUNNING_LOW) {
+            if (retainedHistoryRoot != root) detachRetainedHistoryRoot();
+            ImageLoader.clearWallpaperCache();
+        }
         ImmersivePoster.trimMemory(level);
+        GlobalSearchScreen.trimMemory(level);
     }
 
     @Override
     public void onLowMemory() {
         super.onLowMemory();
         images.evictAll();
+        detachRetainedHistoryRoot();
+        ImageLoader.clearWallpaperCache();
         ImmersivePoster.trimMemory(TRIM_MEMORY_COMPLETE);
+        GlobalSearchScreen.trimMemory(TRIM_MEMORY_COMPLETE);
     }
+
+    volatile long lastUserInteractionUptimeMs;
+    private int tvBackgroundServiceDeferCount;
+
+    private final Runnable deferredTvBackgroundServices =
+            new Runnable() {
+                @Override
+                public void run() {
+                    if (isFinishing() || (Build.VERSION.SDK_INT >= 17 && isDestroyed())) return;
+                    if (!foreground) return;
+                    if (!layoutReady || isOwnModalDialogShowing()) {
+                        ui.postDelayed(this, 1500L);
+                        return;
+                    }
+                    long sinceKeyMs = SystemClock.uptimeMillis() - lastUserInteractionUptimeMs;
+                    if (lastUserInteractionUptimeMs > 0L
+                            && sinceKeyMs >= 0L
+                            && sinceKeyMs < 3500L
+                            && tvBackgroundServiceDeferCount < 6) {
+                        tvBackgroundServiceDeferCount++;
+                        ui.postDelayed(this, 3000L);
+                        return;
+                    }
+                    tvBackgroundServiceDeferCount = 0;
+                    syncCastService();
+                    syncSpiderGateway();
+                }
+            };
 
     @Override
     protected void onStart() {
         super.onStart();
         activeActivity = this;
         foreground = true;
+        if (playbackOutputState != null) {
+            playbackOutputState.onForegroundChanged(true, SystemClock.elapsedRealtime());
+        }
         CspEngine.syncAllPluginActivities(this);
+        if (isTvDevice() && !layoutReady) {
+            tvBackgroundServiceDeferCount = 0;
+            ui.removeCallbacks(deferredTvBackgroundServices);
+            ui.postDelayed(deferredTvBackgroundServices, 5000L);
+        } else {
         syncCastService();
         syncSpiderGateway();
+        }
         UpdateManager.get(this)
                 .listen(
                         () -> {
@@ -3375,16 +4730,39 @@ public final class MainActivity extends Activity {
         super.onResume();
         activeActivity = this;
         foreground = true;
+        startupResumed = true;
+        openStartupHomeIfResumed();
+        PlaybackController.restoreStoppedPlayback(this);
+        if (playbackOutputState != null) {
+            playbackOutputState.onForegroundChanged(true, SystemClock.elapsedRealtime());
+        }
         CspEngine.syncAllPluginActivities(this);
+        if (isTvDevice() && !layoutReady) {
+            tvBackgroundServiceDeferCount = 0;
+            ui.removeCallbacks(deferredTvBackgroundServices);
+            ui.postDelayed(deferredTvBackgroundServices, 5000L);
+        } else {
         syncCastService();
         syncSpiderGateway();
+        }
         if (layoutReady && !privateMode) {
             SourceController.runDailyAutoUpdateIfNeeded(this, false);
         }
     }
 
     @Override
+    public boolean dispatchTouchEvent(android.view.MotionEvent event) {
+        if (event != null
+                && event.getActionMasked() == android.view.MotionEvent.ACTION_DOWN
+                && playbackControls != null) playbackControls.cancelCommittedSeekPreview();
+        return super.dispatchTouchEvent(event);
+    }
+
+    @Override
     protected void onPause() {
+        codecWarmupAllowed = false;
+        if (playbackControls != null) playbackControls.cancelCommittedSeekPreview();
+        startupResumed = false;
         clearStartupBootGuard(getCacheDir());
         cancelActiveTransition();
         if (markerHost != null) markerHost.abort();
@@ -3401,6 +4779,7 @@ public final class MainActivity extends Activity {
         if (playerChrome != null) playerChrome.cancelEpisodeHoldSwitch();
         finishSeek(false);
         if (playbackLoading != null) {
+            pendingHistoryMigration = null;
             clearPlaybackLoading();
             cancelPageRequests();
             stopWeb();
@@ -3422,14 +4801,19 @@ public final class MainActivity extends Activity {
         }
         stopCastService();
         clearLiveNumber();
-        if (startupIntro != null) startupIntro.cancel();
-        introSkipKey = false;
+        if (startupIntro != null) startupIntro.stopMotion();
         savePlaybackHistory(true);
-        if (isFinishing() && !privateMode && !switchingPrivacy) {
+        if (layoutReady && isFinishing() && !privateMode && !switchingPrivacy) {
             CloudSyncDialog.pushOnExit(this);
         }
         foreground = false;
+        if (playbackOutputState != null) {
+            long nowMs = SystemClock.elapsedRealtime();
+            playbackOutputState.onForegroundChanged(false, nowMs);
+            playbackOutputState.onPlayStateChanged(false, false, nowMs);
+        }
         super.onStop();
+        PlaybackController.suspendStoppedPlayback(this);
         if (player != null)
             try {
                 player.pause();
@@ -3457,22 +4841,31 @@ public final class MainActivity extends Activity {
         dismissOnboarding();
         clearPlaybackLoading();
         TvQrInputHelper.dismissActive();
+        SourcePicker.clearCachedShell(this);
+        detachRetainedHistoryRoot();
         if (phoneConfig != null) phoneConfig.close();
         stopCastService();
         stopSpiderGateway();
+        TvLanConfigBridge.disarm();
+        pendingStartupHome = null;
         if (startupIntro != null) startupIntro.cancel();
         if (searchScreen != null) searchScreen.close();
         stopWeb();
         stopMagnet();
         generation++;
         releasePlayer();
-        if (!privateMode && !switchingPrivacy && (isFinishing() || activeActivity == null)) {
+        pendingHistoryMigration = null;
+        if (layoutReady
+                && !privateMode
+                && !switchingPrivacy
+                && (isFinishing() || activeActivity == null)) {
             CloudSyncDialog.pushOnExit(this);
         }
         closeEngines();
         cancelArtwork();
         cancelPageRequests();
         details.shutdownNow();
+        if (startupSourceThread != null) startupSourceThread.interrupt();
         worker.shutdownNow();
         artwork.shutdownNow();
         phoneticWork.shutdownNow();

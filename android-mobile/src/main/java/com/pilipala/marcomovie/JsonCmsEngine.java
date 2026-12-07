@@ -37,6 +37,11 @@ public final class JsonCmsEngine implements SourceEngine {
         return Cms.fetch(url, site.headers);
     }
 
+    public boolean supportsCustomAction() {
+        return false;
+    }
+
+    @Override
     public String detail(String id) throws Exception {
         return Cms.fetch(Cms.query(site.api, "ac", detailAction(), "ids", id), site.headers);
     }

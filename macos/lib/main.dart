@@ -5,10 +5,12 @@ import 'package:flutter/cupertino.dart';
 import 'package:flutter/foundation.dart';
 import 'package:flutter/material.dart';
 import 'package:flutter/services.dart';
+import 'package:fvp/fvp.dart' as fvp;
 import 'package:media_kit/media_kit.dart';
 import 'core/app_log.dart';
 import 'core/cms_client.dart';
 import 'core/download_service.dart';
+import 'core/macos_headless_core.dart';
 import 'core/macos_window_bounds.dart';
 import 'core/mdk_platform_player.dart';
 import 'core/ohos_runtime.dart';
@@ -19,6 +21,47 @@ import 'ui/ios_liquid_glass.dart';
 import 'ui/tv/tv_living_room_shell.dart';
 import 'ui/windows_title_bar.dart';
 import 'ui/windows_appearance.dart';
+
+/// Headless background Dart engine entry point launched by the native SwiftUI
+/// macOS shell (`AppDelegate.swift`) via `FlutterDartProject.dartEntrypoint`.
+///
+/// Strictly avoids `runApp`, `windowManager`, `MediaKit`, and `SystemChrome` so
+/// no Flutter UI window or graphics surface is initialized.
+@pragma('vm:entry-point')
+Future<void> macosHeadlessCoreMain() async {
+  WidgetsFlutterBinding.ensureInitialized();
+  AppLog.init();
+  if (Platform.isMacOS && !Platform.environment.containsKey('FLUTTER_TEST')) {
+    try {
+      fvp.registerWith(
+        options: <String, dynamic>{
+          'platforms': <String>['macos'],
+          'global': <String, dynamic>{
+            'log': 'warning',
+            'subtitle.fonts.file': '/System/Library/Fonts/PingFang.ttc',
+          },
+        },
+      );
+    } catch (e) {
+      debugPrint('fvp MDK init warning (headless): $e');
+    }
+  }
+  final storage = await StorageService.init();
+  AppLog.instance.setLogDirectory(
+    Directory('${storage.dataDirectory.path}/logs'),
+  );
+  final client = CmsClient();
+  try {
+    await DownloadService.instance.init(client);
+  } catch (e) {
+    debugPrint('DownloadService init warning (headless): $e');
+  }
+  await MacosHeadlessCoreBridge.start(
+    storage: storage,
+    client: client,
+  );
+}
+
 Future<void> main() async {
   WidgetsFlutterBinding.ensureInitialized();
   AppLog.init();

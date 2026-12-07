@@ -6,8 +6,10 @@ import 'package:crypto/crypto.dart';
 
 import 'catpaw_host.dart';
 import 'csp_bridge.dart';
+import 'csp_rule_engines.dart';
 import 'drpy_source.dart';
 import 'models.dart';
+import 'wogg_netdisk_adapter.dart';
 
 /// Ports only explicitly reviewed plugin versions. Plugin bytes are treated as
 /// data; the local bootstrap never executes the imported Android implementation.
@@ -33,6 +35,14 @@ class GuardSource {
   static bool supports(CmsSite site) =>
       CspBridge.guardAdapterFor(site) != null &&
       site.pluginReference.trim().isNotEmpty;
+
+  /// True when a Guard-named site lacks a `.jar` reference yet carries a
+  /// structured `ext` that can be handled directly by Marco Movie's native
+  /// Dart rule engine or netdisk adapter without executing any Android DEX/JAR.
+  static bool canBypassJarWithLocalEngine(CmsSite site) =>
+      CspBridge.guardAdapterFor(site) != null &&
+      site.pluginReference.trim().isEmpty &&
+      (WoggNetdiskAdapter.supports(site) || CspRuleEngines.supports(site));
 
   Future<String> invoke(
     CmsSite site,

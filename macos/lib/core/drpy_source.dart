@@ -119,30 +119,50 @@ class DrpySource {
           modules.addAll(Map<String, String>.from(extension['modules'] as Map));
         }
       } else if (extension is Map) {
-        // Explicit csp_Drpy may contain a JSON rule, without executable functions.
-        rule = 'var rule = ${jsonEncode(extension)};';
-      } else if (extension is String) {
-        var uri = Uri.tryParse(extension.trim());
-        if (uri != null &&
-            !uri.hasScheme &&
-            site.isHttpApi &&
-            (extension.trim().startsWith('./') ||
-                extension.trim().startsWith('../') ||
-                extension.trim().startsWith('/') ||
-                RegExp(r'\.(?:m?js|json|txt)(?:[?#]|$)', caseSensitive: false)
-                    .hasMatch(extension.trim()))) {
-          uri = Uri.tryParse(site.api)?.resolveUri(uri);
-        }
-        if (uri != null &&
-            ['https', 'http'].contains(uri.scheme) &&
-            uri.host.isNotEmpty) {
-          origin = uri.toString();
-          rule = await read(origin, site.headers);
-          _checkCancellation(cancellation);
+        final rawRef =
+            (extension['rule'] ?? extension['url'] ?? extension['script'] ?? '')
+                .toString()
+                .trim();
+        final isInlineRuleMap = extension.containsKey('host') ||
+            extension.containsKey('title') ||
+            extension.containsKey('一级') ||
+            extension.containsKey('推荐') ||
+            extension.containsKey('二级');
+        if (!isInlineRuleMap && rawRef.isNotEmpty) {
+          final resolved = await _resolveRuleString(
+            site,
+            rawRef,
+            cancellation,
+          );
+          rule = resolved.rule;
+          if (resolved.origin.isNotEmpty) origin = resolved.origin;
         } else {
-          rule = extension;
+          // Explicit csp_Drpy may contain a JSON rule, without executable functions.
+          rule = 'var rule = ${jsonEncode(extension)};';
         }
+      } else if (extension is String) {
+        final resolved = await _resolveRuleString(
+          site,
+          extension,
+          cancellation,
+        );
+        rule = resolved.rule;
+        if (resolved.origin.isNotEmpty) origin = resolved.origin;
       }
+    }
+    if (!CmsParser.looksLikeDrpyRule(rule) &&
+        rule.trimLeft().startsWith('{')) {
+      try {
+        final decoded = jsonDecode(CmsParser.stripJsonComments(rule));
+        if (decoded is Map &&
+            (decoded.containsKey('host') ||
+                decoded.containsKey('title') ||
+                decoded.containsKey('一级') ||
+                decoded.containsKey('推荐') ||
+                decoded.containsKey('class_url'))) {
+          rule = 'var rule = ${jsonEncode(decoded)};';
+        }
+      } catch (_) {}
     }
     if (!CmsParser.looksLikeDrpyRule(rule)) {
       throw const FormatException('此来源没有可用的 DRPY 规则；独立 Spider 脚本需要保留原运行方式');
@@ -197,6 +217,55 @@ class DrpySource {
     });
     _checkCancellation(cancellation);
     return address;
+  }
+
+  Future<({String rule, String origin})> _resolveRuleString(
+    CmsSite site,
+    String rawValue,
+    Completer<void>? cancellation,
+  ) async {
+    final trimmed = rawValue.trim();
+    if (trimmed.isEmpty) return (rule: '', origin: '');
+    if (CmsParser.looksLikeDrpyRule(trimmed)) {
+      return (rule: trimmed, origin: '');
+    }
+    String candidateUrl = trimmed;
+    String dollarParams = '';
+    final dollarIdx = trimmed.indexOf(r'$');
+    if (dollarIdx > 0) {
+      candidateUrl = trimmed.substring(0, dollarIdx).trim();
+      dollarParams = trimmed.substring(dollarIdx + 1).trim();
+    }
+    var uri = Uri.tryParse(candidateUrl);
+    if (uri != null &&
+        !uri.hasScheme &&
+        site.isHttpApi &&
+        (candidateUrl.startsWith('./') ||
+            candidateUrl.startsWith('../') ||
+            candidateUrl.startsWith('/') ||
+            RegExp(r'\.(?:m?js|json|txt|php)(?:[?#]|$)', caseSensitive: false)
+                .hasMatch(candidateUrl))) {
+      uri = Uri.tryParse(site.api)?.resolveUri(uri);
+    }
+    if (uri != null &&
+        ['https', 'http'].contains(uri.scheme.toLowerCase()) &&
+        uri.host.isNotEmpty) {
+      final fetchUrl = uri.toString();
+      final fetched = await read(fetchUrl, site.headers);
+      _checkCancellation(cancellation);
+      var effectiveOrigin = fetchUrl;
+      if (dollarParams.isNotEmpty &&
+          !uri.queryParameters.containsKey('params')) {
+        effectiveOrigin = uri.replace(
+          queryParameters: {
+            ...uri.queryParameters,
+            'params': dollarParams,
+          },
+        ).toString();
+      }
+      return (rule: fetched, origin: effectiveOrigin);
+    }
+    return (rule: rawValue, origin: '');
   }
 
   static void _checkCancellation(Completer<void>? cancellation) {

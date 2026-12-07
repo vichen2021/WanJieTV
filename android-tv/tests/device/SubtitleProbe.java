@@ -5,6 +5,7 @@ import android.content.*;
 import android.content.pm.ActivityInfo;
 import android.graphics.Bitmap;
 import android.os.*;
+import android.util.Log;
 import android.view.*;
 import android.view.accessibility.AccessibilityNodeInfo;
 import java.io.*;
@@ -12,7 +13,7 @@ import java.util.List;
 import java.util.concurrent.*;
 import org.json.JSONObject;
 
-/** API 23 regression against the real settings and player subtitle dialogs, using local media. */
+/** API 23 regression against the settings and player subtitle and danmu dialogs, using local media. */
 public final class SubtitleProbe extends Instrumentation {
     volatile MainActivity a;
     final JSONObject result = new JSONObject();
@@ -58,13 +59,15 @@ public final class SubtitleProbe extends Instrumentation {
     void check(String name, boolean passed) throws Exception {
         result.put(name, passed);
         if (!passed) throw new AssertionError(name);
+        Log.i("SubtitleProbe", "Passed " + name);
     }
 
     void await(String name, Callable<Boolean> predicate) throws Exception {
+        Log.i("SubtitleProbe", "Waiting for " + name);
         long deadline = SystemClock.elapsedRealtime() + 15000;
         while (SystemClock.elapsedRealtime() < deadline) {
             if (predicate.call()) {
-                result.put(name, true);
+                check(name, true);
                 return;
             }
             SystemClock.sleep(80);
@@ -133,12 +136,62 @@ public final class SubtitleProbe extends Instrumentation {
                             return control.performClick();
                         });
         if (!clicked) throw new AssertionError("Missing control or action: " + tag);
-        waitForIdleSync();
     }
 
     void key(int code) {
         sendKeyDownUpSync(code);
-        waitForIdleSync();
+    }
+
+    void checkSettingsDanmuDialog() throws Exception {
+        String tag = "setting-danmu-panel";
+        View[] before = new View[1];
+        runOnMainSync(() -> before[0] = a.root.findViewWithTag(tag));
+        clickTag(tag);
+        await("settings_danmu_visible", () -> textVisible("弹幕设置"));
+        await("settings_danmu_done_focused", () -> focusText("完成"));
+        key(KeyEvent.KEYCODE_DPAD_CENTER);
+        await(
+                "settings_danmu_dismissed_and_refreshed",
+                () ->
+                        ui(
+                                () -> {
+                                    View row = a.root.findViewWithTag(tag);
+                                    return a.appDialog == null
+                                            && a.hasWindowFocus()
+                                            && row != null
+                                            && row.isShown()
+                                            && row != before[0];
+                                }));
+    }
+
+    void checkPlayerDanmuDialog() throws Exception {
+        runOnMainSync(
+                () -> {
+                    a.showControls(true);
+                    a.playbackControls.openDanmuSettingsPanel();
+                });
+        await(
+                "player_danmu_tracks_visible_dialog",
+                () ->
+                        ui(
+                                () ->
+                                        a.appDialog != null
+                                                && a.appDialog.isShowing()
+                                                && a.playbackControls.activeDialog == a.appDialog
+                                                && a.playbackControls.dialogOpen));
+        key(KeyEvent.KEYCODE_BACK);
+        await(
+                "player_danmu_back_restores_playback",
+                () ->
+                        ui(
+                                () ->
+                                        a.hasWindowFocus()
+                                                && a.appDialog == null
+                                                && a.playbackControls != null
+                                                && a.playbackControls.activeDialog == null
+                                                && !a.playbackControls.dialogOpen
+                                                && a.prepared
+                                                && a.player != null));
     }
 
     void capture(String name) throws Exception {
@@ -173,7 +226,6 @@ public final class SubtitleProbe extends Instrumentation {
         key(KeyEvent.KEYCODE_DPAD_CENTER);
         await(origin + "_style_drawer_visible", () -> textVisible("字幕颜色与样式（抽屉菜单）"));
         key(KeyEvent.KEYCODE_DPAD_DOWN);
-        key(KeyEvent.KEYCODE_DPAD_CENTER);
         await(
                 origin + "_style_changed",
                 () ->
@@ -182,7 +234,8 @@ public final class SubtitleProbe extends Instrumentation {
                                         a.prefs.getInt(Prefs.SUBTITLE_STYLE, 0)
                                                 == (style + 1)
                                                         % SubtitleOverlayView.STYLE_LABELS.length));
-        check(origin + "_dialog_survives_changes", textVisible(TITLE));
+        key(KeyEvent.KEYCODE_DPAD_CENTER);
+        await(origin + "_dialog_survives_changes", () -> textVisible(TITLE));
         capture("subtitles-" + origin);
         key(KeyEvent.KEYCODE_BACK);
         await(origin + "_dismissed", () -> !textVisible(TITLE) && ui(a::hasWindowFocus));
@@ -251,18 +304,8 @@ public final class SubtitleProbe extends Instrumentation {
             await("landscape_ready", () -> ui(() -> a.root.getWidth() > a.root.getHeight()));
             check("tv_edition", ui(a::isTvDevice));
             runOnMainSync(() -> a.open(new MainActivity.Screen(a::settings), false));
-            clickTag("settings-playback");
-            clickTag("setting-" + Prefs.SUBTITLE_SIZE);
-            adjust("settings");
-            clickTag("setting-" + Prefs.SUBTITLE_SIZE);
-            await("settings_reopens", () -> textVisible(TITLE));
-            check(
-                    "settings_values_persist",
-                    a.prefs.getInt(Prefs.SUBTITLE_SIZE, 0) == 47
-                            && a.prefs.getInt(Prefs.SUBTITLE_BOTTOM, 0) == 30
-                            && a.prefs.getInt(Prefs.SUBTITLE_STYLE, 0) == 1);
-            key(KeyEvent.KEYCODE_BACK);
-            await("settings_reopen_dismissed", () -> !textVisible(TITLE));
+            clickTag("settings-subtitle-danmu");
+            checkSettingsDanmuDialog();
             File media = new File(context.getCacheDir(), "api23-timeline.wav");
             try (InputStream input = getContext().getAssets().open("timeline.wav");
                     FileOutputStream output = new FileOutputStream(media)) {
@@ -279,18 +322,45 @@ public final class SubtitleProbe extends Instrumentation {
                                             a.prepared
                                                     && a.player != null
                                                     && a.player.getDuration() >= 59000));
+            checkPlayerDanmuDialog();
             runOnMainSync(() -> a.showControls(true));
-            clickTag("more");
-            await("player_more_menu_visible", () -> textVisible("字幕与显示"));
-            await("player_subtitle_entry_focused", () -> focusText("字幕与显示"));
-            key(KeyEvent.KEYCODE_DPAD_CENTER);
-            await("player_subtitle_menu_visible", () -> textVisible("方向键直调字幕"));
-            await("player_subtitle_adjuster_focused", () -> focusText("方向键直调字幕"));
+            clickTag(TvPlayerToolbarOrder.KEY_TRACKS);
+            await("player_tracks_menu_visible", () -> textVisible("字幕（本剧记忆）"));
+            await("player_subtitle_adjuster_focused", () -> focusText("字幕大小与位置（播放中预览 · 以后播放沿用）"));
             key(KeyEvent.KEYCODE_DPAD_CENTER);
             adjust("player");
-            check("player_survives_subtitle_dialog", ui(() -> a.prepared && a.player != null));
+            check(
+                    "player_survives_subtitle_dialog",
+                    ui(
+                            () ->
+                                    a.current != null
+                                            && a.current.player
+                                            && "player-surface".equals(a.root.getTag())
+                                            && a.prepared
+                                            && a.player != null));
+            runOnMainSync(
+                    () -> {
+                        a.releasePlayer();
+                        a.open(new MainActivity.Screen(a::settings), false);
+                    });
+            clickTag("settings-subtitle-danmu");
+            clickTag("setting-" + Prefs.SUBTITLE_SIZE);
+            adjust("settings");
+            int savedSize = a.prefs.getInt(Prefs.SUBTITLE_SIZE, 0);
+            int savedBottom = a.prefs.getInt(Prefs.SUBTITLE_BOTTOM, 0);
+            int savedStyle = a.prefs.getInt(Prefs.SUBTITLE_STYLE, 0);
+            clickTag("setting-" + Prefs.SUBTITLE_SIZE);
+            await("settings_reopens", () -> textVisible(TITLE));
+            check(
+                    "settings_values_persist",
+                    a.prefs.getInt(Prefs.SUBTITLE_SIZE, 0) == savedSize
+                            && a.prefs.getInt(Prefs.SUBTITLE_BOTTOM, 0) == savedBottom
+                            && a.prefs.getInt(Prefs.SUBTITLE_STYLE, 0) == savedStyle);
+            key(KeyEvent.KEYCODE_BACK);
+            await("settings_reopen_dismissed", () -> !textVisible(TITLE) && ui(a::hasWindowFocus));
             result.put("passed", true);
         } catch (Throwable error) {
+            Log.e("SubtitleProbe", "Probe failed", error);
             try {
                 result.put("passed", false).put("error", error.toString());
             } catch (Exception ignored) {

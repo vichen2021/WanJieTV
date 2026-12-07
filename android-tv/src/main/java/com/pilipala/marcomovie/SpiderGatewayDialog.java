@@ -8,7 +8,6 @@ import android.widget.Button;
 import android.widget.EditText;
 import android.widget.ImageView;
 import android.widget.LinearLayout;
-import android.widget.ScrollView;
 import android.widget.TextView;
 
 /**
@@ -49,10 +48,10 @@ final class SpiderGatewayDialog {
         boolean running = enabled && gw != null && !gw.closed;
         String lanIp = safeLanIp();
 
-        ScrollView scroll = new TvScrollView(a);
         LinearLayout panel = a.vertical();
+        panel.setClipChildren(false);
+        panel.setClipToPadding(false);
         panel.setPadding(a.dp(4), a.dp(4), a.dp(4), a.dp(4));
-        scroll.addView(panel);
 
         TextView intro =
                 a.text(
@@ -65,6 +64,8 @@ final class SpiderGatewayDialog {
 
         // Status & pairing card
         LinearLayout card = a.vertical();
+        card.setClipChildren(false);
+        card.setClipToPadding(false);
         card.setPadding(a.dp(14), a.dp(12), a.dp(14), a.dp(12));
         card.setBackground(TvV17Surface.rounded(0x66161b26, a.dp(14), 0x2cffffff, a.dp(1)));
 
@@ -189,7 +190,7 @@ final class SpiderGatewayDialog {
         AppDialog dialog =
                 new AppDialog.Builder(a)
                         .setTitle("局域网蜘蛛网关")
-                        .setView(scroll)
+                        .setView(panel)
                         .setNegativeButton("关闭", null)
                         .create();
         holder[0] = dialog;

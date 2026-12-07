@@ -224,6 +224,9 @@ def main():
         print(f"Skipping TV Lite conformance checks: {conformance_dir} does not exist yet.")
         return 0
 
+    sys.path.insert(0, str(ROOT / 'scripts'))
+    from build_lite import prepare_lite_runtime_jars
+    runtime_jars = [str(p) for p in prepare_lite_runtime_jars()]
     zxing_jar = prepare_zxing_jar()
     android_jar = prepare_android_jar()
     with tempfile.TemporaryDirectory(prefix='lite-conformance-') as tmp:
@@ -259,7 +262,7 @@ def main():
             ROOT / 'lite/tests/LiteConformanceChecks.java',
         ]
 
-        compile_cp = os.pathsep.join([str(aosp_classes_dir), str(zxing_jar), str(android_jar)])
+        compile_cp = os.pathsep.join([str(aosp_classes_dir), str(zxing_jar), *runtime_jars, str(android_jar)])
         compile_cmd = [
             exe('javac'), '-encoding', 'UTF-8',
             '-source', '8', '-target', '8', '-Xlint:-options',
@@ -269,7 +272,7 @@ def main():
         ]
         subprocess.run(compile_cmd, check=True)
 
-        run_cp = os.pathsep.join([str(classes_dir), str(aosp_classes_dir), str(zxing_jar), str(android_jar)])
+        run_cp = os.pathsep.join([str(classes_dir), str(aosp_classes_dir), str(zxing_jar), *runtime_jars, str(android_jar)])
         run_cmd = [
             exe('java'), '-Dfile.encoding=UTF-8',
             '-cp', run_cp,

@@ -746,7 +746,9 @@ class _IosGlobalSearchPageState extends State<IosGlobalSearchPage> {
       <StreamSubscription<(CmsSite, List<CmsVideo>)>>[];
 
   bool _canUseIosAiSearch(bool isPrivate) =>
-      isIosAiFeatureSupported && !isPrivate;
+      isIosAiFeatureSupported &&
+      !isPrivate &&
+      AiService.instance.isLabUnlocked;
 
   @override
   void initState() {
@@ -3226,6 +3228,7 @@ class _AggregatedSearchCard extends StatelessWidget {
               url: group.poster,
               title: isPrivate ? '' : group.displayTitle,
               year: isPrivate ? '' : group.year,
+              isPrivate: isPrivate,
               placeholder: DecoratedBox(
                 decoration: BoxDecoration(
                   gradient: LinearGradient(

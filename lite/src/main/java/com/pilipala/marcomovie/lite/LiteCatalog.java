@@ -23,6 +23,7 @@ import org.xmlpull.v1.XmlPullParser;
  */
 public final class LiteCatalog {
     public static final int MAX_BYTES = 2 * 1024 * 1024;
+    public static final int CONFIG_MAX_BYTES = 10 * 1024 * 1024;
     public static final long REQUEST_BUDGET_NS = 18000000000L;
     public static final String USER_AGENT = "okhttp/3.15";
     public static final String SAFARI_USER_AGENT =
@@ -61,6 +62,7 @@ public final class LiteCatalog {
         public boolean searchable = true;
         public final Map<String, String> headers = new LinkedHashMap<String, String>();
         public String jar = "";
+        public String inheritedSpider = "";
         public Object ext;
         public boolean extTooLarge;
         public boolean requiresParser;
@@ -68,7 +70,16 @@ public final class LiteCatalog {
         public int playUrlParseType = -1;
         public final Map<String, String> playUrlHeaders = new LinkedHashMap<String, String>();
         public final List<Parse> jsonParses = new ArrayList<Parse>();
+        public final List<Parse> webParses = new ArrayList<Parse>();
         public String unsupportedParseReason = "";
+
+        public String effectiveJar() {
+            if (jar != null && jar.trim().length() > 0) return jar.trim();
+            if (inheritedSpider != null && inheritedSpider.trim().length() > 0) {
+                return inheritedSpider.trim();
+            }
+            return "";
+        }
 
         public String siteId() {
             String a =
@@ -135,6 +146,15 @@ public final class LiteCatalog {
                 return STATUS_UNSUPPORTED_TYPE;
             }
             if (api != null && api.startsWith("emby://account/")) {
+                return STATUS_OK;
+            }
+            if (LiteT4Engine.isEligible(this)) {
+                return STATUS_OK;
+            }
+            if (LiteDeclarativeEngine.isNativeSupported(this)) {
+                return STATUS_OK;
+            }
+            if (LiteCspEngine.isEligible(this)) {
                 return STATUS_OK;
             }
             if ((type == 3 || isScriptOrJarApi(api)) && isNetdiskSite()) {
@@ -406,6 +426,7 @@ public final class LiteCatalog {
     public static final class LiveSource {
         public String name = "";
         public String url = "";
+        public String epgUrl = "";
         public final Map<String, String> headers = new LinkedHashMap<String, String>();
         public final List<LiveGroup> inlineGroups = new ArrayList<LiveGroup>();
     }
@@ -413,6 +434,8 @@ public final class LiteCatalog {
     public static final class LiveChannel {
         public String name = "";
         public String group = "";
+        public String logo = "";
+        public String tvgId = "";
         public final List<String> urls = new ArrayList<String>();
         public final List<Map<String, String>> lineHeaders = new ArrayList<Map<String, String>>();
         public final Map<String, String> headers = new LinkedHashMap<String, String>();
@@ -533,13 +556,21 @@ public final class LiteCatalog {
         if (source == null || source.headers.isEmpty()) {
             return Collections.<String, String>emptyMap();
         }
-        if (source.api != null
-                && (source.api.startsWith("http://") || source.api.startsWith("https://"))) {
+        return safeSiteMediaHeaders(source.api, targetUrl, source.headers);
+    }
+
+    public static Map<String, String> safeSiteMediaHeaders(
+            String originUrl, String targetUrl, Map<String, String> headers) {
+        if (headers == null || headers.isEmpty()) {
+            return Collections.<String, String>emptyMap();
+        }
+        if (originUrl != null
+                && (originUrl.startsWith("http://") || originUrl.startsWith("https://"))) {
             return com.pilipala.source.MediaRequestHeaders.forTarget(
-                    source.headers, source.api, targetUrl);
+                    headers, originUrl, targetUrl);
         }
         return com.pilipala.source.MediaRequestHeaders.forTarget(
-                source.headers, "http://origin.invalid/", targetUrl);
+                headers, "http://origin.invalid/", targetUrl);
     }
 
     public static String buildParseRequestUrl(String parseBaseUrl, String rawEpisodeUrl)
@@ -960,9 +991,9 @@ public final class LiteCatalog {
             throws Exception {
         JSONObject obj = new JSONObject(withoutComments(jsonBody).trim());
         JSONObject dataObj = obj.optJSONObject("data");
-        String mediaUrl = Json.str(obj, "url", "").trim();
+        String mediaUrl = extractPlayUrlField(obj);
         if (mediaUrl.length() == 0 && dataObj != null) {
-            mediaUrl = Json.str(dataObj, "url", "").trim();
+            mediaUrl = extractPlayUrlField(dataObj);
         }
         if (mediaUrl.length() == 0 && obj.opt("data") instanceof String) {
             String ds = Json.str(obj, "data", "").trim();
@@ -980,6 +1011,7 @@ public final class LiteCatalog {
                 && parseEndpointUrl.length() > 0) {
             mediaUrl = new URL(new URL(parseEndpointUrl), mediaUrl).toString();
         }
+        mediaUrl = LiteCspEngine.unwrapDeadLoopbackUrl(mediaUrl);
         String normalizedUrl;
         try {
             normalizedUrl = http(mediaUrl);
@@ -993,6 +1025,35 @@ public final class LiteCatalog {
             extractParseResponseHeaders(mergedHeaders, dataObj);
         }
         return new ResolvedPlay(normalizedUrl, mergedHeaders, "json-parse", parseName);
+    }
+
+    private static String extractPlayUrlField(JSONObject obj) {
+        if (obj == null) return "";
+        Object raw = obj.opt("url");
+        if (raw instanceof JSONArray) {
+            JSONArray arr = (JSONArray) raw;
+            for (int i = 0; i < arr.length(); i++) {
+                String candidate = arr.optString(i, "").trim();
+                if (candidate.startsWith("http://") || candidate.startsWith("https://")) {
+                    return candidate;
+                }
+            }
+        }
+        String u = Json.str(obj, "url", "").trim();
+        if (u.length() == 0) u = Json.str(obj, "play_url", "").trim();
+        if (u.length() == 0) u = Json.str(obj, "playUrl", "").trim();
+        if (u.length() == 0) {
+            JSONArray urls = obj.optJSONArray("urls");
+            if (urls != null) {
+                for (int i = 0; i < urls.length(); i++) {
+                    String candidate = urls.optString(i, "").trim();
+                    if (candidate.startsWith("http://") || candidate.startsWith("https://")) {
+                        return candidate;
+                    }
+                }
+            }
+        }
+        return u;
     }
 
     private static void extractParseResponseHeaders(Map<String, String> target, JSONObject obj) {
@@ -1054,6 +1115,10 @@ public final class LiteCatalog {
             throw new IOException("请输入有效的 HTTP(S) 配置地址");
         }
         return u.toExternalForm();
+    }
+
+    public static String stripJsonComments(String s) {
+        return withoutComments(s);
     }
 
     public static String withoutComments(String s) {
@@ -1131,7 +1196,7 @@ public final class LiteCatalog {
         return lower.startsWith("py_") || lower.endsWith(".py");
     }
 
-    static boolean isScriptOrJarApi(String api) {
+    public static boolean isScriptOrJarApi(String api) {
         if (api == null) return false;
         String lower = api.trim().toLowerCase(Locale.ROOT).split("[?#]", 2)[0];
         return lower.startsWith("csp_")
@@ -1325,6 +1390,12 @@ public final class LiteCatalog {
     private static FetchResult fetchOnceWithUrl(
             String address, Map<String, String> requestHeaders, String defaultUa)
             throws Exception {
+        return fetchOnceWithUrl(address, requestHeaders, defaultUa, MAX_BYTES);
+    }
+
+    private static FetchResult fetchOnceWithUrl(
+            String address, Map<String, String> requestHeaders, String defaultUa, int maxBytes)
+            throws Exception {
         String current = http(address);
         long deadlineNs = System.nanoTime() + REQUEST_BUDGET_NS;
         Map<String, String> headers = new LinkedHashMap<String, String>();
@@ -1395,10 +1466,10 @@ public final class LiteCatalog {
                 while ((n = in.read(b)) != -1) {
                     if (Thread.currentThread().isInterrupted() || System.nanoTime() > deadlineNs)
                         throw new InterruptedIOException();
-                    if (out.size() + n > MAX_BYTES) throw new IOException("配置或列表超过大小限制");
+                    if (out.size() + n > maxBytes) throw new IOException("配置或列表超过大小限制");
                     out.write(b, 0, n);
                 }
-                return new FetchResult(decodeText(out.toByteArray()), current);
+                return new FetchResult(decodeText(out.toByteArray(), maxBytes), current);
             } finally {
                 IN_FLIGHT.remove(c);
                 c.disconnect();
@@ -1410,11 +1481,16 @@ public final class LiteCatalog {
     private static String fetchOnce(
             String address, Map<String, String> requestHeaders, String defaultUa)
             throws Exception {
-        return fetchOnceWithUrl(address, requestHeaders, defaultUa).body;
+        return fetchOnceWithUrl(address, requestHeaders, defaultUa, MAX_BYTES).body;
     }
 
     public static FetchResult fetchWithFinalUrl(String address, Map<String, String> headers)
             throws Exception {
+        return fetchWithFinalUrl(address, headers, MAX_BYTES);
+    }
+
+    public static FetchResult fetchWithFinalUrl(
+            String address, Map<String, String> headers, int maxBytes) throws Exception {
         String customUa = null;
         if (headers != null) {
             for (Map.Entry<String, String> entry : headers.entrySet()) {
@@ -1424,11 +1500,76 @@ public final class LiteCatalog {
                 }
             }
         }
-        return fetchOnceWithUrl(address, headers, customUa != null ? customUa : USER_AGENT);
+        return fetchOnceWithUrl(address, headers, customUa != null ? customUa : USER_AGENT, maxBytes);
     }
 
     public static String fetch(String address, Map<String, String> headers) throws Exception {
-        return fetchWithFinalUrl(address, headers).body;
+        return fetchWithFinalUrl(address, headers, MAX_BYTES).body;
+    }
+
+    public static String fetchText(String address, Map<String, String> headers) throws Exception {
+        return fetchWithFinalUrl(address, headers, CONFIG_MAX_BYTES).body;
+    }
+
+    public static String postFormText(
+            String address, Map<String, String> headers, Map<String, String> params)
+            throws Exception {
+        String target = http(address);
+        StringBuilder form = new StringBuilder();
+        if (params != null) {
+            for (Map.Entry<String, String> e : params.entrySet()) {
+                if (form.length() > 0) form.append('&');
+                form.append(URLEncoder.encode(e.getKey() == null ? "" : e.getKey(), "UTF-8"))
+                        .append('=')
+                        .append(URLEncoder.encode(e.getValue() == null ? "" : e.getValue(), "UTF-8"));
+            }
+        }
+        byte[] payload = form.toString().getBytes("UTF-8");
+        long deadlineNs = System.nanoTime() + REQUEST_BUDGET_NS;
+        HttpURLConnection c = (HttpURLConnection) new URL(target).openConnection();
+        IN_FLIGHT.add(c);
+        if (c instanceof javax.net.ssl.HttpsURLConnection) {
+            NetworkTls.configure((javax.net.ssl.HttpsURLConnection) c);
+        }
+        c.setRequestMethod("POST");
+        c.setDoOutput(true);
+        c.setConnectTimeout(10000);
+        c.setReadTimeout(14000);
+        c.setInstanceFollowRedirects(false);
+        c.setRequestProperty("User-Agent", USER_AGENT);
+        c.setRequestProperty("Content-Type", "application/x-www-form-urlencoded; charset=UTF-8");
+        c.setRequestProperty("Content-Length", String.valueOf(payload.length));
+        if (headers != null) {
+            for (Map.Entry<String, String> h : headers.entrySet()) {
+                c.setRequestProperty(h.getKey(), h.getValue());
+            }
+        }
+        try {
+            OutputStream os = c.getOutputStream();
+            os.write(payload);
+            os.flush();
+            os.close();
+            int status = c.getResponseCode();
+            if (status < 200 || status >= 300) throw new HttpStatusException(status);
+            InputStream in = c.getInputStream();
+            if ("gzip".equalsIgnoreCase(c.getContentEncoding())) {
+                in = new GZIPInputStream(in);
+            }
+            ByteArrayOutputStream out = new ByteArrayOutputStream();
+            byte[] b = new byte[8192];
+            int n;
+            while ((n = in.read(b)) != -1) {
+                if (Thread.currentThread().isInterrupted() || System.nanoTime() > deadlineNs) {
+                    throw new InterruptedIOException();
+                }
+                if (out.size() + n > CONFIG_MAX_BYTES) throw new IOException("响应超过大小限制");
+                out.write(b, 0, n);
+            }
+            return decodeText(out.toByteArray(), CONFIG_MAX_BYTES);
+        } finally {
+            IN_FLIGHT.remove(c);
+            c.disconnect();
+        }
     }
 
     public static String fetchConfig(String address) throws Exception {
@@ -1436,7 +1577,7 @@ public final class LiteCatalog {
         headers.put("User-Agent", USER_AGENT);
         String result;
         try {
-            result = fetchOnce(address, headers, USER_AGENT);
+            result = fetchOnceWithUrl(address, headers, USER_AGENT, CONFIG_MAX_BYTES).body;
             if (!isHtml(result)) {
                 return result;
             }
@@ -1447,7 +1588,7 @@ public final class LiteCatalog {
         }
         Map<String, String> fallbackHeaders = new LinkedHashMap<String, String>();
         fallbackHeaders.put("User-Agent", SAFARI_USER_AGENT);
-        result = fetchOnce(address, fallbackHeaders, SAFARI_USER_AGENT);
+        result = fetchOnceWithUrl(address, fallbackHeaders, SAFARI_USER_AGENT, CONFIG_MAX_BYTES).body;
         if (isHtml(result)) {
             throw new IOException("地址返回的是网页而不是配置（可能需要登录或被拦截）");
         }
@@ -1455,6 +1596,39 @@ public final class LiteCatalog {
     }
 
     public static String decodeText(byte[] bytes) throws IOException {
+        return decodeText(bytes, MAX_BYTES);
+    }
+
+    private static boolean looksLikeStegoImageHeader(byte[] bytes) {
+        if (bytes == null || bytes.length < 4) return false;
+        int b0 = bytes[0] & 255;
+        int b1 = bytes[1] & 255;
+        int b2 = bytes[2] & 255;
+        int b3 = bytes[3] & 255;
+        // JPEG (FF D8)
+        if (b0 == 0xFF && b1 == 0xD8) return true;
+        // PNG (89 50 4E 47)
+        if (b0 == 0x89 && b1 == 0x50 && b2 == 0x4E && b3 == 0x47) return true;
+        // GIF (47 49 46 38)
+        if (b0 == 0x47 && b1 == 0x49 && b2 == 0x46 && b3 == 0x38) return true;
+        // BMP (42 4D)
+        if (b0 == 0x42 && b1 == 0x4D) return true;
+        // WebP (RIFF....WEBP)
+        if (bytes.length >= 12
+                && b0 == 'R'
+                && b1 == 'I'
+                && b2 == 'F'
+                && b3 == 'F'
+                && bytes[8] == 'W'
+                && bytes[9] == 'E'
+                && bytes[10] == 'B'
+                && bytes[11] == 'P') {
+            return true;
+        }
+        return false;
+    }
+
+    public static String decodeText(byte[] bytes, int maxBytes) throws IOException {
         if (bytes.length >= 2 && (bytes[0] & 255) == 0x1f && (bytes[1] & 255) == 0x8b) {
             GZIPInputStream gz = new GZIPInputStream(new ByteArrayInputStream(bytes));
             try {
@@ -1462,7 +1636,7 @@ public final class LiteCatalog {
                 byte[] buf = new byte[8192];
                 int n;
                 while ((n = gz.read(buf)) != -1) {
-                    if (out.size() + n > MAX_BYTES) throw new IOException("解压后内容超过大小限制");
+                    if (out.size() + n > maxBytes) throw new IOException("解压后内容超过大小限制");
                     out.write(buf, 0, n);
                 }
                 bytes = out.toByteArray();
@@ -1470,7 +1644,7 @@ public final class LiteCatalog {
                 gz.close();
             }
         }
-        if (bytes.length >= 2 && (bytes[0] & 255) == 0xFF && (bytes[1] & 255) == 0xD8) {
+        if (looksLikeStegoImageHeader(bytes)) {
             int marker = -1;
             for (int i = bytes.length - 2; i >= 2; i--) {
                 if (bytes[i] == '*' && bytes[i + 1] == '*') {
@@ -1482,7 +1656,10 @@ public final class LiteCatalog {
                 int len = bytes.length - marker;
                 byte[] sub = new byte[len];
                 System.arraycopy(bytes, marker, sub, 0, len);
+                try {
                 return new String(Base64.decode(sub, Base64.DEFAULT), "UTF-8");
+                } catch (IllegalArgumentException ignored) {
+                }
             }
         }
         if (bytes.length >= 3
@@ -1701,6 +1878,40 @@ public final class LiteCatalog {
                 });
     }
 
+    private static String resolveConfigRelativeUrl(String base, String rawUrl) {
+        if (rawUrl == null) return "";
+        String trimmed = rawUrl.trim();
+        if (trimmed.length() == 0) return "";
+        if (trimmed.regionMatches(true, 0, "clan://localhost/", 0, 17)) {
+            trimmed = "./" + trimmed.substring(17);
+        } else if (trimmed.regionMatches(true, 0, "clan://", 0, 7)) {
+            trimmed = "./" + trimmed.substring(7);
+        }
+        if (base != null
+                && base.length() > 0
+                && !trimmed.startsWith("http://")
+                && !trimmed.startsWith("https://")
+                && (trimmed.startsWith("./")
+                        || trimmed.startsWith("../")
+                        || trimmed.startsWith("/"))) {
+            try {
+                return new URL(new URL(base), trimmed).toString();
+            } catch (Exception ignored) {
+            }
+        }
+        return trimmed;
+    }
+
+    private static String resolveSpiderSpec(String base, String rawSpec) {
+        if (rawSpec == null) return "";
+        String trimmed = rawSpec.trim();
+        if (trimmed.length() == 0) return "";
+        int md5Idx = trimmed.indexOf(";md5;");
+        String main = md5Idx >= 0 ? trimmed.substring(0, md5Idx).trim() : trimmed;
+        String tail = md5Idx >= 0 ? trimmed.substring(md5Idx) : "";
+        return resolveConfigRelativeUrl(base, main) + tail;
+    }
+
     public static List<Site> parse(String raw, String base) throws Exception {
         JSONObject document = decodeConfig(raw);
         base = Json.str(document, com.pilipala.source.Warehouse.ORIGIN, base);
@@ -1716,31 +1927,51 @@ public final class LiteCatalog {
             }
             throw new IOException("配置没有 sites 列表");
         }
+        String rootSpiderRaw = Json.str(document, "spider", "").trim();
+        if (rootSpiderRaw.length() == 0) {
+            rootSpiderRaw = Json.str(document, "jar", "").trim();
+        }
+        String resolvedRootSpider = resolveSpiderSpec(base, rootSpiderRaw);
+
         List<Parse> supportedJsonParses = new ArrayList<Parse>();
+        List<Parse> supportedWebParses = new ArrayList<Parse>();
         boolean hasWebSniffParse = false;
         boolean hasScriptParse = false;
         JSONArray parses = document.optJSONArray("parses");
         if (parses != null) {
-            for (int i = 0; i < parses.length() && i < 100; i++) {
+            for (int i = 0; i < parses.length() && i < 200; i++) {
                 JSONObject pj = parses.optJSONObject(i);
                 if (pj == null) continue;
                 int pType = Json.integer(pj, "type", 0);
-                String pUrl = Json.str(pj, "url", "").trim();
+                String pUrl = resolveConfigRelativeUrl(base, Json.str(pj, "url", ""));
                 String pName = Json.str(pj, "name", "").trim();
-                if (pUrl.length() > 0
-                        && !pUrl.startsWith("http://")
-                        && !pUrl.startsWith("https://")
-                        && base != null
-                        && base.length() > 0
-                        && (pUrl.startsWith("./") || pUrl.startsWith("../") || pUrl.startsWith("/"))) {
-                    try {
-                        pUrl = new URL(new URL(base), pUrl).toString();
-                    } catch (Exception ignored) {
-                    }
-                }
                 boolean httpParse = pUrl.startsWith("http://") || pUrl.startsWith("https://");
                 if (pType == 0) {
                     hasWebSniffParse = true;
+                    if (httpParse && !isScriptOrJarApi(pUrl)) {
+                        Parse webItem = new Parse();
+                        webItem.name =
+                                pName.length() > 0
+                                        ? pName
+                                        : ("网页嗅探 " + (supportedWebParses.size() + 1));
+                        webItem.url = pUrl;
+                        webItem.type = 0;
+                        putSafeHeaders(webItem.headers, pj.optJSONObject("header"));
+                        putSafeHeaders(webItem.headers, pj.optJSONObject("headers"));
+                        JSONObject pExt = pj.optJSONObject("ext");
+                        if (pExt != null) {
+                            putSafeHeaders(webItem.headers, pExt.optJSONObject("header"));
+                            putSafeHeaders(webItem.headers, pExt.optJSONObject("headers"));
+                            JSONArray flagArr = pExt.optJSONArray("flag");
+                            if (flagArr != null) {
+                                for (int f = 0; f < flagArr.length(); f++) {
+                                    String fl = flagArr.optString(f, "").trim();
+                                    if (fl.length() > 0) webItem.flags.add(fl);
+                                }
+                            }
+                        }
+                        supportedWebParses.add(webItem);
+                    }
                     continue;
                 }
                 if ((pType == 1 || pType == 2 || pType == 3)
@@ -1773,13 +2004,14 @@ public final class LiteCatalog {
         Parse defaultJsonParse = supportedJsonParses.isEmpty() ? null : supportedJsonParses.get(0);
         String defaultUnsupportedParseReason =
                 hasWebSniffParse
-                        ? "配置中的解析接口仅包含网页嗅探解析 (type=0)，轻量版仅支持 HTTP(S) JSON 解析与可播直链"
+                        ? "配置中的解析接口仅包含网页嗅探解析 (type=0)，将尝试内置 WebView 嗅探播放"
                         : (hasScriptParse
-                                ? "配置中的解析接口依赖外部脚本或插件，轻量版仅支持 HTTP(S) JSON 解析与可播直链"
+                                ? "配置中的解析接口依赖外部脚本或插件，轻量版优先使用 HTTP(S) JSON / WebView 解析"
                                 : "");
         List<Site> sites = new ArrayList<Site>();
-        for (int i = 0; i < rows.length() && i < 500; i++) {
-            JSONObject row = rows.getJSONObject(i);
+        for (int i = 0; i < rows.length() && i < 1500; i++) {
+            JSONObject row = rows.optJSONObject(i);
+            if (row == null) continue;
             Site s = new Site();
             s.name = Json.str(row, "name", "未命名");
             s.key = Json.str(row, "key", s.name + "_" + i);
@@ -1809,39 +2041,37 @@ public final class LiteCatalog {
             } else if (siteRequestsParse && !supportedJsonParses.isEmpty()) {
                 s.jsonParses.addAll(supportedJsonParses);
             }
+            if (!supportedWebParses.isEmpty() && (siteRequestsParse || s.type == 3 || s.type == 4)) {
+                s.webParses.addAll(supportedWebParses);
+            }
             s.searchable = Json.integer(row, "searchable", 1) != 0;
             s.ext = row.opt("ext");
             s.requiresParser = s.playUrl.length() > 0 || siteRequestsParse;
             String rawJar = Json.str(row, "jar", "");
             if (rawJar.length() > 0) {
-                if ((rawJar.startsWith("./") || rawJar.startsWith("../"))
-                        && base != null
-                        && base.length() > 0) {
-                    try {
-                        s.jar = new URL(new URL(base), rawJar).toString();
-                    } catch (Exception ignored) {
-                        s.jar = rawJar;
-                    }
-                } else {
-                    s.jar = rawJar;
+                s.jar = resolveSpiderSpec(base, rawJar);
                 }
+            if (s.type == 3 && resolvedRootSpider.length() > 0) {
+                s.inheritedSpider = resolvedRootSpider;
             }
             if (base != null && base.length() > 0) {
                 if (s.ext instanceof String) {
                     String extStr = (String) s.ext;
-                    if (extStr.startsWith("./") || extStr.startsWith("../")) {
-                        try {
-                            s.ext = new URL(new URL(base), extStr).toString();
-                        } catch (Exception ignored) {
-                        }
+                    if (extStr.startsWith("./")
+                            || extStr.startsWith("../")
+                            || extStr.regionMatches(true, 0, "clan://", 0, 7)) {
+                        s.ext = resolveConfigRelativeUrl(base, extStr);
                     }
                 } else if (s.ext instanceof JSONObject) {
                     JSONObject extObj = (JSONObject) s.ext;
                     for (String field : new String[] {"json", "url", "rule"}) {
                         String val = Json.str(extObj, field, null);
-                        if (val != null && (val.startsWith("./") || val.startsWith("../"))) {
+                        if (val != null
+                                && (val.startsWith("./")
+                                        || val.startsWith("../")
+                                        || val.regionMatches(true, 0, "clan://", 0, 7))) {
                             try {
-                                extObj.put(field, new URL(new URL(base), val).toString());
+                                extObj.put(field, resolveConfigRelativeUrl(base, val));
                             } catch (Exception ignored) {
                             }
                         }
@@ -1851,10 +2081,17 @@ public final class LiteCatalog {
             if (!s.api.startsWith("csp_")
                     && !s.api.startsWith("js_")
                     && !s.api.startsWith("py_")
+                    && !s.api.startsWith("alist://")
+                    && !s.api.startsWith("webdav://")
+                    && !s.api.startsWith("emby://")
                     && base != null
                     && base.length() > 0) {
                 try {
+                    if (s.api.regionMatches(true, 0, "clan://", 0, 7)) {
+                        s.api = resolveConfigRelativeUrl(base, s.api);
+                    } else {
                     s.api = new URL(new URL(base), s.api).toString();
+                    }
                 } catch (Exception ignored) {
                 }
             }
@@ -1881,6 +2118,15 @@ public final class LiteCatalog {
             putSafeHeaders(s.headers, row.optJSONObject("header"));
             putSafeHeaders(s.headers, row.optJSONObject("headers"));
             JSONObject extObj = row.optJSONObject("ext");
+            if (extObj == null && s.ext instanceof String) {
+                String extRaw = ((String) s.ext).trim();
+                if (extRaw.startsWith("{") && extRaw.endsWith("}")) {
+                    try {
+                        extObj = new JSONObject(withoutComments(extRaw));
+                    } catch (Exception ignored) {
+                    }
+                }
+            }
             if (extObj != null) {
                 String extUa = Json.str(extObj, "ua", "");
                 if (extUa.length() > 0 && extUa.indexOf('\r') < 0 && extUa.indexOf('\n') < 0) {
@@ -2064,7 +2310,7 @@ public final class LiteCatalog {
             JSONObject obj = parseCmsResponse(raw);
             JSONArray arr = obj.optJSONArray("class");
             if (arr != null)
-                for (int i = 0; i < Math.min(arr.length(), 30); i++) {
+                for (int i = 0; i < Math.min(arr.length(), 80); i++) {
                     JSONObject c = arr.optJSONObject(i);
                     if (c == null) continue;
                     String id = c.optString("type_id").trim(),
@@ -2163,9 +2409,27 @@ public final class LiteCatalog {
             throw new IOException("片源返回了网页内容而非 CMS 数据");
         }
         boolean isXml = trimmed.startsWith("<");
-        JSONObject root = isXml ? parseXmlCms(trimmed) : new JSONObject(trimmed);
-        if (!root.has("list") && root.has("data") && root.optJSONObject("data") != null) {
+        JSONObject root;
+        if (isXml) {
+            root = parseXmlCms(trimmed);
+        } else {
+            String jsonCandidate = trimmed;
+            if (!jsonCandidate.startsWith("{")) {
+                int brace = jsonCandidate.indexOf('{');
+                if (brace > 0 && brace < 512) {
+                    jsonCandidate = jsonCandidate.substring(brace).trim();
+                }
+            }
+            try {
+                root = new JSONObject(jsonCandidate);
+            } catch (JSONException firstErr) {
+                root = new JSONObject(withoutComments(jsonCandidate).trim());
+            }
+        }
+        if (!root.has("list") && root.has("data")) {
             JSONObject data = root.optJSONObject("data");
+            JSONArray dataArr = root.optJSONArray("data");
+            if (data != null) {
             if (data.has("list")) {
                 root.put("list", data.get("list"));
             }
@@ -2174,6 +2438,9 @@ public final class LiteCatalog {
                 root.put("pagecount", data.get("pagecount"));
             if (!root.has("total") && data.has("total")) root.put("total", data.get("total"));
             if (!root.has("limit") && data.has("limit")) root.put("limit", data.get("limit"));
+            } else if (dataArr != null) {
+                root.put("list", dataArr);
+            }
         }
         if (!isXml) {
             validateJsonCmsStatus(root);
@@ -2185,12 +2452,62 @@ public final class LiteCatalog {
         return root;
     }
 
+    private static String sanitizeXmlForPullParser(String xml) {
+        if (xml == null || xml.length() == 0) return "";
+        StringBuilder sb = new StringBuilder(xml.length() + 32);
+        int len = xml.length();
+        for (int i = 0; i < len; i++) {
+            // Preserve <![CDATA[...]]> sections verbatim (except illegal control chars)
+            if (xml.startsWith("<![CDATA[", i)) {
+                int end = xml.indexOf("]]>", i + 9);
+                if (end < 0) end = len;
+                else end += 3;
+                for (int k = i; k < end; k++) {
+                    char cc = xml.charAt(k);
+                    if ((cc < 0x20 && cc != '\t' && cc != '\n' && cc != '\r') || cc == 0x7F) {
+                        continue;
+                    }
+                    sb.append(cc);
+                }
+                i = end - 1;
+                continue;
+            }
+            char c = xml.charAt(i);
+            // Strip illegal XML 1.0 control characters
+            if ((c < 0x20 && c != '\t' && c != '\n' && c != '\r') || c == 0x7F) {
+                continue;
+            }
+            if (c == '&') {
+                // Escape bare '&' not starting a valid XML entity reference
+                int semi = xml.indexOf(';', i + 1);
+                boolean validEntity = false;
+                if (semi > i + 1 && semi - i <= 10) {
+                    String ent = xml.substring(i + 1, semi);
+                    if ("amp".equals(ent)
+                            || "lt".equals(ent)
+                            || "gt".equals(ent)
+                            || "quot".equals(ent)
+                            || "apos".equals(ent)
+                            || (ent.startsWith("#") && ent.length() >= 2)) {
+                        validEntity = true;
+                    }
+                }
+                if (!validEntity) {
+                    sb.append("&amp;");
+                    continue;
+                }
+            }
+            sb.append(c);
+        }
+        return sb.toString();
+    }
+
     public static JSONObject parseXmlCms(String xml) throws Exception {
         if (isHtml(xml)) {
             throw new IOException("片源返回了 HTML 网页而非 XML CMS 数据");
         }
         XmlPullParser parser = Xml.newPullParser();
-        parser.setInput(new StringReader(xml));
+        parser.setInput(new StringReader(sanitizeXmlForPullParser(xml)));
         JSONArray classes = new JSONArray();
         JSONArray list = new JSONArray();
         int page = 1, pagecount = 1;
@@ -2425,7 +2742,7 @@ public final class LiteCatalog {
         Map<String, LiveChannel> inlineChannelMap = new LinkedHashMap<String, LiveChannel>();
         String inlineSourceName = "";
 
-        for (int i = 0; i < lives.length() && out.size() < 32; i++) {
+        for (int i = 0; i < lives.length() && out.size() < 64; i++) {
             JSONObject item = lives.optJSONObject(i);
             if (item == null) continue;
             JSONArray channels = item.optJSONArray("channels");
@@ -2433,7 +2750,7 @@ public final class LiteCatalog {
                 String itemGroup =
                         Json.str(item, "group", Json.str(item, "name", "")).trim();
                 Map<String, String> itemHeaders = extractLiveMetaHeaders(item);
-                for (int j = 0; j < channels.length() && inlineChannelMap.size() < 800; j++) {
+                for (int j = 0; j < channels.length() && inlineChannelMap.size() < 3000; j++) {
                     JSONObject ch = channels.optJSONObject(j);
                     if (ch == null) continue;
                     String chName = Json.str(ch, "name", "").trim();
@@ -2582,6 +2899,12 @@ public final class LiteCatalog {
         LiveSource src = new LiveSource();
         src.name = name == null || name.trim().length() == 0 ? "直播源" : name.trim();
         src.url = u;
+        if (meta != null) {
+            String epg = Json.str(meta, "epg", Json.str(meta, "epgUrl", "")).trim();
+            if (epg.length() > 0) {
+                src.epgUrl = resolveConfigRelativeUrl(base, epg);
+            }
+        }
         mergeLiveMetaHeaders(src.headers, meta);
         if (extraHeaders != null) {
             for (Map.Entry<String, String> e : extraHeaders.entrySet()) {
@@ -2614,18 +2937,39 @@ public final class LiteCatalog {
                                     "UTF-8")
                             .trim();
             if (decoded.startsWith("http://") || decoded.startsWith("https://")) {
-                FetchResult res = fetchWithFinalUrl(decoded, src.headers);
+                FetchResult res = fetchWithFinalUrl(decoded, src.headers, CONFIG_MAX_BYTES);
                 content = res.body;
                 baseUrl = res.finalUrl;
             } else {
                 content = decoded;
             }
         } else {
-            FetchResult res = fetchWithFinalUrl(u, src.headers);
+            FetchResult res = fetchWithFinalUrl(u, src.headers, CONFIG_MAX_BYTES);
             content = res.body;
             baseUrl = res.finalUrl;
         }
+        // Extract M3U header EPG URL if source didn't specify one
+        if (src.epgUrl == null || src.epgUrl.length() == 0) {
+            String m3uEpg = extractM3uEpgUrl(content);
+            if (m3uEpg.length() > 0) {
+                src.epgUrl = resolveConfigRelativeUrl(baseUrl, m3uEpg);
+            }
+        }
         return parseLiveContent(content, baseUrl);
+    }
+
+    public static String extractM3uEpgUrl(String raw) {
+        if (raw == null) return "";
+        int nl = raw.indexOf('\n');
+        String firstLine = nl >= 0 ? raw.substring(0, nl) : raw;
+        if (!firstLine.trim().startsWith("#EXTM3U")) return "";
+        String epg = extractAttr(firstLine, "x-tvg-url", "");
+        if (epg.length() == 0) epg = extractAttr(firstLine, "url-tvg", "");
+        if (epg.length() == 0) epg = extractAttr(firstLine, "tvg-url", "");
+        if (epg.indexOf(',') > 0) {
+            epg = epg.substring(0, epg.indexOf(',')).trim();
+        }
+        return epg;
     }
 
     public static List<LiveGroup> parseLiveContent(String raw) {
@@ -2652,6 +2996,8 @@ public final class LiteCatalog {
                 && !text.contains(",#genre#")
                 && !text.contains("http://")
                 && !text.contains("https://")
+                && !text.contains("rtsp://")
+                && !text.contains("rtmp://")
                 && !text.contains("#EXTINF:")) {
             try {
                 String decoded =
@@ -2659,6 +3005,7 @@ public final class LiteCatalog {
                                 .trim();
                 if (decoded.contains("http://")
                         || decoded.contains("https://")
+                        || decoded.contains("rtsp://")
                         || decoded.startsWith("#EXTM3U")
                         || decoded.contains(",#genre#")) text = decoded;
             } catch (Exception ignored) {
@@ -2671,12 +3018,19 @@ public final class LiteCatalog {
         if (isM3u) {
             String currentGroup = "直播频道";
             String currentName = "";
+            String currentLogo = "";
+            String currentTvgId = "";
             Map<String, String> pendingHeaders = new LinkedHashMap<String, String>();
-            for (int i = 0; i < lines.length && channelMap.size() < 800; i++) {
+            for (int i = 0; i < lines.length && channelMap.size() < 3000; i++) {
                 String line = lines[i].trim();
                 if (line.length() == 0) continue;
                 if (line.startsWith("#EXTINF:")) {
                     currentGroup = extractAttr(line, "group-title", "直播频道");
+                    currentLogo = extractAttr(line, "tvg-logo", "");
+                    currentTvgId = extractAttr(line, "tvg-id", "");
+                    if (currentTvgId.length() == 0) {
+                        currentTvgId = extractAttr(line, "tvg-name", "");
+                    }
                     int comma = line.lastIndexOf(',');
                     currentName =
                             comma >= 0 && comma + 1 < line.length()
@@ -2708,14 +3062,18 @@ public final class LiteCatalog {
                             currentName.length() > 0 ? currentName : "频道 " + (channelMap.size() + 1),
                             line,
                             pendingHeaders,
-                            baseUrl);
+                            baseUrl,
+                            currentLogo,
+                            currentTvgId);
                     currentName = "";
+                    currentLogo = "";
+                    currentTvgId = "";
                     pendingHeaders = new LinkedHashMap<String, String>();
                 }
             }
         } else {
             String currentGroup = "默认分组";
-            for (int i = 0; i < lines.length && channelMap.size() < 800; i++) {
+            for (int i = 0; i < lines.length && channelMap.size() < 3000; i++) {
                 String line = lines[i].trim();
                 if (line.length() == 0 || line.startsWith("#") || line.startsWith("//")) continue;
                 int comma = line.indexOf(',');
@@ -2734,7 +3092,9 @@ public final class LiteCatalog {
                             left,
                             u.trim(),
                             Collections.<String, String>emptyMap(),
-                            baseUrl);
+                            baseUrl,
+                            "",
+                            "");
                 }
             }
         }
@@ -2774,6 +3134,19 @@ public final class LiteCatalog {
             String rawUrl,
             Map<String, String> extraHeaders,
             String baseUrl) {
+        addChannelUrl(groups, channelMap, groupName, chName, rawUrl, extraHeaders, baseUrl, "", "");
+    }
+
+    private static void addChannelUrl(
+            Map<String, LiveGroup> groups,
+            Map<String, LiveChannel> channelMap,
+            String groupName,
+            String chName,
+            String rawUrl,
+            Map<String, String> extraHeaders,
+            String baseUrl,
+            String logo,
+            String tvgId) {
         if (rawUrl == null || rawUrl.length() == 0) return;
         String urlPart = rawUrl.trim();
         Map<String, String> inlineHeaders = new LinkedHashMap<String, String>();
@@ -2807,11 +3180,14 @@ public final class LiteCatalog {
         if (dollar >= 0) {
             String left = urlPart.substring(0, dollar).trim();
             String right = urlPart.substring(dollar + 1).trim();
-            boolean leftIsHttp =
-                    left.startsWith("http://") || left.startsWith("https://");
+            boolean leftIsStream =
+                    left.startsWith("http://")
+                            || left.startsWith("https://")
+                            || LiteSourceEngine.isNonHttpMediaScheme(left);
             boolean rightLooksLikeUrl =
                     right.startsWith("http://")
                             || right.startsWith("https://")
+                            || LiteSourceEngine.isNonHttpMediaScheme(right)
                             || right.startsWith("/")
                             || right.startsWith("./")
                             || right.startsWith("../")
@@ -2819,12 +3195,14 @@ public final class LiteCatalog {
                             || right.toLowerCase(Locale.ROOT).contains(".mp4")
                             || right.toLowerCase(Locale.ROOT).contains(".flv")
                             || right.toLowerCase(Locale.ROOT).contains(".ts");
-            if (!leftIsHttp && rightLooksLikeUrl) {
+            if (!leftIsStream && rightLooksLikeUrl) {
                 urlPart = right;
             } else if (left.length() > 0) {
                 urlPart = left;
             }
         }
+        boolean nonHttpIptv = LiteSourceEngine.isNonHttpMediaScheme(urlPart);
+        if (!nonHttpIptv) {
         if (!urlPart.startsWith("http://")
                 && !urlPart.startsWith("https://")
                 && baseUrl != null
@@ -2839,6 +3217,7 @@ public final class LiteCatalog {
         } catch (Exception invalid) {
             return;
         }
+        }
         String gKey = groupName == null || groupName.length() == 0 ? "直播频道" : groupName;
         LiveGroup grp = groups.get(gKey);
         if (grp == null) {
@@ -2852,9 +3231,18 @@ public final class LiteCatalog {
             ch = new LiveChannel();
             ch.name = chName;
             ch.group = gKey;
+            ch.logo = logo == null ? "" : logo.trim();
+            ch.tvgId = tvgId == null ? "" : tvgId.trim();
             ch.headers.putAll(inlineHeaders);
             channelMap.put(chKey, ch);
             grp.channels.add(ch);
+        } else {
+            if (ch.logo.length() == 0 && logo != null && logo.trim().length() > 0) {
+                ch.logo = logo.trim();
+            }
+            if (ch.tvgId.length() == 0 && tvgId != null && tvgId.trim().length() > 0) {
+                ch.tvgId = tvgId.trim();
+            }
         }
         boolean duplicate = false;
         for (int i = 0; i < ch.urls.size(); i++) {

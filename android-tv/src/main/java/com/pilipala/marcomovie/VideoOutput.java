@@ -127,12 +127,18 @@ final class VideoOutput extends FrameLayout
         }
     }
 
+    static boolean shouldUseTextureView(int sdkInt, boolean tvDevice, boolean compatible) {
+        // API 23 TVs can feed MediaCodec directly into a SurfaceView. Forcing a TextureView
+        // here sends 4K Main10 frames through GPU composition even in fidelity mode.
+        return compatible || (!tvDevice && sdkInt < 24);
+    }
+
     VideoOutput(Context context, boolean compatible) {
         super(context);
         this.tvDevice = detectTvContext(context);
         setTag("video-output");
         setFocusable(false);
-        if (compatible || Build.VERSION.SDK_INT < 24) {
+        if (shouldUseTextureView(Build.VERSION.SDK_INT, tvDevice, compatible)) {
             texture = new TextureView(context);
             addView(texture, new LayoutParams(-1, -1));
             texture.setSurfaceTextureListener(
@@ -329,6 +335,56 @@ final class VideoOutput extends FrameLayout
             frame.recycle();
             framePending = false;
             finishGlassFrame();
+        }
+    }
+
+    interface EpisodePicture {
+        void accept(Bitmap bitmap);
+    }
+
+    /** One reduced SDR output image from this video surface; never copies the window or overlays. */
+    void readEpisodePicture(int width, int height, EpisodePicture callback) {
+        if (externalNativeRenderer
+                || hdrContent
+                || current == null
+                || !current.isValid()
+                || width <= 0
+                || height <= 0
+                || !isShown()
+                || !hasWindowFocus()
+                || (texture == null && (surfaceView == null || Build.VERSION.SDK_INT < 24))) {
+            callback.accept(null);
+            return;
+        }
+        double scale = Math.min(1, Math.min(240.0 / width, 135.0 / height));
+        final Bitmap bitmap =
+                Bitmap.createBitmap(
+                        Math.max(1, (int) Math.round(width * scale)),
+                        Math.max(1, (int) Math.round(height * scale)),
+                        Bitmap.Config.ARGB_8888);
+        final int token = frameGeneration;
+        try {
+            if (texture != null) {
+                Bitmap result = texture.getBitmap(bitmap);
+                if (result != bitmap) bitmap.recycle();
+                callback.accept(result);
+            } else {
+                PixelCopy.request(
+                        surfaceView,
+                        bitmap,
+                        result -> {
+                            if (result == PixelCopy.SUCCESS && token == frameGeneration)
+                                callback.accept(bitmap);
+                            else {
+                                bitmap.recycle();
+                                callback.accept(null);
+                            }
+                        },
+                        new Handler(Looper.getMainLooper()));
+            }
+        } catch (RuntimeException unavailable) {
+            if (!bitmap.isRecycled()) bitmap.recycle();
+            callback.accept(null);
         }
     }
 

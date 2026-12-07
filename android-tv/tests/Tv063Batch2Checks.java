@@ -218,34 +218,64 @@ public final class Tv063Batch2Checks {
 
     private static void checkItem4InfiniteTopNavLoop() throws Exception {
         check(
-                HomeDock.wrapHorizontalIndex(0, 8, true) == 7,
-                "Item4 pressing LEFT on first top-nav tab wraps seamlessly to last tab (0 -> 7)");
+                HomeDock.wrapHorizontalIndex(0, 9, true) == 8,
+                "Item4 pressing LEFT on first top-nav tab wraps seamlessly to last tab (0 -> 8)");
         check(
-                HomeDock.wrapHorizontalIndex(7, 8, false) == 0,
-                "Item4 pressing RIGHT on last top-nav tab wraps seamlessly to first tab (7 -> 0)");
+                HomeDock.wrapHorizontalIndex(8, 9, false) == 0,
+                "Item4 pressing RIGHT on last top-nav tab wraps seamlessly to first tab (8 -> 0)");
         check(
-                HomeDock.wrapHorizontalIndex(3, 8, true) == 2
-                        && HomeDock.wrapHorizontalIndex(3, 8, false) == 4,
+                HomeDock.wrapHorizontalIndex(3, 9, true) == 2
+                        && HomeDock.wrapHorizontalIndex(3, 9, false) == 4,
                 "Item4 middle top-nav steps move cleanly left and right");
+
+        HomeDock.HorizontalPress press = new HomeDock.HorizontalPress();
+        int index = press.target(4, 9, false, 0, 500L, 500L);
+        check(index == 5, "A fresh press steps immediately");
+        int moves = 0;
+        int earliestMoveMs = Integer.MAX_VALUE;
+        for (int i = 1; i <= 120; i++) {
+            int next = press.target(index, 9, false, i, 500L, 500L + i * 16L);
+            if (next != index) {
+                moves++;
+                earliestMoveMs = Math.min(earliestMoveMs, i * 16);
+            }
+            index = next;
+        }
+        check(earliestMoveMs >= 200, "Rapid repeats are absorbed before the repeat interval");
+        check(index == 8 && moves == 3, "Held RIGHT stops at the last item without wrapping");
+        check(
+                press.target(8, 9, false, 0, 2500L, 2500L) == 0,
+                "A new RIGHT press at the boundary can still wrap");
+        check(
+                press.target(3, 9, true, 0, 2510L, 2510L) == 2
+                        && press.target(2, 9, true, 1, 2510L, 2750L) == 1
+                        && press.target(1, 9, true, 2, 2510L, 3000L) == 0
+                        && press.target(0, 9, true, 3, 2510L, 3250L) == 0,
+                "Held LEFT stops at the first item and reversing direction responds immediately");
+        check(
+                press.target(2, 9, false, 120, 500L, 3500L) == 2,
+                "A delayed repeat from an older press cannot move the current focus");
 
         String dockSrc =
                 readSrc("android-tv/src/main/java/com/pilipala/marcomovie/HomeDock.java")
-                        .replaceAll("\\s+", " ");
+                        .replaceAll("\\s+", "");
         check(
-                dockSrc.contains("wrapHorizontalIndex(i, items.length, true)")
-                                && dockSrc.contains("wrapHorizontalIndex(i, items.length, false)")
-                                && dockSrc.contains("wrapHorizontalIndex( index, items.length")
-                        || dockSrc.contains("wrapHorizontalIndex(index, items.length"),
-                "Item4 HomeDock wires infinite circular wrap in both D-pad key handler and nextFocusIds");
+                dockSrc.contains("wrapHorizontalIndex(i,items.length,true)")
+                        && dockSrc.contains("wrapHorizontalIndex(i,items.length,false)")
+                        && dockSrc.contains(
+                                "horizontalPress.target(index,items.length,key==KeyEvent.KEYCODE_DPAD_LEFT,"
+                                        + "event.getRepeatCount(),event.getDownTime(),android.os.SystemClock.uptimeMillis())")
+                        && dockSrc.contains("if(next!=index)items[next].requestFocus()"),
+                "HomeDock routes repeated horizontal keys through the bounded repeat handler");
     }
 
     private static void checkItem5CustomNavAndLanQrServer() throws Exception {
         List<TvNavConfig.Module> defs = TvNavConfig.defaultModules();
         check(
-                defs.size() == 8 && "nav-home".equals(defs.get(0).key),
-                "Item5 TvNavConfig has 8 canonical modules");
+                defs.size() == 9 && "nav-home".equals(defs.get(0).key),
+                "Item5 TvNavConfig has 9 canonical modules");
 
-        List<TvNavConfig.Module> moved = TvNavConfig.move(defs, 7, 0);
+        List<TvNavConfig.Module> moved = TvNavConfig.move(defs, 8, 0);
         check(
                 "nav-settings".equals(moved.get(0).key) && "nav-home".equals(moved.get(1).key),
                 "Item5 TvNavConfig.move reorders modules cleanly");
@@ -254,7 +284,7 @@ public final class Tv063Batch2Checks {
         String json = TvNavConfig.toJson(renamed);
         List<TvNavConfig.Module> parsed = TvNavConfig.parseJson(json);
         check(
-                parsed.size() == 8
+                parsed.size() == 9
                         && "nav-settings".equals(parsed.get(0).key)
                         && "云盘中心".equals(findByKey(parsed, "nav-accounts").label),
                 "Item5 TvNavConfig JSON roundtrips custom order and custom display names");
@@ -264,7 +294,7 @@ public final class Tv063Batch2Checks {
                 TvNavConfig.parseJson(
                         "{\"items\":[{\"key\":\"nav-live\",\"label\":\"电视直播\"},{\"key\":\"nav-live\",\"label\":\"重复\"},{\"key\":\"bogus\",\"label\":\"坏数据\"}]}");
         check(
-                repaired.size() == 8
+                repaired.size() == 9
                         && "nav-live".equals(repaired.get(0).key)
                         && "电视直播".equals(repaired.get(0).label)
                         && findByKey(repaired, "nav-settings") != null,

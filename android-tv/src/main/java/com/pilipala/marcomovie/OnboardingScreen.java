@@ -51,6 +51,7 @@ public final class OnboardingScreen extends FrameLayout {
     public static final String KEY_ONBOARDING_DONE_VERSION = "onboarding_done_version";
     public static final String KEY_PLAY_HINT_SHOWN_COUNT = "play_hint_shown_count";
     public static final String KEY_PLAY_HINT_DISMISSED = "play_hint_dismissed";
+    public static final String KEY_TV_PLAY_GUIDE_SEEN = "tv_play_guide_seen";
     public static final int CURRENT_VERSION = 1;
     public static final int ACT_COUNT = 5;
     public static final int[] SUPPORTED_UI_SCALES = {100, 110, 120};
@@ -210,12 +211,19 @@ public final class OnboardingScreen extends FrameLayout {
             }
         }
 
+        public static void markPlayGuideSeen(Store store) {
+            if (store != null) {
+                store.putBoolean(KEY_TV_PLAY_GUIDE_SEEN, true);
+            }
+        }
+
         /** Resets onboarding and first-play hint state when user replays onboarding from Settings. */
         public static void resetForReplay(Store store) {
             if (store != null) {
                 store.putInt(KEY_ONBOARDING_DONE_VERSION, 0);
                 store.putInt(KEY_PLAY_HINT_SHOWN_COUNT, 0);
                 store.putBoolean(KEY_PLAY_HINT_DISMISSED, false);
+                store.putBoolean(KEY_TV_PLAY_GUIDE_SEEN, false);
             }
         }
 
@@ -783,6 +791,15 @@ public final class OnboardingScreen extends FrameLayout {
         LinearLayout right = makeGlassCard();
         right.setClipChildren(false);
         right.setClipToPadding(false);
+        if (tvMode) {
+            TvAppleGuideStageView homeStage = new TvAppleGuideStageView(getContext(), zh);
+            homeStage.setMode(TvAppleGuideStageView.MODE_HOME_SEARCH);
+            homeStage.setReducedMotion(controller.isReduceMotion());
+            LinearLayout.LayoutParams hsLp =
+                    new LinearLayout.LayoutParams(LayoutParams.MATCH_PARENT, dp(104));
+            hsLp.bottomMargin = dp(10);
+            right.addView(homeStage, hsLp);
+        }
         right.addView(
                 makeText(
                         zh
@@ -1045,6 +1062,87 @@ public final class OnboardingScreen extends FrameLayout {
     }
 
     private View buildAct4PlaybackHud(boolean wide) {
+        if (tvMode) {
+            Controller.markPlayGuideSeen(controller.store);
+            TvAppleGuideStageView.ChapterInfo initial =
+                    TvAppleGuideStageView.getPlayerChapter(0, zh);
+            final LinearLayout left =
+                    makeInfoColumn(
+                            zh ? "第 4 幕 · Apple TV 实景动效播控演示" : "Act 4 · Animated Playback Guide",
+                            initial.headline,
+                            initial.detail);
+            final TextView headlineTv = (TextView) left.getChildAt(1);
+            final TextView detailTv = (TextView) left.getChildAt(2);
+
+            LinearLayout right = makeGlassCard();
+            right.setClipChildren(false);
+            right.setClipToPadding(false);
+
+            final TvAppleGuideStageView stage = new TvAppleGuideStageView(getContext(), zh);
+            stage.setMode(TvAppleGuideStageView.MODE_PLAYER_SHOWCASE);
+            stage.setReducedMotion(controller.isReduceMotion());
+            stage.setAutoCycle(true);
+            right.addView(stage, new LinearLayout.LayoutParams(LayoutParams.MATCH_PARENT, dp(224)));
+
+            final TextView cycleBtn =
+                    makeActionPill(
+                            zh
+                                    ? "切换播控动效演示 (1/"
+                                            + TvAppleGuideStageView.PLAYER_CHAPTER_COUNT
+                                            + ")"
+                                    : "Next Demo Chapter (1/"
+                                            + TvAppleGuideStageView.PLAYER_CHAPTER_COUNT
+                                            + ")",
+                            false);
+            cycleBtn.setTag(FOCUS_TAG_HUD_STEP);
+            cycleBtn.setId(UiCompat.generateViewId());
+            stage.setOnChapterChangedListener(
+                    info -> {
+                        headlineTv.setText(info.headline);
+                        detailTv.setText(info.detail);
+                        cycleBtn.setText(
+                                zh
+                                        ? "切换播控动效演示 ("
+                                                + (info.index + 1)
+                                                + "/"
+                                                + TvAppleGuideStageView.PLAYER_CHAPTER_COUNT
+                                                + ")"
+                                        : "Next Demo Chapter ("
+                                                + (info.index + 1)
+                                                + "/"
+                                                + TvAppleGuideStageView.PLAYER_CHAPTER_COUNT
+                                                + ")");
+                    });
+            cycleBtn.setOnClickListener(
+                    v -> {
+                        stage.setAutoCycle(false);
+                        controller.cycleHudDemoStep();
+                        stage.stepChapter(1);
+                    });
+            cycleBtn.setOnKeyListener(
+                    (v, keyCode, event) -> {
+                        if (event != null && event.getAction() == KeyEvent.ACTION_DOWN) {
+                            if (keyCode == KeyEvent.KEYCODE_DPAD_LEFT) {
+                                stage.setAutoCycle(false);
+                                stage.stepChapter(-1);
+                                return true;
+                            }
+                            if (keyCode == KeyEvent.KEYCODE_DPAD_RIGHT) {
+                                stage.setAutoCycle(false);
+                                stage.stepChapter(1);
+                                return true;
+                            }
+                        }
+                        return false;
+                    });
+            LinearLayout.LayoutParams cyLp =
+                    new LinearLayout.LayoutParams(
+                            LayoutParams.WRAP_CONTENT, LayoutParams.WRAP_CONTENT);
+            cyLp.topMargin = dp(12);
+            right.addView(cycleBtn, cyLp);
+            return assembleSplit(wide, left, right);
+        }
+
         String body =
                 tvMode
                         ? (zh

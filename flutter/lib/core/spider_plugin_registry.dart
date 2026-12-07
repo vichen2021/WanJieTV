@@ -541,6 +541,7 @@ class SpiderPluginRegistry extends ChangeNotifier {
   bool canGatewayHandle(CmsSite site) {
     if (!_gatewayConfig.isActive) return false;
     if (site.key == 'mydrive' || site.isExtTooLarge) return false;
+    if (site.needsAndroidCatPaw) return true;
     final lowerApi = site.api.trim().toLowerCase();
     if (!lowerApi.startsWith('csp_')) return false;
     if (lowerApi.startsWith('csp_local')) return false;

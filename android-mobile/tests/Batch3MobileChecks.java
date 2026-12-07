@@ -254,6 +254,79 @@ public final class Batch3MobileChecks {
                         == null,
                 "P1: autoSwitchKernel=false disables automatic kernel fallback");
 
+        JSONObject sixStepMedia = new JSONObject();
+        String proxyStep =
+                PlaybackController.advanceFallbackPlan(
+                        sixStepMedia, PlaybackController.ENGINE_MEDIA3, false, true, true, true);
+        PlaybackController.EnginePlan afterProxy =
+                PlaybackController.planEngine(0, sixStepMedia, true);
+        String swStep =
+                PlaybackController.advanceFallbackPlan(
+                        sixStepMedia,
+                        afterProxy.engine,
+                        afterProxy.softwareFallback,
+                        true,
+                        true,
+                        false);
+        PlaybackController.EnginePlan afterSw =
+                PlaybackController.planEngine(0, sixStepMedia, true);
+        String sysStep =
+                PlaybackController.advanceFallbackPlan(
+                        sixStepMedia, afterSw.engine, afterSw.softwareFallback, true, true, false);
+        PlaybackController.EnginePlan afterSys =
+                PlaybackController.planEngine(0, sixStepMedia, true);
+        String mpvStep =
+                PlaybackController.advanceFallbackPlan(
+                        sixStepMedia,
+                        afterSys.engine,
+                        afterSys.softwareFallback,
+                        true,
+                        true,
+                        false);
+        PlaybackController.EnginePlan afterMpv =
+                PlaybackController.planEngine(0, sixStepMedia, true);
+        check(
+                proxyStep != null
+                        && sixStepMedia.optBoolean(PlaybackController.MEDIA_KEY_DIRECT_URL_FALLBACK)
+                        && swStep != null
+                        && sysStep != null
+                        && afterSys.engine == PlaybackController.ENGINE_SYSTEM
+                        && mpvStep != null
+                        && afterMpv.engine == PlaybackController.ENGINE_MPV,
+                "P1: 6-arg advanceFallbackPlan recovers via Direct URL -> SW -> System -> MPV");
+        check(
+                PlaybackController.wasLoopbackCacheOrHlsUrl("http://127.0.0.1:41234/kcache/abc")
+                        && PlaybackController.wasLoopbackCacheOrHlsUrl(
+                                "http://127.0.0.1:41234/hls?sid=1")
+                        && !PlaybackController.wasLoopbackCacheOrHlsUrl(
+                                "https://cdn.example/video.mp4"),
+                "P1: wasLoopbackCacheOrHlsUrl detects loopback proxy routes only");
+        PlaybackController.FullscreenFallbackAction toMpvAction =
+                PlaybackController.decideFullscreenKernelFallback(
+                        false,
+                        1000,
+                        0,
+                        0,
+                        new JSONObject()
+                                .put("_softwareFallback", true)
+                                .put("_systemFallback", true),
+                        false,
+                        2,
+                        0,
+                        0,
+                        0,
+                        true,
+                        true);
+        check(
+                toMpvAction.action
+                        == PlaybackController.FullscreenFallbackAction.ACTION_MEDIA3_TO_MPV,
+                "P1: 12-arg decideFullscreenKernelFallback escalates to MPV after System fallback");
+        check(
+                PlaybackController.computeDanmakuTopInsetPx(1920, 1080, 72) == 0
+                        && PlaybackController.computeDanmakuTopInsetPx(1080, 1920, 72) == 72
+                        && PlaybackController.computeDanmakuTopInsetPx(1080, 1920, -5) == 0,
+                "Danmaku top inset clears gesture gap in landscape and retains cutout only in portrait");
+
         // Background/lock-screen/PiP audio policy
         check(
                 MobileInlinePlayer.shouldContinuePlaybackInBackground(true, false, false),
@@ -1038,6 +1111,22 @@ public final class Batch3MobileChecks {
                             "P5: expired/corrupt complete temp file is discarded and re-downloaded from source[0]");
                 });
 
+        runUpdateScenario(
+                new File(workDir, "u-mirror-fallback"),
+                release,
+                fullPayload,
+                0,
+                fullSha,
+                fullPayload.length + UpdatePolicy.SPACE_RESERVE_BYTES,
+                "offline-mirror",
+                false,
+                (ok, err, mgr, offsets) ->
+                        check(
+                                ok
+                                        && offsets.equals(Arrays.asList(0L, 0L, 0L))
+                                        && mgr.apk().isFile()
+                                        && fullSha.equals(UpdateManager.sha(mgr.apk())),
+                                "P5: mobile mirror retries fall back to the same verified GitHub release"));
         // 3g. Bad signature -> rejected, temp deleted, release.apk NOT created!
         runUpdateScenario(
                 new File(workDir, "u-bad-signer"),
@@ -1125,6 +1214,12 @@ public final class Batch3MobileChecks {
         UpdateManager.Connector mockConn =
                 (address, offset) -> {
                     seenOffsets.add(offset);
+                    if ("offline-mirror".equals(mode)) {
+                        if (address.equals(release.downloads[0]))
+                            throw new IOException("mirror offline");
+                        if (!address.equals(release.downloads[1]) || seenOffsets.size() != 3)
+                            throw new AssertionError("Unexpected mobile fallback " + address);
+                    }
                     if ("416-then-200".equals(mode) && offset > 0) {
                         return mockHttpConnection(416, null, -1, new byte[0]);
                     }
@@ -1227,6 +1322,66 @@ public final class Batch3MobileChecks {
         return sb.toString();
     }
 
+    private static void testP6JujuFourPanHistoryAndPlaceholderGuard(File srcRoot) throws Exception {
+        check(
+                Cms.Site.isGenericPlaceholderVodId("")
+                        && Cms.Site.isGenericPlaceholderVodId("0")
+                        && Cms.Site.isGenericPlaceholderVodId("1")
+                        && Cms.Site.isGenericPlaceholderVodId("  0 ")
+                        && !Cms.Site.isGenericPlaceholderVodId(
+                                "https://pan.quark.cn/s/abc123def456")
+                        && !Cms.Site.isGenericPlaceholderVodId("vod_real_42"),
+                "P6: Cms.Site.isGenericPlaceholderVodId distinguishes generic placeholders from real share IDs");
+
+        Cms.Site juju = new Cms.Site();
+        juju.key = "s_juju";
+        juju.name = "聚剧|四盘";
+        juju.api = "csp_S_zps";
+        check(
+                juju.isNetdiskSite(),
+                "P6: Cms.Site.isNetdiskSite identifies 聚剧|四盘 / csp_S_zps as netdisk-class site");
+
+        String cleaned = HistoryResumeMatcher.cleanSearchTitle("庆余年 第二季 [4K HDR]");
+        check(
+                "庆余年 第二季".equals(cleaned),
+                "P6: HistoryResumeMatcher.cleanSearchTitle strips quality brackets cleanly");
+
+        WatchHistory.Entry entry = new WatchHistory.Entry();
+        entry.site = "s_juju";
+        entry.id = "0";
+        entry.title = "庆余年 第二季";
+        entry.line = "夸克4K";
+        entry.episode = "第1集";
+        entry.shareUrl = "https://pan.quark.cn/s/abc123def456";
+        entry.updated = 123456L;
+        JSONObject safeJson = entry.json();
+        List<WatchHistory.Entry> decodedList = WatchHistory.read("[" + safeJson.toString() + "]");
+        WatchHistory.Entry decoded = decodedList.isEmpty() ? null : decodedList.get(0);
+        check(
+                decoded != null && "https://pan.quark.cn/s/abc123def456".equals(decoded.shareUrl),
+                "P6: WatchHistory.Entry preserves clean public netdisk shareUrl across JSON round-trip");
+
+        WatchHistory.Entry signed = new WatchHistory.Entry();
+        signed.site = "s_juju";
+        signed.id = "0";
+        signed.title = "测试";
+        signed.shareUrl = "http://127.0.0.1:8080/proxy?token=secret123";
+        JSONObject strippedJson = signed.json();
+        List<WatchHistory.Entry> strippedList =
+                WatchHistory.read("[" + strippedJson.toString() + "]");
+        WatchHistory.Entry decodedStripped = strippedList.isEmpty() ? null : strippedList.get(0);
+        check(
+                !strippedJson.has("shareUrl")
+                        && decodedStripped != null
+                        && decodedStripped.shareUrl.isEmpty(),
+                "P6: WatchHistory.Entry strips non-shareUrl / signed proxy URLs before persistence");
+
+        String detailSrc = readUtf8(new File(srcRoot, "MobileDetailScreen.java"));
+        check(
+                detailSrc.contains("trySameSiteRecoverRef") && detailSrc.contains("enqueueUpsert"),
+                "P6: MobileDetailScreen implements silent same-site WatchHistory recovery and rebinding");
+    }
+
     public static void main(String[] args) throws Exception {
         File mediaDir = new File(args[0]);
         File workDir = new File(args[1]);
@@ -1236,6 +1391,7 @@ public final class Batch3MobileChecks {
         testP3IntroDbV4Semantics(srcRoot);
         testP4MdblistWordingAndSecrets(srcRoot);
         testP5LowSpaceUpdateResume(workDir);
+        testP6JujuFourPanHistoryAndPlaceholderGuard(srcRoot);
         System.out.println(checks + " Batch 3 mobile checks passed");
         System.exit(0);
     }

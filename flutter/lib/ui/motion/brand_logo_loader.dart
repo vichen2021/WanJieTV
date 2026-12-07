@@ -204,7 +204,16 @@ class BrandLogoLoaderState extends State<BrandLogoLoader>
 
   @override
   Widget build(BuildContext context) {
-    final effectiveReduced = _reduceMotion || OhosRuntime.isOhos;
+    if (OhosRuntime.isOhos) {
+      final pixelRatio = MediaQuery.maybeOf(context)?.devicePixelRatio ?? 1.0;
+      return Image.asset(
+        'assets/logo_mark.png',
+        width: widget.size,
+        height: widget.size,
+        cacheWidth: (widget.size * pixelRatio).round().clamp(1, 1254).toInt(),
+        semanticLabel: widget.semanticsLabel ?? '正在加载',
+      );
+    }
     return Semantics(
       label: widget.semanticsLabel ?? '正在加载',
       child: RepaintBoundary(
@@ -214,8 +223,7 @@ class BrandLogoLoaderState extends State<BrandLogoLoader>
           child: CustomPaint(
             painter: BrandRibbonLoaderPainter(
               progressListenable: _controller,
-              reducedMotion: effectiveReduced,
-              staticSnapshot: OhosRuntime.isOhos,
+              reducedMotion: _reduceMotion,
             ),
           ),
         ),

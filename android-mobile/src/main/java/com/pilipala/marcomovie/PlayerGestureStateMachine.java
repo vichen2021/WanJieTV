@@ -64,6 +64,32 @@ public final class PlayerGestureStateMachine {
     public static final class Config {
         public String doubleTapCenter = "play_pause";
         public String doubleTapSides = "seek_10s";
+        public float holdSpeed = DEFAULT_BOOST_SPEED;
+        public String doubleTapLeft, doubleTapRight;
+        public String holdLeft = "speed", holdCenter = "speed", holdRight = "speed";
+
+        String tapAction(int zone) {
+            if (zone == ZONE_CENTER) return doubleTapCenter;
+            String custom = zone == ZONE_LEFT ? doubleTapLeft : doubleTapRight;
+            return custom == null ? doubleTapSides : custom;
+        }
+
+        String holdAction(int zone) {
+            return zone == ZONE_LEFT ? holdLeft : zone == ZONE_RIGHT ? holdRight : holdCenter;
+        }
+
+        int seekDelta(String action, int zone) {
+            if ("back_10s".equals(action)) return -10000;
+            if ("forward_10s".equals(action)) return 10000;
+            int step =
+                    "seek_5s".equals(action)
+                            ? 5000
+                            : "seek_10s".equals(action)
+                                    ? 10000
+                                    : "seek_15s".equals(action) ? 15000 : 0;
+            return zone == ZONE_LEFT ? -step : step;
+        }
+
         public String longPressRestoreMode = "previous";
 
         public int sideSeekStepMs() {
@@ -479,13 +505,15 @@ public final class PlayerGestureStateMachine {
     }
 
     private void armLongPress(long nowMs) {
+        String action = config.holdAction(resolveZone(downX, lastEnv.screenWidthPx));
         boolean eligible =
-                !lastEnv.liveStream
-                        && lastEnv.durationMs > 0
+                !lastEnv.screenLocked
+                        && !lastEnv.miniOrPip
                         && lastEnv.prepared
-                        && lastEnv.playing
-                        && !lastEnv.screenLocked
-                        && !lastEnv.miniOrPip;
+                        && (!"speed".equals(action)
+                                || (!lastEnv.liveStream
+                                        && lastEnv.durationMs > 0
+                                        && lastEnv.playing));
         longPressArmed = eligible;
         longPressDeadlineMs = eligible ? nowMs + TOUCH_HOLD_SPEED_BOOST_THRESHOLD_MS : -1L;
     }
@@ -621,9 +649,8 @@ public final class PlayerGestureStateMachine {
         if (state == State.MULTI_TAP_SEEK_WINDOW) {
             if (multiTapDownActive && withinSlop && nowMs <= multiTapDeadlineMs) {
                 multiTapDownActive = false;
-                int step = config.sideSeekStepMs();
-                if (step > 0 && !lastEnv.liveStream && lastEnv.durationMs > 0) {
-                    int signedStep = multiTapSide == ZONE_LEFT ? -step : step;
+                int signedStep = config.seekDelta(config.tapAction(multiTapSide), multiTapSide);
+                if (signedStep != 0 && !lastEnv.liveStream && lastEnv.durationMs > 0) {
                     multiTapAccumulatedMs += signedStep;
                     multiTapDeadlineMs = nowMs + MULTI_TAP_SEEK_WINDOW_MS;
                     listener.onDoubleTapSeek(signedStep, multiTapAccumulatedMs);
@@ -639,8 +666,7 @@ public final class PlayerGestureStateMachine {
             long elapsed = nowMs - downTimeMs;
             if (withinSlop && elapsed < DOUBLE_TAP_TIMEOUT_MS) {
                 int zone = resolveZone(x, lastEnv.screenWidthPx);
-                boolean doubleTapDisabledHere =
-                        zone == ZONE_CENTER && "none".equals(config.doubleTapCenter);
+                boolean doubleTapDisabledHere = "none".equals(config.tapAction(zone));
                 if (doubleTapDisabledHere) {
                     transition(restingState());
                     listener.onSingleTap();
@@ -699,35 +725,30 @@ public final class PlayerGestureStateMachine {
 
     private void handleDoubleTapRelease(float x, long nowMs) {
         int zone = resolveZone(x, lastEnv.screenWidthPx);
-        if (zone == ZONE_LEFT || zone == ZONE_RIGHT) {
-            int step = config.sideSeekStepMs();
-            if (step > 0 && !lastEnv.liveStream && lastEnv.durationMs > 0) {
-                int signedStep = zone == ZONE_LEFT ? -step : step;
-                multiTapSide = zone;
-                multiTapAccumulatedMs = signedStep;
-                multiTapDeadlineMs = nowMs + MULTI_TAP_SEEK_WINDOW_MS;
-                multiTapDownActive = false;
-                transition(State.MULTI_TAP_SEEK_WINDOW);
-                listener.onDoubleTapSeek(signedStep, multiTapAccumulatedMs);
-                return;
-            }
-            if (config.isSidePlayPause() || lastEnv.liveStream || lastEnv.durationMs <= 0) {
-                transition(restingState());
-                listener.onDoubleTapPlayPause();
-                return;
-            }
-            transition(restingState());
-            return;
-        }
-        // Center zone
-        if ("fullscreen".equals(config.doubleTapCenter)) {
-            transition(restingState());
-            listener.onDoubleTapFullscreen();
-        } else if ("none".equals(config.doubleTapCenter)) {
-            transition(restingState());
+        String action = config.tapAction(zone);
+        int delta = config.seekDelta(action, zone);
+        if (delta != 0 && !lastEnv.liveStream && lastEnv.durationMs > 0) {
+            multiTapSide = zone;
+            multiTapAccumulatedMs = delta;
+            multiTapDeadlineMs = nowMs + MULTI_TAP_SEEK_WINDOW_MS;
+            multiTapDownActive = false;
+            transition(State.MULTI_TAP_SEEK_WINDOW);
+            listener.onDoubleTapSeek(delta, delta);
         } else {
             transition(restingState());
-            listener.onDoubleTapPlayPause();
+            if (delta != 0 && action.startsWith("seek_")) listener.onDoubleTapPlayPause();
+            else dispatchShortcut(action, zone);
+        }
+    }
+
+    private void dispatchShortcut(String action, int zone) {
+        if ("play_pause".equals(action)) listener.onDoubleTapPlayPause();
+        else if ("fullscreen".equals(action)) listener.onDoubleTapFullscreen();
+        else if ("controls".equals(action)) listener.onSingleTap();
+        else {
+            int delta = config.seekDelta(action, zone);
+            if (delta != 0 && !lastEnv.liveStream && lastEnv.durationMs > 0)
+                listener.onDoubleTapSeek(delta, delta);
         }
     }
 
@@ -748,6 +769,15 @@ public final class PlayerGestureStateMachine {
             if (nowMs >= longPressDeadlineMs && !movedBeyondSlop) {
                 longPressArmed = false;
                 longPressDeadlineMs = -1L;
+                int zone = resolveZone(downX, lastEnv.screenWidthPx);
+                String action = config.holdAction(zone);
+                if (!"speed".equals(action)) {
+                    gestureAccepted = false;
+                    transition(restingState());
+                    if (lastEnv.prepared && !lastEnv.screenLocked && !lastEnv.miniOrPip)
+                        dispatchShortcut(action, zone);
+                    return;
+                }
                 if (!lastEnv.liveStream
                         && lastEnv.durationMs > 0
                         && lastEnv.prepared
@@ -758,10 +788,15 @@ public final class PlayerGestureStateMachine {
                         savedUserNormalSpeed =
                                 lastEnv.userNormalSpeed > 0f ? lastEnv.userNormalSpeed : 1.0f;
                     }
-                    boolean already2x = Math.abs(savedUserNormalSpeed - 2.0f) < 0.05f;
-                    baseDetentIndex = already2x ? 3 : 2;
+                    currentBoostSpeed = config.holdSpeed;
+                    if (currentBoostSpeed == DEFAULT_BOOST_SPEED
+                            && Math.abs(savedUserNormalSpeed - 2f) < 0.05f) currentBoostSpeed = 3f;
+                    baseDetentIndex = 0;
+                    for (int i = 1; i < SPEED_DETENTS.length; i++)
+                        if (Math.abs(SPEED_DETENTS[i] - currentBoostSpeed)
+                                < Math.abs(SPEED_DETENTS[baseDetentIndex] - currentBoostSpeed))
+                            baseDetentIndex = i;
                     currentDetentIndex = baseDetentIndex;
-                    currentBoostSpeed = SPEED_DETENTS[currentDetentIndex];
                     speedAnchorX = lastX;
                     speedAnchorY = lastY;
                     transition(State.LONG_PRESS_SPEED);

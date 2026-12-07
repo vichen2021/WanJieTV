@@ -187,22 +187,22 @@ public struct TvAmbientSoftGlowBackground: View {
 /// for immersive series detail and episode-selection views on Apple TV.
 public struct TvImmersiveArtworkBackdrop: View {
     public let posterUrl: String
-    public let headers: [String: String]
+    public let site: CmsSite?
     public let themeId: String
     public let intensity: String
     public let softened: Bool
 
-    @StateObject private var loader = PosterImageLoader()
+    private var request: ArtworkRequest { ArtworkRequest(poster: posterUrl, site: site) }
 
     public init(
         posterUrl: String,
-        headers: [String: String] = [:],
+        site: CmsSite? = nil,
         themeId: String = "aurora",
         intensity: String = "standard",
         softened: Bool = false
     ) {
         self.posterUrl = posterUrl
-        self.headers = headers
+        self.site = site
         self.themeId = themeId
         self.intensity = intensity
         self.softened = softened
@@ -223,7 +223,8 @@ public struct TvImmersiveArtworkBackdrop: View {
                 )
                 .frame(width: geo.size.width, height: geo.size.height)
 
-                if let cg = loader.cgImage {
+                ArtworkImage(request: request) { image in
+                    if let cg = image {
                     Image(decorative: cg, scale: 1.0, orientation: .up)
                         .resizable()
                         .scaledToFill()
@@ -235,6 +236,7 @@ public struct TvImmersiveArtworkBackdrop: View {
                         .clipped()
                         .blur(radius: softened ? 18 : 0)
                         .opacity(softened ? 0.62 : 0.92)
+                }
                 }
 
                 // Subtle theme mood glaze so Settings ambient theme still harmonizes
@@ -290,15 +292,6 @@ public struct TvImmersiveArtworkBackdrop: View {
             .clipped()
         }
         .ignoresSafeArea()
-        .onAppear {
-            loader.load(urlString: posterUrl, headers: headers)
-        }
-        .onChange(of: posterUrl) { newUrl in
-            loader.load(urlString: newUrl, headers: headers)
-        }
-        .onDisappear {
-            loader.cancel()
-        }
     }
 }
 
@@ -330,86 +323,29 @@ public enum TvFont {
     public static let badge = Font.system(size: 14, weight: .bold)
 }
 
-/// Official 玩界影视 brand lockup rendering the logo (`BrandLogoMark`)
-/// inside a sleek frosted-dark squircle alongside the signature two-tone `玩界影视` wordmark.
+/// The horizontal lockup includes its own metal M and selects the catalog's light or dark artwork.
 public struct MarcoBrandLogo: View {
-    public var iconSize: CGFloat
-    public var fontSize: CGFloat
-    public var stacked: Bool
+    public let height: CGFloat
+    public let markOnly: Bool
 
-    public init(iconSize: CGFloat = 44, fontSize: CGFloat = 26, stacked: Bool = false) {
-        self.iconSize = iconSize
-        self.fontSize = fontSize
-        self.stacked = stacked
-    }
-
-    @ViewBuilder
-    private var markTile: some View {
-        let radius = iconSize * 0.25
-        ZStack {
-            RoundedRectangle(cornerRadius: radius, style: .continuous)
-                .fill(
-                    LinearGradient(
-                        colors: [
-                            Color(red: 0.13, green: 0.16, blue: 0.24).opacity(0.92),
-                            Color(red: 0.06, green: 0.08, blue: 0.14).opacity(0.94),
-                        ],
-                        startPoint: .topLeading,
-                        endPoint: .bottomTrailing
-                    )
-                )
-
-            #if canImport(UIKit)
-            if let uiImage = UIImage(named: "BrandLogoMark") {
-                Image(uiImage: uiImage)
-                    .resizable()
-                    .interpolation(.high)
-                    .antialiased(true)
-                    .scaledToFit()
-                    .frame(width: iconSize * 0.80, height: iconSize * 0.80)
-            } else {
-                Image(systemName: "film.stack.fill")
-                    .font(.system(size: iconSize * 0.46, weight: .bold))
-                    .foregroundColor(.white)
-            }
-            #else
-            Image(systemName: "film.stack.fill")
-                .font(.system(size: iconSize * 0.46, weight: .bold))
-                .foregroundColor(.white)
-            #endif
-        }
-        .frame(width: iconSize, height: iconSize)
-        .overlay(
-            RoundedRectangle(cornerRadius: radius, style: .continuous)
-                .strokeBorder(Color.white.opacity(0.28), lineWidth: 1.2)
-        )
-        .shadow(color: Color.black.opacity(0.32), radius: 10, x: 0, y: 4)
-    }
-
-    private var wordmark: some View {
-        HStack(spacing: 0) {
-            Text("玩界")
-                .font(.system(size: fontSize, weight: .bold))
-                .foregroundColor(Color(red: 0.97, green: 0.98, blue: 0.99))
-            Text("影视")
-                .font(.system(size: fontSize, weight: .semibold))
-                .foregroundColor(Color(red: 0.76, green: 0.82, blue: 0.90))
-        }
-        .shadow(color: Color.black.opacity(0.28), radius: 6, x: 0, y: 2)
+    public init(height: CGFloat, markOnly: Bool = false) {
+        self.height = height
+        self.markOnly = markOnly
     }
 
     public var body: some View {
-        if stacked {
-            VStack(spacing: 14) {
-                markTile
-                wordmark
-            }
-        } else {
-            HStack(spacing: max(10, iconSize * 0.26)) {
-                markTile
-                wordmark
-            }
-        }
+        #if SWIFT_PACKAGE
+        let bundle = Bundle.module
+        #else
+        let bundle = Bundle.main
+        #endif
+        Image(markOnly ? "BrandLogoMark" : "BrandHorizontal", bundle: bundle)
+            .renderingMode(.original)
+            .resizable()
+            .interpolation(.high)
+            .scaledToFit()
+            .frame(width: markOnly ? height : height * (1872.0 / 422.0), height: height)
+            .accessibilityLabel(Text("玩界影视"))
     }
 }
 
@@ -1005,136 +941,41 @@ public struct QrCodeImageView: View {
     }
 }
 
-/// Shared poster image cache & loader supporting per-site `Referer` and `User-Agent` headers.
-@MainActor
-public final class PosterImageLoader: ObservableObject {
-    @Published public private(set) var cgImage: CGImage?
-    @Published public private(set) var didFail = false
-
-    private static let urlSession: URLSession = {
-        let cache = URLCache(
-            memoryCapacity: 48 * 1024 * 1024,
-            diskCapacity: 160 * 1024 * 1024,
-            directory: FileManager.default.urls(for: .cachesDirectory, in: .userDomainMask).first?
-                .appendingPathComponent("MarcoPosterCache", isDirectory: true)
-        )
-        let cfg = URLSessionConfiguration.default
-        cfg.urlCache = cache
-        cfg.requestCachePolicy = .returnCacheDataElseLoad
-        cfg.timeoutIntervalForRequest = 12
-        cfg.httpShouldSetCookies = false
-        return URLSession(configuration: cfg)
-    }()
-
-    private var currentKey = ""
-    private var loadTask: Task<Void, Never>?
-
-    public init() {}
-
-    public func load(urlString: String, headers: [String: String] = [:]) {
-        let trimmed = urlString.trimmingCharacters(in: .whitespacesAndNewlines)
-        guard !trimmed.isEmpty else {
-            cgImage = nil
-            didFail = true
-            return
-        }
-        if currentKey == trimmed && (cgImage != nil || didFail) {
-            return
-        }
-        currentKey = trimmed
-        didFail = false
-        loadTask?.cancel()
-
-        loadTask = Task {
-            guard let url = URL(string: CmsParser.normalizeUrl(trimmed)) else {
-                self.didFail = true
-                return
-            }
-            var req = URLRequest(url: url)
-            for (k, v) in headers {
-                req.setValue(v, forHTTPHeaderField: k)
-            }
-            if req.value(forHTTPHeaderField: "User-Agent") == nil {
-                req.setValue(CmsClient.defaultSafariUserAgent, forHTTPHeaderField: "User-Agent")
-            }
-            if req.value(forHTTPHeaderField: "Referer") == nil,
-               let scheme = url.scheme, let host = url.host
-            {
-                req.setValue("\(scheme)://\(host)/", forHTTPHeaderField: "Referer")
-            }
-
-            do {
-                let (data, resp) = try await Self.urlSession.data(for: req)
-                guard !Task.isCancelled else { return }
-                if let http = resp as? HTTPURLResponse, !(200...299).contains(http.statusCode) {
-                    self.didFail = true
-                    return
-                }
-                if let decoded = Self.decodeCGImage(from: data) {
-                    self.cgImage = decoded
-                } else {
-                    self.didFail = true
-                }
-            } catch {
-                if !Task.isCancelled {
-                    self.didFail = true
-                }
-            }
-        }
-    }
-
-    public func cancel() {
-        loadTask?.cancel()
-    }
-
-    nonisolated private static func decodeCGImage(from data: Data) -> CGImage? {
-        #if canImport(UIKit)
-        return UIImage(data: data)?.cgImage
-        #elseif canImport(AppKit)
-        guard let nsImg = NSImage(data: data) else { return nil }
-        var rect = CGRect(origin: .zero, size: nsImg.size)
-        return nsImg.cgImage(forProposedRect: &rect, context: nil, hints: nil)
-        #else
-        return nil
-        #endif
-    }
-}
-
 public struct RemotePosterView: View {
     public let url: String
     public let title: String
-    public let headers: [String: String]
+    public let site: CmsSite?
     public let cornerRadius: CGFloat
 
-    @StateObject private var loader = PosterImageLoader()
+    private var request: ArtworkRequest { ArtworkRequest(poster: url, site: site) }
 
     public init(
         url: String,
         title: String,
-        headers: [String: String] = [:],
+        site: CmsSite? = nil,
         cornerRadius: CGFloat = 16
     ) {
         self.url = url
         self.title = title
-        self.headers = headers
+        self.site = site
         self.cornerRadius = cornerRadius
     }
 
     public var body: some View {
+        GeometryReader { bounds in
         ZStack {
-            RoundedRectangle(cornerRadius: cornerRadius, style: .continuous)
-                .fill(
                     LinearGradient(
                         colors: [Color.white.opacity(0.14), Color.white.opacity(0.06)],
                         startPoint: .topLeading,
                         endPoint: .bottomTrailing
                     )
-                )
-
-            if let cg = loader.cgImage {
+                ArtworkImage(request: request) { image in
+                    if let cg = image {
                 Image(decorative: cg, scale: 1.0, orientation: .up)
                     .resizable()
                     .scaledToFill()
+                            .frame(width: bounds.size.width, height: bounds.size.height)
+                            .clipped()
             } else {
                 VStack(spacing: 8) {
                     Image(systemName: "film.stack")
@@ -1151,15 +992,9 @@ public struct RemotePosterView: View {
                 }
             }
         }
+            }
+            .frame(width: bounds.size.width, height: bounds.size.height)
         .clipShape(RoundedRectangle(cornerRadius: cornerRadius, style: .continuous))
-        .onAppear {
-            loader.load(urlString: url, headers: headers)
-        }
-        .onChange(of: url) { newUrl in
-            loader.load(urlString: newUrl, headers: headers)
-        }
-        .onDisappear {
-            loader.cancel()
         }
     }
 }

@@ -230,7 +230,7 @@ public enum GuardPluginExtractor {
         if let errCode = obj["error"] as? String {
             switch errCode {
             case "guard_artifact_unsupported":
-                throw MarcoError.scriptExecutionFailed("当前插件版本尚未完成本机移植（\(errCode)）")
+                throw MarcoError.unsupportedSite("当前插件版本尚未完成本机移植（\(errCode)）")
             case "guard_artifact_integrity":
                 throw MarcoError.scriptExecutionFailed("插件文件校验失败（\(errCode)）")
             default:
@@ -431,12 +431,12 @@ public final class DrpySourceHost: @unchecked Sendable {
     public func homeContent(filter: Bool = true) async throws -> SiteHomePayload {
         let rawHome = try await invoke("home", arguments: [filter])
         var categories = CmsParser.parseCategories(rawHome)
-        var listing = try CmsParser.parseListing(rawHome)
+        var listing = try CmsParser.parseListing(rawHome, preserveSourceFlags: true)
 
         if listing.videos.isEmpty {
             if let rawHomeVod = try? await invoke("homeVod", arguments: []),
                !rawHomeVod.isEmpty,
-               let vodListing = try? CmsParser.parseListing(rawHomeVod),
+               let vodListing = try? CmsParser.parseListing(rawHomeVod, preserveSourceFlags: true),
                !vodListing.videos.isEmpty
             {
                 listing = vodListing
@@ -460,7 +460,7 @@ public final class DrpySourceHost: @unchecked Sendable {
         extend: [String: String] = [:]
     ) async throws -> CmsListing {
         let raw = try await invoke("category", arguments: [tid, max(1, page), filter, extend])
-        let listing = try CmsParser.parseListing(raw)
+        let listing = try CmsParser.parseListing(raw, preserveSourceFlags: true)
         if listing.videos.count == 1,
            let first = listing.videos.first,
            first.id == "no_data" && first.title == "无数据,防无限请求"
@@ -473,13 +473,13 @@ public final class DrpySourceHost: @unchecked Sendable {
     public func detailContent(ids: [String]) async throws -> CmsVideo? {
         guard let firstId = ids.first, !firstId.isEmpty else { return nil }
         let raw = try await invoke("detail", arguments: [firstId])
-        let listing = try CmsParser.parseListing(raw)
+        let listing = try CmsParser.parseListing(raw, preserveSourceFlags: true)
         return listing.videos.first
     }
 
     public func searchContent(keyword: String, quick: Bool = false, page: Int = 1) async throws -> [CmsVideo] {
         let raw = try await invoke("search", arguments: [keyword, quick, max(1, page)])
-        let listing = try CmsParser.parseListing(raw)
+        let listing = try CmsParser.parseListing(raw, preserveSourceFlags: true)
         return listing.videos
     }
 

@@ -185,6 +185,22 @@ final class EpisodeNameCleaner {
     }
 
     /** Purifies a search or scraped media title by stripping brackets, codecs, and harmony noise. */
+    static String danmuSearchTitle(String raw) {
+        String title = cleanSearchTitle(raw);
+        title = EXTENSION.matcher(title).replaceFirst("");
+        for (Pattern marker : new Pattern[] {SXX_EXX, CN_SEASON_EP, EP_TOKEN}) {
+            Matcher m = marker.matcher(title);
+            if (m.find() && m.start() > 0) title = title.substring(0, m.start());
+        }
+        title =
+                title.replaceAll(
+                        "(?i)[\\[【(（]\\s*(?:[1248]K|\\d{3,4}P|HDR10?\\+?|WEB[- .]?DL|HEVC|中字|国语)(?:[ .+/_-][^\\]】)）]*)?[\\]】)）]",
+                        " ");
+        return title.replaceFirst("第[零一二三四五六七八九十百两0-9]+季\\s*$", "")
+                .replaceFirst("[\\s.·_—\\-\\[(【（]+$", "")
+                .trim();
+    }
+
     static String cleanSearchTitle(String rawTitle) {
         if (rawTitle == null) return "";
         String t = rawTitle.trim();

@@ -1,0 +1,6 @@
+<layer-list xmlns:android="http://schemas.android.com/apk/res/android"
+    android:width="288dp" android:height="288dp">
+  <item android:gravity="center" android:width="184dp" android:height="184dp">
+    <bitmap android:src="@drawable/logo_mark" android:gravity="fill" android:filter="true" />
+  </item>
+</layer-list>

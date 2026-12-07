@@ -26,7 +26,7 @@ def prepare():
         from prepare_android_platform import prepare as prepare_android
         android = prepare_android()
     result = [parser, android]
-    for package in ensure_java_dependencies('wrapper-android', 'wrapper-java', 'jsoup'):
+    for package in ensure_java_dependencies('wrapper-android', 'wrapper-java', 'jsoup', 'OkHttp', 'Okio'):
         if package.suffix == '.aar':
             classes = ROOT / 'android-tv/build/script-test-deps' / package.stem / 'classes.jar'
             with zipfile.ZipFile(package) as archive:

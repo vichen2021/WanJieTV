@@ -1,9 +1,16 @@
 package com.pilipala.marcomovie;
 
 import android.app.Dialog;
+import android.graphics.Typeface;
+import android.text.TextUtils;
+import android.view.Gravity;
+import android.view.ViewGroup;
+import android.view.Window;
 import android.webkit.WebView;
 import android.webkit.WebViewClient;
+import android.widget.FrameLayout;
 import android.widget.LinearLayout;
+import android.widget.TextView;
 import com.pilipala.catpaw.CatPawHost;
 
 /** Explicit local settings entry; the source owns its login and configuration UI. */
@@ -28,6 +35,16 @@ final class CatPawSettings {
         }
         String[] names = new String[sites.size()];
         for (int i = 0; i < names.length; i++) names[i] = sites.get(i).name;
+        if (!a.isTvDevice()) {
+            MobileBottomSheet.showPicker(
+                    a,
+                    "选择 CatPaw 订阅",
+                    "打开订阅内置网页配置面板",
+                    names,
+                    -1,
+                    index -> open(a, sites.get(index)));
+            return;
+        }
         new AppDialog.Builder(a)
                 .setTitle("选择 CatPaw 订阅")
                 .wrapChoices()
@@ -36,7 +53,12 @@ final class CatPawSettings {
     }
 
     static void open(MainActivity a, Cms.Site site) {
-        a.notice("正在打开 CatPaw 本机配置");
+        final boolean tv = a.isTvDevice();
+        if (tv) {
+            a.notice("正在打开 CatPaw 本机配置");
+        } else {
+            a.toast("正在打开 CatPaw 配置…");
+        }
         a.worker.execute(
                 () -> {
                     try {
@@ -45,16 +67,80 @@ final class CatPawSettings {
                                 () -> {
                                     if (a.isFinishing() || a.isDestroyed()) return;
                                     Dialog dialog = new Dialog(a);
+                                    if (!tv) {
+                                        dialog.requestWindowFeature(Window.FEATURE_NO_TITLE);
+                                    }
                                     if (dialog.getWindow() != null) {
-                                        dialog.getWindow().getDecorView().setTag("app-dialog");
+                                        dialog.getWindow()
+                                                .getDecorView()
+                                                .setTag(
+                                                        tv
+                                                                ? "app-dialog"
+                                                                : MobileBottomSheet.DRAWER_TAG);
                                     }
                                     LinearLayout page = a.vertical();
-                                    page.setBackgroundColor(MainActivity.DARK);
-                                    page.addView(
-                                            a.navButton(
-                                                    "返回 · CatPaw 配置",
-                                                    "catpaw-settings-back",
-                                                    dialog::dismiss));
+                                    if (tv) {
+                                        page.setBackgroundColor(MainActivity.DARK);
+                                        page.addView(
+                                                a.navButton(
+                                                        "返回 · CatPaw 配置",
+                                                        "catpaw-settings-back",
+                                                        dialog::dismiss));
+                                    } else {
+                                        MobileTheme.Palette p = MobileTheme.of(a);
+                                        page.setBackgroundColor(p.bgCanvas);
+                                        LinearLayout bar = a.row();
+                                        bar.setGravity(Gravity.CENTER_VERTICAL);
+                                        bar.setBackgroundColor(p.bgCard);
+                                        bar.setPadding(
+                                                a.dp(14),
+                                                a.statusBarHeight() + a.dp(10),
+                                                a.dp(14),
+                                                a.dp(12));
+                                        FrameLayout backBtn = new FrameLayout(a);
+                                        backBtn.setTag("catpaw-settings-back");
+                                        backBtn.setBackground(MobileTheme.subtleBg(a, 999));
+                                        MobileIcons.IconView backIc =
+                                                MobileIcons.create(
+                                                        a, MobileIcons.IC_BACK, 18f, p.textPrimary);
+                                        backIc.setStrokeWidthUnits(2.2f);
+                                        backBtn.addView(
+                                                backIc,
+                                                new FrameLayout.LayoutParams(
+                                                        a.dp(18), a.dp(18), Gravity.CENTER));
+                                        MobileMotion.bindPress(backBtn, 0.90f);
+                                        backBtn.setOnClickListener(v -> dialog.dismiss());
+                                        LinearLayout.LayoutParams bLp =
+                                                new LinearLayout.LayoutParams(a.dp(36), a.dp(36));
+                                        bLp.rightMargin = a.dp(12);
+                                        bar.addView(backBtn, bLp);
+
+                                        TextView titleTv =
+                                                a.text(
+                                                        "CatPaw 配置 · " + site.name,
+                                                        16f,
+                                                        p.textPrimary);
+                                        titleTv.setTypeface(null, Typeface.BOLD);
+                                        titleTv.setSingleLine(true);
+                                        titleTv.setEllipsize(TextUtils.TruncateAt.END);
+                                        bar.addView(
+                                                titleTv, new LinearLayout.LayoutParams(0, -2, 1f));
+
+                                        TextView doneBtn = a.text("完成", 14f, p.accent);
+                                        doneBtn.setTypeface(null, Typeface.BOLD);
+                                        doneBtn.setPadding(a.dp(10), a.dp(6), a.dp(6), a.dp(6));
+                                        MobileMotion.bindPress(doneBtn, 0.92f);
+                                        doneBtn.setOnClickListener(v -> dialog.dismiss());
+                                        bar.addView(doneBtn);
+                                        page.addView(bar, new LinearLayout.LayoutParams(-1, -2));
+
+                                        android.view.View sep = new android.view.View(a);
+                                        sep.setBackgroundColor(p.hairline);
+                                        page.addView(
+                                                sep,
+                                                new LinearLayout.LayoutParams(
+                                                        -1, MobileTheme.hairlinePx(a)));
+                                    }
                                     final WebView web;
                                     try {
                                         web = new WebView(a);
@@ -90,8 +176,12 @@ final class CatPawSettings {
                                                 web.destroy();
                                             });
                                     dialog.show();
-                                    if (dialog.getWindow() != null)
-                                        dialog.getWindow().setLayout(-1, -1);
+                                    if (dialog.getWindow() != null) {
+                                        dialog.getWindow()
+                                                .setLayout(
+                                                        ViewGroup.LayoutParams.MATCH_PARENT,
+                                                        ViewGroup.LayoutParams.MATCH_PARENT);
+                                    }
                                     web.loadUrl(address);
                                 });
                     } catch (Exception failure) {

@@ -69,6 +69,18 @@ public final class NetworkTls {
                 }
             };
 
+    public static X509TrustManager primaryTrustManager() {
+        TrustManager[] tms = getDefaultTrustManagers();
+        if (tms != null) {
+            for (int i = 0; i < tms.length; i++) {
+                if (tms[i] instanceof X509TrustManager) {
+                    return (X509TrustManager) tms[i];
+                }
+            }
+        }
+        return null;
+    }
+
     public static TrustManager[] getDefaultTrustManagers() {
         TrustManager[] existing = cachedTrustManagers;
         if (existing != null) {
@@ -193,6 +205,10 @@ public final class NetworkTls {
             }
             return cachedSslContext;
         }
+    }
+
+    public static SSLSocketFactory socketFactory() throws Exception {
+        return getDefaultSocketFactory();
     }
 
     static SSLSocketFactory getDefaultSocketFactory() throws Exception {

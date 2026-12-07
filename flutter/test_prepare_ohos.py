@@ -15,6 +15,16 @@ import prepare_ohos  # noqa: E402
 
 
 class PrepareOhosTests(unittest.TestCase):
+    def test_checked_in_stage_versions_match_release_manifest(self) -> None:
+        version = json.loads((FLUTTER_DIR / "edition-versions.json").read_text())["harmonyos"]
+        app = prepare_ohos.load_json5(FLUTTER_DIR / "ohos/AppScope/app.json5")["app"]
+        self.assertEqual(app["versionName"], version["versionName"])
+        self.assertEqual(app["versionCode"], version["buildNumber"])
+        self.assertEqual(prepare_ohos.DEFAULT_OHOS_VERSION_NAME, version["versionName"])
+        self.assertEqual(prepare_ohos.DEFAULT_OHOS_VERSION_CODE, version["buildNumber"])
+        for manifest in ("ohos/oh-package.json5", "ohos/entry/oh-package.json5"):
+            self.assertEqual(prepare_ohos.load_json5(FLUTTER_DIR / manifest)["version"], version["versionName"])
+
     def test_icon_copy_and_version_sync(self) -> None:
         icon_master = REPO_ROOT / "docs" / "images" / "app-icon-512.png"
         self.assertTrue(icon_master.exists(), f"Missing icon master: {icon_master}")
@@ -140,7 +150,7 @@ class PrepareOhosTests(unittest.TestCase):
             patched_root = prepare_ohos.load_json5(sandbox / "ohos" / "build-profile.json5")
             prod0 = patched_root["app"]["products"][0]
             self.assertEqual(prod0["compatibleSdkVersion"], "5.0.0(12)")
-            self.assertEqual(prod0["targetSdkVersion"], "5.0.0(12)")
+            self.assertEqual(prod0["targetSdkVersion"], "26.0.0")
 
     def test_patch_and_restore_pubspec_roundtrip_is_byte_identical(self) -> None:
         icon_master = REPO_ROOT / "docs" / "images" / "app-icon-512.png"
@@ -202,9 +212,9 @@ class PrepareOhosTests(unittest.TestCase):
         products = build_profile["app"]["products"]
         self.assertGreaterEqual(len(products), 1)
         default_product = products[0]
-        self.assertEqual(default_product["compileSdkVersion"], "5.0.0(12)")
+        self.assertEqual(default_product["compileSdkVersion"], "26.0.0")
         self.assertEqual(default_product["compatibleSdkVersion"], "5.0.0(12)")
-        self.assertEqual(default_product["targetSdkVersion"], "5.0.0(12)")
+        self.assertEqual(default_product["targetSdkVersion"], "26.0.0")
         module_names = [m["name"] for m in build_profile["modules"]]
         self.assertIn("entry", module_names)
 
@@ -381,7 +391,20 @@ class PrepareOhosTests(unittest.TestCase):
         self.assertIn("GeneratedPluginRegistrant.registerWith(flutterEngine)", entry_ability)
         self.assertIn("new OhosSystemPlugin", entry_ability)
         self.assertIn("new OhosAvPlayerPlugin", entry_ability)
-        self.assertIn("FlutterPage({ viewId: this.viewId })", index_page)
+        self.assertRegex(
+            index_page,
+            r"FlutterPage\(\{\s*viewId: this\.viewId,\s*"
+            r"safeAreaTypes: \[SafeAreaType\.SYSTEM, SafeAreaType\.CUTOUT\],\s*"
+            r"safeAreaEdges: \[SafeAreaEdge\.TOP\]\s*\}\)",
+        )
+
+        # ArkUI @Prop refreshes the model while retaining constructor callbacks.
+        # The component must send the rendered owner on each event; capturing the
+        # initial builder model would reject every tap after the first selection.
+        dock_view = (ets_root / "plugins" / "OhosNativeDock.ets").read_text(encoding="utf-8")
+        self.assertIn("this.onAction(index, kind, this.model)", dock_view)
+        self.assertIn("onAction: this.activateDock", index_page)
+        self.assertIn("this.controller?.action(owner, index, kind)", index_page)
 
         # Verify no forbidden directories or unexpected URLs inside flutter/ohos
         forbidden_dirs = {"build", "dist", "private", "tools", "classes", "lib", "__pycache__"}
@@ -410,25 +433,41 @@ class PrepareOhosTests(unittest.TestCase):
             debug: bool = False,
             extra_x86_orphan: bool = False,
             catpaw_count: int = 12,
+            wrong_logo: bool = False,
+            wrong_entry_icon: bool = False,
+            stale_dock: bool = False,
         ) -> None:
             module_doc = {
                 "app": {
                     "bundleName": "com.pilipala.marcomovie",
+                    "icon": "$media:app_icon",
                     "versionName": "0.1.2",
                     "versionCode": 1000003,
                     "buildMode": build_mode,
                     "debug": debug,
                     "minAPIVersion": min_api,
-                    "targetAPIVersion": min_api,
+                    "targetAPIVersion": 260000026,
                     "compileSdkVersion": "26.0.0.105",
                 },
                 "module": {
                     "name": "entry",
+                    "abilities": [{
+                        "name": "EntryAbility",
+                        "icon": "$media:icon",
+                        "startWindowIcon": "$media:other" if wrong_entry_icon else "$media:icon",
+                    }],
                     "deviceTypes": ["phone", "tablet", "2in1", "tv"],
                 },
             }
             with zipfile.ZipFile(dst, "w", compression=zipfile.ZIP_DEFLATED) as zf:
                 zf.writestr("module.json", json.dumps(module_doc))
+                abc = b"PANDA\0\0\0com.pilipala.marcomovie/ohos_dock\0"
+                zf.writestr("ets/modules.abc", abc if stale_dock else abc + b"barFloatingStyle\0")
+                for resource, master in prepare_ohos.HAP_BRAND_MASTERS.items():
+                    data = master.read_bytes()
+                    if wrong_logo and resource.endswith("/brand-horizontal-dark.png"):
+                        data = (master.parent / "brand-horizontal-light.png").read_bytes()
+                    zf.writestr(resource, data)
                 for lib in prepare_ohos.REQUIRED_ABI_LIBRARIES:
                     zf.writestr(f"libs/arm64-v8a/{lib}", b"ELF")
                 if extra_x86_orphan:
@@ -456,6 +495,16 @@ class PrepareOhosTests(unittest.TestCase):
             self.assertEqual(summary["minAPIVersion"], 50000012)
             self.assertEqual(list(summary["abis"].keys()), ["arm64-v8a"])
             self.assertGreaterEqual(summary["catpawAssetCount"], 15)
+
+            for flag, message in (
+                ("wrong_logo", "brand resource"),
+                ("wrong_entry_icon", "unexpected icon"),
+                ("stale_dock", "barFloatingStyle"),
+            ):
+                bad_hap = tmp_dir / f"{flag}.hap"
+                write_hap(bad_hap, **{flag: True})
+                with self.assertRaisesRegex(ValueError, message):
+                    prepare_ohos.verify_hap_package(bad_hap)
 
             bad_api_hap = tmp_dir / "api17.hap"
             write_hap(bad_api_hap, min_api=50005017)

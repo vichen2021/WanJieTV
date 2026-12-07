@@ -1501,9 +1501,18 @@ class _SearchFixtureClient extends _MultiVideoFixtureClient {
     String keyword, {
     int maxConcurrency = CmsClient.defaultSearchConcurrency,
     void Function(CmsSite site, Object error)? onSourceError,
+    bool useCache = true,
+    void Function(int completed, int total, int hitSites, CmsSite site)?
+        onSiteProgress,
   }) async* {
     if (sites.isNotEmpty) {
       yield (sites.first, videos);
+      onSiteProgress?.call(
+        sites.length,
+        sites.length,
+        videos.isNotEmpty ? 1 : 0,
+        sites.first,
+      );
     }
   }
 }

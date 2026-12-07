@@ -36,11 +36,28 @@ public struct CmsDepot: Codable, Hashable, Identifiable, Sendable {
     public var name: String
     public var url: String
     public var subscriptionId: String
+    public var isPrivate: Bool
 
-    public init(name: String, url: String, subscriptionId: String = "") {
+    private enum CodingKeys: String, CodingKey {
+        case name
+        case url
+        case subscriptionId
+        case isPrivate
+    }
+
+    public init(name: String, url: String, subscriptionId: String = "", isPrivate: Bool = false) {
         self.name = name
         self.url = url
         self.subscriptionId = subscriptionId
+        self.isPrivate = isPrivate
+    }
+
+    public init(from decoder: Decoder) throws {
+        let container = try decoder.container(keyedBy: CodingKeys.self)
+        self.name = try container.decodeIfPresent(String.self, forKey: .name) ?? ""
+        self.url = try container.decodeIfPresent(String.self, forKey: .url) ?? ""
+        self.subscriptionId = try container.decodeIfPresent(String.self, forKey: .subscriptionId) ?? ""
+        self.isPrivate = try container.decodeIfPresent(Bool.self, forKey: .isPrivate) ?? false
     }
 }
 
@@ -94,6 +111,42 @@ public struct SubscriptionEntry: Codable, Hashable, Identifiable, Sendable {
 
     public var isEffectivelyPrivate: Bool {
         isPrivate || group.contains("隐私") || group.contains("私密")
+    }
+
+    /// Returns a public-export-safe copy with all private child VOD sites, private live sources,
+    /// and private depots stripped from `rawContent` and `depots`, or `nil` if the subscription itself is private.
+    public func sanitizedForPublicExport() -> SubscriptionEntry? {
+        guard !isEffectivelyPrivate else { return nil }
+        var copy = self
+        copy.isPrivate = false
+        copy.depots = depots.filter { !$0.isPrivate }
+        let sanitizedRaw = CmsParser.sanitizePublicRawConfig(rawContent, defaultGroup: group)
+        if !rawContent.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty
+            && sanitizedRaw.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty
+            && copy.depots.isEmpty
+        {
+            // All entries inside this subscription (e.g. a private single-site object or all-private array)
+            // were private -> omit the subscription completely from public export.
+            return nil
+        }
+        if sanitizedRaw != rawContent {
+            copy.rawContent = sanitizedRaw
+            if let parsed = try? CmsParser.parseConfig(
+                sanitizedRaw,
+                origin: url,
+                defaultGroup: group,
+                isPrivate: false,
+                subscriptionId: id,
+                defaultName: name
+            ) {
+                copy.siteCount = parsed.sites.count
+                copy.liveCount = parsed.lives.count
+            } else {
+                copy.siteCount = 0
+                copy.liveCount = 0
+            }
+        }
+        return copy
     }
 
     public func toDictionary() -> [String: Any] {
@@ -207,6 +260,7 @@ public struct CmsParse: Codable, Hashable, Identifiable, Sendable {
 
 public struct CmsSite: Codable, Hashable, Identifiable, Sendable {
     public static let statusOk = "ok"
+    public static let statusAndroidGateway = "android-gateway"
     public static let statusNeedsJar = "needs-jar"
     public static let statusUnsupportedType = "unsupported-type"
     public static let statusAdapterMissing = "adapter-missing"
@@ -216,8 +270,29 @@ public struct CmsSite: Codable, Hashable, Identifiable, Sendable {
     public static let statusCatPawNodeRequired = "catpaw-node-required"
     public static let maxExtSize = 128 * 1024
 
+    public static let scopedSiteKeyPrefix = "sub::"
+
+    public static func canonicalScopedKey(rawKey: String, subscriptionId: String) -> String {
+        let cleanRaw = rawKey.trimmingCharacters(in: .whitespacesAndNewlines)
+        let cleanSub = subscriptionId.trimmingCharacters(in: .whitespacesAndNewlines)
+        guard !cleanSub.isEmpty else { return cleanRaw }
+        if cleanRaw.hasPrefix(scopedSiteKeyPrefix) { return cleanRaw }
+        return "\(scopedSiteKeyPrefix)\(cleanSub)::\(cleanRaw)"
+    }
+
+    public static func parseScopedKey(_ siteKey: String) -> (subscriptionId: String, rawKey: String)? {
+        guard siteKey.hasPrefix(scopedSiteKeyPrefix) else { return nil }
+        let rest = siteKey.dropFirst(scopedSiteKeyPrefix.count)
+        guard let sep = rest.range(of: "::") else { return nil }
+        let subId = String(rest[..<sep.lowerBound])
+        let raw = String(rest[sep.upperBound...])
+        guard !subId.isEmpty, !raw.isEmpty else { return nil }
+        return (subId, raw)
+    }
+
     public var id: String { key }
     public var key: String
+    public var rawKey: String
     public var name: String
     public var type: Int
     public var api: String
@@ -236,6 +311,7 @@ public struct CmsSite: Codable, Hashable, Identifiable, Sendable {
 
     public init(
         key: String,
+        rawKey: String? = nil,
         name: String,
         type: Int,
         api: String,
@@ -253,6 +329,7 @@ public struct CmsSite: Codable, Hashable, Identifiable, Sendable {
         subscriptionId: String = ""
     ) {
         self.key = key
+        self.rawKey = rawKey ?? CmsSite.parseScopedKey(key)?.rawKey ?? key
         self.name = name
         self.type = type
         self.api = api
@@ -270,6 +347,50 @@ public struct CmsSite: Codable, Hashable, Identifiable, Sendable {
         self.subscriptionId = subscriptionId
     }
 
+    // Derived from device-local pairing when building the catalog. Never encode this in a subscription.
+    public internal(set) var gatewayPaired = false
+
+    var androidGatewayEligible: Bool {
+        guard rawKey != "mydrive", !isExtTooLarge else { return false }
+        if isCatPaw { return true }
+        guard type == 3 else { return false }
+        if isPythonSource || isGuardPortedSource { return true }
+        return !hasQuickJsAdapter && api.range(of: #"^csp_[A-Za-z0-9_$.]+$"#, options: .regularExpression) != nil
+    }
+
+    public var usesAndroidGateway: Bool {
+        gatewayPaired && androidGatewayEligible && !hasQuickJsAdapter
+    }
+
+    private enum CodingKeys: String, CodingKey {
+        case key, rawKey, name, type, api, playUrl, searchable, ext, extTooLarge
+        case requiresParser, rawExtension, jar, spider, headers, group, isPrivate, subscriptionId
+    }
+
+    public init(from decoder: Decoder) throws {
+        let c = try decoder.container(keyedBy: CodingKeys.self)
+        let decodedKey = try c.decode(String.self, forKey: .key)
+        self.key = decodedKey
+        self.rawKey = try c.decodeIfPresent(String.self, forKey: .rawKey)
+            ?? CmsSite.parseScopedKey(decodedKey)?.rawKey
+            ?? decodedKey
+        self.name = try c.decode(String.self, forKey: .name)
+        self.type = try c.decode(Int.self, forKey: .type)
+        self.api = try c.decode(String.self, forKey: .api)
+        self.playUrl = try c.decodeIfPresent(String.self, forKey: .playUrl) ?? ""
+        self.searchable = try c.decodeIfPresent(Bool.self, forKey: .searchable) ?? true
+        self.ext = try c.decodeIfPresent(String.self, forKey: .ext) ?? ""
+        self.extTooLarge = try c.decodeIfPresent(Bool.self, forKey: .extTooLarge) ?? false
+        self.requiresParser = try c.decodeIfPresent(Bool.self, forKey: .requiresParser) ?? false
+        self.rawExtension = try c.decodeIfPresent(String.self, forKey: .rawExtension)
+        self.jar = try c.decodeIfPresent(String.self, forKey: .jar) ?? ""
+        self.spider = try c.decodeIfPresent(String.self, forKey: .spider) ?? ""
+        self.headers = try c.decodeIfPresent([String: String].self, forKey: .headers) ?? [:]
+        self.group = try c.decodeIfPresent(String.self, forKey: .group) ?? "默认分组"
+        self.isPrivate = try c.decodeIfPresent(Bool.self, forKey: .isPrivate) ?? false
+        self.subscriptionId = try c.decodeIfPresent(String.self, forKey: .subscriptionId) ?? ""
+    }
+
     public var pluginReference: String {
         !jar.isEmpty ? jar : spider
     }
@@ -282,6 +403,8 @@ public struct CmsSite: Codable, Hashable, Identifiable, Sendable {
         let lower = api.trimmingCharacters(in: .whitespacesAndNewlines).lowercased()
         return lower.hasPrefix("http://") || lower.hasPrefix("https://")
     }
+
+    public var isHttpT4: Bool { type == 4 && isHttpApi }
 
     public var isM3uVodApi: Bool {
         api.trimmingCharacters(in: .whitespacesAndNewlines).lowercased().hasPrefix("m3u_vod://")
@@ -303,11 +426,21 @@ public struct CmsSite: Codable, Hashable, Identifiable, Sendable {
             || (type == 3 && isHttpApi && (cleanApiPath.hasSuffix(".js") || cleanApiPath.hasSuffix(".mjs")))
     }
 
+    public var isPythonSource: Bool {
+        guard type == 3 else { return false }
+        if ["csp_localscript.py", "csp_localpython"].contains(cleanApiPath) { return true }
+        if isHttpApi && cleanApiPath.hasSuffix(".py") { return true }
+        guard cleanApiPath.hasPrefix("py_"), let url = URL(string: ext) else { return false }
+        return ["http", "https"].contains(url.scheme?.lowercased() ?? "") && url.pathExtension.lowercased() == "py"
+    }
+
     public var isRemoteScriptSource: Bool {
         type == 3
             && isHttpApi
             && !cleanApiPath.hasSuffix(".jar")
             && !cleanApiPath.hasSuffix(".py")
+            && !cleanApiPath.hasSuffix(".dex")
+            && !cleanApiPath.hasSuffix(".so")
     }
 
     public var isDrpySource: Bool {
@@ -486,6 +619,8 @@ public struct CmsSite: Codable, Hashable, Identifiable, Sendable {
             || lower.hasSuffix(".mjs")
             || lower.hasSuffix(".jar")
             || lower.hasSuffix(".py")
+            || lower.hasSuffix(".dex")
+            || lower.hasSuffix(".so")
     }
 
     public var isNetdiskSite: Bool {
@@ -498,22 +633,27 @@ public struct CmsSite: Codable, Hashable, Identifiable, Sendable {
     }
 
     public var hasQuickJsAdapter: Bool {
-        isJavaScriptSource || isRemoteScriptSource || isDrpySource || isGuardPortedSource
+        isJavaScriptSource || isRemoteScriptSource || isDrpySource || isGuardPortedSource || isPythonSource
     }
 
     public var isEffectivelyPrivate: Bool {
         isPrivate || group.contains("隐私") || group.contains("私密")
     }
 
+    public var isLocalMediaLibrary: Bool {
+        subscriptionId.isEmpty && api.hasPrefix("emby://account/") && key == "emby_" + String(api.dropFirst("emby://account/".count))
+    }
+
     public var capabilityStatus: String {
+        if isLocalMediaLibrary { return Self.statusOk }
         if isExtTooLarge {
             return Self.statusExtTooLarge
         }
-        if key == "mydrive" {
+        if rawKey == "mydrive" {
             return Self.statusUnsupportedType
         }
         if isCatPaw {
-            return Self.statusCatPawNodeRequired
+            return usesAndroidGateway ? Self.statusAndroidGateway : Self.statusCatPawNodeRequired
         }
         if (type == 3 || isScriptOrJarApi) && hasQuickJsAdapter {
             return Self.statusOk
@@ -521,6 +661,7 @@ public struct CmsSite: Codable, Hashable, Identifiable, Sendable {
         if isM3uVodApi || (type == 4 && isHttpApi) {
             return Self.statusOk
         }
+        if usesAndroidGateway { return Self.statusAndroidGateway }
         if (type == 3 || isScriptOrJarApi) && isNetdiskSite {
             return Self.statusAdapterMissing
         }
@@ -537,7 +678,7 @@ public struct CmsSite: Codable, Hashable, Identifiable, Sendable {
     }
 
     public var supported: Bool {
-        capabilityStatus == Self.statusOk
+        [Self.statusOk, Self.statusAndroidGateway].contains(capabilityStatus)
     }
 
     public static func capabilityReason(_ status: String) -> String {
@@ -545,9 +686,11 @@ public struct CmsSite: Codable, Hashable, Identifiable, Sendable {
         case statusOk:
             return "正常可用"
         case statusCatPawNodeRequired:
-            return "此线路依赖 Node.js CatPaw 本机服务包，Apple TV (tvOS) 暂不支持运行此类服务包"
+            return "请先在 Android 端安装 CatPaw 服务包，并在 Apple TV「订阅与片源」中配对该设备"
+        case statusAndroidGateway:
+            return "已连接 Android 蜘蛛网关"
         case statusNeedsJar:
-            return "此来源依赖 Android JAR / 原生插件运行环境，Apple TV 暂不支持"
+            return "Android JAR / 原生插件需要在设置的「订阅与片源」中配对 Android 蜘蛛网关"
         case statusUnsupportedType:
             return "暂不支持此类型来源，已保留在列表中"
         case statusAdapterMissing:
@@ -721,6 +864,9 @@ public struct CmsVideo: Codable, Hashable, Identifiable, Sendable {
     public var id: String
     public var title: String
     public var poster: String
+    public var backdrop: String?
+    public var tmdb: TmdbReference?
+    public var clearLogo: String?
     public var remarks: String
     public var year: String
     public var area: String
@@ -736,6 +882,9 @@ public struct CmsVideo: Codable, Hashable, Identifiable, Sendable {
         id: String,
         title: String,
         poster: String = "",
+        backdrop: String? = nil,
+        clearLogo: String? = nil,
+        tmdb: TmdbReference? = nil,
         remarks: String = "",
         year: String = "",
         area: String = "",
@@ -750,6 +899,9 @@ public struct CmsVideo: Codable, Hashable, Identifiable, Sendable {
         self.id = id
         self.title = title
         self.poster = poster
+        self.backdrop = backdrop
+        self.clearLogo = clearLogo
+        self.tmdb = tmdb
         self.remarks = remarks
         self.year = year
         self.area = area
@@ -822,7 +974,7 @@ public struct LiveSource: Codable, Hashable, Identifiable, Sendable {
 
     public var supported: Bool {
         if !inlineContent.isEmpty { return true }
-        if let plugin = plugin { return plugin.hasQuickJsAdapter }
+        if let plugin = plugin { return plugin.hasQuickJsAdapter && !plugin.isDrpySource && !plugin.isGuardPortedSource && !plugin.isExtTooLarge }
         let u = url.trimmingCharacters(in: .whitespacesAndNewlines)
         if u.isEmpty { return false }
         if u.hasPrefix("data:") { return u.contains("base64,") }
@@ -879,25 +1031,197 @@ public struct LiveGroup: Codable, Hashable, Identifiable, Sendable {
     }
 }
 
+/// Complete site-ownership metadata across ALL subscriptions (enabled, disabled, public, and private),
+/// enabling order-independent site identity resolution, legacy ambiguity detection, and strict private isolation.
+public struct SiteOwnershipRecord: Codable, Hashable, Sendable {
+    public var canonicalKey: String
+    public var rawKey: String
+    public var subscriptionId: String
+    public var subscriptionName: String
+    public var siteName: String
+    public var isEnabled: Bool
+    public var isPrivate: Bool
+    public var isSupported: Bool
+    public var unsupportedReason: String
+
+    public init(
+        canonicalKey: String,
+        rawKey: String,
+        subscriptionId: String,
+        subscriptionName: String = "",
+        siteName: String,
+        isEnabled: Bool,
+        isPrivate: Bool,
+        isSupported: Bool,
+        unsupportedReason: String = ""
+    ) {
+        self.canonicalKey = canonicalKey
+        self.rawKey = rawKey
+        self.subscriptionId = subscriptionId
+        self.subscriptionName = subscriptionName
+        self.siteName = siteName
+        self.isEnabled = isEnabled
+        self.isPrivate = isPrivate
+        self.isSupported = isSupported
+        self.unsupportedReason = unsupportedReason
+    }
+}
+
 public struct CmsConfig: Codable, Hashable, Sendable {
     public var sites: [CmsSite]
     public var lives: [LiveSource]
     public var depots: [CmsDepot]
     public var parses: [CmsParse]
     public var spider: String
+    public var siteOwners: [SiteOwnershipRecord]
+    public var privateSubscriptionIds: Set<String>
+    public var publicSubscriptionIds: Set<String>
+    public var unhydratedPublicSubscriptionIds: Set<String>
+    public var knownPrivateSiteKeys: Set<String>
+    public var ambiguousLegacyRawKeys: Set<String>
 
     public init(
         sites: [CmsSite] = [],
         lives: [LiveSource] = [],
         depots: [CmsDepot] = [],
         parses: [CmsParse] = [],
-        spider: String = ""
+        spider: String = "",
+        siteOwners: [SiteOwnershipRecord] = [],
+        privateSubscriptionIds: Set<String> = [],
+        publicSubscriptionIds: Set<String> = [],
+        unhydratedPublicSubscriptionIds: Set<String> = [],
+        knownPrivateSiteKeys: Set<String> = [],
+        ambiguousLegacyRawKeys: Set<String> = []
     ) {
         self.sites = sites
         self.lives = lives
         self.depots = depots
         self.parses = parses
         self.spider = spider
+        self.siteOwners = siteOwners
+        self.privateSubscriptionIds = privateSubscriptionIds
+        self.publicSubscriptionIds = publicSubscriptionIds
+        self.unhydratedPublicSubscriptionIds = unhydratedPublicSubscriptionIds
+        self.knownPrivateSiteKeys = knownPrivateSiteKeys
+        self.ambiguousLegacyRawKeys = ambiguousLegacyRawKeys
+    }
+
+    private enum CodingKeys: String, CodingKey {
+        case sites, lives, depots, parses, spider, siteOwners, privateSubscriptionIds
+        case publicSubscriptionIds, unhydratedPublicSubscriptionIds, knownPrivateSiteKeys, ambiguousLegacyRawKeys
+    }
+
+    public init(from decoder: Decoder) throws {
+        let c = try decoder.container(keyedBy: CodingKeys.self)
+        self.sites = try c.decodeIfPresent([CmsSite].self, forKey: .sites) ?? []
+        self.lives = try c.decodeIfPresent([LiveSource].self, forKey: .lives) ?? []
+        self.depots = try c.decodeIfPresent([CmsDepot].self, forKey: .depots) ?? []
+        self.parses = try c.decodeIfPresent([CmsParse].self, forKey: .parses) ?? []
+        self.spider = try c.decodeIfPresent(String.self, forKey: .spider) ?? ""
+        self.siteOwners = try c.decodeIfPresent([SiteOwnershipRecord].self, forKey: .siteOwners) ?? []
+        self.privateSubscriptionIds = try c.decodeIfPresent(Set<String>.self, forKey: .privateSubscriptionIds) ?? []
+        self.publicSubscriptionIds = try c.decodeIfPresent(Set<String>.self, forKey: .publicSubscriptionIds) ?? []
+        self.unhydratedPublicSubscriptionIds = try c.decodeIfPresent(Set<String>.self, forKey: .unhydratedPublicSubscriptionIds) ?? []
+        self.knownPrivateSiteKeys = try c.decodeIfPresent(Set<String>.self, forKey: .knownPrivateSiteKeys) ?? []
+        self.ambiguousLegacyRawKeys = try c.decodeIfPresent(Set<String>.self, forKey: .ambiguousLegacyRawKeys) ?? []
+    }
+
+    public var effectiveSiteOwners: [SiteOwnershipRecord] {
+        if !siteOwners.isEmpty {
+            return siteOwners
+        }
+        return sites.map { s in
+            SiteOwnershipRecord(
+                canonicalKey: s.key,
+                rawKey: s.rawKey,
+                subscriptionId: s.subscriptionId,
+                subscriptionName: "",
+                siteName: s.name,
+                isEnabled: true,
+                isPrivate: s.isEffectivelyPrivate,
+                isSupported: s.supported,
+                unsupportedReason: s.unsupportedReason
+            )
+        }
+    }
+
+    /// Returns `true` when `recordSiteKey` belongs to (or conservatively could belong to) a private
+    /// subscription/site, including subscriptions that were later deleted locally.
+    public func isPrivateSiteKey(_ recordSiteKey: String) -> Bool {
+        let clean = recordSiteKey.trimmingCharacters(in: .whitespacesAndNewlines)
+        guard !clean.isEmpty else { return false }
+
+        if knownPrivateSiteKeys.contains(clean) {
+            return true
+        }
+
+        let owners = effectiveSiteOwners
+        if let exact = owners.first(where: { $0.canonicalKey == clean }) {
+            return exact.isPrivate
+        }
+        if let legacyDisambig = owners.first(where: {
+            !$0.subscriptionId.isEmpty && "\($0.rawKey)_\($0.subscriptionId)" == clean
+        }) {
+            return legacyDisambig.isPrivate
+        }
+        if let parsed = CmsSite.parseScopedKey(clean) {
+            if privateSubscriptionIds.contains(parsed.subscriptionId) {
+                return true
+            }
+            if let byPair = owners.first(where: {
+                $0.subscriptionId == parsed.subscriptionId && $0.rawKey == parsed.rawKey
+            }) {
+                return byPair.isPrivate
+            }
+            return false
+        }
+        for privSubId in privateSubscriptionIds where !privSubId.isEmpty && clean.hasSuffix("_\(privSubId)") {
+            return true
+        }
+        let byRaw = owners.filter { $0.rawKey == clean }
+        if !byRaw.isEmpty && byRaw.contains(where: { $0.isPrivate }) {
+            // Conservatively hide bare legacy keys that match any private owner (including ambiguous private/public pairs).
+            return true
+        }
+        return false
+    }
+
+    /// Fail-closed display policy for ordinary public UI surfaces (Discover Continue Watching,
+    /// Library History/Favorites, Ambient Backdrop & poster fetching).
+    /// Only returns `true` when `recordSiteKey` is positively confirmed to belong to a public
+    /// subscription/site on this device — unknown/foreign or deleted-private origins stay hidden.
+    public func isPublicDisplayAllowed(_ recordSiteKey: String) -> Bool {
+        let clean = recordSiteKey.trimmingCharacters(in: .whitespacesAndNewlines)
+        guard !clean.isEmpty else { return false }
+        if isPrivateSiteKey(clean) {
+            return false
+        }
+
+        let owners = effectiveSiteOwners
+        if let exact = owners.first(where: { $0.canonicalKey == clean }) {
+            return !exact.isPrivate
+        }
+        if let legacyDisambig = owners.first(where: {
+            !$0.subscriptionId.isEmpty && "\($0.rawKey)_\($0.subscriptionId)" == clean
+        }) {
+            return !legacyDisambig.isPrivate
+        }
+        if let parsed = CmsSite.parseScopedKey(clean) {
+            if let byPair = owners.first(where: {
+                $0.subscriptionId == parsed.subscriptionId && $0.rawKey == parsed.rawKey
+            }) {
+                return !byPair.isPrivate
+            }
+            // Only allow unhydrated URL-only Keychain-recovered public subscriptions waiting for startup
+            // refresh. Once a public subscription IS hydrated, removed (e.g. formerly private) child sites
+            // MUST NOT regain public display eligibility merely because their parent subscription is public!
+            return unhydratedPublicSubscriptionIds.contains(parsed.subscriptionId)
+        }
+        let byRaw = owners.filter { $0.rawKey == clean }
+        if !byRaw.isEmpty {
+            return !byRaw.contains(where: { $0.isPrivate })
+        }
+        return false
     }
 
     public var availableSites: [CmsSite] {
@@ -912,8 +1236,21 @@ public struct CmsConfig: Codable, Hashable, Sendable {
         sites.filter { !$0.supported }
     }
 
-    public var supportedLives: [LiveSource] {
+    public var allSupportedLives: [LiveSource] {
         lives.filter { $0.supported }
+    }
+
+    public var publicSupportedLives: [LiveSource] {
+        lives.filter { $0.supported && !$0.isEffectivelyPrivate }
+    }
+
+    /// Default live source list follows the public-visible scope.
+    public var supportedLives: [LiveSource] {
+        publicSupportedLives
+    }
+
+    public var publicDepots: [CmsDepot] {
+        depots.filter { !$0.isPrivate }
     }
 
     public var isMultiDepotOnly: Bool {
@@ -1247,6 +1584,8 @@ public struct ResolvedPlayback: Hashable, Sendable {
     public var isProxied: Bool
     public var kernelLabel: String
     public var resolutionBadge: String
+    public var rangeProxyResourceId: String?
+    public var headerProxySessionId: String?
 
     public init(
         originalUrl: String,
@@ -1254,7 +1593,9 @@ public struct ResolvedPlayback: Hashable, Sendable {
         headers: [String: String] = [:],
         isProxied: Bool = false,
         kernelLabel: String = "AVKit 硬解",
-        resolutionBadge: String = ""
+        resolutionBadge: String = "",
+        rangeProxyResourceId: String? = nil,
+        headerProxySessionId: String? = nil
     ) {
         self.originalUrl = originalUrl
         self.playableUrl = playableUrl
@@ -1262,5 +1603,7 @@ public struct ResolvedPlayback: Hashable, Sendable {
         self.isProxied = isProxied
         self.kernelLabel = kernelLabel
         self.resolutionBadge = resolutionBadge
+        self.rangeProxyResourceId = rangeProxyResourceId
+        self.headerProxySessionId = headerProxySessionId
     }
 }

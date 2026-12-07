@@ -189,6 +189,12 @@ final class SpiderGatewayServer implements Closeable {
         return "Marco Movie Android 网关";
     }
 
+    void clearCachedEngines() {
+        if (dispatcher instanceof AndroidSpiderDispatcher) {
+            ((AndroidSpiderDispatcher) dispatcher).clearCachedEngines();
+        }
+    }
+
     static String ensureToken(MainActivity a) {
         if (a == null || a.prefs == null) return generateToken();
         String existing = a.prefs.getString(Prefs.SPIDER_GATEWAY_TOKEN, "").trim();
@@ -650,7 +656,7 @@ final class SpiderGatewayServer implements Closeable {
                     .append("\r\nContent-Type: ")
                     .append(ctype)
                     .append("\r\nConnection: close\r\n");
-            long len = conn.getContentLengthLong();
+            long len = CloudMediaProxy.parseContentLengthHeader(conn);
             if (len >= 0) head.append("Content-Length: ").append(len).append("\r\n");
             String cr = conn.getHeaderField("Content-Range");
             if (cr != null && !cr.isEmpty()) {
@@ -1027,6 +1033,10 @@ final class SpiderGatewayServer implements Closeable {
 
         @Override
         public void close() {
+            clearCachedEngines();
+        }
+
+        void clearCachedEngines() {
             List<SourceEngine> toClose;
             synchronized (remoteCache) {
                 toClose = new ArrayList<SourceEngine>(remoteCache.values());

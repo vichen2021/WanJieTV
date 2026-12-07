@@ -72,9 +72,72 @@ private func quickJsNativeClosureCallback(
     return bridge.handleNativeCallback(ctx: ctx, argc: argc, argv: argv, magic: magic)
 }
 
+/// QuickJS uses recursive C calls while compiling large spiders. A dispatch queue
+/// can run synchronously on the caller's much smaller system worker stack.
+private final class QuickJSWorker {
+    private final class State: @unchecked Sendable {
+        let condition = NSCondition()
+        var jobs: [() -> Void] = []
+        var finished = false
+
+        func run() {
+            while true {
+                condition.lock()
+                while jobs.isEmpty && !finished { condition.wait() }
+                if jobs.isEmpty { condition.unlock(); return }
+                let job = jobs.removeFirst()
+                condition.unlock()
+                autoreleasepool { job() }
+            }
+        }
+    }
+
+    private let state = State()
+    private let thread: Thread
+
+    init() {
+        let state = self.state
+        thread = Thread { state.run() }
+        thread.name = "MarcoMovie QuickJS"
+        thread.stackSize = 8 * 1024 * 1024
+        thread.start()
+    }
+
+    deinit {
+        state.condition.lock()
+        state.finished = true
+        state.condition.signal()
+        state.condition.unlock()
+    }
+
+    func sync<T>(_ work: @escaping () -> T) -> T {
+        if Thread.current === thread { return work() }
+        let done = DispatchSemaphore(value: 0)
+        var result: T?
+        var pending: (() -> T)? = work
+        state.condition.lock()
+        state.jobs.append {
+            result = pending!()
+            // A close operation may capture an owner already in deinit.
+            // Drop the worker's capture before releasing that caller.
+            pending = nil
+            done.signal()
+        }
+        state.condition.signal()
+        state.condition.unlock()
+        done.wait()
+        return result!
+    }
+
+    func sync<T>(_ work: @escaping () throws -> T) throws -> T {
+        let result: Result<T, Error> = sync { Result { try work() } }
+        return try result.get()
+    }
+}
+
 /// Thread-safe, memory-bounded, deadline-enforced Swift wrapper around QuickJS-NG (`CQuickJS`).
 public final class QuickJSBridge: @unchecked Sendable {
-    private let queue = DispatchQueue(label: "com.pilipala.marcoMovie.tv.quickjs")
+    private let queue = QuickJSWorker()
     private let httpQueue = DispatchQueue(label: "com.pilipala.marcoMovie.tv.quickjs.http", attributes: .concurrent)
     private var runtime: OpaquePointer?
     private var context: OpaquePointer?
@@ -166,7 +229,7 @@ public final class QuickJSBridge: @unchecked Sendable {
             }
         }
 
-        try queue.sync {
+        try queue.sync { [self] in
             guard let rt = JS_NewRuntime() else {
                 throw MarcoError.scriptExecutionFailed("Failed to allocate QuickJS runtime")
             }
@@ -191,7 +254,7 @@ public final class QuickJSBridge: @unchecked Sendable {
     }
 
     public func close() {
-        queue.sync {
+        queue.sync { [self] in
             guard !disposed else { return }
             disposed = true
             assetReader = nil
@@ -208,7 +271,7 @@ public final class QuickJSBridge: @unchecked Sendable {
     }
 
     public func registerModule(name: String, source: String) {
-        queue.sync {
+        queue.sync { [self] in
             moduleRegistry[name] = source
         }
     }
@@ -218,7 +281,7 @@ public final class QuickJSBridge: @unchecked Sendable {
         headers: [String: String] = [:],
         localModules: [String: String] = [:]
     ) {
-        queue.sync {
+        queue.sync { [self] in
             self.originUrlString = origin
             self.defaultOriginHeaders = headers
             self.localModules = localModules
@@ -229,7 +292,7 @@ public final class QuickJSBridge: @unchecked Sendable {
         artifactBytes: Data,
         assetReader: @escaping (String) -> String?
     ) {
-        queue.sync {
+        queue.sync { [self] in
             self.artifactBytes = artifactBytes
             self.assetReader = assetReader
         }
@@ -242,7 +305,7 @@ public final class QuickJSBridge: @unchecked Sendable {
         asModule: Bool = false,
         timeoutSeconds: TimeInterval = 8.0
     ) throws -> String {
-        try queue.sync {
+        try queue.sync { [self] in
             guard !disposed, let rt = runtime, let ctx = context else {
                 throw MarcoError.scriptExecutionFailed("QuickJS runtime already closed")
             }
@@ -272,7 +335,7 @@ public final class QuickJSBridge: @unchecked Sendable {
         arguments: [Any] = [],
         timeoutSeconds: TimeInterval = 10.0
     ) throws -> String {
-        try queue.sync {
+        try queue.sync { [self] in
             guard !disposed, let rt = runtime, let ctx = context else {
                 throw MarcoError.scriptExecutionFailed("QuickJS runtime already closed")
             }
@@ -923,9 +986,9 @@ public final class QuickJSBridge: @unchecked Sendable {
             let method = ((options["method"] as? String) ?? "GET").uppercased()
             var headers: [String: String] = [:]
             if !defaultOriginHeaders.isEmpty,
-               let targetHost = URL(string: CmsParser.normalizeUrl(resolvedUrlStr))?.host?.lowercased(),
-               let originHost = URL(string: CmsParser.normalizeUrl(originUrlString))?.host?.lowercased(),
-               targetHost == originHost
+               let target = URL(string: CmsParser.normalizeUrl(resolvedUrlStr)),
+               let origin = URL(string: CmsParser.normalizeUrl(originUrlString)),
+               CmsParser.sameHTTPOrigin(origin, target)
             {
                 headers = defaultOriginHeaders
             }

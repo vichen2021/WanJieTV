@@ -364,18 +364,6 @@ public final class StartSpecBanner extends LinearLayout {
                             0xeb122640,
                             0x660a84ff,
                             0xff64d2ff));
-        } else if (hasToken(lower, "hdr10") || hasToken(lower, "hdr")) {
-            out.put(
-                    "dynamic_range",
-                    new Badge(
-                            "dr_hdr10",
-                            hasToken(lower, "hdr10") ? "HDR10" : "HDR",
-                            "dynamic_range",
-                            22,
-                            0x2e0a84ff,
-                            0xeb122640,
-                            0x660a84ff,
-                            0xff64d2ff));
         } else if (hasToken(lower, "hlg")) {
             out.put(
                     "dynamic_range",
@@ -384,6 +372,18 @@ public final class StartSpecBanner extends LinearLayout {
                             "HLG",
                             "dynamic_range",
                             23,
+                            0x2e0a84ff,
+                            0xeb122640,
+                            0x660a84ff,
+                            0xff64d2ff));
+        } else if (hasToken(lower, "hdr10") || hasToken(lower, "hdr")) {
+            out.put(
+                    "dynamic_range",
+                    new Badge(
+                            "dr_hdr10",
+                            hasToken(lower, "hdr10") ? "HDR10" : "HDR",
+                            "dynamic_range",
+                            22,
                             0x2e0a84ff,
                             0xeb122640,
                             0x660a84ff,
@@ -454,7 +454,10 @@ public final class StartSpecBanner extends LinearLayout {
                             0xeb28282e,
                             0x3bffffff,
                             0xfff5f5f7));
-        } else if (hasToken(lower, "ac3") || hasToken(lower, "dd5.1")) {
+        } else if (hasToken(lower, "ac3")
+                || hasToken(lower, "dd5.1")
+                || lower.contains("dd 5.1")
+                || hasToken(lower, "dd")) {
             out.put(
                     "audio",
                     new Badge(
@@ -579,6 +582,18 @@ public final class StartSpecBanner extends LinearLayout {
                             0xeb222228,
                             0x29ffffff,
                             0xffd1d1da));
+        } else if (hasToken(lower, "vp9") || hasToken(lower, "vp09")) {
+            out.put(
+                    "codec",
+                    new Badge(
+                            "codec_vp9",
+                            "VP9",
+                            "codec",
+                            43,
+                            0x29787884,
+                            0xeb222228,
+                            0x29ffffff,
+                            0xffd1d1da));
         }
 
         return out;
@@ -611,7 +626,9 @@ public final class StartSpecBanner extends LinearLayout {
     private boolean reducedTransparency;
     private boolean shownForCurrentEpisode;
     private boolean pendingReveal;
+    private boolean scheduledReveal;
     private boolean activeDisplay;
+    private boolean miniModeSuppressed;
     private boolean topControlsVisible;
     private int safeLeftPx;
     private int safeTopPx;
@@ -620,6 +637,14 @@ public final class StartSpecBanner extends LinearLayout {
 
     public static boolean shouldDeferReveal(boolean topControlsVisible) {
         return topControlsVisible;
+    }
+
+    public static boolean shouldRevealOnControlsHidden(
+            boolean controlsVisible,
+            boolean pendingReveal,
+            boolean hasBadges,
+            boolean miniModeSuppressed) {
+        return !controlsVisible && pendingReveal && hasBadges && !miniModeSuppressed;
     }
 
     private final Runnable showRunnable = this::revealNow;
@@ -664,6 +689,20 @@ public final class StartSpecBanner extends LinearLayout {
         }
     }
 
+    public void setMiniModeSuppressed(boolean suppressed) {
+        this.miniModeSuppressed = suppressed;
+        if (suppressed) {
+            if (scheduledReveal) {
+                pendingReveal = true;
+            }
+            cancel();
+        }
+    }
+
+    public boolean isMiniModeSuppressed() {
+        return miniModeSuppressed;
+    }
+
     public void updateSafeLayout(int safeLeft, int safeTop, int topHeaderBottom) {
         this.safeLeftPx = Math.max(0, safeLeft);
         this.safeTopPx = Math.max(0, safeTop);
@@ -673,16 +712,31 @@ public final class StartSpecBanner extends LinearLayout {
 
     public void onControlsVisibilityChanged(boolean controlsVisible) {
         this.topControlsVisible = controlsVisible;
-        if (controlsVisible && activeDisplay) {
-            // Immediately yield top-left space to PlayerChrome's back button & inline badge row.
+        if (miniModeSuppressed) {
             cancel();
+            return;
+        }
+        if (controlsVisible) {
+            if (activeDisplay) {
+                // Immediately yield top-left space to PlayerChrome's back button & inline badge
+                // row.
+                cancel();
+            } else if (scheduledReveal) {
+                removeCallbacks(showRunnable);
+                scheduledReveal = false;
+                pendingReveal = true;
+            }
         } else {
             applyLayoutMargins();
-            if (!controlsVisible && pendingReveal && !latestBadges.isEmpty()) {
+            if (!controlsVisible
+                    && pendingReveal
+                    && !miniModeSuppressed
+                    && !latestBadges.isEmpty()) {
                 pendingReveal = false;
                 renderPills(latestBadges);
                 removeCallbacks(showRunnable);
                 removeCallbacks(hideRunnable);
+                scheduledReveal = true;
                 postDelayed(showRunnable, DELAY_MS);
             }
         }
@@ -691,6 +745,7 @@ public final class StartSpecBanner extends LinearLayout {
     public void resetEpisode() {
         shownForCurrentEpisode = false;
         pendingReveal = false;
+        scheduledReveal = false;
         latestBadges.clear();
         cancel();
     }
@@ -699,6 +754,7 @@ public final class StartSpecBanner extends LinearLayout {
         removeCallbacks(showRunnable);
         removeCallbacks(hideRunnable);
         animate().withEndAction(null).cancel();
+        scheduledReveal = false;
         activeDisplay = false;
         setVisibility(View.GONE);
         setAlpha(0f);
@@ -729,6 +785,10 @@ public final class StartSpecBanner extends LinearLayout {
             boolean miniMode,
             boolean controlsVisible) {
         this.topControlsVisible = controlsVisible;
+        this.miniModeSuppressed = miniMode;
+        if (miniMode) {
+            cancel();
+        }
         if (videoWidth <= 0 || videoHeight <= 0) return;
         List<Badge> badges =
                 fuseSpecBadges(trackBadges, videoWidth, videoHeight, lineName, episodeName);
@@ -741,11 +801,13 @@ public final class StartSpecBanner extends LinearLayout {
         renderPills(badges);
         removeCallbacks(showRunnable);
         removeCallbacks(hideRunnable);
+        scheduledReveal = false;
         if (shouldDeferReveal(controlsVisible)) {
             pendingReveal = true;
             return;
         }
         pendingReveal = false;
+        scheduledReveal = true;
         postDelayed(showRunnable, DELAY_MS);
     }
 
@@ -795,6 +857,12 @@ public final class StartSpecBanner extends LinearLayout {
     }
 
     private void revealNow() {
+        scheduledReveal = false;
+        if (miniModeSuppressed) {
+            pendingReveal = true;
+            cancel();
+            return;
+        }
         if (latestBadges.isEmpty()) return;
         if (shouldDeferReveal(topControlsVisible)) {
             // Controls are still visible on entry; defer reveal until they auto-hide so the

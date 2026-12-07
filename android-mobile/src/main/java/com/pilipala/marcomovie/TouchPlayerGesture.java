@@ -232,6 +232,10 @@ final class TouchPlayerGesture implements View.OnTouchListener {
                     return;
                 }
                 if (a.playerLocked) return;
+                if (a.foldableTabletop != null && a.foldableTabletop.isTabletopActive()) {
+                    a.foldableTabletop.onUpperStageSingleTap();
+                    return;
+                }
                 a.showControls(!a.controlsVisible);
             }
 
@@ -602,8 +606,14 @@ final class TouchPlayerGesture implements View.OnTouchListener {
     }
 
     private int effectiveHostHeight() {
-        if (a.root != null && a.root.getHeight() > 0) return a.root.getHeight();
-        return Math.max(1, a.windowHeight());
+        int rawH =
+                (a.root != null && a.root.getHeight() > 0)
+                        ? a.root.getHeight()
+                        : Math.max(1, a.windowHeight());
+        if (a.foldableTabletop != null && a.foldableTabletop.isTabletopActive()) {
+            return Math.max(1, a.foldableTabletop.effectiveVideoStageHeight(rawH));
+        }
+        return rawH;
     }
 
     void updateSafeTop(int safeTopPx) {
@@ -717,6 +727,14 @@ final class TouchPlayerGesture implements View.OnTouchListener {
         PlayerGestureStateMachine.Config cfg = fsm.config();
         cfg.doubleTapCenter = PlayerHudPrefs.getDoubleTapCenter(a);
         cfg.doubleTapSides = PlayerHudPrefs.getDoubleTapSides(a);
+        android.content.SharedPreferences prefs = a.mobilePrefs();
+        cfg.doubleTapLeft = prefs.getString("gesture_tap_left", null);
+        cfg.doubleTapCenter = prefs.getString("gesture_tap_center", cfg.doubleTapCenter);
+        cfg.doubleTapRight = prefs.getString("gesture_tap_right", null);
+        cfg.holdSpeed = prefs.getFloat(Prefs.LONG_PRESS_SPEED, 2f);
+        cfg.holdLeft = prefs.getString("gesture_hold_left", "speed");
+        cfg.holdCenter = prefs.getString("gesture_hold_center", "speed");
+        cfg.holdRight = prefs.getString("gesture_hold_right", "speed");
         cfg.longPressRestoreMode = PlayerHudPrefs.getLongPressRestoreMode(a);
         boolean reducedTransparency =
                 a.prefs != null && a.prefs.getBoolean(Prefs.REDUCED_TRANSPARENCY, false);
@@ -898,7 +916,9 @@ final class TouchPlayerGesture implements View.OnTouchListener {
         return isTouchInsideView(a.playerChrome.dock, localX, localY, rootLeft, rootTop)
                 || isTouchInsideView(a.playerChrome.heading, localX, localY, rootLeft, rootTop)
                 || isTouchInsideView(a.playerChrome.progress, localX, localY, rootLeft, rootTop)
-                || isTouchInsideView(a.playerChrome.lockBtn, localX, localY, rootLeft, rootTop);
+                || isTouchInsideView(a.playerChrome.lockBtn, localX, localY, rootLeft, rootTop)
+                || isTouchInsideView(
+                        a.playerChrome.portraitSideRail, localX, localY, rootLeft, rootTop);
     }
 
     @SuppressWarnings("deprecation")
@@ -955,7 +975,15 @@ final class TouchPlayerGesture implements View.OnTouchListener {
         env.durationMs =
                 a.player != null && a.prepared ? Math.max(0, a.player.getDuration()) : durationMs;
         env.controlsVisible = a.controlsVisible;
-        env.startedInsideControls = downEvent && isTouchInsideControls(localX, localY);
+        boolean insideLowerFoldDeck =
+                downEvent
+                        && a.foldableTabletop != null
+                        && a.foldableTabletop.isTabletopActive()
+                        && localY
+                                > a.foldableTabletop.effectiveVideoStageHeight(
+                                        effectiveHostHeight());
+        env.startedInsideControls =
+                downEvent && (insideLowerFoldDeck || isTouchInsideControls(localX, localY));
         env.userNormalSpeed = a.prefs != null ? a.prefs.getFloat(Prefs.PLAY_SPEED, 1.0f) : 1.0f;
         return env;
     }

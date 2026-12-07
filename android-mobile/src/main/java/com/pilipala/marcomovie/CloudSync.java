@@ -8,6 +8,7 @@ import java.lang.ref.WeakReference;
 import java.net.HttpURLConnection;
 import java.net.URI;
 import java.net.URL;
+import java.net.URLDecoder;
 import java.nio.charset.StandardCharsets;
 import java.util.ArrayList;
 import java.util.Collections;
@@ -25,8 +26,12 @@ import java.util.concurrent.Executors;
 import java.util.concurrent.Future;
 import java.util.concurrent.TimeUnit;
 import java.util.concurrent.TimeoutException;
+import java.util.regex.Matcher;
+import java.util.regex.Pattern;
+import okhttp3.MediaType;
 import okhttp3.OkHttpClient;
 import okhttp3.Request;
+import okhttp3.RequestBody;
 import okhttp3.Response;
 import okhttp3.ResponseBody;
 import org.json.JSONArray;
@@ -53,9 +58,23 @@ final class CloudSync {
     static final OkHttpClient MKCOL_CLIENT =
             new OkHttpClient.Builder()
                     .connectTimeout(10, TimeUnit.SECONDS)
-                    .readTimeout(10, TimeUnit.SECONDS)
+                    .readTimeout(15, TimeUnit.SECONDS)
+                    .writeTimeout(15, TimeUnit.SECONDS)
                     .followRedirects(false)
+                    .followSslRedirects(false)
                     .build();
+    private static final String JIANGUOYUN_DEFAULT_SANDBOX = "\u6211\u7684\u575a\u679c\u4e91";
+    private static final byte[] PROPFIND_COLLECTIONS_XML =
+            ("<?xml version=\"1.0\" encoding=\"utf-8\"?>"
+                            + "<d:propfind xmlns:d=\"DAV:\">"
+                            + "<d:prop><d:resourcetype/></d:prop>"
+                            + "</d:propfind>")
+                    .getBytes(StandardCharsets.UTF_8);
+    private static final Pattern DAV_HREF_PATTERN =
+            Pattern.compile(
+                    "<(?:[A-Za-z0-9_-]+:)?href[^>]*>(.*?)</(?:[A-Za-z0-9_-]+:)?href>",
+                    Pattern.CASE_INSENSITIVE | Pattern.DOTALL);
+    static volatile String TEST_JIANGUOYUN_HOST_OVERRIDE;
     private static final Set<String> NO_CONDITIONAL_WRITE_HOSTS =
             Collections.synchronizedSet(new HashSet<>());
     private static final ThreadLocal<ExecutorService> ACTIVE_SERIAL_EXECUTOR = new ThreadLocal<>();
@@ -147,6 +166,12 @@ final class CloudSync {
         }
 
         synchronized long computeDelayMs(long nowMs, boolean immediate) {
+            return computeDelayMs(nowMs, immediate, 5);
+        }
+
+        synchronized long computeDelayMs(long nowMs, boolean immediate, int minutes) {
+            long minIntervalMs =
+                    minutes >= 1 && minutes <= 60 ? minutes * 60000L : NORMAL_MIN_INTERVAL_MS;
             if (consecutiveFailures > 0) {
                 long backoff = backoffMsForFailures(consecutiveFailures);
                 long elapsed = lastAutoPushMs > 0L ? Math.max(0L, nowMs - lastAutoPushMs) : backoff;
@@ -160,8 +185,8 @@ final class CloudSync {
             }
             if (lastAutoPushMs > 0L) {
                 long elapsed = Math.max(0L, nowMs - lastAutoPushMs);
-                if (elapsed < NORMAL_MIN_INTERVAL_MS) {
-                    return NORMAL_MIN_INTERVAL_MS - elapsed;
+                if (elapsed < minIntervalMs) {
+                    return minIntervalMs - elapsed;
                 }
             }
             return READY_DEBOUNCE_MS;
@@ -702,7 +727,7 @@ final class CloudSync {
         JSONArray histArr = new JSONArray();
         for (WatchHistory.Entry e : history) {
             try {
-                histArr.put(e.json());
+                histArr.put(e.syncJson());
             } catch (JSONException ex) {
                 AppLog.w("CloudSync", "Failed to serialize history entry", ex);
             }
@@ -1032,9 +1057,8 @@ final class CloudSync {
                                 .put("updatedAt", now)
                                 .put(
                                         "watch_history",
-                                        rawRemoteHistArray != null
-                                                ? rawRemoteHistArray
-                                                : new JSONArray())
+                                        WatchHistory.sanitizePreservingHistoryArray(
+                                                rawRemoteHistArray))
                                 .put(
                                         "favorites",
                                         rawRemoteFavsArray != null
@@ -1153,9 +1177,22 @@ final class CloudSync {
             e.title = o.optString("title", "").trim();
             e.poster = o.optString("poster", "");
             e.line = o.optString("line", o.optString("routeName", ""));
+            e.lineId = o.optString("lineId", o.optString("routeId", "")).trim();
+            e.driveKey = o.optString("driveKey", "").trim();
             e.episode =
                     o.optString(
                             "episode", o.optString("episodeName", o.optString("episodeTitle", "")));
+            e.episodeKey = o.optString("episodeKey", "").trim();
+            e.episodeMediaId =
+                    WatchHistory.sanitizeEpisodeMediaId(o.optString("episodeMediaId", ""));
+            String legacyRemoteUrl = o.optString("episodeUrl", "").trim();
+            if (e.episodeKey.isEmpty() && !legacyRemoteUrl.isEmpty()) {
+                e.episodeKey = HistoryResumeMatcher.stableEpisodeKey(legacyRemoteUrl);
+            }
+            if (e.driveKey.isEmpty() && !legacyRemoteUrl.isEmpty()) {
+                e.driveKey = NetdiskStore.detectDriveKeyFromEpisodeUrl(legacyRemoteUrl);
+            }
+            e.episodeUrl = "";
             e.index = Math.max(0, o.optInt("index", o.optInt("episodeIndex", 0)));
             long pos = o.has("position") ? o.optLong("position", 0L) : o.optLong("positionMs", 0L);
             long dur = o.has("duration") ? o.optLong("duration", 0L) : o.optLong("durationMs", 0L);
@@ -1185,6 +1222,10 @@ final class CloudSync {
         }
     }
 
+    private static String safeTrim(String s) {
+        return s == null ? "" : s.trim();
+    }
+
     private static boolean sameHistory(List<WatchHistory.Entry> a, List<WatchHistory.Entry> b) {
         if (a.size() != b.size()) return false;
         for (int i = 0; i < a.size(); i++) {
@@ -1194,7 +1235,11 @@ final class CloudSync {
                     || x.duration != y.duration
                     || x.updated != y.updated
                     || !String.valueOf(x.episode).equals(String.valueOf(y.episode))
-                    || !String.valueOf(x.line).equals(String.valueOf(y.line))) {
+                    || !String.valueOf(x.line).equals(String.valueOf(y.line))
+                    || !safeTrim(x.lineId).equals(safeTrim(y.lineId))
+                    || !safeTrim(x.driveKey).equals(safeTrim(y.driveKey))
+                    || !safeTrim(x.episodeKey).equals(safeTrim(y.episodeKey))
+                    || !safeTrim(x.episodeMediaId).equals(safeTrim(y.episodeMediaId))) {
                 return false;
             }
         }
@@ -1209,17 +1254,47 @@ final class CloudSync {
         return true;
     }
 
+    private static String sanitizeUrlText(String s) {
+        if (s == null) return "";
+        return s.replace("\r", "")
+                .replace("\n", "")
+                .replace("\t", "")
+                .replace("\u200B", "")
+                .replace("\uFEFF", "")
+                .trim();
+    }
+
+    private static String sanitizeCredentialText(String s, boolean trimSpaces) {
+        if (s == null) return "";
+        String clean =
+                s.replace("\r", "")
+                        .replace("\n", "")
+                        .replace("\t", "")
+                        .replace("\u200B", "")
+                        .replace("\uFEFF", "");
+        return trimSpaces ? clean.trim() : clean;
+    }
+
     /** Normalizes a WebDAV folder or file URL to the exact JSON sync file endpoint. */
     static String resolveWebdavFileUrl(String rawUrl) {
         if (rawUrl == null) throw new IllegalArgumentException("请填写 WebDAV 服务器地址");
-        String trimmed = rawUrl.trim();
+        String trimmed = sanitizeUrlText(rawUrl);
         if (trimmed.isEmpty()) throw new IllegalArgumentException("请填写 WebDAV 服务器地址");
         if (!trimmed.regionMatches(true, 0, "http://", 0, 7)
                 && !trimmed.regionMatches(true, 0, "https://", 0, 8)) {
             trimmed = "https://" + trimmed;
         }
+        int schemeEnd = trimmed.indexOf("://");
+        if (schemeEnd > 0) {
+            int pathStart = trimmed.indexOf('/', schemeEnd + 3);
+            if (pathStart >= 0) {
+                String head = trimmed.substring(0, pathStart);
+                String tail = trimmed.substring(pathStart).replaceAll("/{2,}", "/");
+                trimmed = head + tail;
+            }
+        }
         trimmed = trimmed.replace(" ", "%20");
-        URI uri = URI.create(trimmed);
+        URI uri = URI.create(toAsciiRequestUrl(trimmed));
         String scheme = uri.getScheme() == null ? "" : uri.getScheme().toLowerCase(Locale.ROOT);
         if (!"http".equals(scheme) && !"https".equals(scheme)) {
             throw new IllegalArgumentException("仅支持 HTTP 或 HTTPS WebDAV 地址");
@@ -1251,6 +1326,10 @@ final class CloudSync {
     static boolean isJianguoyunHost(String host) {
         if (host == null) return false;
         String h = host.toLowerCase(Locale.ROOT);
+        String override = TEST_JIANGUOYUN_HOST_OVERRIDE;
+        if (override != null && !override.isEmpty() && override.equalsIgnoreCase(h)) {
+            return true;
+        }
         return "jianguoyun.com".equals(h) || h.endsWith(".jianguoyun.com");
     }
 
@@ -1262,14 +1341,14 @@ final class CloudSync {
 
     static String extractHostKey(String rawOrFileUrl) {
         if (rawOrFileUrl == null) return "";
-        String t = rawOrFileUrl.trim().replace(" ", "%20");
+        String t = sanitizeUrlText(rawOrFileUrl).replace(" ", "%20");
         if (t.isEmpty()) return "";
         if (!t.regionMatches(true, 0, "http://", 0, 7)
                 && !t.regionMatches(true, 0, "https://", 0, 8)) {
             t = "https://" + t;
         }
         try {
-            URI u = URI.create(t);
+            URI u = URI.create(toAsciiRequestUrl(t));
             String host = u.getHost();
             if (host == null || host.isEmpty()) return "";
             int port = u.getPort();
@@ -1293,8 +1372,10 @@ final class CloudSync {
 
     private static boolean isIfNoneMatchRejectedStatus(int code) {
         return code == 400
+                || code == 403
                 || code == 405
                 || code == 406
+                || code == 409
                 || code == 417
                 || code == 428
                 || code == 500
@@ -1349,16 +1430,382 @@ final class CloudSync {
     }
 
     private static String basicAuthHeader(String user, String pass) {
-        String u = user == null ? "" : user;
-        String p = pass == null ? "" : pass;
+        String u = sanitizeCredentialText(user, true);
+        String p = sanitizeCredentialText(pass, false);
         if (u.isEmpty() && p.isEmpty()) return null;
         return "Basic " + base64EncodeUtf8(u + ":" + p);
+    }
+
+    private static final class WebdavHttpResult {
+        final int code;
+        final String body;
+        final String etag;
+
+        WebdavHttpResult(int code, String body, String etag) {
+            this.code = code;
+            this.body = body == null ? "" : body;
+            this.etag = etag;
+        }
+    }
+
+    private static int defaultPortForScheme(String scheme) {
+        if ("https".equalsIgnoreCase(scheme)) return 443;
+        if ("http".equalsIgnoreCase(scheme)) return 80;
+        return -1;
+    }
+
+    private static boolean shouldForwardAuthOnRedirect(URI from, URI to) {
+        if (from == null || to == null) return false;
+        String fromHost = from.getHost();
+        String toHost = to.getHost();
+        if (fromHost == null || toHost == null || !fromHost.equalsIgnoreCase(toHost)) {
+            return false;
+        }
+        String fromScheme =
+                from.getScheme() == null ? "" : from.getScheme().toLowerCase(Locale.ROOT);
+        String toScheme = to.getScheme() == null ? "" : to.getScheme().toLowerCase(Locale.ROOT);
+        int fromPort = from.getPort() > 0 ? from.getPort() : defaultPortForScheme(fromScheme);
+        int toPort = to.getPort() > 0 ? to.getPort() : defaultPortForScheme(toScheme);
+        if (fromScheme.equals(toScheme) && fromPort == toPort) {
+            return true;
+        }
+        // Allow http:80 -> https:443 upgrade on the exact same host.
+        return "http".equals(fromScheme)
+                && "https".equals(toScheme)
+                && fromPort == 80
+                && toPort == 443;
+    }
+
+    private static WebdavHttpResult executeWebdavRequest(
+            String method,
+            String targetUrl,
+            String auth,
+            String contentType,
+            byte[] bodyBytes,
+            Map<String, String> extraHeaders,
+            boolean captureBody)
+            throws IOException {
+        String curUrl = toAsciiRequestUrl(targetUrl);
+        String curMethod = method;
+        byte[] curBody = bodyBytes;
+        String curAuth = auth;
+
+        for (int hops = 0; hops <= 5; hops++) {
+            Request.Builder reqBuilder =
+                    new Request.Builder()
+                            .url(curUrl)
+                            .header("User-Agent", "MarcoMovie-Sync/2.0")
+                            .header("Accept", "GET".equals(curMethod) ? "application/json" : "*/*");
+            if (curAuth != null && !curAuth.isEmpty()) {
+                reqBuilder.header("Authorization", curAuth);
+            }
+            if (extraHeaders != null) {
+                for (Map.Entry<String, String> entry : extraHeaders.entrySet()) {
+                    if (entry.getKey() != null && entry.getValue() != null) {
+                        reqBuilder.header(entry.getKey(), entry.getValue());
+                    }
+                }
+            }
+            RequestBody reqBody = null;
+            if ("PUT".equalsIgnoreCase(curMethod)) {
+                byte[] safe = curBody != null ? curBody : new byte[0];
+                reqBody =
+                        RequestBody.create(
+                                MediaType.parse(
+                                        contentType != null
+                                                ? contentType
+                                                : "application/json; charset=utf-8"),
+                                safe);
+            } else if ("PROPFIND".equalsIgnoreCase(curMethod) && curBody != null) {
+                reqBody =
+                        RequestBody.create(
+                                MediaType.parse(
+                                        contentType != null
+                                                ? contentType
+                                                : "application/xml; charset=utf-8"),
+                                curBody);
+            }
+            reqBuilder.method(curMethod, reqBody);
+
+            try (Response resp = MKCOL_CLIENT.newCall(reqBuilder.build()).execute()) {
+                int code = resp.code();
+                if (code == 301 || code == 302 || code == 303 || code == 307 || code == 308) {
+                    String location = resp.header("Location");
+                    ResponseBody rBody = resp.body();
+                    if (rBody != null) drainStreamQuietly(rBody.byteStream());
+                    if (location == null || location.trim().isEmpty() || hops == 5) {
+                        return new WebdavHttpResult(code, "", null);
+                    }
+                    URI baseUri = URI.create(curUrl);
+                    URI resolved = baseUri.resolve(toAsciiRequestUrl(location));
+                    if (!shouldForwardAuthOnRedirect(baseUri, resolved)) {
+                        curAuth = null;
+                    }
+                    if (code == 303 && !"GET".equalsIgnoreCase(curMethod)) {
+                        curMethod = "GET";
+                        curBody = null;
+                    }
+                    curUrl = resolved.toASCIIString();
+                    continue;
+                }
+                String bodyStr = "";
+                ResponseBody rBody = resp.body();
+                if (rBody != null) {
+                    if (captureBody && code >= 200 && code < 300) {
+                        bodyStr = readBody(rBody.byteStream(), MAX_SYNC_BYTES);
+                    } else {
+                        drainStreamQuietly(rBody.byteStream());
+                    }
+                }
+                String rawEtag = resp.header("ETag");
+                String etag = null;
+                if (rawEtag != null && !rawEtag.trim().isEmpty()) {
+                    String trimmed = rawEtag.trim();
+                    if (!isWeakEtag(trimmed)) etag = trimmed;
+                }
+                return new WebdavHttpResult(code, bodyStr, etag);
+            }
+        }
+        throw new IOException("WebDAV 重定向次数过多");
+    }
+
+    private static String extractHostOnly(String url) {
+        try {
+            URI u = URI.create(toAsciiRequestUrl(url));
+            return u.getHost() == null ? "" : u.getHost().toLowerCase(Locale.ROOT);
+        } catch (Exception ignored) {
+            return "";
+        }
+    }
+
+    private static boolean isJianguoyunAuthErrorMessage(String url) {
+        return isJianguoyunHost(extractHostOnly(url));
+    }
+
+    private static String formatAuthError(int code, String fileUrl) {
+        if (isJianguoyunAuthErrorMessage(fileUrl)) {
+            return "WebDAV 认证失败 (HTTP " + code + ")：坚果云请使用「账户信息 → 安全选项 → 第三方应用管理」生成的应用专用密码，勿填登录密码";
+        }
+        return "WebDAV 认证失败 (HTTP " + code + ")，请检查账号或应用专用密码";
+    }
+
+    /**
+     * Discovers user-writable root sandbox folders under {@code /dav/} on Jianguoyun (e.g. {@code
+     * /dav/我的坚果云/}) via {@code PROPFIND Depth: 1} when direct {@code /dav/<TopFolder>/} cannot be
+     * created or found, rewriting {@code /dav/<Rest>} to {@code /dav/<Sandbox>/<Rest>}.
+     */
+    static String discoverJianguoyunWritableFileUrl(String fileUrl, String auth)
+            throws IOException {
+        if (fileUrl == null) return null;
+        URI uri;
+        try {
+            uri = URI.create(toAsciiRequestUrl(fileUrl));
+        } catch (Exception e) {
+            return null;
+        }
+        String host = uri.getHost() == null ? "" : uri.getHost().toLowerCase(Locale.ROOT);
+        if (!isJianguoyunHost(host)) return null;
+        List<String> segs = extractAllPathSegments(uri);
+        if (segs.size() < 2 || !"dav".equalsIgnoreCase(segs.get(0))) {
+            return null;
+        }
+        String decodedTop = urlDecodeUtf8(segs.get(1));
+        String scheme = uri.getScheme() == null ? "https" : uri.getScheme();
+        String authority = uri.getRawAuthority();
+        if (authority == null || authority.isEmpty()) return null;
+        String davRootUrl = scheme + "://" + authority + "/dav/";
+
+        Map<String, String> headers = new LinkedHashMap<>();
+        headers.put("Depth", "1");
+        WebdavHttpResult propResp =
+                executeWebdavRequest(
+                        "PROPFIND",
+                        davRootUrl,
+                        auth,
+                        "application/xml; charset=utf-8",
+                        PROPFIND_COLLECTIONS_XML,
+                        headers,
+                        true);
+        if (propResp.code == 401 || propResp.code == 403) {
+            throw new IOException(formatAuthError(propResp.code, fileUrl));
+        }
+        if (propResp.code < 200 || propResp.code >= 300 || propResp.body.isEmpty()) {
+            return null;
+        }
+
+        List<String> sandboxes = parseJianguoyunRootSandboxes(propResp.body);
+        if (sandboxes.isEmpty()) {
+            return null;
+        }
+        for (String existing : sandboxes) {
+            if (existing.equalsIgnoreCase(decodedTop)) {
+                // User already pointed into a valid top-level sandbox; keep exact path.
+                return null;
+            }
+        }
+        String chosen = sandboxes.get(0);
+        for (String s : sandboxes) {
+            if (JIANGUOYUN_DEFAULT_SANDBOX.equals(s)) {
+                chosen = s;
+                break;
+            }
+        }
+
+        String rawPath = uri.getRawPath();
+        if (rawPath == null) return null;
+        int davIdx = rawPath.toLowerCase(Locale.ROOT).indexOf("/dav/");
+        if (davIdx < 0) return null;
+        String remainder = rawPath.substring(davIdx + 5);
+        while (remainder.startsWith("/")) {
+            remainder = remainder.substring(1);
+        }
+        return scheme + "://" + authority + "/dav/" + chosen + "/" + remainder;
+    }
+
+    private static List<String> extractAllPathSegments(URI uri) {
+        List<String> out = new ArrayList<>();
+        String rawPath = uri.getRawPath();
+        if (rawPath == null || rawPath.isEmpty()) return out;
+        for (String part : rawPath.split("/")) {
+            if (part != null && !part.isEmpty()) out.add(part);
+        }
+        return out;
+    }
+
+    private static String urlDecodeUtf8(String encoded) {
+        if (encoded == null) return "";
+        try {
+            return URLDecoder.decode(encoded.replace("+", "%2B"), "UTF-8");
+        } catch (Exception ignored) {
+            return encoded;
+        }
+    }
+
+    private static List<String> parseJianguoyunRootSandboxes(String xmlBody) {
+        List<String> found = new ArrayList<>();
+        if (xmlBody == null || xmlBody.isEmpty()) return found;
+        Matcher m = DAV_HREF_PATTERN.matcher(xmlBody);
+        while (m.find()) {
+            String rawHref = m.group(1);
+            if (rawHref == null) continue;
+            rawHref =
+                    rawHref.trim().replace("&amp;", "&").replace("&lt;", "<").replace("&gt;", ">");
+            if (rawHref.isEmpty()) continue;
+            String pathPart = rawHref;
+            try {
+                if (rawHref.contains("://")) {
+                    pathPart = URI.create(toAsciiRequestUrl(rawHref)).getRawPath();
+                }
+            } catch (Exception ignored) {
+            }
+            if (pathPart == null || pathPart.isEmpty()) continue;
+            String[] parts = pathPart.split("/");
+            List<String> segs = new ArrayList<>();
+            for (String pt : parts) {
+                if (pt != null && !pt.isEmpty()) segs.add(pt);
+            }
+            if (segs.size() == 2 && "dav".equalsIgnoreCase(segs.get(0))) {
+                String decoded = urlDecodeUtf8(segs.get(1));
+                if (!decoded.isEmpty() && !found.contains(decoded)) {
+                    found.add(decoded);
+                }
+            }
+        }
+        return found;
+    }
+
+    /** Executes a quick WebDAV connectivity & writable directory diagnostic check. */
+    static String testWebdavConnection(String rawUrl, String username, String password)
+            throws Exception {
+        String fileUrl = resolveWebdavFileUrl(rawUrl);
+        String auth = basicAuthHeader(username, password);
+
+        WebdavHttpResult probe =
+                executeWebdavRequest("GET", fileUrl, auth, null, null, null, false);
+        if (probe.code == 401 || probe.code == 403) {
+            throw new IOException(formatAuthError(probe.code, fileUrl));
+        }
+        if (probe.code >= 200 && probe.code < 300) {
+            return "连接正常 · 已找到云端同步文件 (" + summarizeSyncTarget(fileUrl) + ")";
+        }
+
+        int mkStatus = ensureParentCollections(rawUrl, fileUrl, auth);
+        if (isJianguoyunHost(extractHostOnly(fileUrl))
+                && (mkStatus == 403 || mkStatus == 404 || mkStatus == 405 || mkStatus == 409)) {
+            String relocated = discoverJianguoyunWritableFileUrl(fileUrl, auth);
+            if (relocated != null && !relocated.equals(fileUrl)) {
+                fileUrl = relocated;
+                mkStatus = ensureParentCollections(relocated, fileUrl, auth);
+                probe = executeWebdavRequest("GET", fileUrl, auth, null, null, null, false);
+                if (probe.code == 401 || probe.code == 403) {
+                    throw new IOException(formatAuthError(probe.code, fileUrl));
+                }
+            }
+        }
+        if (probe.code == 404 || probe.code == 409) {
+            if (mkStatus == 401 || mkStatus == 403) {
+                throw new IOException(formatAuthError(mkStatus, fileUrl));
+            }
+            // Verify parent collection itself is reachable via PROPFIND Depth: 0
+            String parentUrl = parentCollectionUrl(fileUrl);
+            if (parentUrl != null) {
+                Map<String, String> headers = new LinkedHashMap<>();
+                headers.put("Depth", "0");
+                WebdavHttpResult parentProbe =
+                        executeWebdavRequest(
+                                "PROPFIND",
+                                parentUrl,
+                                auth,
+                                "application/xml; charset=utf-8",
+                                PROPFIND_COLLECTIONS_XML,
+                                headers,
+                                false);
+                if (parentProbe.code == 401 || parentProbe.code == 403) {
+                    throw new IOException(formatAuthError(parentProbe.code, fileUrl));
+                }
+                if (parentProbe.code >= 200 && parentProbe.code < 300) {
+                    return "连接正常 · 首次同步将写入 " + summarizeSyncTarget(fileUrl);
+                }
+                if (parentProbe.code == 404 || parentProbe.code == 409) {
+                    throw new IOException(formatWebdavWriteError(parentProbe.code));
+                }
+            }
+            return "认证通过 · 目标路径：" + summarizeSyncTarget(fileUrl);
+        }
+        throw new IOException("WebDAV 测试连接失败 (HTTP " + probe.code + ")");
+    }
+
+    private static String parentCollectionUrl(String fileUrl) {
+        try {
+            URI u = URI.create(toAsciiRequestUrl(fileUrl));
+            String p = u.getRawPath();
+            if (p == null) return null;
+            int idx = p.lastIndexOf('/');
+            if (idx <= 0) return null;
+            return (u.getScheme() == null ? "https" : u.getScheme())
+                    + "://"
+                    + u.getRawAuthority()
+                    + p.substring(0, idx + 1);
+        } catch (Exception ignored) {
+            return null;
+        }
+    }
+
+    private static String summarizeSyncTarget(String fileUrl) {
+        try {
+            URI u = URI.create(toAsciiRequestUrl(fileUrl));
+            String path = u.getPath();
+            return (path == null || path.isEmpty()) ? fileUrl : path;
+        } catch (Exception ignored) {
+            return fileUrl;
+        }
     }
 
     /** Executes a bidirectional WebDAV GET -> merge -> PUT sync cycle. */
     static MergeResult syncWebdav(
             String rawUrl, String username, String password, MergeCallback merger)
             throws Exception {
+        String effectiveBaseUrl = rawUrl;
         String fileUrl = resolveWebdavFileUrl(rawUrl);
         String hostKey = extractHostKey(fileUrl);
         String auth = basicAuthHeader(username, password);
@@ -1366,37 +1813,73 @@ final class CloudSync {
         int maxRetries = 2;
         int attempt = 0;
         boolean sawAbsent412 = false;
+        boolean triedJianguoyunDiscovery = false;
+        boolean transientWriteRetried = false;
         java.util.Random rand = new java.util.Random();
 
         while (true) {
             String remoteJson = null;
             String etag = null;
             boolean fileAbsent = false;
+            boolean parentEnsuredThisTurn = false;
 
-            HttpURLConnection getConn = openConnection(fileUrl, "GET", auth, 12000);
-            try {
-                int code = getConn.getResponseCode();
-                if (code >= 200 && code < 300) {
-                    remoteJson = readBody(getConn.getInputStream(), MAX_SYNC_BYTES);
-                    String h = getConn.getHeaderField("ETag");
-                    if (h != null && !h.trim().isEmpty()) {
-                        String trimmedEtag = h.trim();
-                        if (!isWeakEtag(trimmedEtag)) {
-                            etag = trimmedEtag;
-                        }
+            WebdavHttpResult getRes =
+                    executeWebdavRequest("GET", fileUrl, auth, null, null, null, true);
+            int code = getRes.code;
+            if (code >= 200 && code < 300) {
+                remoteJson = getRes.body;
+                etag = getRes.etag;
+            } else if (code == 401 || code == 403) {
+                throw new IOException(formatAuthError(code, fileUrl));
+            } else if (code == 404) {
+                if (!triedJianguoyunDiscovery && isJianguoyunHost(extractHostOnly(fileUrl))) {
+                    triedJianguoyunDiscovery = true;
+                    String relocated = discoverJianguoyunWritableFileUrl(fileUrl, auth);
+                    if (relocated != null && !relocated.equals(fileUrl)) {
+                        AppLog.i(
+                                "CloudSync",
+                                "Jianguoyun relocated WebDAV sync target to " + relocated);
+                        fileUrl = relocated;
+                        effectiveBaseUrl = relocated;
+                        hostKey = extractHostKey(fileUrl);
+                        continue;
                     }
-                } else if (code == 401 || code == 403) {
-                    drainConnectionStreams(getConn);
-                    throw new IOException("WebDAV 认证失败 (HTTP " + code + ")，请检查账号或应用专用密码");
-                } else if (code == 404) {
-                    drainConnectionStreams(getConn);
+                }
+                fileAbsent = true;
+            } else if (code == 409) {
+                if (!triedJianguoyunDiscovery && isJianguoyunHost(extractHostOnly(fileUrl))) {
+                    triedJianguoyunDiscovery = true;
+                    String relocated = discoverJianguoyunWritableFileUrl(fileUrl, auth);
+                    if (relocated != null && !relocated.equals(fileUrl)) {
+                        AppLog.i(
+                                "CloudSync",
+                                "Jianguoyun relocated WebDAV sync target to " + relocated);
+                        fileUrl = relocated;
+                        effectiveBaseUrl = relocated;
+                        hostKey = extractHostKey(fileUrl);
+                        continue;
+                    }
+                }
+                parentEnsuredThisTurn = true;
+                int mkCode = ensureParentCollections(effectiveBaseUrl, fileUrl, auth);
+                if (mkCode == 401) {
+                    throw new IOException(formatAuthError(mkCode, fileUrl));
+                }
+                WebdavHttpResult retryGet =
+                        executeWebdavRequest("GET", fileUrl, auth, null, null, null, true);
+                int retryCode = retryGet.code;
+                if (retryCode >= 200 && retryCode < 300) {
+                    remoteJson = retryGet.body;
+                    etag = retryGet.etag;
+                } else if (retryCode == 401 || retryCode == 403) {
+                    throw new IOException(formatAuthError(retryCode, fileUrl));
+                } else if (retryCode == 404 || retryCode == 409) {
                     fileAbsent = true;
                 } else {
-                    drainConnectionStreams(getConn);
-                    throw new IOException("WebDAV 读取失败 (HTTP " + code + ")");
+                    throw new IOException("WebDAV 读取失败 (HTTP " + retryCode + ")");
                 }
-            } finally {
-                getConn.disconnect();
+            } else {
+                throw new IOException("WebDAV 读取失败 (HTTP " + code + ")");
             }
 
             MergeResult merged = merger.merge(remoteJson);
@@ -1413,15 +1896,27 @@ final class CloudSync {
             boolean usedConditional = (condIfMatch != null) || condIfNoneMatch;
 
             int putCode = putBytes(fileUrl, auth, payloadBytes, condIfMatch, condIfNoneMatch);
-            if (putCode == 404 || putCode == 409) {
-                ensureParentCollections(rawUrl, fileUrl, auth);
+            if ((putCode == 404 || putCode == 409) && !parentEnsuredThisTurn) {
+                if (!triedJianguoyunDiscovery && isJianguoyunHost(extractHostOnly(fileUrl))) {
+                    triedJianguoyunDiscovery = true;
+                    String relocated = discoverJianguoyunWritableFileUrl(fileUrl, auth);
+                    if (relocated != null && !relocated.equals(fileUrl)) {
+                        fileUrl = relocated;
+                        effectiveBaseUrl = relocated;
+                        hostKey = extractHostKey(fileUrl);
+                        continue;
+                    }
+                }
+                parentEnsuredThisTurn = true;
+                ensureParentCollections(effectiveBaseUrl, fileUrl, auth);
                 putCode = putBytes(fileUrl, auth, payloadBytes, condIfMatch, condIfNoneMatch);
             }
 
             if (condIfNoneMatch && isIfNoneMatchRejectedStatus(putCode)) {
                 int retryCode = putBytes(fileUrl, auth, payloadBytes, null, false);
-                if (retryCode == 404 || retryCode == 409) {
-                    ensureParentCollections(rawUrl, fileUrl, auth);
+                if ((retryCode == 404 || retryCode == 409) && !parentEnsuredThisTurn) {
+                    parentEnsuredThisTurn = true;
+                    ensureParentCollections(effectiveBaseUrl, fileUrl, auth);
                     retryCode = putBytes(fileUrl, auth, payloadBytes, null, false);
                 }
                 if (retryCode >= 200 && retryCode < 300) {
@@ -1431,7 +1926,7 @@ final class CloudSync {
                 putCode = retryCode;
             }
 
-            if (putCode == 412) {
+            if (putCode == 412 || (condIfMatch != null && putCode == 409)) {
                 if (attempt < maxRetries && !(fileAbsent && sawAbsent412)) {
                     if (condIfNoneMatch) {
                         sawAbsent412 = true;
@@ -1439,7 +1934,9 @@ final class CloudSync {
                     attempt++;
                     AppLog.w(
                             "CloudSync",
-                            "WebDAV 412 Precondition Failed, retrying merge ("
+                            "WebDAV "
+                                    + putCode
+                                    + " precondition conflict, retrying merge ("
                                     + attempt
                                     + "/"
                                     + maxRetries
@@ -1450,18 +1947,19 @@ final class CloudSync {
                         Thread.sleep(jitterMs);
                     } catch (InterruptedException ie) {
                         Thread.currentThread().interrupt();
-                        throw new IOException("WebDAV 412 重试等待中断", ie);
+                        throw new IOException("WebDAV 重试等待中断", ie);
                     }
                     continue;
                 }
                 if (usedConditional) {
                     AppLog.w(
                             "CloudSync",
-                            "WebDAV 412 retries exhausted; falling back to unconditional PUT",
+                            "WebDAV conditional retries exhausted; falling back to unconditional PUT",
                             null);
                     int fallbackCode = putBytes(fileUrl, auth, payloadBytes, null, false);
-                    if (fallbackCode == 404 || fallbackCode == 409) {
-                        ensureParentCollections(rawUrl, fileUrl, auth);
+                    if ((fallbackCode == 404 || fallbackCode == 409) && !parentEnsuredThisTurn) {
+                        parentEnsuredThisTurn = true;
+                        ensureParentCollections(effectiveBaseUrl, fileUrl, auth);
                         fallbackCode = putBytes(fileUrl, auth, payloadBytes, null, false);
                     }
                     if (fallbackCode >= 200 && fallbackCode < 300) {
@@ -1472,8 +1970,23 @@ final class CloudSync {
                 }
             }
 
+            if (putCode == 423 && !transientWriteRetried) {
+                transientWriteRetried = true;
+                try {
+                    Thread.sleep(120 + rand.nextInt(120));
+                } catch (InterruptedException ie) {
+                    Thread.currentThread().interrupt();
+                    throw new IOException("WebDAV 写入等待中断", ie);
+                }
+                int retryCode = putBytes(fileUrl, auth, payloadBytes, null, false);
+                if (retryCode >= 200 && retryCode < 300) {
+                    return merged;
+                }
+                putCode = retryCode;
+            }
+
             if (putCode == 401 || putCode == 403) {
-                throw new IOException("WebDAV 写入被拒绝 (HTTP " + putCode + ")，请检查读写权限");
+                throw new IOException(formatAuthError(putCode, fileUrl));
             }
             if (putCode < 200 || putCode >= 300) {
                 throw new IOException(formatWebdavWriteError(putCode));
@@ -1556,25 +2069,21 @@ final class CloudSync {
             String ifMatch,
             boolean ifNoneMatchStar)
             throws IOException {
-        HttpURLConnection conn = openConnection(fileUrl, "PUT", auth, 15000);
-        try {
-            conn.setDoOutput(true);
-            conn.setFixedLengthStreamingMode(payloadBytes.length);
-            conn.setRequestProperty("Content-Type", "application/json; charset=utf-8");
-            if (ifNoneMatchStar) {
-                conn.setRequestProperty("If-None-Match", "*");
-            } else if (ifMatch != null && !ifMatch.isEmpty()) {
-                conn.setRequestProperty("If-Match", ifMatch);
-            }
-            try (OutputStream out = conn.getOutputStream()) {
-                out.write(payloadBytes);
-            }
-            int code = conn.getResponseCode();
-            drainConnectionStreams(conn);
-            return code;
-        } finally {
-            conn.disconnect();
+        Map<String, String> headers = new LinkedHashMap<>();
+        if (ifNoneMatchStar) {
+            headers.put("If-None-Match", "*");
+        } else if (ifMatch != null && !ifMatch.isEmpty()) {
+            headers.put("If-Match", ifMatch);
         }
+        return executeWebdavRequest(
+                        "PUT",
+                        fileUrl,
+                        auth,
+                        "application/json; charset=utf-8",
+                        payloadBytes,
+                        headers.isEmpty() ? null : headers,
+                        false)
+                .code;
     }
 
     static int baseCollectionDepth(String rawBaseUrl, URI fileUri) {
@@ -1654,7 +2163,7 @@ final class CloudSync {
         }
         t = t.replace(" ", "%20");
         try {
-            URI u = URI.create(URI.create(t).toASCIIString());
+            URI u = URI.create(toAsciiRequestUrl(t));
             String rawPath = u.getRawPath();
             if (rawPath == null || rawPath.isEmpty()) return out;
             if (rawPath.toLowerCase(Locale.ROOT).endsWith(".json")) return out;
@@ -1684,12 +2193,12 @@ final class CloudSync {
      * MKCOL} using a shared {@link OkHttpClient}, because standard {@link
      * HttpURLConnection#setRequestMethod(String)} rejects {@code MKCOL}.
      */
-    static void ensureParentCollections(String rawBaseUrl, String fileUrl, String auth) {
+    static int ensureParentCollections(String rawBaseUrl, String fileUrl, String auth) {
+        int lastStatus = 0;
         try {
-            URI rawUri = URI.create(fileUrl.replace(" ", "%20"));
-            URI uri = URI.create(rawUri.toASCIIString());
+            URI uri = URI.create(toAsciiRequestUrl(fileUrl));
             List<String> parts = extractParentSegments(uri);
-            if (parts.isEmpty()) return;
+            if (parts.isEmpty()) return 0;
             int skipSegments = baseCollectionDepth(rawBaseUrl, uri);
             StringBuilder current = new StringBuilder("/");
             String authority = uri.getRawAuthority();
@@ -1703,21 +2212,11 @@ final class CloudSync {
                     continue;
                 }
                 String collUrl = base + current.toString();
-                Request.Builder reqBuilder =
-                        new Request.Builder()
-                                .url(collUrl)
-                                .method("MKCOL", null)
-                                .header("User-Agent", "MarcoMovie-Sync/2.0");
-                if (auth != null && !auth.isEmpty()) {
-                    reqBuilder.header("Authorization", auth);
-                }
-                try (Response resp = MKCOL_CLIENT.newCall(reqBuilder.build()).execute()) {
-                    ResponseBody body = resp.body();
-                    if (body != null) {
-                        drainStreamQuietly(body.byteStream());
-                    }
-                    int code = resp.code();
-                    if (code == 401) {
+                try {
+                    lastStatus =
+                            executeWebdavRequest("MKCOL", collUrl, auth, null, null, null, false)
+                                    .code;
+                    if (lastStatus == 401) {
                         AppLog.w("CloudSync", "WebDAV 认证失败 (HTTP 401) for " + collUrl, null);
                         break;
                     }
@@ -1728,6 +2227,7 @@ final class CloudSync {
         } catch (Exception e) {
             AppLog.w("CloudSync", "递归创建 WebDAV 父目录失败: " + fileUrl, e);
         }
+        return lastStatus;
     }
 
     private static void drainConnectionStreams(HttpURLConnection conn) {
@@ -1753,9 +2253,34 @@ final class CloudSync {
         }
     }
 
+    static String toAsciiRequestUrl(String targetUrl) {
+        if (targetUrl == null) return "";
+        String t = sanitizeUrlText(targetUrl).replace(" ", "%20");
+        try {
+            return URI.create(t).toASCIIString();
+        } catch (Exception ignored) {
+            try {
+                URL u = new URL(t);
+                URI rebuilt =
+                        new URI(
+                                u.getProtocol(),
+                                u.getUserInfo(),
+                                u.getHost(),
+                                u.getPort(),
+                                u.getPath(),
+                                u.getQuery(),
+                                null);
+                return rebuilt.toASCIIString();
+            } catch (Exception ignored2) {
+                return t;
+            }
+        }
+    }
+
     private static HttpURLConnection openConnection(
             String targetUrl, String method, String auth, int timeoutMs) throws IOException {
-        HttpURLConnection conn = (HttpURLConnection) new URL(targetUrl).openConnection();
+        HttpURLConnection conn =
+                (HttpURLConnection) new URL(toAsciiRequestUrl(targetUrl)).openConnection();
         conn.setInstanceFollowRedirects(false);
         conn.setConnectTimeout(timeoutMs);
         conn.setReadTimeout(timeoutMs);

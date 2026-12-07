@@ -8,6 +8,7 @@ import 'package:html/dom.dart';
 import 'package:html/parser.dart' as html;
 import 'package:meta/meta.dart';
 
+import 'cms_parser.dart';
 import 'models.dart';
 import 'resilient_http_client.dart';
 
@@ -32,19 +33,109 @@ class WoggSource {
     this.shareTimeout = const Duration(seconds: 18),
   });
 
+  static List<String> _extractExplicitOrigins(String rawExt) {
+    final trimmed = rawExt.trim();
+    if (trimmed.isEmpty) return const [];
+    Object? decoded;
+    if (trimmed.startsWith('{') || trimmed.startsWith('[')) {
+      try {
+        decoded = jsonDecode(CmsParser.stripJsonComments(trimmed));
+      } catch (_) {
+        return const [];
+      }
+    } else if (!trimmed.startsWith('http://') &&
+        !trimmed.startsWith('https://')) {
+      final compact = trimmed.replaceAll(RegExp(r'\s+'), '');
+      if (compact.length >= 16 &&
+          RegExp(r'^[A-Za-z0-9+/_-]+={0,2}$').hasMatch(compact)) {
+        var b64 = compact.replaceAll('-', '+').replaceAll('_', '/');
+        while (b64.length % 4 != 0) {
+          b64 += '=';
+        }
+        try {
+          final text = utf8
+              .decode(base64Decode(b64), allowMalformed: true)
+              .trim();
+          if (text.startsWith('{') || text.startsWith('[')) {
+            decoded = jsonDecode(CmsParser.stripJsonComments(text));
+          }
+        } catch (_) {
+          return const [];
+        }
+      }
+    }
+    if (decoded is! Map) return const [];
+    const keys = [
+      'siteUrl',
+      'site_url',
+      'siteUrls',
+      'site_urls',
+      'site',
+      'url',
+      'urls',
+      'domain',
+      'domains',
+      'host',
+      'hosts',
+      'baseUrl',
+      'base_url',
+      'mirrors',
+      'api',
+    ];
+    final origins = <String>[];
+    final seen = <String>{};
+    void addCandidate(Object? val) {
+      if (val is String) {
+        final s = val.trim();
+        if (s.isNotEmpty && seen.add(s)) {
+          origins.add(s);
+        }
+      } else if (val is List) {
+        for (final item in val) {
+          addCandidate(item);
+        }
+      }
+    }
+
+    for (final key in keys) {
+      if (decoded.containsKey(key)) {
+        addCandidate(decoded[key]);
+      }
+    }
+    if (origins.isEmpty) {
+      for (final entry in decoded.entries) {
+        final lk = entry.key.toString().toLowerCase();
+        if (const {
+          'siteurl',
+          'site_url',
+          'siteurls',
+          'site_urls',
+          'site',
+          'url',
+          'urls',
+          'domain',
+          'domains',
+          'host',
+          'hosts',
+          'baseurl',
+          'base_url',
+          'mirrors',
+        }.contains(lk)) {
+          addCandidate(entry.value);
+        }
+      }
+    }
+    return origins;
+  }
+
   static bool supports(CmsSite site) {
     if (site.type != 3 ||
-        !RegExp(r'^csp_wogg(?:guard)?$', caseSensitive: false)
+        !RegExp(r'^csp_wogg(?:guard|spider)?$', caseSensitive: false)
             .hasMatch(site.api.trim())) {
       return false;
     }
     if (site.pluginReference.trim().isNotEmpty) return true;
-    try {
-      final ext = jsonDecode(site.ext);
-      return ext is Map && (ext['siteUrl'] ?? '').toString().trim().isNotEmpty;
-    } catch (_) {
-      return false;
-    }
+    return _extractExplicitOrigins(site.ext).isNotEmpty;
   }
 
   /// Correct only provably mismatched labels in an older WoGG detail snapshot.
@@ -203,13 +294,10 @@ class WoggSource {
   }
 
   Future<WoggPluginConfiguration> _configuration(CmsSite site) async {
-    Object? ext;
-    try {
-      ext = jsonDecode(site.ext);
-    } catch (_) {/* Optional JSON ext. */}
-    if (ext is Map && (ext['siteUrl'] ?? '').toString().trim().isNotEmpty) {
+    final explicitOrigins = _extractExplicitOrigins(site.ext);
+    if (explicitOrigins.isNotEmpty) {
       return WoggPluginConfiguration(
-        origins: [_origin(ext['siteUrl'].toString()).toString()],
+        origins: [for (final raw in explicitOrigins) _origin(raw).toString()],
         userAgent: 'Mozilla/5.0',
       );
     }
@@ -441,10 +529,54 @@ class WoggSource {
       'total': entries.length,
     };
     if (method == 'homeContent') {
-      result['class'] = categories;
+      final dynamicCategories = _parseHomeNavCategories(document, base);
+      result['class'] =
+          dynamicCategories.length >= 2 ? dynamicCategories : categories;
       result['filters'] = _filters();
     }
     return jsonEncode(result);
+  }
+
+  /// Extracts real categories from a WoGG homepage navigation bar when the
+  /// source HTML explicitly renders one (e.g. `/vodtype/44.html` or
+  /// `/vodshow/44-----------.html`). Returns empty when the page has no nav bar
+  /// so minimal or JS-rendered pages fall back to [categories].
+  static List<Map<String, String>> _parseHomeNavCategories(
+    Document doc,
+    Uri base,
+  ) {
+    final navLinks = doc.querySelectorAll(
+      'nav a[href], header a[href], .nav a[href], .navbar a[href], '
+      '.nav-menu a[href], .header a[href]',
+    );
+    if (navLinks.isEmpty) return const [];
+    final out = <Map<String, String>>[];
+    final seenIds = <String>{};
+    for (final a in navLinks) {
+      final href = (a.attributes['href'] ?? '').trim();
+      if (href.isEmpty) continue;
+      final Uri uri;
+      try {
+        uri = base.resolve(href);
+      } catch (_) {
+        continue;
+      }
+      if (uri.origin != base.origin) continue;
+      final match = RegExp(
+        r'/(?:vodtype|vod/type/id)/(\d+)(?:\.html)?/?$|/vodshow/(\d+)-+(?:\.html)?$',
+        caseSensitive: false,
+      ).firstMatch(uri.path);
+      final id = match?.group(1) ?? match?.group(2);
+      if (id == null || id.isEmpty || !seenIds.add(id)) continue;
+      final name = _text(a);
+      if (name.isEmpty ||
+          name.length > 24 ||
+          RegExp(r'^(?:首页|主页|全部|\d+)$').hasMatch(name)) {
+        continue;
+      }
+      out.add({'type_id': id, 'type_name': name});
+    }
+    return out;
   }
 
   static String _year(String value) =>
@@ -494,7 +626,7 @@ class WoggSource {
         'vod_pic': _image(image, base),
         'vod_remarks': _text(item.querySelector(search
             ? '.video-info-header a.video-serial'
-            : '.module-item-text')),
+            : '.module-item-text, .module-item-note')),
         'vod_year': _text(item.querySelector('.module-item-caption span')),
       });
     }

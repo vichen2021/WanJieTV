@@ -270,6 +270,9 @@ class _FakeDanmuProvider implements DanmuProvider {
       ),
     ];
   }
+
+  @override
+  void close() {}
 }
 
 void main() {
@@ -1288,4 +1291,7 @@ class _CancellableDanmuProvider implements DanmuProvider {
     DanmuCancelToken? cancelToken,
   }) =>
       onFetchWindow(windowIndex, cancelToken);
+
+  @override
+  void close() {}
 }

@@ -17,10 +17,108 @@ public final class LiteStore {
     private static final String KEY_FAVORITES = "favorites_v1";
     private static final String KEY_SEARCH_HISTORY = "search_history_v1";
     private static final String KEY_SYNC_TOMBSTONES = "sync_tombstones_v1";
+    private static final String KEY_SUBSCRIPTIONS = "subscriptions_v1";
+    private static final String KEY_DRIVES = "custom_drives_v1";
     public static final String KEY_HISTORY_CORRUPTED = "watch_history_corrupted";
     public static final int MAX_HISTORY = 40;
     public static final int MAX_FAVORITES = 100;
     public static final int MAX_SEARCH_HISTORY = 16;
+    public static final int MAX_SUBSCRIPTIONS = 20;
+    public static final int MAX_DRIVES = 20;
+
+    public static final class SubscriptionEntry {
+        public String name = "";
+        public String url = "";
+        public long updatedAt;
+
+        public JSONObject toJson() throws Exception {
+            return new JSONObject()
+                    .put("name", name)
+                    .put("url", url)
+                    .put("updatedAt", updatedAt);
+        }
+
+        public static SubscriptionEntry fromJson(JSONObject o) {
+            if (o == null) return null;
+            String u = o.optString("url", "").trim();
+            if (u.length() == 0) return null;
+            SubscriptionEntry e = new SubscriptionEntry();
+            e.name = o.optString("name", "").trim();
+            e.url = u;
+            e.updatedAt = o.optLong("updatedAt", 0L);
+            return e;
+        }
+    }
+
+    public static final class DriveEntry {
+        public String id = "";
+        public String name = "";
+        public String kind = "alist"; // "alist" or "webdav"
+        public String url = "";
+        public String user = "";
+        public String pass = "";
+
+        public JSONObject toJson() throws Exception {
+            return new JSONObject()
+                    .put("id", id)
+                    .put("name", name)
+                    .put("kind", kind)
+                    .put("url", url)
+                    .put("user", user)
+                    .put("pass", pass);
+        }
+
+        public static DriveEntry fromJson(JSONObject o) {
+            if (o == null) return null;
+            String u = o.optString("url", "").trim();
+            if (u.length() == 0) return null;
+            DriveEntry e = new DriveEntry();
+            e.id = o.optString("id", "").trim();
+            e.name = o.optString("name", "").trim();
+            e.kind = "webdav".equalsIgnoreCase(o.optString("kind", "")) ? "webdav" : "alist";
+            e.url = u;
+            e.user = o.optString("user", "");
+            e.pass = o.optString("pass", "");
+            if (e.id.length() == 0) e.id = e.kind + "_" + Math.abs(u.hashCode());
+            if (e.name.length() == 0) e.name = "webdav".equals(e.kind) ? "WebDAV 网盘" : "AList 网盘";
+            return e;
+        }
+
+        public LiteCatalog.Site toLiteSite() {
+            LiteCatalog.Site s = new LiteCatalog.Site();
+            s.key = "drive_" + id;
+            s.originalKey = s.key;
+            s.name = name;
+            s.group = "个人网盘";
+            s.type = 3;
+            s.searchable = true;
+            if ("webdav".equals(kind)) {
+                s.api = "csp_WebDAV";
+                try {
+                    s.ext =
+                            new JSONObject()
+                                    .put("url", url)
+                                    .put("user", user)
+                                    .put("pass", pass);
+                } catch (Exception ignored) {
+                }
+            } else {
+                s.api = "csp_Alist";
+                try {
+                    s.ext =
+                            new JSONObject()
+                                    .put("name", name)
+                                    .put("server", url)
+                                    .put("username", user)
+                                    .put("password", pass);
+                } catch (Exception ignored) {
+                }
+            }
+            s.originalApi = s.api;
+            s.supported = true;
+            return s;
+        }
+    }
     public static volatile boolean historyCorrupted = false;
 
     public static boolean isHistoryCorrupted() {
@@ -682,6 +780,136 @@ public final class LiteStore {
 
     public static void setTombstonesRaw(Context context, String raw) {
         prefs(context).edit().putString(KEY_SYNC_TOMBSTONES, raw == null ? "" : raw).commit();
+    }
+
+    public static List<SubscriptionEntry> parseSubscriptionsJson(String raw) {
+        List<SubscriptionEntry> out = new ArrayList<SubscriptionEntry>();
+        if (raw == null || raw.trim().length() == 0) return out;
+        try {
+            JSONArray arr = new JSONArray(raw);
+            for (int i = 0; i < arr.length() && out.size() < MAX_SUBSCRIPTIONS; i++) {
+                SubscriptionEntry e = SubscriptionEntry.fromJson(arr.optJSONObject(i));
+                if (e != null) out.add(e);
+            }
+        } catch (Exception ignored) {
+        }
+        return out;
+    }
+
+    public static List<SubscriptionEntry> getSubscriptions(Context context) {
+        if (context == null) return new ArrayList<SubscriptionEntry>();
+        return parseSubscriptionsJson(prefs(context).getString(KEY_SUBSCRIPTIONS, "[]"));
+    }
+
+    public static String upsertSubscriptionJson(String existingRaw, String name, String url) {
+        if (url == null || url.trim().length() == 0) return existingRaw == null ? "[]" : existingRaw;
+        String cleanUrl = url.trim();
+        String cleanName = name == null ? "" : name.trim();
+        if (cleanName.length() == 0) {
+            try {
+                cleanName = new java.net.URL(cleanUrl).getHost();
+            } catch (Exception ignored) {
+                cleanName = "订阅源";
+            }
+        }
+        List<SubscriptionEntry> current = parseSubscriptionsJson(existingRaw);
+        JSONArray next = new JSONArray();
+        try {
+            SubscriptionEntry head = new SubscriptionEntry();
+            head.name = cleanName;
+            head.url = cleanUrl;
+            head.updatedAt = System.currentTimeMillis();
+            next.put(head.toJson());
+            for (int i = 0; i < current.size() && next.length() < MAX_SUBSCRIPTIONS; i++) {
+                SubscriptionEntry old = current.get(i);
+                if (!cleanUrl.equals(old.url)) {
+                    next.put(old.toJson());
+                }
+            }
+        } catch (Exception ignored) {
+        }
+        return next.toString();
+    }
+
+    public static void saveSubscription(Context context, String name, String url) {
+        if (context == null) return;
+        SharedPreferences sp = prefs(context);
+        String updated = upsertSubscriptionJson(sp.getString(KEY_SUBSCRIPTIONS, "[]"), name, url);
+        sp.edit().putString(KEY_SUBSCRIPTIONS, updated).apply();
+    }
+
+    public static void removeSubscription(Context context, String url) {
+        if (context == null || url == null) return;
+        SharedPreferences sp = prefs(context);
+        List<SubscriptionEntry> current = getSubscriptions(context);
+        JSONArray next = new JSONArray();
+        try {
+            for (int i = 0; i < current.size(); i++) {
+                if (!url.trim().equals(current.get(i).url)) {
+                    next.put(current.get(i).toJson());
+                }
+            }
+        } catch (Exception ignored) {
+        }
+        sp.edit().putString(KEY_SUBSCRIPTIONS, next.toString()).apply();
+    }
+
+    public static List<DriveEntry> parseDrivesJson(String raw) {
+        List<DriveEntry> out = new ArrayList<DriveEntry>();
+        if (raw == null || raw.trim().length() == 0) return out;
+        try {
+            JSONArray arr = new JSONArray(raw);
+            for (int i = 0; i < arr.length() && out.size() < MAX_DRIVES; i++) {
+                DriveEntry e = DriveEntry.fromJson(arr.optJSONObject(i));
+                if (e != null) out.add(e);
+            }
+        } catch (Exception ignored) {
+        }
+        return out;
+    }
+
+    public static List<DriveEntry> getDrives(Context context) {
+        if (context == null) return new ArrayList<DriveEntry>();
+        return parseDrivesJson(prefs(context).getString(KEY_DRIVES, "[]"));
+    }
+
+    public static void saveDrive(Context context, DriveEntry entry) {
+        if (context == null || entry == null || entry.url == null || entry.url.trim().length() == 0) {
+            return;
+        }
+        SharedPreferences sp = prefs(context);
+        List<DriveEntry> current = getDrives(context);
+        if (entry.id == null || entry.id.trim().length() == 0) {
+            entry.id = entry.kind + "_" + Math.abs(entry.url.trim().hashCode());
+        }
+        JSONArray next = new JSONArray();
+        try {
+            next.put(entry.toJson());
+            for (int i = 0; i < current.size() && next.length() < MAX_DRIVES; i++) {
+                DriveEntry old = current.get(i);
+                if (!entry.id.equals(old.id) && !entry.url.trim().equals(old.url)) {
+                    next.put(old.toJson());
+                }
+            }
+        } catch (Exception ignored) {
+        }
+        sp.edit().putString(KEY_DRIVES, next.toString()).apply();
+    }
+
+    public static void removeDrive(Context context, String driveId) {
+        if (context == null || driveId == null) return;
+        SharedPreferences sp = prefs(context);
+        List<DriveEntry> current = getDrives(context);
+        JSONArray next = new JSONArray();
+        try {
+            for (int i = 0; i < current.size(); i++) {
+                if (!driveId.equals(current.get(i).id)) {
+                    next.put(current.get(i).toJson());
+                }
+            }
+        } catch (Exception ignored) {
+        }
+        sp.edit().putString(KEY_DRIVES, next.toString()).apply();
     }
 
     private static String normApi(String api) {

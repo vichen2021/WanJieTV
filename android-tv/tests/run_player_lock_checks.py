@@ -210,6 +210,7 @@ import android.view.Window;
 
 public class Activity extends ContextThemeWrapper {
     private int requestedOrientation = -1;
+    private boolean finishing;
     private final Window window = new Window();
 
     public void setRequestedOrientation(int requestedOrientation) {
@@ -229,18 +230,18 @@ public class Activity extends ContextThemeWrapper {
     }
 
     public boolean isFinishing() {
-        return false;
+        return finishing;
     }
 
     public boolean isDestroyed() {
         return false;
     }
 
-    public void finish() {}
+    public void finish() { finishing = true; }
 
-    public void finishAffinity() {}
+    public void finishAffinity() { finishing = true; }
 
-    public void finishAndRemoveTask() {}
+    public void finishAndRemoveTask() { finishing = true; }
 
     public void onBackPressed() {}
 

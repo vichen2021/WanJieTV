@@ -6,6 +6,7 @@ import 'dart:typed_data';
 import 'package:crypto/crypto.dart';
 import 'package:flutter/foundation.dart';
 import 'package:path_provider/path_provider.dart';
+import 'cloud_media_proxy.dart';
 import 'cms_client.dart';
 import 'cms_parser.dart';
 import 'models.dart';
@@ -480,6 +481,11 @@ class _HlsStageManifest {
 ///   them into one `.ts` (or fMP4 `.mp4`) playable offline.
 class DownloadService extends ChangeNotifier {
   DownloadService._();
+  @visibleForTesting
+  DownloadService.forTesting({Directory? rootDirectory, CmsClient? client})
+      : _root = rootDirectory,
+        _client = client,
+        _ready = rootDirectory != null;
   static final DownloadService instance = DownloadService._();
 
   static const int maxConcurrentTasks = 2;
@@ -950,6 +956,7 @@ class DownloadService extends ChangeNotifier {
     t.speed = 0;
     _meters[t.id] = _Meter(t.receivedBytes, DateTime.now());
     notifyListeners();
+    CloudMediaLease? cloudLease;
     try {
       final client = _client ?? CmsClient();
       final site = t.sourceSite ?? CmsSite(
@@ -968,6 +975,10 @@ class DownloadService extends ChangeNotifier {
         CmsEpisode(name: t.episodeName, url: t.sourceUrl, headers: mediaHeaders),
         parses: t.sourceParses,
       );
+      final rawLease = episode.playbackSession['cloudMediaLease'];
+      if (rawLease is CloudMediaLease) {
+        cloudLease = rawLease;
+      }
       final headers = Map<String, String>.of(episode.headers);
       final url = episode.url.trim();
       t._credentialOrigin = Uri.tryParse(url);
@@ -1000,6 +1011,9 @@ class DownloadService extends ChangeNotifier {
         t.error = _friendlyError(e);
       }
     } finally {
+      try {
+        await cloudLease?.close();
+      } catch (_) {}
       t.speed = 0;
       _running.remove(t.id);
       _stopRequested.remove(t.id);

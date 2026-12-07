@@ -6,10 +6,9 @@ import 'package:crypto/crypto.dart';
 import 'package:flutter/foundation.dart' show listEquals;
 import 'package:flutter/services.dart';
 import 'package:path_provider/path_provider.dart';
-import 'package:shared_preferences/shared_preferences.dart';
+import 'app_log.dart';
 import 'catpaw_embedded_engine.dart';
 import 'ohos_runtime.dart';
-import 'quark_account.dart';
 import 'storage_service.dart';
 
 class GuardBootstrapException extends FormatException {
@@ -42,7 +41,8 @@ class CatPawHost {
     try {
       final result = await Process.run(
         nodePath,
-        const ['-v'],
+        [if (Platform.isMacOS) '--jitless', '-v'],
+        includeParentEnvironment: false,
       ).timeout(const Duration(seconds: 3));
       if (result.exitCode == 0) {
         final match = RegExp(r'v?(\d+)\.').firstMatch('${result.stdout}');
@@ -75,6 +75,7 @@ class CatPawHost {
   bool _needsReset = false;
   Directory? _root;
   String? _lastSyncedPanJson;
+  final Map<String, String> _syncedStateDirPayloads = <String, String>{};
   final _verifiedDrpySizes = <String, int>{};
   final _activeDrpy = <String, int>{};
   final _releasingDrpy = <String, Future<void>>{};
@@ -392,15 +393,57 @@ class CatPawHost {
         environment: environment,
         includeParentEnvironment: false,
       );
+      final stderrBuf = StringBuffer();
+      const maxStderrChars = 4096;
+      int? earlyExitCode;
       _process = process;
       process.stdout.drain<void>();
-      process.stderr.drain<void>();
-      process.exitCode.then((_) {
+      process.stderr.transform(utf8.decoder).listen(
+        (chunk) {
+          if (stderrBuf.length < maxStderrChars) {
+            final remaining = maxStderrChars - stderrBuf.length;
+            stderrBuf.write(
+              chunk.length <= remaining ? chunk : chunk.substring(0, remaining),
+            );
+          }
+        },
+        onError: (_) {},
+      );
+      process.exitCode.then((code) {
+        earlyExitCode = code;
         if (_process == process) {
           _process = null;
           _base = null;
         }
       });
+      final deadline = DateTime.now().add(const Duration(seconds: 12));
+      while (DateTime.now().isBefore(deadline) && epoch == _generation) {
+        if (await ready.exists()) {
+          try {
+            final parsed = _parseReadyJson(await ready.readAsString());
+            if (parsed != null) {
+              if (epoch != _generation) break;
+              if (parsed.seq > _rebindSeq) _rebindSeq = parsed.seq;
+              _base = parsed.base;
+              return parsed.base;
+            }
+          } catch (_) {}
+        }
+        if (earlyExitCode != null) break;
+        await Future<void>.delayed(const Duration(milliseconds: 40));
+      }
+      final redactedStderr = AppLog.redact(stderrBuf.toString().trim());
+      AppLog.instance.logError(
+        'CatPaw 本机服务启动失败 (exit=${earlyExitCode ?? 'timeout'})',
+        source: 'CatPawHost',
+        context: redactedStderr.isEmpty ? null : redactedStderr,
+      );
+      await close();
+      throw StateError(
+        earlyExitCode != null
+            ? 'CatPaw 本机服务启动失败（退出码 $earlyExitCode），请在设置导出脱敏日志排查'
+            : 'CatPaw 本机服务启动超时，请检查安全权限或重试',
+      );
     }
     final deadline = DateTime.now().add(const Duration(seconds: 12));
     while (DateTime.now().isBefore(deadline) && epoch == _generation) {
@@ -417,6 +460,7 @@ class CatPawHost {
       }
       await Future<void>.delayed(const Duration(milliseconds: 40));
     }
+    AppLog.instance.logError('CatPaw 本机服务启动超时', source: 'CatPawHost');
     await close();
     throw StateError('CatPaw 本机服务启动失败');
   }
@@ -514,36 +558,132 @@ class CatPawHost {
     await _writeAtomic(File('${root.path}/drpy-assets.json'), manifestBytes);
   }
 
-  Future<void> _syncNetdiskConfig(Directory root) async {
+  static const Map<String, ({String field, List<String> panKeys, List<String> flatKeys})>
+      _netdiskSchema = <String, ({String field, List<String> panKeys, List<String> flatKeys})>{
+    'quark': (field: 'cookie', panKeys: ['quark'], flatKeys: ['quark_cookie', 'quark']),
+    'uc': (field: 'cookie', panKeys: ['uc'], flatKeys: ['uc_cookie', 'uc']),
+    'baidu': (field: 'cookie', panKeys: ['baidu'], flatKeys: ['baidu_cookie', 'baidu']),
+    'ali': (field: 'token', panKeys: ['ali'], flatKeys: ['ali_token', 'token', 'ali']),
+    'pan115': (
+      field: 'cookie',
+      panKeys: ['pan115', '115'],
+      flatKeys: ['pan115_cookie', '115_cookie', 'pan115'],
+    ),
+    'thunder': (
+      field: 'cookie',
+      panKeys: ['thunder', 'xunlei'],
+      flatKeys: ['thunder_cookie', 'xunlei_cookie', 'thunder'],
+    ),
+    'tianyi': (
+      field: 'cookie',
+      panKeys: ['tianyi', 'cloud189'],
+      flatKeys: ['tianyi_cookie', 'cloud189_cookie', 'tianyi'],
+    ),
+    'guangya': (field: 'cookie', panKeys: ['guangya'], flatKeys: ['guangya_cookie', 'guangya']),
+    'yidong': (
+      field: 'cookie',
+      panKeys: ['yidong', '139'],
+      flatKeys: ['yidong_cookie', '139_cookie', 'yidong'],
+    ),
+    'pikpak': (field: 'token', panKeys: ['pikpak'], flatKeys: ['pikpak_token', 'pikpak']),
+  };
+
+  Future<bool> _hasAnyStateConfigFile(Directory root) async {
     try {
-      final prefs = await SharedPreferences.getInstance();
-      final storage = StorageService(prefs);
-      final quarkCookie = QuarkAccountSession.tryParseCredential(
-          storage.getNetdiskCred('quark'))?.cookie ?? '';
-      final ucCookie = storage.isNetdiskLoggedIn('uc')
-          ? storage.getNetdiskCred('uc') : '';
-      final baiduCookie = storage.isNetdiskLoggedIn('baidu')
-          ? storage.getNetdiskCred('baidu') : '';
+      await for (final entity in root.list(followLinks: false)) {
+        if (entity is Directory) {
+          if (await File('${entity.path}/state/wexfnwconfig.json').exists()) {
+            return true;
+          }
+        }
+      }
+    } catch (_) {}
+    return false;
+  }
+
+  Future<void> _syncNetdiskConfig(
+    Directory root, {
+    StorageService? storage,
+  }) async {
+    try {
+      final effectiveStorage = storage ?? await StorageService.init();
+      final creds = effectiveStorage.getConfiguredNetdiskCredentials();
+      final quarkCookie = creds['quark'] ?? '';
+      final ucCookie = creds['uc'] ?? '';
+      final baiduCookie = creds['baidu'] ?? '';
+      final aliToken = creds['ali'] ?? '';
+      final pan115Cookie = creds['pan115'] ?? '';
+      final thunderCookie = creds['thunder'] ?? '';
+      final tianyiCookie = creds['tianyi'] ?? '';
+      final guangyaCookie = creds['guangya'] ?? '';
+      final yidongCookie = creds['yidong'] ?? '';
+      final pikpakToken = creds['pikpak'] ?? '';
+      final panOrder = effectiveStorage.driveOrder;
       final cfgFile = File('${root.path}/wexfnwconfig.json');
-      if (quarkCookie.isEmpty && ucCookie.isEmpty && baiduCookie.isEmpty && !await cfgFile.exists()) {
+      final hasAny = creds.isNotEmpty;
+      final rootExists = await cfgFile.exists();
+      if (!hasAny && !rootExists && !await _hasAnyStateConfigFile(root)) {
         return;
       }
-      final payload = jsonEncode({
-        'pan': {
-          'quark': {'cookie': quarkCookie},
-          'uc': {'cookie': ucCookie},
-          'baidu': {'cookie': baiduCookie},
+      final payload = jsonEncode(<String, dynamic>{
+        'pan': <String, dynamic>{
+          'quark': <String, String>{'cookie': quarkCookie},
+          'uc': <String, String>{'cookie': ucCookie},
+          'baidu': <String, String>{'cookie': baiduCookie},
+          'ali': <String, String>{'token': aliToken},
+          'pan115': <String, String>{'cookie': pan115Cookie},
+          '115': <String, String>{'cookie': pan115Cookie},
+          'thunder': <String, String>{'cookie': thunderCookie},
+          'xunlei': <String, String>{'cookie': thunderCookie},
+          'tianyi': <String, String>{'cookie': tianyiCookie},
+          'cloud189': <String, String>{'cookie': tianyiCookie},
+          'guangya': <String, String>{'cookie': guangyaCookie},
+          'yidong': <String, String>{'cookie': yidongCookie},
+          '139': <String, String>{'cookie': yidongCookie},
+          'pikpak': <String, String>{'token': pikpakToken},
+          'order': panOrder,
         },
+        'quark_cookie': quarkCookie,
+        'quark': quarkCookie,
+        'uc_cookie': ucCookie,
+        'uc': ucCookie,
+        'baidu_cookie': baiduCookie,
+        'baidu': baiduCookie,
+        'ali_token': aliToken,
+        'token': aliToken,
+        'ali': aliToken,
+        'pan115_cookie': pan115Cookie,
+        '115_cookie': pan115Cookie,
+        'pan115': pan115Cookie,
+        'thunder_cookie': thunderCookie,
+        'xunlei_cookie': thunderCookie,
+        'thunder': thunderCookie,
+        'tianyi_cookie': tianyiCookie,
+        'cloud189_cookie': tianyiCookie,
+        'tianyi': tianyiCookie,
+        'guangya_cookie': guangyaCookie,
+        'guangya': guangyaCookie,
+        'yidong_cookie': yidongCookie,
+        '139_cookie': yidongCookie,
+        'yidong': yidongCookie,
+        'pikpak_token': pikpakToken,
+        'pikpak': pikpakToken,
       });
-      if (_lastSyncedPanJson == payload && await cfgFile.exists()) return;
-      await _writeAtomic(cfgFile, utf8.encode('$payload\n'));
-      _lastSyncedPanJson = payload;
+      final payloadBytes = utf8.encode('$payload\n');
+      if (_lastSyncedPanJson != payload || !rootExists) {
+        await _writeAtomic(cfgFile, payloadBytes);
+        _lastSyncedPanJson = payload;
+      }
       await for (final entity in root.list(followLinks: false)) {
         if (entity is Directory) {
           final stateDir = Directory('${entity.path}/state');
           if (await stateDir.exists()) {
-            await _writeAtomic(
-                File('${stateDir.path}/wexfnwconfig.json'), utf8.encode('$payload\n'));
+            final stateCfg = File('${stateDir.path}/wexfnwconfig.json');
+            if (_syncedStateDirPayloads[stateDir.path] != payload ||
+                !await stateCfg.exists()) {
+              await _writeAtomic(stateCfg, payloadBytes);
+              _syncedStateDirPayloads[stateDir.path] = payload;
+            }
           }
         }
       }
@@ -551,11 +691,139 @@ class CatPawHost {
   }
 
   /// Immediately updates or clears `wexfnwconfig.json` when the user logs into
-  /// or logs out of a cloud drive while the local CatPaw runtime directory exists.
-  Future<void> syncNetdiskConfig() async {
-    final root = _root;
+  /// or logs out of a cloud drive while the local CatPaw runtime directory exists
+  /// (or an explicit [directory] was configured).
+  Future<void> syncNetdiskConfig({StorageService? storage}) async {
+    final root = _root ?? (directory != null ? await _storage() : null);
     if (root == null) return;
-    await _syncNetdiskConfig(root);
+    await _syncNetdiskConfig(root, storage: storage);
+  }
+
+  /// Reads on-disk `wexfnwconfig.json` from the CatPaw root directory and every
+  /// adapter `state/` subdirectory, verifying all 10 drives & aliases against
+  /// [expectedCreds]. Never returns raw credential values.
+  Future<Map<String, dynamic>> verifyNetdiskConfigOnDisk(
+    Map<String, String> expectedCreds,
+  ) async {
+    final root = _root;
+    if (root == null) {
+      return <String, dynamic>{
+        'initialized': false,
+        'rootMatched': false,
+        'stateDirCount': 0,
+        'matchedStateDirs': 0,
+        'mismatchedDrives': <String>[],
+      };
+    }
+
+    final normalizedExpected = <String, String>{
+      for (final drive in StorageService.allNetdiskDriveKeys)
+        drive: (expectedCreds[drive] ?? '').trim(),
+    };
+    final hasAnyExpected =
+        normalizedExpected.values.any((v) => v.isNotEmpty);
+
+    Future<({bool matched, Set<String> mismatches})> checkFile(File file) async {
+      final exists = await file.exists();
+      if (!exists) {
+        if (!hasAnyExpected) {
+          return (matched: true, mismatches: <String>{});
+        }
+        return (
+          matched: false,
+          mismatches: <String>{
+            for (final entry in normalizedExpected.entries)
+              if (entry.value.isNotEmpty) entry.key,
+          },
+        );
+      }
+      final Object? decoded;
+      try {
+        decoded = jsonDecode(await file.readAsString());
+      } catch (_) {
+        return (
+          matched: false,
+          mismatches: <String>{
+            ...normalizedExpected.entries
+                .where((e) => e.value.isNotEmpty)
+                .map((e) => e.key),
+            if (!hasAnyExpected) 'corrupt',
+          },
+        );
+      }
+      if (decoded is! Map) {
+        return (
+          matched: false,
+          mismatches: <String>{
+            ...normalizedExpected.entries
+                .where((e) => e.value.isNotEmpty)
+                .map((e) => e.key),
+            if (!hasAnyExpected) 'corrupt',
+          },
+        );
+      }
+      final pan = decoded['pan'];
+      final mismatches = <String>{};
+      for (final drive in StorageService.allNetdiskDriveKeys) {
+        final expected = normalizedExpected[drive] ?? '';
+        final spec = _netdiskSchema[drive]!;
+        var driveOk = true;
+        if (pan is! Map) {
+          driveOk = false;
+        } else {
+          for (final panKey in spec.panKeys) {
+            final entry = pan[panKey];
+            final actual = entry is Map ? (entry[spec.field] ?? '').toString().trim() : '';
+            if (actual != expected) {
+              driveOk = false;
+              break;
+            }
+          }
+        }
+        if (driveOk) {
+          for (final flatKey in spec.flatKeys) {
+            final actual = (decoded[flatKey] ?? '').toString().trim();
+            if (actual != expected) {
+              driveOk = false;
+              break;
+            }
+          }
+        }
+        if (!driveOk) mismatches.add(drive);
+      }
+      return (matched: mismatches.isEmpty, mismatches: mismatches);
+    }
+
+    final rootResult = await checkFile(File('${root.path}/wexfnwconfig.json'));
+    final allMismatches = <String>{...rootResult.mismatches};
+    var stateDirCount = 0;
+    var matchedStateDirs = 0;
+    try {
+      await for (final entity in root.list(followLinks: false)) {
+        if (entity is Directory) {
+          final stateDir = Directory('${entity.path}/state');
+          if (await stateDir.exists()) {
+            stateDirCount++;
+            final res = await checkFile(
+              File('${stateDir.path}/wexfnwconfig.json'),
+            );
+            if (res.matched) {
+              matchedStateDirs++;
+            } else {
+              allMismatches.addAll(res.mismatches);
+            }
+          }
+        }
+      }
+    } catch (_) {}
+
+    return <String, dynamic>{
+      'initialized': true,
+      'rootMatched': rootResult.matched,
+      'stateDirCount': stateDirCount,
+      'matchedStateDirs': matchedStateDirs,
+      'mismatchedDrives': allMismatches.toList(growable: false),
+    };
   }
 
   static Future<void> _writeAtomic(File file, List<int> bytes) async {
@@ -677,6 +945,7 @@ class CatPawHost {
     } else {
       await _writeAtomic(file, bytes);
     }
+    await _syncNetdiskConfig(root);
     return 'catpaw://$hash/api/drpy';
   }
 
@@ -1090,6 +1359,7 @@ class CatPawHost {
       await staging.writeAsBytes(bytes, flush: true);
       await staging.rename(file.path);
     }
+    await _syncNetdiskConfig(root);
     final raw = await read('catpaw://$hash/t4');
     final config = jsonDecode(raw);
     if (config is! Map || config['sites'] is! List)
@@ -1181,13 +1451,16 @@ class CatPawHost {
         }
         _verifiedDrpySizes[logical.host] = drpyLen;
       }
+      if (logical.path == '/api/drpy') {
+        await _syncNetdiskConfig(root);
+      }
     } else if (_useEmbeddedEngine) {
       throw StateError(
         '该线路属于 Node.js CatPaw 服务包，鸿蒙端暂不支持直接运行，请切换其他片源',
       );
     } else if (!await File('${root.path}/${logical.host}/index.cjs').exists()) {
       throw StateError('此设备没有对应的 CatPaw 服务包，请重新导入原订阅');
-    } else if (logical.path.startsWith('/api/spider/')) {
+    } else if (logical.path.startsWith('/api/') || logical.path == '/t4') {
       await _syncNetdiskConfig(root);
     }
     _checkCancellation(cancellation);

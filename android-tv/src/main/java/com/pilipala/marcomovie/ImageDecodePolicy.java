@@ -49,4 +49,17 @@ final class ImageDecodePolicy {
         int mb = Math.max(10, Math.min(32, memoryClassMb / 8));
         return mb * 1024 * 1024;
     }
+
+    static int sampleTransparent(int width, int height, int maxW, int maxH) {
+        if (width <= 0 || height <= 0) return 1;
+        int boundW = maxW > 0 ? maxW : 960;
+        int boundH = maxH > 0 ? maxH : 320;
+        int sample = 1;
+        while (sample <= 16384
+                && (width / (sample * 2)) >= boundW
+                && (height / (sample * 2)) >= boundH) {
+            sample *= 2;
+        }
+        return sample;
+    }
 }
