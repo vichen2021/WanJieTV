@@ -340,7 +340,7 @@ final class SearchInputServer implements Closeable {
         String escMsg = escapeHtml(bannerMessage == null ? "" : bannerMessage);
         return "<!doctype html><html lang='zh-CN'><head><meta charset='utf-8'>"
                 + "<meta name='viewport' content='width=device-width,initial-scale=1,maximum-scale=1'>"
-                + "<title>玩界影视 电视搜索输入</title>"
+                + "<title>星汇影视 电视搜索输入</title>"
                 + "<style>"
                 + "*{box-sizing:border-box}"
                 + "body{margin:0;background:#0e0f14;color:#f5f5f7;font:16px/1.5 -apple-system,BlinkMacSystemFont,'Segoe UI',Roboto,sans-serif;padding:20px}"

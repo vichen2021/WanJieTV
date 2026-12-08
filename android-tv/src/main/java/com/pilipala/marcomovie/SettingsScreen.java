@@ -255,7 +255,7 @@ final class SettingsScreen {
         brandFoot.setPadding(a.dp(14), a.dp(12), a.dp(14), a.dp(12));
         brandFoot.setBackground(TvV17Surface.rounded(0x4d141822, a.dp(16), 0x1cffffff, a.dp(1)));
         TextView brandTitle =
-                a.text("玩界影视  " + UpdateManager.installedVersion(a), 12.5f, 0xd8f5f5f7);
+                a.text("星汇影视  " + UpdateManager.installedVersion(a), 12.5f, 0xd8f5f5f7);
         brandTitle.setTypeface(null, Typeface.BOLD);
         brandTitle.setSingleLine(true);
         brandTitle.setEllipsize(android.text.TextUtils.TruncateAt.END);
@@ -381,7 +381,7 @@ final class SettingsScreen {
         try {
             renderTvRightHeader(pane, spec.title, spec.subtitle);
             if (catIndex == TV_CAT_UPDATES && CmsLibraryScreen.enabled(a)) {
-                link("玩界账号", "", "settings-wj-account", () -> CmsAccountScreen.open(a));
+                link("星汇账号", "", "settings-wj-account", () -> CmsAccountScreen.open(a));
                 link("服务导航", "", "settings-app-navigation", () -> open(() -> CmsAccountScreen.showPublic(a, true)));
                 link("软件版本", "", "settings-app-version", () -> open(() -> CmsAccountScreen.showPublic(a, false)));
                 link("公告", "", "settings-notices", () -> new NoticeScreen(a).open());
@@ -573,7 +573,8 @@ final class SettingsScreen {
     }
 
     private void registerTvRightControl(final View control) {
-        if (!a.isTvDevice() || control == null) return;
+        // Standalone pages (for example CMS notices) reuse link rows without a settings pane.
+        if (!a.isTvDevice() || control == null || tvRightHost == null) return;
         if (control.getId() == View.NO_ID) control.setId(View.generateViewId());
         final int targetCat = tvBuildingCategory >= 0 ? tvBuildingCategory : tvSelectedCategory;
         View catBtn =
@@ -914,7 +915,7 @@ final class SettingsScreen {
         }
         page("设置", "");
         if (NoticeScreen.isConfigured(a))
-            link("玩界账号", "", "settings-wj-account", () -> CmsAccountScreen.open(a));
+            link("星汇账号", "", "settings-wj-account", () -> CmsAccountScreen.open(a));
         link("首页与壁纸", "", "settings-appearance", () -> open(this::appearance));
         link("播放与字幕", "", "settings-playback", () -> open(this::playback));
         if (!CmsLibraryScreen.enabled(a)) link("搜索与数据", "", "settings-data", () -> open(this::data));
@@ -3783,27 +3784,6 @@ final class SettingsScreen {
                 new String[] {"10 秒", "20 秒", "30 秒"},
                 new int[] {10, 20, 30},
                 20);
-        link(
-                "导入或更新配置源",
-                a.isTvDevice()
-                        ? "手机扫码、遥控输入或本地包（支持多行地址自动分组）"
-                        : "剪贴板粘贴、网址输入或本地包 (.json/.js/.py/.zip)",
-                "settings-import",
-                a::importDialog);
-        if (a.isTvDevice()) {
-            link("已添加源与线路管理", "切换订阅、多源合并自动分组或管理线路", "settings-source-manager", a::chooseOrImport);
-        }
-        toggle("导入的订阅源每天自动更新", Prefs.SUBSCRIPTION_AUTO_UPDATE, true, null);
-        link(
-                "立即刷新全部订阅源",
-                SourceController.subscriptionAutoUpdateSummary(a),
-                "settings-refresh-subs",
-                () -> SourceController.runDailyAutoUpdateIfNeeded(a, true));
-        link(
-                "导入或管理电视直播源",
-                "支持叠加多份 M3U / TXT / JSON 源与组播单播配置",
-                "settings-live-import",
-                () -> SourceController.showLiveImportDialog(a));
         String udpxyAddr = a.prefs.getString(Prefs.LIVE_UDPXY_URL, "");
         link(
                 "组播转单播网关 (udpxy)",
@@ -3881,7 +3861,7 @@ final class SettingsScreen {
                 () -> pick(45, "application/json", true));
         link(
                 "还原配置与偏好",
-                "从 玩界影视 备份文件还原",
+                "从 星汇影视 备份文件还原",
                 "settings-restore",
                 () -> pick(46, "application/json", false));
         File localSafe = lastSafeBackupFile(a);
@@ -3965,19 +3945,6 @@ final class SettingsScreen {
                     () -> CrashReportDialog.show(a, true));
         }
         link(
-                TvOfficialNotice.SETTINGS_ROW_TITLE,
-                TvOfficialNotice.SETTINGS_ROW_DETAIL,
-                TvOfficialNotice.SETTINGS_ROW_TAG,
-                () -> TvOfficialNotice.showContactAndGroupDialog(a));
-        link(
-                "重新查看新手引导",
-                "重温功能导览并重新启用首播手势提示",
-                "settings-replay-onboarding",
-                () -> {
-                    OnboardingScreen.resetForReplay(a);
-                    a.showOnboarding(true);
-                });
-        link(
                 "恢复播放与外观默认设置",
                 "保留来源配置和网盘登录",
                 "settings-reset",
@@ -3994,7 +3961,7 @@ final class SettingsScreen {
                                     a.recreate();
                                 }));
         a.paragraph(
-                "玩界影视 "
+                "星汇影视 "
                         + UpdateManager.installedVersion(a)
                         + " · 作者 Pilipala · 各社媒同名「"
                         + TvOfficialNotice.AUTHOR_SOCIAL_NAME

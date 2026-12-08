@@ -224,7 +224,7 @@ final class MobileIosSettings {
 
             a.gap(rootCol, 6);
 
-            String verText = "玩界影视 · v" + UpdateManager.installedVersion(a);
+            String verText = "星汇影视 · v" + UpdateManager.installedVersion(a);
             if (a.privateMode) verText += " · 隐私空间";
             TextView verLabel = a.text(verText, 13f, a.privateMode ? COLOR_GREEN : 0xffd1d1da);
             verLabel.setOnClickListener(v -> PrivacySpace.logoTap(a));
@@ -1741,7 +1741,7 @@ final class MobileIosSettings {
                                     logo, new LinearLayout.LayoutParams(a.dp(52), a.dp(52)));
 
                             a.gap(brandCard, 12);
-                            TextView appName = a.text("玩界影视", 22f, 0xfff5f5f7);
+                            TextView appName = a.text("星汇影视", 22f, 0xfff5f5f7);
                             appName.setTypeface(null, Typeface.BOLD);
                             brandCard.addView(appName);
 
@@ -1771,21 +1771,10 @@ final class MobileIosSettings {
                                                             () -> new UpdateScreen(a).show()),
                                                     true));
 
-                            addActionCapsule(
-                                    a,
-                                    body,
-                                    ICON_SPARKLES,
-                                    COLOR_INDIGO,
-                                    "重新查看新手引导",
-                                    "重温 5 幕功能导览并重新启用首播手势提示",
-                                    () -> {
-                                        OnboardingScreen.resetForReplay(a);
-                                        a.showOnboarding(true);
-                                    });
 
                             TextView legal =
                                     a.text(
-                                            "玩界影视 仅为本地媒体播放与订阅解析工具，内置不包含任何影视内容资源。请仅导入您拥有合法授权的订阅配置与个人网盘内容。",
+                                            "星汇影视 仅为本地媒体播放与订阅解析工具，内置不包含任何影视内容资源。请仅导入您拥有合法授权的订阅配置与个人网盘内容。",
                                             12f,
                                             0x8cebebf5);
                             legal.setLineSpacing(a.dp(4), 1f);

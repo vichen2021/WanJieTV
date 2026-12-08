@@ -21,7 +21,9 @@ final class CmsLibraryScreen {
     }
 
     static void show(MainActivity a, boolean history) {
-        a.renderPage(history ? "观看历史" : "我的收藏", "");
+        a.renderPage("", "");
+        a.scroll.setBackgroundColor(0xff0c121b);
+        a.body.setPadding(a.dp(28), a.dp(16), a.dp(28), a.dp(32));
         add(a, a.body, history);
     }
 
@@ -30,7 +32,7 @@ final class CmsLibraryScreen {
             parent.addView(a.text("隐私空间中的观看和收藏不会保存到账户", 16, MainActivity.MUTED));
             return;
         }
-        parent.addView(new CmsLibraryPanel(a, CmsAccountScreen.session(a), history,
+        parent.addView(new TvCmsLibraryPanel(a, CmsAccountScreen.session(a), history,
                 new CmsLibraryPanel.Playback() {
                     @Override public boolean supports(CmsLibrary.Row row) {
                         return find(a, row) != null;
@@ -59,7 +61,7 @@ final class CmsLibraryScreen {
                 }, () -> CmsAccountScreen.open(a), MainActivity.WHITE));
     }
 
-    private static Cms.Site find(MainActivity a, CmsLibrary.Row row) {
+    static Cms.Site find(MainActivity a, CmsLibrary.Row row) {
         if (row.item == null || a.config == null || item(a, row.item.source, row.item.id) == null) return null;
         for (Cms.Site site : a.config.sites)
             if (row.item.source.equals(site.siteId()) && a.available(site)) return site;

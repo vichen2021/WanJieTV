@@ -60,3 +60,10 @@
    - 成品验包：`python -X utf8 ios/patch_ios_ipa.py <MarcoMovieIOS.app> --min-ios <15.0|14.0> --expected-version <ver> --expected-build <build> --ipa <out.ipa>`
    - 通用守卫：`python -X utf8 scripts/check_public_content.py`、`python -X utf8 scripts/sync_readme_versions.py --check`、`python -X utf8 scripts/test_readme_sync.py`
 
+## 默认开发分支（2026-12-07 用户更新）
+
+- `wj2` 为客户端长期二次开发分支；日常开发、打包、验收和上线均以 `wj2` 的确定提交为依据。
+- 临时功能分支从 `wj2` 创建，完成后合入 `wj2`；不再默认向 `wj` 开发或提交。
+- `main` 只用于快进同步上游 MarcoMovie；需要接收上游更新时，将 `main` 合入 `wj2`，保留二开历史。
+- 当前 `wj2` 工作区：`C:/Users/viche/.codex/worktrees/wj2/Cms.App`。开始修改前检查分支与工作区状态，保留已有未提交改动。
+- `wj` 保留历史，不因本规则更新自动迁移、合并或重置其提交。根仓库 `wjys` 的分支不受本规则影响。

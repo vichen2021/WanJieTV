@@ -196,7 +196,7 @@ final class UpdateScreen {
 
         LinearLayout titleCol = a.vertical();
         heroVersionTitle =
-                a.text("玩界影视 " + UpdateManager.installedVersion(a), 19, MainActivity.WHITE);
+                a.text("星汇影视 " + UpdateManager.installedVersion(a), 19, MainActivity.WHITE);
         heroVersionTitle.setTypeface(null, Typeface.BOLD);
         titleCol.addView(heroVersionTitle);
 
@@ -528,7 +528,7 @@ final class UpdateScreen {
 
         LinearLayout titleCol = a.vertical();
         heroVersionTitle =
-                a.text("玩界影视 " + UpdateManager.installedVersion(a), 19, MainActivity.WHITE);
+                a.text("星汇影视 " + UpdateManager.installedVersion(a), 19, MainActivity.WHITE);
         heroVersionTitle.setTypeface(null, Typeface.BOLD);
         heroVersionTitle.setSingleLine(true);
         heroVersionTitle.setEllipsize(TextUtils.TruncateAt.END);
@@ -885,9 +885,9 @@ final class UpdateScreen {
 
         if (heroVersionTitle != null) {
             if (rel != null) {
-                heroVersionTitle.setText("玩界影视 " + rel.version);
+                heroVersionTitle.setText("星汇影视 " + rel.version);
             } else {
-                heroVersionTitle.setText("玩界影视 " + installedVer);
+                heroVersionTitle.setText("星汇影视 " + installedVer);
             }
         }
 
@@ -1292,7 +1292,7 @@ final class UpdateScreen {
                                 .setTitle("允许安装更新")
                                 .setMessage(
                                         deviceName
-                                                + "需要允许 玩界影视 安装应用。打开系统授权后返回本页再次点击安装；若已在系统安全设置中开启全局未知来源，也可直接尝试安装。")
+                                                + "需要允许 星汇影视 安装应用。打开系统授权后返回本页再次点击安装；若已在系统安全设置中开启全局未知来源，也可直接尝试安装。")
                                 .setPositiveButton(
                                         "打开授权页面",
                                         (d, n) -> {
@@ -1347,7 +1347,7 @@ final class UpdateScreen {
                                 UpdateApkProvider.URI, "application/vnd.android.package-archive")
                         .addFlags(Intent.FLAG_GRANT_READ_URI_PERMISSION)
                         .putExtra(Intent.EXTRA_RETURN_RESULT, true);
-        intent.setClipData(ClipData.newRawUri("玩界影视 update", UpdateApkProvider.URI));
+        intent.setClipData(ClipData.newRawUri("星汇影视 update", UpdateApkProvider.URI));
         return intent;
     }
 
@@ -1357,7 +1357,7 @@ final class UpdateScreen {
                         .setDataAndType(
                                 UpdateApkProvider.URI, "application/vnd.android.package-archive")
                         .addFlags(Intent.FLAG_GRANT_READ_URI_PERMISSION);
-        intent.setClipData(ClipData.newRawUri("玩界影视 update", UpdateApkProvider.URI));
+        intent.setClipData(ClipData.newRawUri("星汇影视 update", UpdateApkProvider.URI));
         return intent;
     }
 

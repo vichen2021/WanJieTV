@@ -29,11 +29,13 @@ final class StartupIntro extends FrameLayout {
         setClickable(false);
         artwork = new ImageView(host);
         artwork.setScaleType(ImageView.ScaleType.FIT_CENTER);
-        // MarcoMovie Brand Kit, For-Dark / Hybrid-Original-Texture, vertical lockup.
-        artwork.setImageResource(R.drawable.logo_mark);
+        // Use the same complete horizontal lockup as the system starting window.
+        artwork.setImageResource(R.drawable.tv_start_lockup);
         int width = getResources().getDimensionPixelSize(R.dimen.tv_start_brand_width);
         int height = getResources().getDimensionPixelSize(R.dimen.tv_start_brand_height);
         addView(artwork, new FrameLayout.LayoutParams(width, height, Gravity.CENTER));
+        artwork.setContentDescription("星汇影视");
+
     }
 
     @Override

@@ -1,0 +1,15 @@
+<?xml version="1.0" encoding="utf-8"?>
+<layer-list xmlns:android="http://schemas.android.com/apk/res/android">
+    <item>
+        <shape android:shape="rectangle">
+            <size android:width="344dp" android:height="112dp" />
+            <solid android:color="@android:color/transparent" />
+        </shape>
+    </item>
+    <item android:gravity="left|center_vertical" android:left="8dp"
+        android:width="96dp" android:height="96dp">
+        <bitmap android:src="@drawable/logo_mark" android:gravity="fill" android:filter="true" />
+    </item>
+    <item android:gravity="right|center_vertical" android:right="8dp"
+        android:width="216dp" android:height="52dp" android:drawable="@drawable/tv_start_name" />
+</layer-list>

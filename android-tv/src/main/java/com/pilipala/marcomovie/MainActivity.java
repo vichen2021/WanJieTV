@@ -519,7 +519,7 @@ public final class MainActivity extends Activity {
                 if (android.provider.Settings.ACTION_APPLICATION_DETAILS_SETTINGS.equals(action)) {
                     toast("请在「权限 → 文件和媒体 / 存储」中选择「始终允许」，完成后按返回键");
                 } else {
-                    toast("请开启 玩界影视 的「允许管理所有文件」开关，完成后按返回键");
+                    toast("请开启 星汇影视 的「允许管理所有文件」开关，完成后按返回键");
                 }
                 return true;
             } catch (Throwable ignored) {
@@ -1614,8 +1614,6 @@ public final class MainActivity extends Activity {
                                         toast("检测到连续异常退出，已清理临时缓存并重置片源");
                                     } else if (priorBootCrashes == 1) {
                                         toast("检测到上次异常退出，已自动清理临时缓存");
-        } else if (!privateMode && OnboardingScreen.shouldShow(MainActivity.this)) {
-                                        showOnboarding(false);
         } else if (!privateMode
                 && isTvDevice()
                 && TvOfficialNotice.shouldShowOnLaunch(MainActivity.this)) {
@@ -2550,7 +2548,7 @@ public final class MainActivity extends Activity {
                 LinearLayout.LayoutParams brandSize = new LinearLayout.LayoutParams(dp(30), dp(30));
                 brandSize.rightMargin = dp(10);
                 brandRow.addView(brandMark, brandSize);
-                TextView brand = text("玩界影视", 14, WHITE);
+                TextView brand = text("星汇影视", 14, WHITE);
                 brand.setIncludeFontPadding(false);
                 brand.setSingleLine(true);
                 brand.setLetterSpacing(.10f);
@@ -3397,7 +3395,7 @@ public final class MainActivity extends Activity {
         AppDialog dialog =
                 new AppDialog.Builder(this)
                         .setTitle("退出应用")
-                        .setMessage("确定要退出 玩界影视 吗？")
+                        .setMessage("确定要退出 星汇影视 吗？")
                         .setPositiveButton(
                                 "确认退出",
                                 (d, w) -> {

@@ -165,7 +165,7 @@ final class TvV17MineScreen {
         int driveCount = LocalDriveScanner.discoverDrives(a).size();
         String localSub = LocalMediaScraper.formatDriveStats(driveCount, localCount);
 
-        final View[] tiles = {
+        final View[] defaultTiles = {
             buildActionTile(
                     ICON_HISTORY,
                     0xff60a5fa,
@@ -214,8 +214,8 @@ final class TvV17MineScreen {
             buildActionTile(
                     ICON_SYNC,
                     0xff2dd4bf,
-                    CmsLibraryScreen.enabled(a) ? "玩界账号" : "多端同步",
-                    CmsLibraryScreen.enabled(a) ? "账号与反馈" : "云端/局域网",
+                    CmsLibraryScreen.enabled(a) ? "星汇账号" : "多端同步",
+                    CmsLibraryScreen.enabled(a) ? "账号资料" : "云端/局域网",
                     "mine-sync",
                     () -> { if (CmsLibraryScreen.enabled(a)) CmsAccountScreen.open(a); else CloudSyncDialog.show(a, null); }),
             buildActionTile(
@@ -233,6 +233,25 @@ final class TvV17MineScreen {
                     "mine-settings",
                     () -> a.open(new MainActivity.Screen(a::settings), true))
         };
+
+        // Keep CMS account and service entry points visible before device utilities.
+        java.util.List<View> orderedTiles =
+                new java.util.ArrayList<>(java.util.Arrays.asList(defaultTiles));
+        if (CmsLibraryScreen.enabled(a)) {
+            View account = orderedTiles.remove(6);
+            orderedTiles.add(0, account);
+            orderedTiles.add(1, buildActionTile(
+                    ICON_SYNC, 0xff2dd4bf, "意见反馈", "", "mine-feedback",
+                    () -> CmsAccountScreen.openFeedback(a)));
+            orderedTiles.add(2, buildActionTile(
+                    ICON_SETTINGS, 0xff60a5fa, "服务导航", "账号与服务", "mine-services",
+                    () -> a.open(new MainActivity.Screen(
+                            () -> CmsAccountScreen.showPublic(a, true)), true)));
+            orderedTiles.add(3, buildActionTile(
+                    ICON_SYNC, 0xfffbbf24, "公告", "查看最新公告", "mine-notices",
+                    () -> new NoticeScreen(a).open()));
+        }
+        final View[] tiles = orderedTiles.toArray(new View[0]);
 
         final int minimum = a.dp(144);
         final int gap = a.dp(10);

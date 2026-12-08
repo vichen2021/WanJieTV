@@ -75,9 +75,9 @@ final class CastScreen {
         }
 
         a.syncCastService();
-        String deviceName = a.prefs.getString(Prefs.CAST_DEVICE_NAME, "玩界影视 电视端");
+        String deviceName = a.prefs.getString(Prefs.CAST_DEVICE_NAME, "星汇影视 电视端");
         if (deviceName == null || deviceName.trim().isEmpty()) {
-            deviceName = "玩界影视 电视端";
+            deviceName = "星汇影视 电视端";
         }
 
         Button toggleBtn =
@@ -271,12 +271,12 @@ final class CastScreen {
         } else if (svc != null && !svc.closed) {
             if (svc.ssdpActive) {
                 receiverBadgeView.setText(
-                        "● DLNA / Bonjour 接收在线 · 手机端视频软件与 玩界影视 iOS 均可直接发现");
+                        "● DLNA / Bonjour 接收在线 · 手机端视频软件与 星汇影视 iOS 均可直接发现");
             } else if (svc.bonjourActive) {
                 receiverBadgeView.setText(
-                        "● Bonjour / 局域网直连在线（系统占用 1900 端口，玩界影视 iOS 可自动发现）");
+                        "● Bonjour / 局域网直连在线（系统占用 1900 端口，星汇影视 iOS 可自动发现）");
             } else {
-                receiverBadgeView.setText("● 局域网直连在线（系统占用 1900 端口，玩界影视 iOS 可自动发现或输入下方 IP）");
+                receiverBadgeView.setText("● 局域网直连在线（系统占用 1900 端口，星汇影视 iOS 可自动发现或输入下方 IP）");
             }
             receiverBadgeView.setTextColor(0xff66d4cf);
         } else {
@@ -300,7 +300,7 @@ final class CastScreen {
         edit.setSingleLine(true);
         edit.setText(currentName);
         edit.setSelection(edit.getText().length());
-        edit.setHint("例如：客厅电视 · 玩界影视");
+        edit.setHint("例如：客厅电视 · 星汇影视");
         edit.setTextColor(MainActivity.WHITE);
         edit.setHintTextColor(MainActivity.MUTED);
         edit.setBackground(a.bg(0xff262832, 10));
@@ -317,7 +317,7 @@ final class CastScreen {
                                             edit.getText() == null
                                                     ? ""
                                                     : edit.getText().toString());
-                            if (next.isEmpty()) next = "玩界影视 电视端";
+                            if (next.isEmpty()) next = "星汇影视 电视端";
                             a.prefs.edit().putString(Prefs.CAST_DEVICE_NAME, next).apply();
                             if (a.castService != null) a.castService.updateFriendlyName(next);
                             a.toast("投屏名称已更新为：" + next);

@@ -6335,7 +6335,7 @@ final class PlaybackControls {
                         ? video.title.trim()
                         : (resolved != null && resolved.name != null
                                 ? resolved.name.trim()
-                                : "玩界影视");
+                                : "星汇影视");
         if (a.activeEpisode != null
                 && a.activeEpisode.name != null
                 && !a.activeEpisode.name.trim().isEmpty()
@@ -7359,7 +7359,6 @@ final class PlaybackControls {
                     },
                     750L);
         }
-        maybeShowFirstPlayGestureHint();
     }
 
     private void tickSleepTimer() {

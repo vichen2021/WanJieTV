@@ -162,7 +162,34 @@ final class HomeDock {
     }
 
     void handleSourceNav() {
-        a.chooseOrImport();
+        Cms.Site only = null;
+        if (a.config != null) {
+            for (Cms.Site site : a.config.sites) {
+                if (!a.available(site)) continue;
+                if (only != null) {
+                    a.chooseOrImport();
+                    return;
+                }
+                only = site;
+            }
+        }
+        if (only == null) {
+            a.chooseOrImport();
+            return;
+        }
+        final Cms.Site target = only;
+        a.prefs.edit().putString(Prefs.SELECTED_SITE, target.key).apply();
+        HomeScreen home = a.current == null ? null : a.current.retainedHome;
+        if (a.current != null && a.current.home && home != null && home.active()
+                && target.key.equals(home.site.key)) {
+            home.scrollToCatalog();
+        } else {
+            a.open(new MainActivity.Screen(() -> {
+                HomeScreen next = new HomeScreen(a, target);
+                next.show();
+                next.scrollToCatalog();
+            }), false);
+        }
     }
 
     void revealTopBarFromUp() {
@@ -176,7 +203,7 @@ final class HomeDock {
     }
 
     static String[] tvNavLabels() {
-        return new String[] {"首页", "片源", "搜索", "历史", "直播", "我的", "网盘", "投屏", "设置"};
+        return new String[] {"首页", "片库", "搜索", "历史", "直播", "我的", "网盘", "投屏", "设置"};
     }
 
     static String[] tvNavKeys() {
@@ -278,6 +305,24 @@ final class HomeDock {
         if (tvNav) {
             java.util.List<TvNavConfig.Module> custom =
                     TvNavConfig.visibleModules(TvNavConfig.load(a));
+            if (tvTopLabeled) {
+                // Keep the personal entry immediately after Settings, including saved layouts.
+                custom = new java.util.ArrayList<>(custom);
+                TvNavConfig.Module mine = null;
+                for (int i = 0; i < custom.size(); i++) {
+                    if ("nav-favorites".equals(custom.get(i).key)) {
+                        mine = custom.remove(i);
+                        break;
+                    }
+                }
+                if (mine != null) {
+                    int afterSettings = custom.size();
+                    for (int i = 0; i < custom.size(); i++) {
+                        if ("nav-settings".equals(custom.get(i).key)) afterSettings = i + 1;
+                    }
+                    custom.add(afterSettings, mine);
+                }
+            }
             labels = new String[custom.size()];
             keys = new String[custom.size()];
             iconKinds = new int[custom.size()];
@@ -588,7 +633,7 @@ final class HomeDock {
                 Icon glyph = new Icon(i, iconKinds[i]);
                 glyph.setFocusable(false);
                 glyph.setClickable(false);
-                int glyphSide = a.dp(Math.round(15 * fitScale));
+                int glyphSide = a.dp(Math.round(("nav-favorites".equals(keys[i]) ? 20 : 15) * fitScale));
                 LinearLayout.LayoutParams gLp = new LinearLayout.LayoutParams(glyphSide, glyphSide);
                 gLp.rightMargin = a.dp(Math.round(4f * fitScale));
                 glyph.setAlpha(isHomeSlot ? 1f : 0.72f);
@@ -781,7 +826,7 @@ final class HomeDock {
 
         ImageView mark = new ImageView(a);
         mark.setTag("home-brand-mark");
-        mark.setContentDescription("Marco Movie");
+        mark.setContentDescription("星汇影视");
         mark.setImageResource(R.drawable.logo_mark);
         mark.setScaleType(ImageView.ScaleType.FIT_CENTER);
         int side = a.dp(Math.round(28 * fitScale));
@@ -789,7 +834,7 @@ final class HomeDock {
         iconLp.rightMargin = a.dp(Math.round(9 * fitScale));
         pill.addView(mark, iconLp);
 
-        TextView brandLabel = a.text("玩界影视", 16f * fitScale, MainActivity.WHITE);
+        TextView brandLabel = a.text("星汇影视", 16f * fitScale, MainActivity.WHITE);
         brandLabel.setTextSize(android.util.TypedValue.COMPLEX_UNIT_PX, a.dp(16f * fitScale));
         brandLabel.setTag("home-brand-word");
         brandLabel.setTypeface(null, Typeface.BOLD);
@@ -1147,7 +1192,7 @@ final class HomeDock {
         brand.setFocusable(false);
         brand.setClickable(false);
         brand.setDescendantFocusability(ViewGroup.FOCUS_BLOCK_DESCENDANTS);
-        brand.setContentDescription("玩界影视");
+        brand.setContentDescription("星汇影视");
         LinearLayout.LayoutParams header =
                 new LinearLayout.LayoutParams(-1, a.dp(Math.round(44 * fitScale)));
         header.bottomMargin = a.dp(Math.round(8 * fitScale));
@@ -1163,9 +1208,9 @@ final class HomeDock {
         // The header fills the rail. Its left edge/padding never changes when expanded.
         icon.leftMargin = (a.dp(crossDp) - side) / 2 - rail.getPaddingLeft();
         brand.addView(mark, icon);
-        TextView wordmark = a.text("玩界影视", 16f * fitScale, MainActivity.WHITE);
+        TextView wordmark = a.text("星汇影视", 16f * fitScale, MainActivity.WHITE);
         wordmark.setTag("home-brand-word");
-        wordmark.setContentDescription("玩界影视");
+        wordmark.setContentDescription("星汇影视");
         wordmark.setGravity(Gravity.CENTER_VERTICAL);
         wordmark.setSingleLine(true);
         wordmark.setVisibility(View.INVISIBLE);
@@ -1324,6 +1369,22 @@ final class HomeDock {
             p.setStrokeCap(Paint.Cap.ROUND);
             p.setStrokeJoin(Paint.Join.ROUND);
 
+            if (tvTopLabeled && "nav-favorites".equals(keys[itemIndex])) {
+                // A local vector avatar remains sharp at every TV navigation scale.
+                p.setStyle(Paint.Style.FILL);
+                p.setColor(0xff415671);
+                c.drawCircle(cx, cy, r, p);
+                p.setColor(fg);
+                c.drawCircle(cx, cy - r * 0.30f, r * 0.25f, p);
+                box.set(cx - r * 0.58f, cy + r * 0.06f,
+                        cx + r * 0.58f, cy + r * 0.72f);
+                c.drawRoundRect(box, r * 0.32f, r * 0.32f, p);
+                p.setStyle(Paint.Style.STROKE);
+                p.setStrokeWidth(Math.max(1f, strokePx * 0.55f));
+                p.setColor(0xffb7c8dc);
+                c.drawCircle(cx, cy, r - p.getStrokeWidth() * 0.5f, p);
+                return;
+            }
             int drawingKind = kind;
             switch (drawingKind) {
                 case 0:

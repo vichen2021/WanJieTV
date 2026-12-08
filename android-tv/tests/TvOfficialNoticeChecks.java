@@ -82,7 +82,7 @@ public final class TvOfficialNoticeChecks {
 
         // 6. Official URLs & sincere anti-scam / sole-channel / voluntary-donation copy
         check(
-                "https://marcotv.wlj9919.top".equals(TvOfficialNotice.OFFICIAL_SITE_URL)
+                "https://wjys.top".equals(TvOfficialNotice.OFFICIAL_SITE_URL)
                         && "https://marcotv.wlj9919.top/movie/#group"
                                 .equals(TvOfficialNotice.OFFICIAL_GROUP_URL)
                         && "https://marcotv.wlj9919.top/movie/#donate"

@@ -757,6 +757,14 @@ final class HomeScreen {
         else refreshHomeSilently();
     }
 
+    /** Navigate directly to the existing catalog without reloading its content. */
+    void scrollToCatalog() {
+        if (!active() || source == null) return;
+        pendingSwitchAnchor = new HomeSourceSwitchAnchor(
+                ticket, sourceSwitchSerial, site.key, "source-switcher", a.dp(20), 0);
+        alignSwitchAnchorIfActive(true);
+    }
+
     private boolean hasModalDialogOpen() {
         return (a.sourceDialog != null && a.sourceDialog.isShowing())
                 || (a.appDialog != null && a.appDialog.isShowing())

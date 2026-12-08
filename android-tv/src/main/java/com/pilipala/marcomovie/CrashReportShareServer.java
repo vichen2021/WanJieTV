@@ -167,7 +167,7 @@ final class CrashReportShareServer implements Closeable {
         String downloadHref = escapeHtml(path + "/download");
         return "<!doctype html><html lang=\"zh-CN\"><head><meta charset=\"utf-8\">"
                 + "<meta name=\"viewport\" content=\"width=device-width,initial-scale=1\">"
-                + "<title>玩界影视 崩溃日志提交</title>"
+                + "<title>星汇影视 崩溃日志提交</title>"
                 + "<style>"
                 + "body{margin:0;padding:18px;font-family:-apple-system,BlinkMacSystemFont,sans-serif;"
                 + "background:#0c1118;color:#f1f5f9;line-height:1.55}"
@@ -183,7 +183,7 @@ final class CrashReportShareServer implements Closeable {
                 + "pre{background:#090d14;border:1px solid #1e293b;border-radius:10px;padding:12px;"
                 + "overflow:auto;max-height:55vh;font-size:12px;white-space:pre-wrap;word-break:break-all;color:#cbd5e1}"
                 + "</style></head><body><div class=\"card\">"
-                + "<h1>玩界影视 崩溃日志（已脱敏）</h1>"
+                + "<h1>星汇影视 崩溃日志（已脱敏）</h1>"
                 + "<p class=\"sub\">"
                 + escapedTitle
                 + " · 不含片源地址与账号凭证</p>"

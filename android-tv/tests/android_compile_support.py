@@ -136,6 +136,8 @@ def compile_real_android_sources(
     dep_jars = [ensure_json_jar(), *ensure_all_android_dep_jars(aar_cache), ensure_android_jar()]
 
     real_sources = sorted((ROOT / "shared/java").rglob("*.java")) + sorted(
+        (ROOT / "shared/android-standard").rglob("*.java")
+    ) + sorted(
         (ROOT / "android-tv/src/main/java").rglob("*.java")
     )
 

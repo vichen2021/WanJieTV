@@ -66,7 +66,7 @@ final class TvNavConfig {
     };
 
     private static final String[] CANONICAL_LABELS = {
-        "首页", "片源", "搜索", "历史", "直播", "我的", "网盘", "投屏", "设置"
+        "首页", "片库", "搜索", "历史", "直播", "我的", "网盘", "投屏", "设置"
     };
 
     private static final int[] CANONICAL_ICONS = {
@@ -285,6 +285,7 @@ final class TvNavConfig {
                 if (k.isEmpty()) continue;
                 keys.add(k);
                 String lbl = item.optString("label", "");
+                if ("nav-sources".equals(k) && "片源".equals(lbl.trim())) lbl = "片库";
                 if (!lbl.trim().isEmpty() && !labels.containsKey(k)) {
                     labels.put(k, lbl);
                 }

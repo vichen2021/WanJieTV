@@ -28,16 +28,16 @@ final class TvOfficialNotice {
 
     static final String AUTHOR_SOCIAL_NAME = "PILIPALA来信";
     static final String AUTHOR_SOCIAL_PLATFORMS = "小红书 · B站 · 抖音 · 公众号 · 视频号";
-    static final String OFFICIAL_SITE_DISPLAY = "marcotv.wlj9919.top";
-    static final String OFFICIAL_SITE_URL = "https://marcotv.wlj9919.top";
+    static final String OFFICIAL_SITE_DISPLAY = "wjys.top";
+    static final String OFFICIAL_SITE_URL = "https://wjys.top";
     static final String OFFICIAL_GROUP_URL = "https://marcotv.wlj9919.top/movie/#group";
     static final String OFFICIAL_DONATE_DISPLAY = "marcotv.wlj9919.top/movie/#donate";
     static final String OFFICIAL_DONATE_URL = "https://marcotv.wlj9919.top/movie/#donate";
 
     static final String SECURITY_REMINDER =
-            "Marco Movie 永久免费开源，从未授权任何第三方收费售卖、代装或会员解锁；若您曾付费购买，请及时向购买平台申请退款。"
+            "星汇影视 目前免费运营，未授权任何第三方收费售卖、代装或会员解锁;若您曾付费购买，请及时向购买平台申请退款。"
                     + "官网 "
-                    + OFFICIAL_SITE_DISPLAY
+                    + OFFICIAL_SITE_URL
                     + " 为唯一官方发布与更新渠道，下载和升级请认准官网，切勿安装不明修改包。";
 
     static final String NOTICE_DONATE_TITLE = "如果 Marco 陪你度过了轻松的客厅时光";
@@ -103,7 +103,6 @@ final class TvOfficialNotice {
         if (a == null || a.isFinishing() || a.isDestroyed() || !a.isTvDevice()) return null;
         if (a.activeOnboarding != null) return null;
 
-        final boolean[] showingDonateQr = new boolean[] {false};
         final ImageView[] qrViewRef = new ImageView[1];
         final TextView[] qrTitleRef = new TextView[1];
         final TextView[] qrUrlRef = new TextView[1];
@@ -111,18 +110,13 @@ final class TvOfficialNotice {
 
         LinearLayout content =
                 buildPostUpdateNoticeBody(a, qrSize, qrViewRef, qrTitleRef, qrUrlRef);
-        String ver = UpdateManager.installedVersion(a);
-        String dlgTitle =
-                (ver != null && !ver.trim().isEmpty())
-                        ? "欢迎使用 Marco Movie " + ver.trim()
-                        : "Marco Movie 官方提示";
+        String dlgTitle = "欢迎使用 星汇影视";
 
         AppDialog dialog =
                 new AppDialog.Builder(a)
                         .setTitle(dlgTitle)
                         .setWide(true)
                         .setView(content)
-                        .setNeutralButton("切换捐赠二维码", null)
                         .setPositiveButton("我知道了", (d, w) -> markSeen(a))
                         .setDefaultFocusButton(DialogInterface.BUTTON_POSITIVE)
                         .create();
@@ -135,28 +129,6 @@ final class TvOfficialNotice {
                 });
         dialog.show();
 
-        final Button toggleBtn = dialog.getButton(DialogInterface.BUTTON_NEUTRAL);
-        if (toggleBtn != null) {
-            toggleBtn.setOnClickListener(
-                    v -> {
-                        showingDonateQr[0] = !showingDonateQr[0];
-                        boolean showDonate = showingDonateQr[0];
-                        String nextUrl = showDonate ? OFFICIAL_DONATE_URL : OFFICIAL_SITE_URL;
-                        Bitmap nextBmp = CrashReportDialog.renderQrBitmap(nextUrl, qrSize);
-                        if (qrViewRef[0] != null && nextBmp != null) {
-                            qrViewRef[0].setImageBitmap(nextBmp);
-                            qrViewRef[0].setContentDescription(
-                                    showDonate ? "官网捐赠区二维码" : "Marco 唯一官网二维码");
-                        }
-                        if (qrTitleRef[0] != null) {
-                            qrTitleRef[0].setText(showDonate ? "手机扫码前往官网捐赠区" : "手机扫码访问唯一官网");
-                        }
-                        if (qrUrlRef[0] != null) {
-                            qrUrlRef[0].setText(nextUrl);
-                        }
-                        toggleBtn.setText(showDonate ? "切回官网二维码" : "切换捐赠二维码");
-                    });
-        }
         Button okBtn = dialog.getButton(DialogInterface.BUTTON_POSITIVE);
         if (okBtn != null) okBtn.requestFocus();
         return dialog;
@@ -462,58 +434,26 @@ final class TvOfficialNotice {
         split.setGravity(Gravity.CENTER_VERTICAL);
 
         LinearLayout left = a.vertical();
+        left.setGravity(Gravity.CENTER_VERTICAL);
         LinearLayout.LayoutParams leftLp = new LinearLayout.LayoutParams(0, -2, 1f);
         leftLp.rightMargin = a.dp(16);
 
         // 1) Anti-scam & sole official update channel card
         LinearLayout warnBox = a.vertical();
-        warnBox.setPadding(a.dp(13), a.dp(9), a.dp(13), a.dp(9));
+        warnBox.setPadding(a.dp(18), a.dp(16), a.dp(18), a.dp(16));
         GradientDrawable warnBg = new GradientDrawable();
         warnBg.setColor(0x28ffb340);
         warnBg.setCornerRadius(a.dp(12));
         warnBg.setStroke(Math.max(1, a.dp(1)), 0x66ffb340);
         warnBox.setBackground(warnBg);
-        TextView warnTitle = a.text("谨防受骗 · 官网为唯一更新渠道", 12.5f, 0xffffd17a);
+        TextView warnTitle = a.text("谨防受骗 · 官网为唯一更新渠道", 15f, 0xffffd17a);
         warnTitle.setTypeface(null, Typeface.BOLD);
         warnBox.addView(warnTitle);
-        TextView warnText = a.text(SECURITY_REMINDER, 12.5f, 0xfff8fafc);
+        TextView warnText = a.text(SECURITY_REMINDER, 15f, 0xfff8fafc);
         warnText.setLineSpacing(a.dp(2.5f), 1f);
         warnText.setPadding(0, a.dp(3), 0, 0);
         warnBox.addView(warnText);
         left.addView(warnBox, new LinearLayout.LayoutParams(-1, -2));
-        a.gap(left, 8);
-
-        // 2) Official website + author social handles (compact single card)
-        left.addView(
-                buildInfoCard(
-                        a,
-                        "唯一官网与作者全平台社媒",
-                        OFFICIAL_SITE_DISPLAY + "  ·  " + AUTHOR_SOCIAL_NAME,
-                        AUTHOR_SOCIAL_PLATFORMS + "（交流群见官网 / 设置页）",
-                        0xff6ee7b7),
-                new LinearLayout.LayoutParams(-1, -2));
-        a.gap(left, 8);
-
-        // 3) Sincere, non-pushy voluntary support / donation message
-        LinearLayout donateBox = a.vertical();
-        donateBox.setPadding(a.dp(13), a.dp(9), a.dp(13), a.dp(9));
-        GradientDrawable donateBg = new GradientDrawable();
-        donateBg.setColor(0x20f472b6);
-        donateBg.setCornerRadius(a.dp(12));
-        donateBg.setStroke(Math.max(1, a.dp(1)), 0x44f9a8d4);
-        donateBox.setBackground(donateBg);
-        TextView dTitle = a.text(NOTICE_DONATE_TITLE, 12.5f, 0xfffbcfe8);
-        dTitle.setTypeface(null, Typeface.BOLD);
-        donateBox.addView(dTitle);
-        TextView dText = a.text(NOTICE_DONATE_BODY, 12f, 0xe8f1f5f9);
-        dText.setLineSpacing(a.dp(2.5f), 1f);
-        dText.setPadding(0, a.dp(3), 0, 0);
-        donateBox.addView(dText);
-        TextView dUrl = a.text("官网捐赠区：" + OFFICIAL_DONATE_URL, 11.5f, 0xfff9a8d4);
-        dUrl.setTypeface(null, Typeface.BOLD);
-        dUrl.setPadding(0, a.dp(4), 0, 0);
-        donateBox.addView(dUrl);
-        left.addView(donateBox, new LinearLayout.LayoutParams(-1, -2));
 
         split.addView(left, leftLp);
         split.addView(
