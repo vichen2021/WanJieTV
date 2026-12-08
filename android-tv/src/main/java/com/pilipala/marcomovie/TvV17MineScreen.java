@@ -51,9 +51,9 @@ final class TvV17MineScreen {
         }
 
         if (CmsLibraryScreen.enabled(a)) {
-            renderCompactHeaderBar(-1, -1, a.config == null ? 0 : a.config.sites.size());
-            a.gap(a.body, 18);
-            renderQuickActionTiles(-1, -1);
+            a.scroll.setBackgroundColor(0xff111113);
+            a.body.setPadding(a.dp(38), a.dp(14), a.dp(38), a.dp(32));
+            a.body.addView(new TvCmsMinePanel(a), new LinearLayout.LayoutParams(-1, -2));
             return;
         }
         List<WatchHistory.Entry> history = a.watchHistory();
@@ -82,22 +82,17 @@ final class TvV17MineScreen {
         heading.setTypeface(null, Typeface.BOLD);
         header.addView(heading, new LinearLayout.LayoutParams(-2, -2));
 
-        String statusText = a.privateMode ? "● 隐私空间已锁定" : buildCompactStatusText(sitesCount);
-        TextView statusPill = a.text(statusText, 12, a.privateMode ? 0xfffbbf24 : 0xccebebf5);
-        statusPill.setTypeface(null, Typeface.BOLD);
-        statusPill.setSingleLine(true);
-        statusPill.setEllipsize(TextUtils.TruncateAt.END);
-        statusPill.setPadding(a.dp(12), a.dp(5), a.dp(12), a.dp(5));
-        statusPill.setBackground(
-                TvV17Surface.rounded(
-                        a.privateMode ? 0x26fbbf24 : 0x1effffff,
-                        a.dp(999),
-                        a.privateMode ? 0x44fbbf24 : 0x24ffffff,
-                        a.dp(1)));
-        LinearLayout.LayoutParams pillLp = new LinearLayout.LayoutParams(-2, -2);
-        statusPill.setMaxWidth(a.windowWidth() / 3);
-        pillLp.leftMargin = a.dp(14);
-        header.addView(statusPill, pillLp);
+        if (a.privateMode) {
+            TextView statusPill = a.text("● 隐私空间已锁定", 12, 0xfffbbf24);
+            statusPill.setTypeface(null, Typeface.BOLD);
+            statusPill.setSingleLine(true);
+            statusPill.setPadding(a.dp(12), a.dp(5), a.dp(12), a.dp(5));
+            statusPill.setBackground(
+                    TvV17Surface.rounded(0x26fbbf24, a.dp(999), 0x44fbbf24, a.dp(1)));
+            LinearLayout.LayoutParams pillLp = new LinearLayout.LayoutParams(-2, -2);
+            pillLp.leftMargin = a.dp(14);
+            header.addView(statusPill, pillLp);
+        }
 
         header.addView(new View(a), new LinearLayout.LayoutParams(0, 1, 1f));
 
@@ -116,24 +111,6 @@ final class TvV17MineScreen {
         clock.setFontFeatureSettings("tnum");
         header.addView(clock);
         a.body.addView(header, new LinearLayout.LayoutParams(-1, -2));
-    }
-
-    private String buildCompactStatusText(int sitesCount) {
-        StringBuilder sb = new StringBuilder();
-        if (a.config != null
-                && a.config.warehouse != null
-                && !a.config.warehouse.trim().isEmpty()) {
-            sb.append(a.config.warehouse.trim());
-        } else if (sitesCount > 0) {
-            sb.append("已配置 ").append(sitesCount).append(" 条片源");
-        } else {
-            sb.append("待导入配置源");
-        }
-        boolean castOn = a.castService != null && !a.castService.closed;
-        if (castOn) sb.append(" · 投屏就绪");
-        boolean gwOn = a.spiderGateway != null && !a.spiderGateway.closed;
-        if (!a.privateMode && gwOn) sb.append(" · 网关运行中");
-        return sb.toString();
     }
 
     private void renderQuickActionTiles(int historyCount, int favCount) {
