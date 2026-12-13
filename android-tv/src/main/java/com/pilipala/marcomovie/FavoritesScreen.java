@@ -60,6 +60,10 @@ final class FavoritesScreen {
             CmsLibraryScreen.show(a, false);
             return;
         }
+        showLocal();
+    }
+
+    void showLocal() {
         a.renderPage("", "");
         int padHPx = a.dp(48);
         a.body.setPadding(padHPx, a.dp(24), padHPx, a.dp(36));

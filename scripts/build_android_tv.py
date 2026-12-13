@@ -4,6 +4,7 @@ import hashlib
 import json
 import os
 import re
+import sys
 import subprocess
 import urllib.request
 import xml.etree.ElementTree as ET
@@ -205,7 +206,9 @@ def main():
         '-R', BUILD / 'resources.zip',
     )
 
-    sources = sorted((SRC / 'java').rglob('*.java')) + sorted((ROOT / 'shared/java').rglob('*.java')) + sorted((ROOT / 'shared/android-standard').rglob('*.java')) + sorted(generated.rglob('*.java'))
+    sys.path.insert(0, str(ROOT / 'android-tv'))
+    from tv_java_sources import java_sources
+    sources = java_sources(ROOT) + sorted(generated.rglob('*.java'))
     argfile = BUILD / 'javac-sources.txt'
     argfile.write_text('\n'.join('"' + str(p).replace('\\', '/') + '"' for p in sources) + '\n', encoding='utf-8')
     run(

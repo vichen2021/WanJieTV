@@ -271,7 +271,7 @@ final class PlaybackController {
                 || ep == null) {
             return null;
         }
-        if (CmsLibraryScreen.enabled(a)) return CmsLibraryScreen.resume(a, s, v, line, ep);
+        if (CmsLibraryScreen.online(a, s, v)) return CmsLibraryScreen.resume(a, s, v, line, ep);
         int epIdx = line != null ? line.episodes.indexOf(ep) : -1;
         WatchHistory.Entry aliasCandidate = null;
         for (WatchHistory.Entry entry : a.watchHistory()) {
@@ -2755,8 +2755,8 @@ final class PlaybackController {
                     a.pendingHistoryMigration != null
                             && a.pendingHistoryMigration.matchesTarget(s.key, bookmarkId);
             a.deferPlayingBookmarkUntilMigrationCommit = deferForMigration;
-            if (CmsLibraryScreen.enabled(a)) {
-                a.playingCmsItem = CmsLibraryScreen.item(a, s.siteId(), bookmarkId);
+            a.playingCmsItem = CmsLibraryScreen.item(a, s, bookmarkId);
+            if (a.playingCmsItem != null) {
                 com.pilipala.wjcms.CmsAccountSession account = CmsAccountScreen.session(a);
                 if (account != null) a.playingCmsOwner = account.verifiedMemberId();
             } else if (a.prefs != null && snapshot != null && !deferForMigration) {
@@ -5118,7 +5118,7 @@ final class PlaybackController {
         updateInMemoryBookmark(a);
         a.lastBookmarkSave = a.playingBookmark.updated;
         final WatchHistory.Entry snapshot = cloneBookmark(a.playingBookmark);
-        if (CmsLibraryScreen.enabled(a) || a.prefs == null || !WatchHistory.isValidEntry(snapshot)) {
+        if (a.playingCmsItem != null || a.prefs == null || !WatchHistory.isValidEntry(snapshot)) {
             return false;
         }
         a.pendingHistoryMigration = null;
@@ -5173,7 +5173,7 @@ final class PlaybackController {
         if (!force && now - a.lastBookmarkSave < DISK_SAVE_INTERVAL_MS) return;
         a.lastBookmarkSave = now;
         final WatchHistory.Entry snapshot = cloneBookmark(a.playingBookmark);
-        if (CmsLibraryScreen.enabled(a)) {
+        if (a.playingCmsItem != null) {
             CmsLibraryScreen.record(a, snapshot, a.playingCmsOwner, a.playingCmsItem);
             return;
         }

@@ -1,9 +1,12 @@
 package com.pilipala.marcomovie;
 
 import android.widget.LinearLayout;
-import com.pilipala.wjcms.RewardVideoView;
+import android.widget.Button;
+import android.widget.EditText;
+import android.widget.TextView;
+import android.text.InputType;
+import java.io.IOException;
 import com.pilipala.wjcms.CmsAccountClient;
-import com.pilipala.wjcms.CmsAccountPanel;
 import com.pilipala.wjcms.CmsAccountSession;
 import com.pilipala.wjcms.CmsEncryptedAccountStore;
 import com.pilipala.wjcms.CmsNoticeConfig;
@@ -35,46 +38,107 @@ final class CmsAccountScreen {
         activity.renderPage(feedback ? "意见反馈" : TITLE, "");
         CmsAccountSession account = session(activity);
         if (account == null) return;
-        CmsAccountPanel panel = new CmsAccountPanel(activity, account, activity.isTvDevice(),
-                MainActivity.WHITE, MainActivity.MUTED, TvV17Theme.OPAQUE_SURFACE, TvV17Theme.FOCUS);
-        // Apply TV-only presentation without changing the shared mobile/Lite account panel.
-        panel.setOnHierarchyChangeListener(new android.view.ViewGroup.OnHierarchyChangeListener() {
-            @Override public void onChildViewAdded(android.view.View parent, android.view.View child) {
-                // The shared panel owns this action; TV exposes it from Mine instead.
-                if (child instanceof android.widget.Button
-                        && "意见反馈".contentEquals(((android.widget.Button) child).getText())) {
-                    child.setVisibility(android.view.View.GONE);
-                }
-                if (feedback && child instanceof android.widget.TextView) {
-                    android.widget.TextView text = (android.widget.TextView) child;
-                    if (!(child instanceof android.widget.Button)
-                            && "意见反馈".contentEquals(text.getText())) {
-                        child.setVisibility(android.view.View.GONE);
-                    } else if (child instanceof android.widget.Button
-                            && "返回账号".contentEquals(text.getText())) {
-                        text.setText("返回我的");
-                        child.setOnClickListener(v -> activity.onBackPressed());
+        if (activity.privateMode) {
+            activity.body.addView(activity.text("隐私空间中不使用会员账号", 18, MainActivity.MUTED));
+            return;
+        }
+        int generation = activity.generation;
+        TextView status = activity.text("正在检查登录状态…", 18, MainActivity.WHITE);
+        activity.body.addView(status);
+        CmsAccountSession.enqueue(() -> {
+            CmsAccountClient.Profile loaded = null;
+            try { loaded = account.loadProfile(); } catch (IOException ignored) {}
+            CmsAccountClient.Profile profile = loaded;
+            boolean signed = account.hasSession();
+            activity.ui.post(() -> {
+                if (activity.generation != generation || activity.isDestroyed()) return;
+                if (signed) {
+                    status.setText(profile == null ? "账号暂时无法连接" :
+                            profile.nickName.isEmpty() ? profile.memberName : profile.nickName);
+                    if (feedback) {
+                        EditText content = input(activity, "请填写问题或建议", InputType.TYPE_CLASS_TEXT | InputType.TYPE_TEXT_FLAG_MULTI_LINE);
+                        Button send = action(activity, "提交反馈");
+                        send.setOnClickListener(v -> {
+                            String text = content.getText().toString().trim();
+                            if (text.isEmpty()) { content.requestFocus(); return; }
+                            run(activity, send, status, () -> { account.feedback(text); return "反馈已提交"; }, false, false);
+                        });
                     }
+                    Button exit = action(activity, "退出当前账号");
+                    exit.setOnClickListener(v -> run(activity, exit, status, () -> {
+                        CmsAccountSession.LogoutResult out = account.logout();
+                        if (!out.localErased) return "设备存储清理失败，请重试";
+                        return out.serverConfirmed ? "已退出登录" : "本机已退出，服务端撤销未确认";
+                    }, true, false));
+                    return;
                 }
-            }
-            @Override public void onChildViewRemoved(android.view.View parent, android.view.View child) {}
+                status.setText(feedback ? "请登录后提交反馈" : "手机号登录");
+                EditText phone = input(activity, "手机号", InputType.TYPE_CLASS_PHONE);
+                Button sms = action(activity, "获取验证码");
+                EditText code = input(activity, "短信验证码", InputType.TYPE_CLASS_NUMBER);
+                Button login = action(activity, "登录");
+                sms.setOnClickListener(v -> {
+                    String number = phone.getText().toString().trim();
+                    if (!number.matches("1[0-9]{10}")) { status.setText("请输入正确的手机号"); return; }
+                    run(activity, sms, status, () -> { account.sendSms(number); return "验证码已发送"; }, false, false);
+                });
+                login.setOnClickListener(v -> {
+                    String number = phone.getText().toString().trim();
+                    String digits = code.getText().toString().trim();
+                    if (!number.matches("1[0-9]{10}") || !digits.matches("[0-9]{4,8}")) {
+                        status.setText("请检查手机号和验证码"); return;
+                    }
+                    run(activity, login, status, () -> { account.login(number, digits); return "登录成功"; }, true, feedback);
+                });
+                phone.requestFocus();
+            });
         });
-        panel.setProfileExtra((profile, refresh) -> {
-            RewardVideoView reward = new RewardVideoView(activity, account,
-                    profile.id, "android-tv", CmsNoticeConfig.origin(activity), refresh);
-            for (int i = 0; i < reward.getChildCount(); i++) {
-                android.view.View child = reward.getChildAt(i);
-                if (child instanceof android.widget.Button) {
-                    styleRewardButton(activity, (android.widget.Button) child);
-                }
-            }
-            return reward;
-        });
-        if (feedback) panel.openFeedbackOnArrival();
-        activity.body.addView(panel, new LinearLayout.LayoutParams(-1, -2));
     }
 
-    private static void styleRewardButton(MainActivity a, android.widget.Button button) {
+    private interface Operation { String execute() throws IOException; }
+
+    private static void run(MainActivity a, Button button, TextView status, Operation task, boolean reload, boolean feedback) {
+        int generation = a.generation;
+        button.setEnabled(false);
+        status.setText("正在处理…");
+        CmsAccountSession.enqueue(() -> {
+            try {
+                String message = task.execute();
+                a.ui.post(() -> {
+                    if (generation != a.generation || a.isDestroyed()) return;
+                    if (reload) { a.toast(message); show(a, feedback); }
+                    else { status.setText(message); button.setEnabled(true); }
+                });
+            } catch (IOException failed) {
+                a.ui.post(() -> {
+                    if (generation != a.generation || a.isDestroyed()) return;
+                    status.setText("请求失败，请检查输入或稍后重试");
+                    button.setEnabled(true);
+                });
+            }
+        });
+    }
+
+    private static EditText input(MainActivity a, String hint, int type) {
+        EditText field = new EditText(a);
+        field.setHint(hint);
+        field.setTextColor(MainActivity.WHITE);
+        field.setHintTextColor(MainActivity.MUTED);
+        field.setInputType(type);
+        field.setSaveEnabled(false);
+        a.body.addView(field, new LinearLayout.LayoutParams(-1, -2));
+        return field;
+    }
+
+    private static Button action(MainActivity a, String text) {
+        Button button = new Button(a);
+        button.setText(text);
+        styleAccountButton(a, button);
+        a.body.addView(button);
+        return button;
+    }
+
+    private static void styleAccountButton(MainActivity a, android.widget.Button button) {
         button.setAllCaps(false);
         button.setTextColor(MainActivity.WHITE);
         button.setTextSize(17);
@@ -139,12 +203,12 @@ final class CmsAccountScreen {
     }
 
     static void showPublic(MainActivity a, boolean navigation) {
-        if (!navigation && !NoticeScreen.isConfigured(a)) {
+        if (!navigation) {
             new UpdateScreen(a).show();
             return;
         }
-        a.renderPage(navigation ? "服务导航" : "软件版本", "");
-        CmsPublicPanel.Navigation links = navigation ? new CmsPublicPanel.Navigation() {
+        a.renderPage("服务导航", "");
+        CmsPublicPanel.Navigation links = new CmsPublicPanel.Navigation() {
             @Override public boolean supports(CmsAppServices.Destination target) {
                 return target != CmsAppServices.Destination.DOWNLOADS;
             }
@@ -161,9 +225,8 @@ final class CmsAccountScreen {
                 if (target == CmsAppServices.Destination.HISTORY)
                     a.open(new MainActivity.Screen(a::historyPage), true);
             }
-        } : null;
-        a.body.addView(new CmsPublicPanel(a, services(a), links,
-                navigation ? null : () -> a.open(new MainActivity.Screen(() -> new UpdateScreen(a).show()), true),
+        };
+        a.body.addView(new CmsPublicPanel(a, services(a), links, null,
                 MainActivity.WHITE, UpdateManager.installedVersion(a)));
     }
 }

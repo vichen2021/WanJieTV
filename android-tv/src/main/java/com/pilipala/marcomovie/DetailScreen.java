@@ -96,7 +96,7 @@ final class DetailScreen {
         topBar.addView(topSpacer, new LinearLayout.LayoutParams(0, 1, 1f));
 
         final boolean initialFav =
-                !CmsLibraryScreen.enabled(a)
+                !CmsLibraryScreen.online(a, s, listing)
                         && Favorites.contains(a.prefs.getString(Prefs.FAVORITES, "[]"), s.key, listing.id);
         final Button favorite =
                 glassNavButton(
@@ -417,7 +417,7 @@ final class DetailScreen {
     }
 
     static void bindFavoriteAction(MainActivity a, Cms.Site s, Cms.Video v, Button favorite) {
-        if (CmsLibraryScreen.enabled(a)) {
+        if (CmsLibraryScreen.online(a, s, v)) {
             CmsLibraryScreen.bindFavorite(a, s, v, favorite, false);
             return;
         }

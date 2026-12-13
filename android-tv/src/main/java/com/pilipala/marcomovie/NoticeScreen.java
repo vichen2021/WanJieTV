@@ -5,6 +5,7 @@ import android.view.View;
 import android.widget.LinearLayout;
 import android.widget.TextView;
 import com.pilipala.wjcms.CmsNoticeClient;
+import com.pilipala.wjcms.CmsAccountSession;
 import com.pilipala.wjcms.CmsNoticeClient.Notice;
 import com.pilipala.wjcms.CmsNoticeConfig;
 import java.io.IOException;
@@ -56,11 +57,11 @@ final class NoticeScreen {
         rows.removeAllViews();
         status(rows, "正在加载公告…");
         int generation = a.generation;
-        a.submitPage(
+        CmsAccountSession.enqueue(
                 () -> {
                     try {
                         List<Notice> result =
-                                client.fetch(RequestScope::attach, RequestScope::closeAttached);
+                                client.fetch(CmsAccountScreen.session(a));
                         a.ui.post(
                                 () -> {
                                     if (a.generation != generation || !rows.isAttachedToWindow())

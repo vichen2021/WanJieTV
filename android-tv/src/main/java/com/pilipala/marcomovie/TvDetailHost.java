@@ -1920,7 +1920,7 @@ final class TvDetailHost {
                         initialVideo,
                         resolvedBackdrop,
                         resolvedLogo,
-                        !CmsLibraryScreen.enabled(a) && Favorites.contains(
+                        !CmsLibraryScreen.online(a, site, initialVideo) && Favorites.contains(
                                 a.prefs.getString(Prefs.FAVORITES, "[]"),
                                 site.key,
                                 initialVideo.id),
@@ -1978,7 +1978,7 @@ final class TvDetailHost {
                             }
 
                             public void favorite() {
-                                if (CmsLibraryScreen.enabled(a)) return;
+                                if (CmsLibraryScreen.online(a, activeSite[0], activeVideo[0])) return;
                                 if (!valid.get()) return;
                                 if (TvCuratedHome.isCuratedSite(activeSite[0])) {
                                     a.toast("正在匹配可播放片源，稍后即可收藏");
@@ -2170,7 +2170,7 @@ final class TvDetailHost {
                             site,
                             resolved,
                             bm,
-                            !CmsLibraryScreen.enabled(a) && Favorites.contains(
+                            !CmsLibraryScreen.online(a, site, resolved) && Favorites.contains(
                                     a.prefs.getString(Prefs.FAVORITES, "[]"),
                                     site.key,
                                     resolved.id),
@@ -2699,7 +2699,7 @@ final class TvDetailHost {
                             }
 
                             public void favorite() {
-                                if (CmsLibraryScreen.enabled(a)) return;
+                                if (CmsLibraryScreen.online(a, activeSite[0], activeVideo[0])) return;
                                 if (!valid.get()) return;
                                 if (TvCuratedHome.isCuratedSite(activeSite[0])) {
                                     a.toast("正在匹配可播放片源，稍后即可收藏");

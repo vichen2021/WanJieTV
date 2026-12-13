@@ -1257,6 +1257,7 @@ public final class MainActivity extends Activity {
         // restore, recursive cache cleanup, reads and subscription parsing run on a worker.
         final int priorBootCrashes = recordStartupBootGuard(getCacheDir());
         cmsConfigured = com.pilipala.wjcms.CmsNoticeConfig.client(this).isConfigured();
+        Cms.setProductGateway(com.pilipala.wjcms.CmsNoticeConfig.origin(this));
         reduced = prefs.getBoolean(Prefs.REDUCED, false);
         // Phone / tablet only: restore the offline download queue (never started on TV).
         if (!isTvDevice()) DownloadManager.get(this);
@@ -4375,7 +4376,6 @@ public final class MainActivity extends Activity {
     }
 
     java.util.List<WatchHistory.Entry> watchHistory() {
-        if (CmsLibraryScreen.enabled(this)) return java.util.Collections.emptyList();
         if (privateMode) return java.util.Collections.emptyList();
         if (prefs.getBoolean(WatchHistory.CORRUPTED_PREF, false)) {
             WatchHistory.setCorrupted(true);

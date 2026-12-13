@@ -11,6 +11,12 @@ import javax.net.ssl.*;
 
 /** A bounded, non-executing adapter for standard TVBox type-1 JSON CMS sites. */
 public final class Cms {
+    private static volatile String productVod = "";
+
+    static void setProductGateway(String origin) {
+        productVod = origin.startsWith("https://")
+                ? origin.replaceFirst("/$", "") + "/api/public/products/wjys/cinema/tvbox/vod" : "";
+    }
     public static final int MAX_JSON = 16 * 1024 * 1024;
     public static final String USER_AGENT = "okhttp/3.15";
     public static final String SAFARI_USER_AGENT =
@@ -2414,6 +2420,9 @@ public final class Cms {
             c.setRequestProperty("User-Agent", effectiveUa != null ? effectiveUa : USER_AGENT);
             for (Map.Entry<String, String> e : forwarded.entrySet()) {
                 c.setRequestProperty(e.getKey(), e.getValue());
+            }
+            if (productVod.equals(next.getProtocol() + "://" + next.getAuthority() + next.getPath())) {
+                c.setRequestProperty("X-CMS-Client", "wjys-app");
             }
             if (forceUaOverride && effectiveUa != null) {
                 c.setRequestProperty("User-Agent", effectiveUa);

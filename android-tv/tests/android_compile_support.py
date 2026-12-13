@@ -135,11 +135,9 @@ def compile_real_android_sources(
     aar_cache = ROOT / "android-tv/build/test-dep-classes"
     dep_jars = [ensure_json_jar(), *ensure_all_android_dep_jars(aar_cache), ensure_android_jar()]
 
-    real_sources = sorted((ROOT / "shared/java").rglob("*.java")) + sorted(
-        (ROOT / "shared/android-standard").rglob("*.java")
-    ) + sorted(
-        (ROOT / "android-tv/src/main/java").rglob("*.java")
-    )
+    sys.path.insert(0, str(ROOT / 'android-tv'))
+    from tv_java_sources import java_sources
+    real_sources = java_sources(ROOT)
 
     gen_dir = work_dir / "gen-src"
     r_file = generate_r_java(gen_dir, real_sources + list(test_sources))

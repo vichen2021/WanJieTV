@@ -66,6 +66,12 @@ final class TvCmsMinePanel extends LinearLayout {
         favoriteHint = libraryCard(library, "我的收藏", "正在加载收藏", 1, 0xff352f2b, 0xffbea382, this::openFavorites, true);
         historyHint = libraryCard(library, "观看历史", "正在加载观看记录", 2, 0xff282c31, 0xffa4b6c3, this::openHistory, false);
         addView(library);
+        LinearLayout local = row();
+        service(local, "本机收藏", "外部片源 · 仅此设备", () ->
+                a.open(new MainActivity.Screen(() -> new FavoritesScreen(a).showLocal()), true), true);
+        service(local, "本机历史", "外部片源 · 仅此设备", () ->
+                a.open(new MainActivity.Screen(() -> CatalogScreen.historyPage(a)), true), false);
+        addView(local);
 
         sectionTitle("服务与设置", 26);
         LinearLayout services = row();

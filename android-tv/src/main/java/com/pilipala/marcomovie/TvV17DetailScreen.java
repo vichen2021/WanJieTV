@@ -810,7 +810,7 @@ final class TvV17DetailScreen {
                     }
                     styleHeartFavorite(focused, favorite.isSelected());
                 });
-        if (CmsLibraryScreen.enabled(host)) {
+        if (CmsLibraryScreen.online(host, this.site, this.video)) {
             CmsLibraryScreen.bindFavorite(host, this.site, this.video, favorite, true);
         } else {
             setFavorite(isFavorite);
@@ -2525,13 +2525,13 @@ final class TvV17DetailScreen {
         if (episodesButtonLabel != null && !episodesButtonLabel.isEmpty()) {
             episodesBtn.setText(episodesButtonLabel);
         }
-        if (CmsLibraryScreen.enabled(host)) {
+        if (CmsLibraryScreen.online(host, this.site, this.video)) {
             CmsLibraryScreen.bindFavorite(host, this.site, this.video, favorite, true);
         } else {
             setFavorite(isFavorite);
         }
 
-        if (CmsLibraryScreen.enabled(host) && playable) {
+        if (CmsLibraryScreen.online(host, this.site, this.video) && playable) {
             play.setOnClickListener(v -> actions.play());
             CmsLibraryScreen.bindResume(host, this.site, this.video, play);
         }

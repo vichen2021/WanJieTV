@@ -62,21 +62,26 @@ final class CmsLibraryScreen {
     }
 
     static Cms.Site find(MainActivity a, CmsLibrary.Row row) {
-        if (row.item == null || a.config == null || item(a, row.item.source, row.item.id) == null) return null;
+        if (row.item == null || a.config == null) return null;
         for (Cms.Site site : a.config.sites)
-            if (row.item.source.equals(site.siteId()) && a.available(site)) return site;
+            if (item(a, site, row.item.id) != null && a.available(site)) return site;
         return null;
     }
 
-    static CmsLibrary.Item item(MainActivity a, String source, String item) {
-        if (a.privateMode || a.config != a.officialConfig) return null;
-        return CmsAccountScreen.services(a).officialItem(a.configOrigin, source, item);
+    static CmsLibrary.Item item(MainActivity a, Cms.Site site, String item) {
+        if (!enabled(a) || a.privateMode || a.config == null || a.config != a.officialConfig
+                || site == null || !a.config.sites.contains(site) || !"cinema".equals(site.key)) return null;
+        return CmsAccountScreen.services(a).officialItem(a.configOrigin, site.siteId(), site.api, item);
+    }
+
+    static boolean online(MainActivity a, Cms.Site site, Cms.Video video) {
+        return video != null && item(a, site, video.id) != null;
     }
 
     static void bindFavorite(MainActivity a, Cms.Site site, Cms.Video video, TextView button, boolean icon) {
         Object binding = new Object();
         bindings.put(button, binding);
-        CmsLibrary.Item item = item(a, site.siteId(), video.id);
+        CmsLibrary.Item item = item(a, site, video.id);
         CmsAccountSession account = CmsAccountScreen.session(a);
         if (item == null || account == null) {
             button.setText(icon ? "♡" : "收藏暂不可用");
@@ -96,7 +101,7 @@ final class CmsLibraryScreen {
             ResumeReady finished) {
         Object binding = new Object();
         bindings.put(anchor, binding);
-        CmsLibrary.Item item = item(a, site.siteId(), video.id);
+        CmsLibrary.Item item = item(a, site, video.id);
         CmsAccountSession account = CmsAccountScreen.session(a);
         if (item == null || account == null) return;
         String owner = account.verifiedMemberId();
@@ -177,7 +182,7 @@ final class CmsLibraryScreen {
 
     static WatchHistory.Entry resume(MainActivity a, Cms.Site site, Cms.Video video,
             Cms.Line line, Cms.Episode episode) {
-        CmsLibrary.Item item = item(a, site.siteId(), video.id);
+        CmsLibrary.Item item = item(a, site, video.id);
         CmsLibrary.Row row = a.cmsResume;
         CmsAccountSession account = CmsAccountScreen.session(a);
         if (item == null || row == null || row.item == null || account == null || line == null
