@@ -41,7 +41,7 @@ public final class CmsAccountClient {
 
         Profile(JSONObject data) throws Failure {
             id = CmsNoticeClient.text(data, "id");
-            memberName = CmsNoticeClient.text(data, "phone");
+            memberName = id;
             nickName = CmsNoticeClient.text(data, "nick");
             groupName = data.optBoolean("isMember") ? "会员" : "";
             portrait = CmsNoticeClient.text(data, "avatar");
@@ -132,15 +132,9 @@ public final class CmsAccountClient {
         }
     }
 
-    void sendSms(String phone) throws IOException {
-        JSONObject body = fields("phone", phone);
-        try { body.put("type", 1); } catch (JSONException invalid) { throw new IOException(invalid); }
-        request("POST", PREFIX + "send-sms", null, body, false);
-    }
-
-    Credentials login(String phone, String code) throws IOException {
-        return new Credentials(request("POST", PREFIX + "phone-login", null,
-                fields("phone", phone, "code", code), false));
+    Credentials authenticate(boolean register, String memberName, String password) throws IOException {
+        return new Credentials(request("POST", PREFIX + (register ? "register" : "login"), null,
+                fields("memberName", memberName, "password", password), false));
     }
 
     Credentials refresh(String token) throws IOException {
@@ -213,10 +207,6 @@ public final class CmsAccountClient {
             InputStream input = connection.getInputStream();
             try {
                 String raw = CmsNoticeClient.readBody(input);
-                if (path.equals(PREFIX + "send-sms")) {
-                    if (!"true".equals(raw.trim())) throw new Failure(false, true);
-                    return new JSONObject();
-                }
                 if (path.equals(ROOT + "app/app-management/shortcuts"))
                     return CmsNoticeClient.parseObject("{\"items\":" + raw + "}");
                 return CmsNoticeClient.parseObject(raw);

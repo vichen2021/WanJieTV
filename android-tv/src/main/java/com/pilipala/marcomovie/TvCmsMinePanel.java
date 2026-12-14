@@ -111,7 +111,7 @@ final class TvCmsMinePanel extends LinearLayout {
                     } else if (profile.id.equals(session.verifiedMemberId())) {
                         name.setText(profile.nickName.isEmpty() ? profile.memberName : profile.nickName);
                         accountLabel.setText("星汇账号" + (profile.groupName.isEmpty() ? "" : " · " + profile.groupName));
-                        accountHint.setText(profile.memberName + " · 收藏与观看记录随账号同步");
+                        accountHint.setText("自有片库收藏与观看记录随账号同步");
                     }
                 });
                 if (profile != null) {

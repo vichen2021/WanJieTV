@@ -72,34 +72,42 @@ final class CmsAccountScreen {
                     }, true, false));
                     return;
                 }
-                status.setText(feedback ? "请登录后提交反馈" : "手机号登录");
-                EditText phone = input(activity, "手机号", InputType.TYPE_CLASS_PHONE);
-                Button sms = action(activity, "获取验证码");
-                EditText code = input(activity, "短信验证码", InputType.TYPE_CLASS_NUMBER);
+                status.setText(feedback ? "请登录后提交反馈" : "账号登录或注册");
+                EditText name = input(activity, "用户名（5–12 位汉字、字母、数字或下划线）",
+                        InputType.TYPE_CLASS_TEXT | InputType.TYPE_TEXT_FLAG_NO_SUGGESTIONS);
+                EditText password = input(activity, "密码（8–64 位）",
+                        InputType.TYPE_CLASS_TEXT | InputType.TYPE_TEXT_VARIATION_PASSWORD);
                 Button login = action(activity, "登录");
-                sms.setOnClickListener(v -> {
-                    String number = phone.getText().toString().trim();
-                    if (!number.matches("1[0-9]{10}")) { status.setText("请输入正确的手机号"); return; }
-                    run(activity, sms, status, () -> { account.sendSms(number); return "验证码已发送"; }, false, false);
-                });
-                login.setOnClickListener(v -> {
-                    String number = phone.getText().toString().trim();
-                    String digits = code.getText().toString().trim();
-                    if (!number.matches("1[0-9]{10}") || !digits.matches("[0-9]{4,8}")) {
-                        status.setText("请检查手机号和验证码"); return;
+                Button register = action(activity, "注册并登录");
+                android.view.View.OnClickListener submit = v -> {
+                    String user = name.getText().toString().trim();
+                    String secret = password.getText().toString();
+                    if (!user.matches("[\\u4e00-\\u9fa5a-zA-Z0-9_]{5,12}")) {
+                        status.setText("用户名需为 5–12 位汉字、字母、数字或下划线"); name.requestFocus(); return;
                     }
-                    run(activity, login, status, () -> { account.login(number, digits); return "登录成功"; }, true, feedback);
-                });
-                phone.requestFocus();
+                    if (secret.length() < 8 || secret.length() > 64 || secret.trim().isEmpty()) {
+                        status.setText("请输入 8–64 位密码"); password.requestFocus(); return;
+                    }
+                    boolean creating = v == register;
+                    password.setText("");
+                    run(activity, login, status, () -> {
+                        account.authenticate(creating, user, secret);
+                        return creating ? "注册成功" : "登录成功";
+                    }, true, feedback, register);
+                };
+                login.setOnClickListener(submit);
+                register.setOnClickListener(submit);
+                name.requestFocus();
             });
         });
     }
 
     private interface Operation { String execute() throws IOException; }
 
-    private static void run(MainActivity a, Button button, TextView status, Operation task, boolean reload, boolean feedback) {
+    private static void run(MainActivity a, Button button, TextView status, Operation task, boolean reload, boolean feedback, Button... related) {
         int generation = a.generation;
         button.setEnabled(false);
+        for (Button other : related) other.setEnabled(false);
         status.setText("正在处理…");
         CmsAccountSession.enqueue(() -> {
             try {
@@ -114,6 +122,7 @@ final class CmsAccountScreen {
                     if (generation != a.generation || a.isDestroyed()) return;
                     status.setText("请求失败，请检查输入或稍后重试");
                     button.setEnabled(true);
+                    for (Button other : related) other.setEnabled(true);
                 });
             }
         });

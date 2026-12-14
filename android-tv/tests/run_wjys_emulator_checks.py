@@ -2,6 +2,7 @@
 import os
 from pathlib import Path
 import re
+import secrets
 import subprocess as sp
 import sys
 import time
@@ -42,15 +43,72 @@ def verify(port, serial):
         return sp.check_output([SDK / 'platform-tools' / ('adb' + EXE), '-s', serial, *args],
                                encoding='utf8', errors='replace', timeout=20).strip()
 
-    def page():
+    def screen():
         name = f'/data/local/tmp/cinema-{port}.xml'
-        if 'dumped to' not in adb('shell', 'uiautomator', 'dump', name):
+        for _ in range(2):
+            if 'dumped to' in adb('shell', 'uiautomator', 'dump', name):
+                break
+        else:
             raise RuntimeError('Unable to read active TV screen')
         try:
             tree = ET.fromstring(adb('shell', 'cat', name))
         finally:
             adb('shell', 'rm', name)
-        return ' '.join(n.get('text', '') for n in tree.iter('node') if n.get('package') == APP)
+        return [n for n in tree.iter('node') if n.get('package') == APP]
+
+    def page():
+        return ' '.join(n.get('text', '') for n in screen())
+
+    def tap(nodes, label):
+        for node in nodes:
+            if any(node.get(key, '').startswith(label) for key in ('text', 'content-desc')):
+                x1, y1, x2, y2 = map(int, re.findall(r'\d+', node.get('bounds', '')))
+                adb('shell', 'input', 'tap', str((x1 + x2) // 2), str((y1 + y2) // 2))
+                return
+        raise RuntimeError('TV control unavailable: ' + label)
+
+    def account():
+        adb('shell', 'input', 'keyevent', '19', '21', '23')
+        time.sleep(3)
+        tap(screen(), '进入账号资料')
+        time.sleep(1)
+        user = 'test' + secrets.token_hex(3)
+        password = secrets.token_hex(10)
+        for action in ('注册并登录', '登录'):
+            nodes = screen()
+            fields = [n for n in nodes if n.get('class') == 'android.widget.EditText']
+            if len(fields) != 2 or fields[1].get('password') != 'true':
+                raise RuntimeError('Expected account name and masked password inputs')
+            for node, value in zip(fields, (user, password)):
+                x1, y1, x2, y2 = map(int, re.findall(r'\d+', node.get('bounds', '')))
+                adb('shell', 'input', 'tap', str((x1 + x2) // 2), str((y1 + y2) // 2))
+                time.sleep(.4)
+                # Only alphanumeric random values. Keep the password out of host command lines.
+                sp.run([SDK / 'platform-tools' / ('adb' + EXE), '-s', serial, 'shell'],
+                       input=('input text ' + value + '\n').encode('ascii'),
+                       stdout=sp.DEVNULL, stderr=sp.DEVNULL, check=True, timeout=10)
+                if 'mInputShown=true' in adb('shell', 'dumpsys', 'input_method'):
+                    adb('shell', 'input', 'keyevent', '4')
+                time.sleep(.5)
+            # TV buttons take focus on the first touch. Activate with the remote.
+            adb('shell', 'input', 'keyevent', '20')
+            if action == '注册并登录':
+                adb('shell', 'input', 'keyevent', '20')
+            ready = screen()
+            if not any(n.get('text') == action and n.get('focused') == 'true' for n in ready):
+                raise RuntimeError('Unable to focus ' + action)
+            adb('shell', 'input', 'keyevent', '23')
+            time.sleep(2)
+            signed = screen()
+            if not (any(n.get('text') == user and n.get('class') != 'android.widget.EditText' for n in signed) and
+                    any(n.get('text') == '退出当前账号' for n in signed)):
+                raise RuntimeError('Expected the registered profile after ' + action)
+            if action == '注册并登录':
+                if not any(n.get('text') == '退出当前账号' and n.get('focused') == 'true' for n in signed):
+                    tap(signed, '退出当前账号')
+                adb('shell', 'input', 'keyevent', '23')
+                time.sleep(1)
+        print('PASS Android TV emulator account UI, masked password, registration, logout and sign-in')
 
     if not re.fullmatch(r'emulator-[0-9]+', serial) or adb('emu', 'avd', 'name').splitlines()[0] != 'CinemaTv':
         raise RuntimeError('Specify the serial of a disposable CinemaTv AVD')
@@ -72,6 +130,10 @@ def verify(port, serial):
             if '我知道了' in home or '重新加载' in home:
                 adb('shell', 'input', 'keyevent', '23')
             time.sleep(4)
+            account()
+            adb('shell', 'am', 'force-stop', APP)
+            adb('shell', 'am', 'start', '-W', '-n', APP + '/.MainActivity')
+            time.sleep(5)
             adb('shell', 'input', 'keyevent', '19', '22', '23')
             time.sleep(4)
             catalog = page()

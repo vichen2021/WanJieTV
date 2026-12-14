@@ -35,12 +35,8 @@ public final class CmsAccountSession {
         this.store = store;
     }
 
-    public void sendSms(String phone) throws IOException {
-        client.sendSms(phone);
-    }
-
-    public CmsAccountClient.Profile login(String phone, String code) throws IOException {
-        CmsAccountClient.Credentials credentials = client.login(phone, code);
+    public CmsAccountClient.Profile authenticate(boolean register, String memberName, String password) throws IOException {
+        CmsAccountClient.Credentials credentials = client.authenticate(register, memberName, password);
         CmsAccountClient.Profile current = client.profile(credentials.access);
         if (!current.id.equals(credentials.memberId)) throw new CmsAccountClient.Failure(false, true);
         adopt(credentials);

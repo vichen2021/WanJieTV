@@ -58,11 +58,11 @@ public final class WjysGatewayChecks {
         Memory store = new Memory();
         CmsAccountSession session = new CmsAccountSession(client, store, "android-tv");
         check(!session.hasSession(), "anonymous");
-        String phone = "13800000003";
-        session.sendSms(phone);
-        String code = Files.readString(Path.of("tv.sms")).trim();
-        Files.delete(Path.of("tv.sms"));
-        String id = session.login(phone, code).id;
+        String name = "tv" + java.util.UUID.randomUUID().toString().substring(0, 8);
+        String password = java.util.UUID.randomUUID().toString();
+        String id = session.authenticate(true, name, password).id;
+        check(session.logout().serverConfirmed && store.refresh.isEmpty(), "registration logout");
+        check(id.equals(session.authenticate(false, name, password).id), "password login");
         check(!id.isEmpty() && id.equals(session.loadProfile().id), "profile");
         session.feedback("TV smoke feedback");
         new CmsNoticeClient(origin).fetch(session);
@@ -89,6 +89,6 @@ public final class WjysGatewayChecks {
         } catch (CmsAccountClient.Failure expected) {
             check(expected.expired, "refresh rejection");
         }
-        System.out.println("PASS Android TV JVM HTTPS configuration, VOD, source isolation, SMS, feedback, notices, favorite, resume, rotation and logout");
+        System.out.println("PASS Android TV JVM HTTPS configuration, VOD, source isolation, registration, password login, feedback, notices, favorite, resume, rotation and logout");
     }
 }
