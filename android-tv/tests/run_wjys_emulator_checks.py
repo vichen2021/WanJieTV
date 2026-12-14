@@ -142,11 +142,24 @@ def verify(port, serial):
             adb('shell', 'input', 'keyevent', '20', '20', '22', '23')
             time.sleep(4)
             adb('shell', 'input', 'keyevent', '23')
-            time.sleep(6)
-            clock = re.search(r'00:(\d\d)/00:45', page())
-            if not clock or not 0 < int(clock[1]) < 45:
-                raise RuntimeError('Expected the synthetic clip to be playing')
-            print('PASS Android TV emulator HTTPS catalog, remote navigation and playback', clock[0])
+            # The on-screen display hides after five seconds. Show it with UP
+            # (never seek or toggle pause) and require a moving playback clock.
+            deadline = time.monotonic() + 25
+            previous = None
+            time.sleep(2)
+            while time.monotonic() < deadline:
+                clock = re.search(r'00:(\d\d)\s*/\s*00:45', page())
+                if clock and 0 < int(clock[1]) < 45:
+                    if previous and int(clock[1]) > int(previous[1]):
+                        print('PASS Android TV emulator HTTPS catalog, remote navigation and playback',
+                              previous[0], '->', clock[0])
+                        break
+                    previous = clock
+                else:
+                    adb('shell', 'input', 'keyevent', '19')
+                time.sleep(1)
+            else:
+                raise RuntimeError('Expected two increasing playback timestamps for the synthetic clip')
         finally:
             adb('uninstall', APP)
     finally:
