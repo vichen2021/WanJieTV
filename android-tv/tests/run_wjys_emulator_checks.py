@@ -39,6 +39,7 @@ def package(port):
 
 
 def verify(port, serial):
+    """在指定空白模拟器上验收账号、选片、播放进度和单集自然结束"""
     def adb(*args):
         return sp.check_output([SDK / 'platform-tools' / ('adb' + EXE), '-s', serial, *args],
                                encoding='utf8', errors='replace', timeout=20).strip()
@@ -144,7 +145,8 @@ def verify(port, serial):
             adb('shell', 'input', 'keyevent', '23')
             # The on-screen display hides after five seconds. Show it with UP
             # (never seek or toggle pause) and require a moving playback clock.
-            deadline = time.monotonic() + 25
+            started = time.monotonic()
+            deadline = started + 25
             previous = None
             time.sleep(2)
             while time.monotonic() < deadline:
@@ -160,6 +162,23 @@ def verify(port, serial):
                 time.sleep(1)
             else:
                 raise RuntimeError('Expected two increasing playback timestamps for the synthetic clip')
+            # 单集样片无下一集，等播放器自然结束后检查终态，不按确认键或拖动时间轴。
+            deadline = started + 73
+            time.sleep(max(0, started + 39 - time.monotonic()))
+            last_clock = clock[0]
+            while time.monotonic() < deadline:
+                state = page()
+                stamp = re.search(r'00:(\d\d)\s*/\s*00:45', state)
+                if stamp:
+                    last_clock = stamp[0]
+                if '播放结束' in state and time.monotonic() - started >= 43:
+                    print('PASS Android TV emulator natural end of single 45-second episode', last_clock)
+                    break
+                if not stamp:
+                    adb('shell', 'input', 'keyevent', '19')
+                time.sleep(.8)
+            else:
+                raise RuntimeError('Expected natural completion of the TV clip, last clock ' + last_clock)
         finally:
             adb('uninstall', APP)
     finally:
