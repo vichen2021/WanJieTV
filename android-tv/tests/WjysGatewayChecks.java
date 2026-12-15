@@ -13,8 +13,10 @@ import com.pilipala.marcomovie.Cms;
 public final class WjysGatewayChecks {
     private static final class Memory implements CmsAccountSession.Store {
         String refresh = "";
-        public String read(String key) { return refresh; }
+        String setup = "";
+        public String read(String key) { return "refresh".equals(key) ? refresh : setup; }
         public boolean write(String key, String value) {
+            if ("tv_account_setup".equals(key)) { setup = value; return true; }
             check("refresh".equals(key), "storage key");
             refresh = value;
             return true;
@@ -23,6 +25,18 @@ public final class WjysGatewayChecks {
 
     static void check(boolean ok, String name) {
         if (!ok) throw new AssertionError(name);
+    }
+
+    static void checkAccountSetup(CmsAccountClient client) throws Exception {
+        Memory store = new Memory();
+        CmsAccountSession session = new CmsAccountSession(client, store, "android-tv");
+        String id = session.restoreOrRegister().id;
+        check(session.hasSession() && "complete".equals(store.setup), "first launch setup");
+        store.setup = ""; // Simulate an older installation with a saved refresh token only.
+        CmsAccountSession upgraded = new CmsAccountSession(client, store, "android-tv");
+        check(id.equals(upgraded.restoreOrRegister().id) && "complete".equals(store.setup), "preserve existing member");
+        check(upgraded.logout().localErased, "clear local session");
+        check(new CmsAccountSession(client, store, "android-tv").restoreOrRegister() == null, "stay signed out");
     }
 
     public static void main(String[] args) throws Exception {
@@ -40,6 +54,7 @@ public final class WjysGatewayChecks {
             check(connection.getURL().toString().startsWith(origin + CmsAccountClient.ROOT), "unexpected host");
             connection.setSSLSocketFactory(ssl.getSocketFactory());
         }, null);
+        checkAccountSetup(client);
         CmsAppServices app = new CmsAppServices(client, "android-tv", 1);
         String config = app.initialization().officialConfig;
         Cms.Site site = Cms.parseConfig(client.fetchPublishedConfig(config), config).sites.get(0);

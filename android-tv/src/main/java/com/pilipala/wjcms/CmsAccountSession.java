@@ -1,6 +1,7 @@
 package com.pilipala.wjcms;
 
 import java.io.IOException;
+import java.security.SecureRandom;
 import java.util.concurrent.ExecutorService;
 import java.util.concurrent.Executors;
 import org.json.JSONObject;
@@ -26,7 +27,9 @@ public final class CmsAccountSession {
 
     private final CmsAccountClient client;
     private final Store store;
-    private String refresh;
+    private static final String SETUP = "tv_account_setup";
+    private static final String COMPLETE = "complete";
+    private volatile String refresh;
     private String access = "";
     private volatile CmsAccountClient.Profile profile;
 
@@ -36,10 +39,15 @@ public final class CmsAccountSession {
     }
 
     public CmsAccountClient.Profile authenticate(boolean register, String memberName, String password) throws IOException {
-        CmsAccountClient.Credentials credentials = client.authenticate(register, memberName, password);
+        return signIn(client.authenticate(register, memberName, password));
+    }
+
+    private CmsAccountClient.Profile signIn(CmsAccountClient.Credentials credentials) throws IOException {
         CmsAccountClient.Profile current = client.profile(credentials.access);
         if (!current.id.equals(credentials.memberId)) throw new CmsAccountClient.Failure(false, true);
         adopt(credentials);
+        // Once a refresh token is durable, discard any pending generated password.
+        store.write(SETUP, COMPLETE);
         profile = current;
         return current;
     }
@@ -61,12 +69,44 @@ public final class CmsAccountSession {
         enqueue(new Runnable() {
             @Override public void run() {
                 try {
-                    if (hasSession()) loadProfile();
+                    restoreOrRegister();
                 } catch (IOException unavailable) {
                     // Interactive account actions remain available for retry.
                 }
             }
         });
+    }
+
+    /** Account worker only. A lost registration response must not create another member. */
+    public CmsAccountClient.Profile restoreOrRegister() throws IOException {
+        if (hasSession()) {
+            // Includes sessions saved by earlier TV versions. Never replace an existing account.
+            if (!COMPLETE.equals(store.read(SETUP))) store.write(SETUP, COMPLETE);
+            return loadProfile();
+        }
+        String pending = store.read(SETUP);
+        if (COMPLETE.equals(pending)) return null;
+        if (pending == null || pending.isEmpty()) {
+            SecureRandom random = new SecureRandom();
+            String alphabet = "abcdefghijklmnopqrstuvwxyz0123456789";
+            StringBuilder name = new StringBuilder("tv");
+            while (name.length() < 12) name.append(alphabet.charAt(random.nextInt(alphabet.length())));
+            String password = new java.math.BigInteger(256, random).setBit(256).toString(16).substring(1);
+            // The origin-scoped store encrypts this single value before the first request.
+            if (!store.write(SETUP, name + ":" + password)) throw new IOException("Account storage unavailable");
+            return authenticate(true, name.toString(), password);
+        }
+        if (!pending.matches("tv[a-z0-9]{10}:[0-9a-f]{64}")) throw new IOException("Invalid TV account setup");
+        String name = pending.substring(0, 12);
+        String password = pending.substring(13);
+        CmsAccountClient.Credentials credentials;
+        try {
+            credentials = client.authenticate(false, name, password);
+        } catch (CmsAccountClient.Failure failure) {
+            if (!failure.rejected) throw failure;
+            credentials = client.authenticate(true, name, password);
+        }
+        return signIn(credentials);
     }
 
     public String verifiedMemberId() {
@@ -147,16 +187,17 @@ public final class CmsAccountSession {
         adopt(changed);
     }
 
-    private void adopt(CmsAccountClient.Credentials credentials) {
+    private void adopt(CmsAccountClient.Credentials credentials) throws IOException {
+        if (!store.write("refresh", credentials.refresh)) throw new IOException("Account storage unavailable");
         access = credentials.access;
         refresh = credentials.refresh;
-        if (!store.write("refresh", refresh)) store.write("refresh", "");
     }
 
     public LogoutResult logout() {
         String previousRefresh = hasSession() ? refresh : "";
         String previousAccess = accessUsable() ? access : "";
-        boolean localErased = clear();
+        boolean setupCleared = store.write(SETUP, COMPLETE);
+        boolean localErased = clear() && setupCleared;
         boolean serverConfirmed = revokeSession(previousAccess, previousRefresh);
         return new LogoutResult(localErased, serverConfirmed);
     }

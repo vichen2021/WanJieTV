@@ -68,11 +68,27 @@ def verify(port, serial):
                 return
         raise RuntimeError('TV control unavailable: ' + label)
 
+    def sign_out(nodes):
+        if not any(n.get('text') == '退出当前账号' and n.get('focused') == 'true' for n in nodes):
+            tap(nodes, '退出当前账号')
+        adb('shell', 'input', 'keyevent', '23')
+        time.sleep(1)
+
     def account():
         adb('shell', 'input', 'keyevent', '19', '21', '23')
         time.sleep(3)
-        tap(screen(), '进入账号资料')
+        mine = screen()
+        labels = {n.get('text', '') for n in mine}
+        if not {'我的收藏', '观看历史'}.issubset(labels) or labels.intersection({
+                '本机收藏', '本机历史', '资料与在线记录', '管理网盘登录', '服务导航', '最新消息',
+                '外观与播放', '问题与建议', '自有片库收藏与观看记录随账号同步', '登录后，即可同步收藏和观看记录。'}):
+            raise RuntimeError('Unexpected Mine cards or captions')
+        tap(mine, '进入账号资料')
         time.sleep(1)
+        auto = screen()
+        if not any(re.fullmatch(r'tv[a-z0-9]{10}', n.get('text', '')) for n in auto):
+            raise RuntimeError('Expected an automatically registered TV account')
+        sign_out(auto)
         user = 'test' + secrets.token_hex(3)
         password = secrets.token_hex(10)
         for action in ('注册并登录', '登录'):
@@ -105,10 +121,7 @@ def verify(port, serial):
                     any(n.get('text') == '退出当前账号' for n in signed)):
                 raise RuntimeError('Expected the registered profile after ' + action)
             if action == '注册并登录':
-                if not any(n.get('text') == '退出当前账号' and n.get('focused') == 'true' for n in signed):
-                    tap(signed, '退出当前账号')
-                adb('shell', 'input', 'keyevent', '23')
-                time.sleep(1)
+                sign_out(signed)
         print('PASS Android TV emulator account UI, masked password, registration, logout and sign-in')
 
     if not re.fullmatch(r'emulator-[0-9]+', serial) or adb('emu', 'avd', 'name').splitlines()[0] != 'CinemaTv':
