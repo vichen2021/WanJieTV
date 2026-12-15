@@ -4285,8 +4285,8 @@ public final class TvPlaybackMultiSourceChecks {
                         && TvOfficialNotice.AUTHOR_SOCIAL_PLATFORMS.contains("视频号"),
                 "TvOfficialNotice: author social handle and all 5 platforms present");
         check(
-                "marcotv.wlj9919.top".equals(TvOfficialNotice.OFFICIAL_SITE_DISPLAY)
-                        && "https://marcotv.wlj9919.top".equals(TvOfficialNotice.OFFICIAL_SITE_URL)
+                "wjys.top".equals(TvOfficialNotice.OFFICIAL_SITE_DISPLAY)
+                        && "https://wjys.top".equals(TvOfficialNotice.OFFICIAL_SITE_URL)
                         && "https://marcotv.wlj9919.top/movie/#group"
                                 .equals(TvOfficialNotice.OFFICIAL_GROUP_URL)
                         && "https://marcotv.wlj9919.top/movie/#donate"

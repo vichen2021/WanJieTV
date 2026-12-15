@@ -4472,7 +4472,7 @@ public final class MainActivity extends Activity {
     }
 
     void historyPage() {
-        if (CmsLibraryScreen.enabled(this)) {
+        if (CmsLibraryScreen.enabled(this) && !CmsLibraryScreen.guest(this)) {
             CmsLibraryScreen.show(this, true);
             return;
         }

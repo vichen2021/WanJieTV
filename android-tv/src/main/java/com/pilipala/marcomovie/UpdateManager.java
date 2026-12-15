@@ -54,8 +54,16 @@ final class UpdateManager {
 
     final Connector connector;
 
+    private boolean cmsDistribution;
+    private static final String CMS_UPDATE = "此版本由万界影视独立发布，请通过原下载渠道更新";
+
     private UpdateManager(Context c) {
         this(c, c.getSharedPreferences("updates", 0), UpdateManager::open);
+        cmsDistribution = com.pilipala.wjcms.CmsNoticeConfig.client(c).isConfigured();
+        if (cmsDistribution) {
+            available = null;
+            message = CMS_UPDATE;
+        }
     }
 
     UpdateManager(Context c, SharedPreferences preferences, Connector connection) {
@@ -207,12 +215,18 @@ final class UpdateManager {
     }
 
     void automatic() {
+        if (cmsDistribution) return;
         if (!"off".equals(mode())
                 && System.currentTimeMillis() - prefs.getLong("last_attempt", 0)
                         >= 6 * 60 * 60 * 1000L) check(false);
     }
 
     synchronized void check(boolean manual) {
+        if (cmsDistribution) {
+            message = CMS_UPDATE;
+            changed();
+            return;
+        }
         if (busy) return;
         busy = true;
         cancel = false;

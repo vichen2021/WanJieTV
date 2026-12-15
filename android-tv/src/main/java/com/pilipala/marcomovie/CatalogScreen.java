@@ -1840,7 +1840,7 @@ final class CatalogScreen {
         final Runnable attachHeaderActions =
                 () -> {
                     if (actionsRow.getChildCount() > 0) return;
-                    if (!a.privateMode) {
+                    if (!a.privateMode && !CmsLibraryScreen.enabled(a)) {
                         Button syncBtn =
                                 a.navButton(
                                         "多端云同步",
@@ -2223,7 +2223,7 @@ final class CatalogScreen {
                                 "history-reset-corrupted",
                                 () -> confirmClearHistory(a)));
             }
-            if (!a.privateMode) {
+            if (!a.privateMode && !CmsLibraryScreen.enabled(a)) {
                 a.addButton(
                         a.body,
                         a.navButton(
@@ -2430,7 +2430,7 @@ final class CatalogScreen {
         a.renderPage("", "");
         addModernHeader(a, "观看历史", entries.size() + " 条记录");
         LinearLayout topActions = a.row();
-        if (!a.privateMode) {
+        if (!a.privateMode && !CmsLibraryScreen.enabled(a)) {
             a.addButton(
                     topActions,
                     a.navButton(

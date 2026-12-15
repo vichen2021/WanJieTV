@@ -285,6 +285,22 @@ final class TvV17PosterCard {
             MainActivity a, ImageView art, Cms.Video video, boolean showBadge, int scopeToken) {
         FrameLayout wrap = new FrameLayout(a);
         wrap.setClipChildren(true);
+        if (a.cmsConfigured && video != null && video.title != null && !video.title.isEmpty()) {
+            // The real bitmap covers this non-focusable title card as soon as it arrives.
+            TextView title = a.text(video.title, 15f, 0xfff1f5fc);
+            title.setImportantForAccessibility(View.IMPORTANT_FOR_ACCESSIBILITY_NO);
+            title.setGravity(Gravity.CENTER);
+            title.setMaxLines(3);
+            title.setEllipsize(android.text.TextUtils.TruncateAt.END);
+            title.setPadding(a.dp(10), a.dp(14), a.dp(10), a.dp(14));
+            int[] colors = {0xff33517c, 0xff23665f, 0xff68435c, 0xff554579};
+            GradientDrawable panel = new GradientDrawable(GradientDrawable.Orientation.TL_BR,
+                    new int[] {colors[video.title.hashCode() & 3], 0xff172032});
+            panel.setCornerRadius(a.dp(12));
+            title.setBackground(panel);
+            wrap.addView(title, new FrameLayout.LayoutParams(-1, -1));
+            art.setBackground(TvV17Surface.rounded(Color.TRANSPARENT, a.dp(12), Color.TRANSPARENT, 0));
+        }
         wrap.addView(art, new FrameLayout.LayoutParams(-1, -1));
         wrap.setTag(TAG_POSTER_VIEW, art);
         if (showBadge && video != null) {

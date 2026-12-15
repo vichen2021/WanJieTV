@@ -271,7 +271,15 @@ final class PlaybackController {
                 || ep == null) {
             return null;
         }
-        if (CmsLibraryScreen.online(a, s, v)) return CmsLibraryScreen.resume(a, s, v, line, ep);
+        if (CmsLibraryScreen.online(a, s, v)) {
+            if (!CmsLibraryScreen.guest(a)) return CmsLibraryScreen.resume(a, s, v, line, ep);
+            // Match the exact official title, line and episode. Never apply a source alias here.
+            for (WatchHistory.Entry entry : a.watchHistory()) {
+                if (s.key.equals(entry.site) && v.id.equals(entry.id) && line != null
+                        && entry.line.equals(line.name) && entry.episode.equals(ep.name)) return entry;
+            }
+            return null;
+        }
         int epIdx = line != null ? line.episodes.indexOf(ep) : -1;
         WatchHistory.Entry aliasCandidate = null;
         for (WatchHistory.Entry entry : a.watchHistory()) {
@@ -2756,6 +2764,10 @@ final class PlaybackController {
                             && a.pendingHistoryMigration.matchesTarget(s.key, bookmarkId);
             a.deferPlayingBookmarkUntilMigrationCommit = deferForMigration;
             a.playingCmsItem = CmsLibraryScreen.item(a, s, bookmarkId);
+            if (a.playingCmsItem != null && CmsLibraryScreen.guest(a)) {
+                // Freeze the storage scope for the playback session, including logout/login races.
+                a.playingCmsItem = null;
+            }
             if (a.playingCmsItem != null) {
                 com.pilipala.wjcms.CmsAccountSession account = CmsAccountScreen.session(a);
                 if (account != null) a.playingCmsOwner = account.verifiedMemberId();
@@ -5147,7 +5159,8 @@ final class PlaybackController {
         updateInMemoryBookmark(a);
         a.lastBookmarkSave = a.playingBookmark.updated;
         final WatchHistory.Entry snapshot = cloneBookmark(a.playingBookmark);
-        if (a.prefs == null || snapshot == null) return;
+        // Preparation can report zero before the initial seek. Wait for the regular member save.
+        if (a.playingCmsItem != null || a.prefs == null || snapshot == null) return;
         WatchHistory.enqueueUpsert(a.historyPersistence(), snapshot);
         CloudSyncDialog.scheduleAutoPush(a, false);
     }

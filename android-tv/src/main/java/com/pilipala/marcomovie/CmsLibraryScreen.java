@@ -20,6 +20,13 @@ final class CmsLibraryScreen {
         return NoticeScreen.isConfigured(a);
     }
 
+    // An unverified or expired member session must never fall back to guest storage.
+    static boolean guest(MainActivity a) {
+        if (a.privateMode || !enabled(a)) return false;
+        CmsAccountSession account = CmsAccountScreen.session(a);
+        return account != null && !account.hasSession() && account.verifiedMemberId().isEmpty();
+    }
+
     static void show(MainActivity a, boolean history) {
         a.renderPage("", "");
         a.scroll.setBackgroundColor(0xff0c121b);
