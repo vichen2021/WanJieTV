@@ -34,7 +34,7 @@ final class CastScreen {
     }
 
     void show() {
-        a.renderTvSubpage("无线投屏", "WIRELESS CAST RECEIVER");
+        a.renderPage("", "");
         a.body.setTag("cast-screen");
         screenTicket = a.generation;
 
@@ -58,12 +58,6 @@ final class CastScreen {
         pillLp.leftMargin = a.dp(14);
         header.addView(statusPill, pillLp);
 
-        header.addView(new View(a), new LinearLayout.LayoutParams(0, 1, 1f));
-        Button backBtn = a.navButton("‹ 返回", "cast-back", a::onBackPressed);
-        backBtn.setMinHeight(a.dp(38));
-        backBtn.setMinimumHeight(a.dp(38));
-        backBtn.setPadding(a.dp(16), 0, a.dp(16), 0);
-        header.addView(backBtn, new LinearLayout.LayoutParams(-2, a.dp(38)));
         a.body.addView(header, new LinearLayout.LayoutParams(-1, -2));
         a.gap(a.body, 16);
 

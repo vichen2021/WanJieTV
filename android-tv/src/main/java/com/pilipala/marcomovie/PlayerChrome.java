@@ -709,12 +709,7 @@ final class PlayerChrome {
             heading.addView(topActions, new LinearLayout.LayoutParams(-1, -2));
         } else {
             topActions = null;
-            backBtn = a.tvBackButton("player-back", () -> {
-                cancelActiveTouchGesture();
-                PlaybackControls.clearSleepTimerOnLeave();
-                a.leavePlayback();
-            });
-            backBtn.setId(View.generateViewId());
+            backBtn = null; // The touch overlay owns the TV back button.
             mobileSpecBadgeRow = null;
         }
         String line = a.activeLine == null ? "" : a.activeLine.name;
@@ -729,11 +724,6 @@ final class PlayerChrome {
                         : (video != null ? video.title : "");
         LinearLayout titleRow = a.row();
         titleRow.setGravity(Gravity.CENTER_VERTICAL);
-        if (a.isTvDevice()) {
-            LinearLayout.LayoutParams size = new LinearLayout.LayoutParams(a.dp(44), a.dp(44));
-            size.rightMargin = a.dp(10);
-            titleRow.addView(backBtn, size);
-        }
         titleView = a.text(initialHeaderTitle, a.isPortrait() ? 20 : 26, MainActivity.WHITE);
         if (a.isTvDevice()) {
             titleView.setTextSize(

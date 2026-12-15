@@ -1016,41 +1016,10 @@ public final class GlobalSearchScreen implements AutoCloseable {
         a.body.setClipChildren(false);
         a.body.setClipToPadding(false);
 
-        // Slim top bar ("搜索" title + private-space tag when active + frosted remote hint pill)
-        LinearLayout topBar = a.row();
-        topBar.setGravity(Gravity.CENTER_VERTICAL);
-        TextView pageTitle = a.text("搜索", 23, TEXT_PRIMARY);
-        pageTitle.setTypeface(null, Typeface.BOLD);
-        pageTitle.setIncludeFontPadding(false);
-        topBar.addView(pageTitle, new LinearLayout.LayoutParams(-2, -2));
-        if (a.privateMode) {
-            TextView brandSub = a.text(" · 隐私空间", 11.5f, TEXT_MUTED);
-            brandSub.setIncludeFontPadding(false);
-            LinearLayout.LayoutParams brandLp = new LinearLayout.LayoutParams(-2, -2);
-            brandLp.leftMargin = a.dp(8);
-            topBar.addView(brandSub, brandLp);
-        }
-        View spacer = new View(a);
-        topBar.addView(spacer, new LinearLayout.LayoutParams(0, 1, 1));
-        tvTopHint = a.text("↑↓←→ 移动  ·  确认选择  ·  返回退出", 10.5f, TEXT_SECONDARY);
-        tvTopHint.setIncludeFontPadding(false);
-        tvTopHint.setSingleLine(true);
-        tvTopHint.setPadding(a.dp(10), a.dp(3), a.dp(10), a.dp(3));
-        GradientDrawable hintPillBg = new GradientDrawable();
-        hintPillBg.setColor(0x16ffffff);
-        hintPillBg.setCornerRadius(a.dp(11));
-        tvTopHint.setBackground(hintPillBg);
-        topBar.addView(tvTopHint, new LinearLayout.LayoutParams(-2, -2));
-        int topBarH = a.dp(compactHeader ? 30 : 32);
-        int topBarGap = a.dp(compactHeader ? 4 : 6);
-        LinearLayout.LayoutParams topBarLp = new LinearLayout.LayoutParams(-1, topBarH);
-        topBarLp.bottomMargin = topBarGap;
-        a.body.addView(topBar, topBarLp);
-
         int splitHeightPx =
                 Math.max(
                         a.dp(300),
-                        a.windowHeight() - a.dp(outerTopDp + outerBottomDp) - topBarH - topBarGap);
+                        a.windowHeight() - a.dp(outerTopDp + outerBottomDp));
         int splitHeightDp = Math.max(300, (int) Math.floor(splitHeightPx / density));
         TvLeftKeyboardMetrics leftMetrics =
                 computeTvLeftKeyboardMetrics(
@@ -1085,8 +1054,9 @@ public final class GlobalSearchScreen implements AutoCloseable {
         int headerLinePx = (int) Math.ceil(21f * scaledDensity * 1.32f);
         int statusLinePx = (int) Math.ceil(12f * scaledDensity * 1.35f) + a.dp(6);
         int rvVertPadPx = a.dp(10) + a.dp(12);
+        int hintRowPx = a.dp(leftMetrics.leftPadVDp) + a.dp(leftMetrics.inputRowHDp);
         int rightChromePx =
-                headerLinePx
+                hintRowPx + headerLinePx
                         + filterBarH
                         + filterBarTop
                         + statusLinePx
@@ -1380,10 +1350,36 @@ public final class GlobalSearchScreen implements AutoCloseable {
         layoutPaneProgress(0f);
         observePaneFocus(split, keyboardScroll, right);
 
+        // Match the input row center using the same keyboard metrics at every font scale.
+        LinearLayout topBar = a.row();
+        topBar.setGravity(Gravity.CENTER_VERTICAL);
+        topBar.setBaselineAligned(false);
+        if (a.privateMode) {
+            TextView brandSub = a.text("· 隐私空间", 11.5f, TEXT_MUTED);
+            brandSub.setIncludeFontPadding(false);
+            LinearLayout.LayoutParams brandLp = new LinearLayout.LayoutParams(-2, -2);
+            brandLp.leftMargin = a.dp(8);
+            topBar.addView(brandSub, brandLp);
+        }
+        View spacer = new View(a);
+        topBar.addView(spacer, new LinearLayout.LayoutParams(0, 1, 1));
+        tvTopHint = a.text("↑↓←→ 移动  ·  确认选择  ·  返回退出", 10.5f, TEXT_SECONDARY);
+        tvTopHint.setIncludeFontPadding(false);
+        tvTopHint.setSingleLine(true);
+        tvTopHint.setPadding(a.dp(10), a.dp(3), a.dp(10), a.dp(3));
+        GradientDrawable hintPillBg = new GradientDrawable();
+        hintPillBg.setColor(0x16ffffff);
+        hintPillBg.setCornerRadius(a.dp(11));
+        tvTopHint.setBackground(hintPillBg);
+        topBar.addView(tvTopHint, new LinearLayout.LayoutParams(-2, -2));
+        LinearLayout.LayoutParams hintLp = new LinearLayout.LayoutParams(-1, inputRowH);
+        hintLp.topMargin = a.dp(leftPadVDp);
+        right.addView(topBar, hintLp);
+
         // Right Header: Apple TV bold section title + glass pill mode & count badge
         LinearLayout rightHeader = a.row();
         rightHeader.setGravity(Gravity.CENTER_VERTICAL);
-        tvHeaderTitle = a.text("探索与搜索", 21, TEXT_PRIMARY);
+        tvHeaderTitle = a.text("", 21, TEXT_PRIMARY);
         tvHeaderTitle.setTypeface(null, Typeface.BOLD);
         tvHeaderTitle.setSingleLine(true);
         tvHeaderTitle.setEllipsize(TextUtils.TruncateAt.END);
@@ -1467,7 +1463,8 @@ public final class GlobalSearchScreen implements AutoCloseable {
         right.addView(filterScrollView, filterScrollLp);
 
         // Status line
-        status = a.text("输入关键词，搜索已启用的片源", 12, TEXT_MUTED);
+        status = a.text("", 12, TEXT_MUTED);
+        status.setVisibility(View.GONE);
         status.setSingleLine(true);
         status.setEllipsize(TextUtils.TruncateAt.END);
         status.setIncludeFontPadding(false);
@@ -1648,7 +1645,7 @@ public final class GlobalSearchScreen implements AutoCloseable {
             restoringResults = true;
             renderFilters();
             renderResults();
-            status.setText("已恢复上次搜索结果 · " + matched + " 个来源有结果");
+            setSearchStatus("已恢复上次搜索结果 · " + matched + " 个来源有结果");
         } else {
             changed();
             showHistory();
@@ -1793,7 +1790,7 @@ public final class GlobalSearchScreen implements AutoCloseable {
             restoringResults = true;
             renderFilters();
             renderResults();
-            status.setText("已恢复上次结果 · " + matched + " 个来源有结果，可点立即搜索刷新");
+            setSearchStatus("已恢复上次结果 · " + matched + " 个来源有结果，可点立即搜索刷新");
         } else {
             changed();
             showHistory();
@@ -3243,7 +3240,7 @@ public final class GlobalSearchScreen implements AutoCloseable {
         searchSerial++;
         cancelWork();
         edited = "";
-        status.setText("输入法正在组词，确认后搜索");
+        setSearchStatus("输入法正在组词，确认后搜索");
         resultBody.setVisibility(View.INVISIBLE);
     }
 
@@ -4174,16 +4171,17 @@ public final class GlobalSearchScreen implements AutoCloseable {
             if (!a.isTvDevice() && resultBody != null) resultBody.removeAllViews();
             resultGrid = null;
             updateResultHeader();
-            if (status != null) {
-                status.setText("输入关键词，搜索已启用的片源");
-        }
+            if (status != null) setSearchStatus("");
             showHistory();
             if (tvLeftCollapsed) expandLeftPanel(true);
             return;
         }
         updateResultHeader();
-        if (status != null) status.setText("正在联想搜索 · " + query);
-        if (tvHeaderTitle != null) tvHeaderTitle.setText("正在搜索「" + query + "」");
+        if (status != null) setSearchStatus("正在联想搜索 · " + query);
+        if (tvHeaderTitle != null) {
+            tvHeaderTitle.setText("正在搜索「" + query + "」");
+            tvHeaderTitle.setVisibility(View.VISIBLE);
+        }
         pendingSearch =
                 () -> {
                     pendingSearch = null;
@@ -4341,7 +4339,7 @@ public final class GlobalSearchScreen implements AutoCloseable {
             submitted = "";
             pendingPaginationFocus = false;
             updateResultHeader();
-            if (status != null) status.setText("请先输入片名；空关键词不会发起网络搜索。");
+            if (status != null) setSearchStatus("请先输入片名；空关键词不会发起网络搜索。");
             showHistory();
             if (tvLeftCollapsed) expandLeftPanel(true);
             return;
@@ -4434,12 +4432,12 @@ public final class GlobalSearchScreen implements AutoCloseable {
         updateResultHeader();
         renderFilters();
         if (total == 0) {
-            if (status != null) status.setText(noSearchSourcesMessage());
+            if (status != null) setSearchStatus(noSearchSourcesMessage());
             renderResults();
             return;
         }
         if (status != null) {
-            status.setText(
+            setSearchStatus(
                     activeSearchGroup.isEmpty()
                             ? ("正在搜索全部 " + total + " 个来源…")
                             : ("正在搜索" + "「" + activeSearchGroup + "」分组 " + total + " 个来源…"));
@@ -5151,18 +5149,22 @@ public final class GlobalSearchScreen implements AutoCloseable {
         return healthy == 0 && !results.isEmpty();
     }
 
+    private void setSearchStatus(String message) {
+        status.setText(message);
+        status.setVisibility(message.isEmpty() ? View.GONE : View.VISIBLE);
+    }
+
     void updateResultHeader() {
         if (tvHeaderTitle == null || tvHeaderMeta == null) return;
-        if (submitted.isEmpty()) {
-            tvHeaderTitle.setText("探索与搜索");
-            tvHeaderMeta.setText("全源搜索");
-            return;
-        }
+        int visibility = submitted.isEmpty() ? View.GONE : View.VISIBLE;
+        tvHeaderTitle.setVisibility(visibility);
+        tvHeaderMeta.setVisibility(visibility);
+        if (submitted.isEmpty()) return;
         tvHeaderTitle.setText("“" + submitted + "” 的结果");
         int count = collectCurrentRankedHits().size();
         String suffix =
                 finished < sourceCount ? (count > 0 ? count + " 项 · 搜索中" : "搜索中…") : (count + " 项");
-        tvHeaderMeta.setText("全源搜索 · " + suffix);
+        tvHeaderMeta.setText(suffix);
     }
 
     void updateStatus(int total) {
@@ -5188,7 +5190,7 @@ public final class GlobalSearchScreen implements AutoCloseable {
         if (status != null) {
             CharSequence prev = status.getText();
             if (prev == null || !text.equals(prev.toString())) {
-        status.setText(text);
+        setSearchStatus(text);
     }
         }
     }
@@ -7539,22 +7541,6 @@ public final class GlobalSearchScreen implements AutoCloseable {
         // Apple TV Trending / Hot Shows Discovery Grid (zero CMS source calls on blank search!)
         List<Cms.Video> hotList = collectTvHotRecommendations();
         if (!hotList.isEmpty()) {
-            LinearLayout hotHead = a.row();
-            hotHead.setGravity(Gravity.CENTER_VERTICAL);
-            TextView hotTitle = a.text("热门推荐", 15f, TEXT_PRIMARY);
-            hotTitle.setTypeface(null, Typeface.BOLD);
-            hotTitle.setIncludeFontPadding(false);
-            hotHead.addView(hotTitle, new LinearLayout.LayoutParams(-2, -2));
-            TextView hotSub = a.text("  ·  热门剧集与电影，确认即搜", 11.5f, TEXT_MUTED);
-            hotSub.setSingleLine(true);
-            hotSub.setEllipsize(TextUtils.TruncateAt.END);
-            hotSub.setIncludeFontPadding(false);
-            hotHead.addView(hotSub, new LinearLayout.LayoutParams(0, -2, 1));
-            LinearLayout.LayoutParams hhLp = new LinearLayout.LayoutParams(-1, -2);
-            hhLp.topMargin = a.dp(8);
-            hhLp.bottomMargin = a.dp(10);
-            tvRecentContainer.addView(hotHead, hhLp);
-
             final int hotCols = 2;
             LinearLayout row = null;
             for (int i = 0; i < hotList.size(); i++) {

@@ -305,22 +305,18 @@ final class TvV17LiveScreen {
         header.setClipChildren(false);
         header.setClipToPadding(false);
 
-        a.addTvBackButton(header, a::onBackPressed);
-        TextView title = a.text("电视直播", 30, TvV17Theme.TEXT);
-        title.setTypeface(null, Typeface.BOLD);
-        header.addView(title, new LinearLayout.LayoutParams(-2, -2));
-
-        headerStatusBadge = a.text("准备就绪", 12, 0xccebebf5);
-        headerStatusBadge.setSingleLine(true);
-        headerStatusBadge.setEllipsize(TextUtils.TruncateAt.END);
-        headerStatusBadge.setMaxWidth(a.dp(240));
-        headerStatusBadge.setPadding(a.dp(12), a.dp(5), a.dp(12), a.dp(5));
-        headerStatusBadge.setBackground(
-                TvV17Surface.rounded(0x24ffffff, a.dp(999), 0x26ffffff, a.dp(1)));
-        LinearLayout.LayoutParams badgeLp = new LinearLayout.LayoutParams(-2, -2);
-        badgeLp.leftMargin = a.dp(14);
-        header.addView(headerStatusBadge, badgeLp);
-
+        if (!sources.isEmpty()) {
+            headerStatusBadge = a.text("", 12, 0xccebebf5);
+            headerStatusBadge.setSingleLine(true);
+            headerStatusBadge.setEllipsize(TextUtils.TruncateAt.END);
+            headerStatusBadge.setMaxWidth(a.dp(240));
+            headerStatusBadge.setPadding(a.dp(12), a.dp(5), a.dp(12), a.dp(5));
+            headerStatusBadge.setBackground(
+                    TvV17Surface.rounded(0x24ffffff, a.dp(999), 0x26ffffff, a.dp(1)));
+            LinearLayout.LayoutParams badgeLp = new LinearLayout.LayoutParams(-2, -2);
+            badgeLp.leftMargin = a.dp(14);
+            header.addView(headerStatusBadge, badgeLp);
+        }
         header.addView(new View(a), new LinearLayout.LayoutParams(0, 1, 1f));
 
         if (!sources.isEmpty()) {
@@ -342,13 +338,13 @@ final class TvV17LiveScreen {
             addHeaderPill(
                     header,
                     headerActionPill("刷新", "v17-live-refresh", () -> loadActiveSource(true)));
+            addHeaderPill(
+                    header,
+                    headerActionPill(
+                            "＋ 导入源",
+                            "v17-live-import",
+                            () -> SourceController.showLiveImportDialog(a)));
         }
-        addHeaderPill(
-                header,
-                headerActionPill(
-                        "＋ 导入源",
-                        "v17-live-import",
-                        () -> SourceController.showLiveImportDialog(a)));
 
         TextView clock = TvPageSurface.clock(a);
         clock.setTypeface(null, Typeface.BOLD);

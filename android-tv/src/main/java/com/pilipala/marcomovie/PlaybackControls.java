@@ -2172,7 +2172,6 @@ final class PlaybackControls {
                 || lastFocusedModernButton.getVisibility() != View.VISIBLE) {
             lastFocusedModernButton = vis.get(0);
         }
-        if (a.isTvDevice()) a.playerChrome.backBtn.setNextFocusDownId(lastFocusedModernButton.getId());
         if (prevFocused instanceof ModernIconButton
                 && prevFocused.getVisibility() != View.VISIBLE) {
             restoreToolbarFocusAfterSubmenu();
