@@ -207,8 +207,10 @@ final class TvScrollView extends ScrollView {
     @Override
     protected void dispatchDraw(android.graphics.Canvas canvas) {
         int save = canvas.save();
-        canvas.clipRect(
-                getScrollX(), getScrollY(), getScrollX() + getWidth(), getScrollY() + getHeight());
+        int inset = a.scroll == this && a.current != null && a.current.home && a.homeDock != null
+                ? Math.min(getScrollY(), a.homeDock.pageTopInset()) : 0;
+        canvas.clipRect(getScrollX(), getScrollY() + inset,
+                getScrollX() + getWidth(), getScrollY() + getHeight());
         super.dispatchDraw(canvas);
         if (focusFrame != null) focusFrame.draw(canvas);
         canvas.restoreToCount(save);

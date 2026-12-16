@@ -1083,7 +1083,10 @@ public final class DanmuSettingsPanel {
                 new LinearLayout.LayoutParams(
                         ViewGroup.LayoutParams.MATCH_PARENT, ViewGroup.LayoutParams.WRAP_CONTENT);
         serverCardLp.bottomMargin = dp(d, 10);
-        advancedPane.addView(serverCard, serverCardLp);
+        if (hostActivity == null || !CmsLibraryScreen.enabled(hostActivity)
+                || SettingsScreen.developerEnabled(hostActivity)) {
+            advancedPane.addView(serverCard, serverCardLp);
+        }
 
         // Card B: Keyword & Regex Blocklist
         LinearLayout blockCard = makeGlassCard(context, d, 18f);

@@ -49,10 +49,14 @@ final class HomeDock {
     final String[] keys;
     final int[] iconKinds;
     final int homeIndex;
+    private int activeIndex;
+    private ViewGroup pageContent;
+    private ViewGroup heldContent;
+    private int previousFocusability;
 
     final boolean bottomMode, topMode, horizontal, tvLeft, tvTopLabeled;
     final TvV17Navigation navigation = new TvV17Navigation();
-    final HorizontalPress horizontalPress = new HorizontalPress();
+    final HorizontalPress horizontalPress;
     boolean expanded;
     private int lastScrollY;
     private boolean topFocused;
@@ -162,6 +166,16 @@ final class HomeDock {
     }
 
     void handleSourceNav() {
+        if (pageContent != null) {
+            a.returnToTvHome(true);
+            return;
+        }
+        // Passing through the catalog must not open a source picker on multi-site installs.
+        HomeScreen home = a.current == null ? null : a.current.retainedHome;
+        if (home != null && home.active()) {
+            showHomeSection(home, true);
+            return;
+        }
         Cms.Site only = null;
         if (a.config != null) {
             for (Cms.Site site : a.config.sites) {
@@ -179,22 +193,16 @@ final class HomeDock {
         }
         final Cms.Site target = only;
         a.prefs.edit().putString(Prefs.SELECTED_SITE, target.key).apply();
-        HomeScreen home = a.current == null ? null : a.current.retainedHome;
-        if (a.current != null && a.current.home && home != null && home.active()
-                && target.key.equals(home.site.key)) {
-            home.scrollToCatalog();
-        } else {
-            a.open(new MainActivity.Screen(() -> {
-                HomeScreen next = new HomeScreen(a, target);
-                next.show();
-                next.scrollToCatalog();
-            }), false);
-        }
+        a.open(new MainActivity.Screen(() -> {
+            HomeScreen next = new HomeScreen(a, target);
+            next.show();
+            if (a.homeDock != null) a.homeDock.showHomeSection(next, true);
+        }), false);
     }
 
     void revealTopBarFromUp() {
         if (!tvTopLabeled || items.length == 0) return;
-        int targetIdx = Math.max(0, Math.min(homeIndex, items.length - 1));
+        int targetIdx = Math.max(0, Math.min(activeIndex, items.length - 1));
         View target = items[targetIdx];
         if (target != null) {
             target.requestFocus();
@@ -203,21 +211,14 @@ final class HomeDock {
     }
 
     static String[] tvNavLabels() {
-        return new String[] {"首页", "片库", "搜索", "历史", "直播", "我的", "网盘", "投屏", "设置"};
+        java.util.List<TvNavConfig.Module> modules = TvNavConfig.defaultModules();
+        String[] names = new String[modules.size()];
+        for (int i = 0; i < names.length; i++) names[i] = modules.get(i).label;
+        return names;
     }
 
     static String[] tvNavKeys() {
-        return new String[] {
-            "nav-home",
-            "nav-sources",
-            "nav-search",
-            "nav-history",
-            "nav-live",
-            "nav-favorites",
-            "nav-accounts",
-            "nav-cast",
-            "nav-settings"
-        };
+        return TvNavConfig.keysOf(TvNavConfig.defaultModules()).toArray(new String[0]);
     }
 
     static float computeTopShrinkProgress(int scrollY, int rangePx) {
@@ -293,9 +294,37 @@ final class HomeDock {
         }
     }
 
+    // Keep the page's scroll viewport below (or beside) the dock, including fixed TV shells.
+    static HomeDock attach(MainActivity a, String key, ViewGroup content) {
+        if (!a.isTvDevice()) return null;
+        java.util.List<TvNavConfig.Module> modules = TvNavConfig.visibleModules(TvNavConfig.load(a));
+        if (!TvNavConfig.keysOf(modules).contains(key)) return null;
+        HomeDock dock = new HomeDock(a, key, modules);
+        dock.pageContent = content;
+        a.homeDock = dock;
+        FrameLayout.LayoutParams lp = (FrameLayout.LayoutParams) content.getLayoutParams();
+        lp.topMargin = dock.pageTopInset();
+        lp.leftMargin = dock.pageLeftInset();
+        content.setLayoutParams(lp);
+        return dock;
+    }
+
+    int pageTopInset() {
+        return tvTopLabeled ? a.dp(topMarginDp + crossDp) : 0;
+    }
+
+    int pageLeftInset() {
+        return tvLeft ? leftSafeInsetPx() : 0;
+    }
+
     HomeDock(MainActivity host) {
+        this(host, "nav-home", TvNavConfig.visibleModules(TvNavConfig.load(host)));
+    }
+
+    private HomeDock(MainActivity host, String activeKey, java.util.List<TvNavConfig.Module> custom) {
         a = host;
         ownerRoot = host.root;
+        horizontalPress = host.dockPress;
         tvLeft = a.useLeftDock();
         bottomMode = !tvLeft && a.useBottomDock();
         topMode = !tvLeft && a.useTopDock();
@@ -303,8 +332,6 @@ final class HomeDock {
         tvTopLabeled = topMode && a.isTvDevice();
         boolean tvNav = tvLeft || tvTopLabeled;
         if (tvNav) {
-            java.util.List<TvNavConfig.Module> custom =
-                    TvNavConfig.visibleModules(TvNavConfig.load(a));
             if (tvTopLabeled) {
                 // Keep the personal entry immediately after Settings, including saved layouts.
                 custom = new java.util.ArrayList<>(custom);
@@ -333,17 +360,17 @@ final class HomeDock {
                 keys[i] = m.key;
                 iconKinds[i] = m.iconKind;
                 if ("nav-home".equals(m.key)) resolvedHome = i;
+                if (activeKey.equals(m.key)) activeIndex = i;
             }
             homeIndex = resolvedHome;
         } else {
-            labels = new String[] {"首页", "搜索", "直播", "收藏", "网盘", "投屏", "设置"};
+            labels = new String[] {"首页", "搜索", "直播", "收藏", "投屏", "设置"};
             keys =
                     new String[] {
                         "nav-home",
                         "nav-search",
                         "nav-live",
                         "nav-favorites",
-                        "nav-accounts",
                         "nav-cast",
                         "nav-settings"
                     };
@@ -353,7 +380,6 @@ final class HomeDock {
                         ICON_SEARCH,
                         ICON_LIVE,
                         ICON_FAVORITE,
-                        ICON_ACCOUNT,
                         ICON_CAST,
                         ICON_SETTINGS
                     };
@@ -536,85 +562,9 @@ final class HomeDock {
             addBrand();
             rail.addView(new View(a), new LinearLayout.LayoutParams(1, 0, 1));
         }
-        Runnable homeAction =
-                () -> {
-                    if (a.scroll != null) a.smoothHomeScroll(0);
-                    View target = a.root.findViewWithTag("home-curated-hero-play");
-                    if (target == null || !target.isShown())
-                        target = a.root.findViewWithTag("home-history:0");
-                    if (target == null || !target.isShown())
-                        target = a.root.findViewWithTag("home-tab:0");
-                    if (target == null || !target.isShown())
-                        target = a.root.findViewWithTag("source-switcher");
-                    if (target == null || !target.isShown())
-                        target = a.root.findViewWithTag("primary");
-                    if (target != null) target.requestFocus();
-                };
-        Runnable searchAction = a::globalSearchDialog;
-        Runnable sourcesAction = this::handleSourceNav;
-        Runnable historyAction = () -> a.open(new MainActivity.Screen(a::historyPage), true);
-        Runnable liveAction = () -> a.open(new MainActivity.Screen(a::liveSources), true);
-        Runnable favoriteAction =
-                () ->
-                        a.open(
-                                new MainActivity.Screen(
-                                        tvNav ? a::minePage : () -> new FavoritesScreen(a).show()),
-                                true);
-        int resolvedAccountIdx = -1;
-        for (int i = 0; i < keys.length; i++) {
-            if ("nav-accounts".equals(keys[i])) {
-                resolvedAccountIdx = i;
-                break;
-            }
-        }
-        final int accountIndex = resolvedAccountIdx;
-        Runnable accountAction =
-                () ->
-                        AccountPanel.show(
-                                a,
-                                accountIndex >= 0 && accountIndex < items.length
-                                        ? items[accountIndex]
-                                        : null);
-        Runnable castAction = () -> a.open(new MainActivity.Screen(a::castScreen), true);
-        Runnable settingsAction = () -> a.open(new MainActivity.Screen(a::settings), true);
-        Runnable[] actions = new Runnable[keys.length];
-        for (int i = 0; i < keys.length; i++) {
-            switch (keys[i]) {
-                case "nav-home":
-                    actions[i] = homeAction;
-                    break;
-                case "nav-sources":
-                    actions[i] = sourcesAction;
-                    break;
-                case "nav-search":
-                    actions[i] = searchAction;
-                    break;
-                case "nav-history":
-                    actions[i] = historyAction;
-                    break;
-                case "nav-live":
-                    actions[i] = liveAction;
-                    break;
-                case "nav-favorites":
-                    actions[i] = favoriteAction;
-                    break;
-                case "nav-accounts":
-                    actions[i] = accountAction;
-                    break;
-                case "nav-cast":
-                    actions[i] = castAction;
-                    break;
-                case "nav-settings":
-                    actions[i] = settingsAction;
-                    break;
-                default:
-                    actions[i] = homeAction;
-                    break;
-            }
-        }
         for (int i = 0; i < items.length; i++) {
             final int index = i;
-            final boolean isHomeSlot = (i == homeIndex);
+            final boolean isActiveSlot = (i == activeIndex);
             if (tvTopLabeled) {
                 LinearLayout pillItem = a.row();
                 pillItem.setTag(keys[i]);
@@ -625,7 +575,7 @@ final class HomeDock {
                 pillItem.setFocusable(true);
                 pillItem.setFocusableInTouchMode(true);
                 pillItem.setClickable(true);
-                pillItem.setSelected(isHomeSlot);
+                pillItem.setSelected(isActiveSlot);
                 pillItem.setPadding(
                         a.dp(Math.round(11f * fitScale)), 0, a.dp(Math.round(11.5f * fitScale)), 0);
                 a.pressFeedback(pillItem);
@@ -636,7 +586,7 @@ final class HomeDock {
                 int glyphSide = a.dp(Math.round(("nav-favorites".equals(keys[i]) ? 20 : 15) * fitScale));
                 LinearLayout.LayoutParams gLp = new LinearLayout.LayoutParams(glyphSide, glyphSide);
                 gLp.rightMargin = a.dp(Math.round(4f * fitScale));
-                glyph.setAlpha(isHomeSlot ? 1f : 0.72f);
+                glyph.setAlpha(isActiveSlot ? 1f : 0.72f);
                 pillItem.addView(glyph, gLp);
 
                 // Keep Typeface constant across focus changes so switching top tabs never
@@ -645,7 +595,7 @@ final class HomeDock {
                         a.text(
                                 labels[i],
                                 12.8f * fitScale,
-                                isHomeSlot ? MainActivity.WHITE : 0xbce2ebf7);
+                                isActiveSlot ? MainActivity.WHITE : 0xbce2ebf7);
                 lbl.setTextSize(android.util.TypedValue.COMPLEX_UNIT_PX, a.dp(12.8f * fitScale));
                 lbl.setTypeface(null, Typeface.BOLD);
                 lbl.setSingleLine(true);
@@ -660,7 +610,7 @@ final class HomeDock {
                 cell.leftMargin = cellGap;
                 cell.rightMargin = cellGap;
                 rail.addView(pillItem, cell);
-                pillItem.setOnClickListener(v -> actions[index].run());
+                pillItem.setOnClickListener(v -> activate(index));
                 final FocusMotion.SpringHandle pillSpring =
                         FocusMotion.bindCustomSpring(
                                 a,
@@ -692,7 +642,7 @@ final class HomeDock {
             icon.setFocusable(true);
             icon.setFocusableInTouchMode(true);
             icon.setClickable(true);
-            icon.setSelected(isHomeSlot);
+            icon.setSelected(isActiveSlot);
             a.pressFeedback(icon);
             int cellGap = a.dp(Math.max(3, Math.round(4 * fitScale)));
             LinearLayout.LayoutParams cell =
@@ -705,7 +655,7 @@ final class HomeDock {
                 cell.bottomMargin = cellGap;
             }
             rail.addView(icon, cell);
-            icon.setOnClickListener(v -> actions[index].run());
+            icon.setOnClickListener(v -> activate(index));
             final FocusMotion.SpringHandle iconSpring =
                     a.isTvDevice()
                             ? null
@@ -743,6 +693,7 @@ final class HomeDock {
                             boolean inDock = contains(newFocus);
                             if (inDock
                                     && oldFocus != null
+                                    && isDescendantOfOwnerRoot(oldFocus)
                                     && !contains(oldFocus)
                                     && oldFocus.getTag() instanceof String
                                     && a.current != null) {
@@ -756,7 +707,7 @@ final class HomeDock {
                             if (newFocus != null
                                     && !inDock
                                     && contains(oldFocus)
-                            && isDescendantOfOwnerRoot(newFocus)) selectLens(items[homeIndex]);
+                            && isDescendantOfOwnerRoot(newFocus)) selectLens(items[activeIndex]);
                 };
         rail.addOnAttachStateChangeListener(
                 new View.OnAttachStateChangeListener() {
@@ -788,7 +739,7 @@ final class HomeDock {
             } catch (Throwable ignored) {
             }
         }
-        selectLens(items[homeIndex]);
+        selectLens(items[activeIndex]);
     }
 
     private void selectLens(View v) {
@@ -840,7 +791,7 @@ final class HomeDock {
         brandLabel.setTypeface(null, Typeface.BOLD);
         brandLabel.setSingleLine(true);
         brandLabel.setIncludeFontPadding(false);
-        brandLabel.setShadowLayer(a.dp(8), 0, a.dp(2), 0xb8000000);
+        UiCompat.setShadowLayer(brandLabel, a.dp(8), 0, a.dp(2), 0xb8000000);
         pill.addView(brandLabel);
         brandText = brandLabel;
         return pill;
@@ -1002,50 +953,20 @@ final class HomeDock {
     }
 
     private void applyTopGeometry(float progress) {
-        float p = Math.max(0f, Math.min(1f, progress));
-        float targetScale = computeTopScale(p, runtimeOverflowScale);
-        float targetTy = -a.dp(16) * p;
-        float fade = topFocused ? 1f : Math.max(0f, 1f - p);
-        float brandAlpha = fade;
-        float railAlpha = fade;
-        float scrimAlpha =
-                topFocused
-                        ? Math.max(0.46f, computeTopScrimAlpha(0f))
-                        : computeTopScrimAlpha(p) * fade;
-
-        if (topScrim != null && Math.abs(topScrim.getAlpha() - scrimAlpha) > 0.001f) {
-            topScrim.setAlpha(scrimAlpha);
-        }
+        // The same bar stays usable above both the hero and the scrolled catalog.
+        float scrimAlpha = topFocused ? 0.46f : computeTopScrimAlpha(progress);
+        if (topScrim != null) topScrim.setAlpha(scrimAlpha);
         if (topBrandPill != null) {
-            float brandScale =
-                    topFocused
-                            ? Math.min(targetScale * 1.07f, runtimeOverflowScale * 1.07f)
-                            : targetScale;
-            if (Math.abs(topBrandPill.getScaleX() - brandScale) > 0.001f) {
-                topBrandPill.setScaleX(brandScale);
-            }
-            if (Math.abs(topBrandPill.getScaleY() - brandScale) > 0.001f) {
-                topBrandPill.setScaleY(brandScale);
-            }
-            if (Math.abs(topBrandPill.getTranslationY() - targetTy) > 0.01f) {
-            topBrandPill.setTranslationY(targetTy);
-            }
-            if (Math.abs(topBrandPill.getAlpha() - brandAlpha) > 0.001f) {
-            topBrandPill.setAlpha(brandAlpha);
+            float scale = runtimeOverflowScale * (topFocused ? 1.07f : 1f);
+            topBrandPill.setScaleX(scale);
+            topBrandPill.setScaleY(scale);
         }
-        }
-        if (Math.abs(rail.getScaleX() - targetScale) > 0.001f) {
-        rail.setScaleX(targetScale);
-        }
-        if (Math.abs(rail.getScaleY() - targetScale) > 0.001f) {
-        rail.setScaleY(targetScale);
-        }
-        if (Math.abs(rail.getTranslationY() - targetTy) > 0.01f) {
-        rail.setTranslationY(targetTy);
-        }
-        if (Math.abs(rail.getAlpha() - railAlpha) > 0.001f) {
-        rail.setAlpha(railAlpha);
+        rail.setScaleX(runtimeOverflowScale);
+        rail.setScaleY(runtimeOverflowScale);
     }
+
+    View activeItem() {
+        return items[activeIndex];
     }
 
     void focusFromMenuKey() {
@@ -1062,14 +983,112 @@ final class HomeDock {
                 a.current.homeReturnFocus = (String) current.getTag();
             }
         }
-        items[homeIndex].requestFocus();
+        items[activeIndex].requestFocus();
+    }
+
+    private void activate(int index) {
+        if (index == activeIndex && (tvTopLabeled || tvLeft)) {
+            returnToContent();
+            return;
+        }
+        switch (keys[index]) {
+            case "nav-home":
+                if (pageContent != null) a.returnToTvHome(false);
+                else showHomeTop();
+                return;
+            case "nav-sources": handleSourceNav(); return;
+            case "nav-search": a.openSearch("", pageContent == null); break;
+            case "nav-history": openTab(a::historyPage); break;
+            case "nav-live": openTab(a::liveSources); break;
+            case "nav-favorites":
+                openTab(a.isTvDevice() ? a::minePage : () -> new FavoritesScreen(a).show());
+                break;
+            case "nav-cast": openTab(a::castScreen); break;
+            case "nav-settings": openTab(a::settings); break;
+        }
+        HomeDock next = a.homeDock;
+        if (next != null && keys[index].equals(next.activeItem().getTag())) {
+            next.holdNavigationFocus(a.tvInitialFocus);
+        }
+    }
+
+    private void openTab(Runnable render) {
+        a.open(new MainActivity.Screen(render), pageContent == null);
+    }
+
+    // Page renderers can request initial focus again after async data or layout completes.
+    // Keep the content subtree out of focus search until the user explicitly enters it.
+    private void holdNavigationFocus(View entry) {
+        if (!activeItem().requestFocus()) return;
+        if (heldContent == null) {
+            heldContent = pageContent != null ? pageContent : a.scroll;
+            if (heldContent != null) {
+                previousFocusability = heldContent.getDescendantFocusability();
+                heldContent.setDescendantFocusability(ViewGroup.FOCUS_BLOCK_DESCENDANTS);
+            }
+        }
+        menuReturnRef = entry == null ? null : new java.lang.ref.WeakReference<>(entry);
+        a.current.homeReturnFocus = entry != null && entry.getTag() instanceof String
+                ? (String) entry.getTag() : null;
+        a.current.focus = keys[activeIndex];
+        a.autoFocus = null;
+    }
+
+    boolean holdingNavigationFocus() {
+        return heldContent != null;
+    }
+
+    void releaseContent() {
+        if (heldContent == null) return;
+        heldContent.setDescendantFocusability(previousFocusability);
+        heldContent = null;
+    }
+
+    void showHomeTop() {
+        showHomeSection(a.current.retainedHome, false);
+    }
+
+    private void showHomeSection(HomeScreen home, boolean library) {
+        selectSection(library);
+        if (a.scroll instanceof TvScrollView) ((TvScrollView) a.scroll).cancelMotion();
+        holdNavigationFocus(home == null ? null : library ? home.libraryEntry() : home.topTarget());
+        if (library) {
+            home.scrollToCatalog();
+        } else {
+            if (home != null && home.pendingSwitchAnchor != null) home.pendingSwitchAnchor.markUserMovedFocus();
+            a.current.scroll = 0;
+            if (a.scroll != null) a.scroll.scrollTo(0, 0);
+        }
     }
 
     void selectSection(boolean library) {
         if (!tvLeft && !tvTopLabeled) return;
-        items[homeIndex].setSelected(true);
-        items[homeIndex].invalidate();
-        if (!contains(a.getCurrentFocus())) selectLens(items[homeIndex]);
+        if (library == "nav-sources".equals(keys[activeIndex])) return;
+        int next = library ? java.util.Arrays.asList(keys).indexOf("nav-sources") : homeIndex;
+        if (next < 0 || next == activeIndex) return;
+        int previous = activeIndex;
+        activeIndex = next;
+        for (int i : new int[] {previous, next}) {
+            View item = items[i];
+            item.setSelected(i == next);
+            if (tvTopLabeled) {
+                LinearLayout pill = (LinearLayout) item;
+                boolean bright = item.isSelected() || item.hasFocus();
+                pill.getChildAt(0).setAlpha(bright ? 1f : 0.72f);
+                ((TextView) pill.getChildAt(1)).setTextColor(bright ? MainActivity.WHITE : 0xbce2ebf7);
+            }
+            item.invalidate();
+        }
+        if (!contains(a.getCurrentFocus())) selectLens(items[activeIndex]);
+    }
+
+    View firstContentFocus() {
+        if (pageContent == null) return null;
+        java.util.ArrayList<View> targets = pageContent.getFocusables(View.FOCUS_FORWARD);
+        for (View target : targets) {
+            if (target != pageContent && target.isShown() && target.isEnabled()) return target;
+        }
+        return null;
     }
 
     void setExpanded(boolean value) {
@@ -1233,11 +1252,32 @@ final class HomeDock {
         if (view != null && tvLeft) view.setNextFocusLeftId(items[0].getId());
     }
 
+    boolean pageKey(KeyEvent event) {
+        if (pageContent == null) return false;
+        int key = event.getKeyCode();
+        if (key == KeyEvent.KEYCODE_MENU && topMode && a.searchScreen == null) {
+            if (MainActivity.isMenuShortPress(event.getAction(), event.isCanceled(), event.getFlags())) {
+                focusFromMenuKey();
+            }
+            return true;
+        }
+        if (event.getAction() != KeyEvent.ACTION_DOWN || event.getRepeatCount() != 0
+                || key != (tvLeft ? KeyEvent.KEYCODE_DPAD_LEFT : KeyEvent.KEYCODE_DPAD_UP)) return false;
+        View focus = a.getCurrentFocus();
+        if (focus == null || contains(focus) || !isDescendantOfOwnerRoot(focus)) return false;
+        View next = focus.focusSearch(tvLeft ? View.FOCUS_LEFT : View.FOCUS_UP);
+        if (next != null && next != focus && !contains(next) && isDescendantOfOwnerRoot(next)) return false;
+        menuReturnRef = new java.lang.ref.WeakReference<>(focus);
+        return items[activeIndex].requestFocus();
+    }
+
     boolean key(KeyEvent event) {
         View focused = a.getCurrentFocus();
         if (!contains(focused)) return false;
         int key = event.getKeyCode();
         if ((tvLeft || topMode) && key == KeyEvent.KEYCODE_BACK) {
+            if (event.getAction() == KeyEvent.ACTION_DOWN) releaseContent();
+            if (pageContent != null && firstContentFocus() == null) return false;
             if (event.getAction() == KeyEvent.ACTION_UP && !event.isCanceled()) returnToContent();
             return true;
         }
@@ -1254,7 +1294,17 @@ final class HomeDock {
                                 event.getRepeatCount(),
                                 event.getDownTime(),
                                 android.os.SystemClock.uptimeMillis());
-                if (next != index) items[next].requestFocus();
+                if (next != index) {
+                    if (tvTopLabeled) activate(next);
+                    else items[next].requestFocus();
+                }
+            }
+            return true;
+        }
+        if (tvLeft && (key == KeyEvent.KEYCODE_DPAD_UP || key == KeyEvent.KEYCODE_DPAD_DOWN)) {
+            if (event.getAction() == KeyEvent.ACTION_DOWN) {
+                int next = activeIndex + (key == KeyEvent.KEYCODE_DPAD_UP ? -1 : 1);
+                if (next >= 0 && next < items.length) activate(next);
             }
             return true;
         }
@@ -1274,7 +1324,24 @@ final class HomeDock {
     }
 
     void returnToContent() {
-        View target = menuReturnRef != null ? menuReturnRef.get() : null;
+        // A second key can arrive before the new page has measured its focusable controls.
+        if (heldContent != null && !heldContent.isLaidOut()) {
+            final View tab = activeItem();
+            heldContent.addOnLayoutChangeListener(new View.OnLayoutChangeListener() {
+                @Override public void onLayoutChange(View v, int l, int t, int r, int b,
+                        int oldL, int oldT, int oldR, int oldB) {
+                    v.removeOnLayoutChangeListener(this);
+                    v.post(() -> {
+                        if (a.homeDock == HomeDock.this && heldContent == v && activeItem() == tab
+                                && contains(a.getCurrentFocus())) returnToContent();
+                    });
+                }
+            });
+            return;
+        }
+        releaseContent();
+        View target = a.root.findViewWithTag("cms-history-play");
+        if (target == null || !target.isShown()) target = menuReturnRef != null ? menuReturnRef.get() : null;
         menuReturnRef = null;
         if (target == null
                 || !target.isAttachedToWindow()
@@ -1298,15 +1365,23 @@ final class HomeDock {
                 fallback = a.root.findViewWithTag("home-tab:0");
             if (fallback == null || !fallback.isShown())
                 fallback = a.root.findViewWithTag("source-switcher");
-            target = navigation.restore(a.root, fallback);
+            target = navigation.restore(pageContent != null ? pageContent : a.root, fallback);
         }
+        if (target == null && pageContent != null && a.tvInitialFocus != null
+                && a.tvInitialFocus.isShown() && a.tvInitialFocus.isEnabled()
+                && isDescendantOfOwnerRoot(a.tvInitialFocus)) target = a.tvInitialFocus;
         if (target == null) target = a.root.findViewWithTag("primary");
+        if (target == null) target = firstContentFocus();
         if (target != null && target.isShown() && target.isFocusable()) {
             if (topMode && a.scroll instanceof TvScrollView && isInViewport(a.scroll, target)) {
                 ((TvScrollView) a.scroll).suppressNextReveal = true;
             }
-            target.requestFocus();
+            if (target.requestFocus()) {
+                a.current.focus = target.getTag() instanceof String ? (String) target.getTag() : null;
+                return;
+            }
         }
+        if (contains(a.getCurrentFocus())) holdNavigationFocus(null);
     }
 
     private static boolean isInViewport(android.widget.ScrollView scroller, View target) {

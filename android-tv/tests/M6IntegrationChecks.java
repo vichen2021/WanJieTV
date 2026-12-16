@@ -376,10 +376,10 @@ final class M6IntegrationChecks {
 
         // 6. Runtime smoke invariants
         check(
-                HomeDock.tvNavLabels().length == 9
-                        && HomeDock.tvNavKeys().length == 9
+                HomeDock.tvNavLabels().length == 8
+                        && HomeDock.tvNavKeys().length == 8
                         && "nav-sources".equals(HomeDock.tvNavKeys()[1]),
-                "HomeDock runtime nav config exposes 9 modules with nav-sources at index 1");
+                "HomeDock runtime nav config exposes 8 modules with nav-sources at index 1");
         check(
                 TvV17Theme.BACKGROUND == 0xff0d0f14,
                 "TvV17Theme.BACKGROUND canonical color is 0xff0d0f14");

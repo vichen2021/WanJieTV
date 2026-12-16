@@ -46,12 +46,12 @@ final class TvV17MineScreen {
 
     void show() {
         a.renderPage("", "");
+        HomeDock.attach(a, "nav-favorites", a.scroll);
         if (a.body != null) {
             a.body.setPadding(a.dp(48), a.dp(22), a.dp(48), a.dp(40));
         }
 
         if (CmsLibraryScreen.enabled(a)) {
-            a.scroll.setBackgroundColor(0xff111113);
             a.body.setPadding(a.dp(38), a.dp(14), a.dp(38), a.dp(32));
             a.body.addView(new TvCmsMinePanel(a), new LinearLayout.LayoutParams(-1, -2));
             return;
@@ -77,10 +77,12 @@ final class TvV17MineScreen {
         header.setTag("mine-compact-header");
         header.setGravity(Gravity.CENTER_VERTICAL);
 
-        a.addTvBackButton(header, a::onBackPressed);
-        TextView heading = a.text("我的", 28, TvV17Theme.TEXT);
-        heading.setTypeface(null, Typeface.BOLD);
-        header.addView(heading, new LinearLayout.LayoutParams(-2, -2));
+        if (a.homeDock == null) {
+            a.addTvBackButton(header, a::onBackPressed);
+            TextView heading = a.text("我的", 28, TvV17Theme.TEXT);
+            heading.setTypeface(null, Typeface.BOLD);
+            header.addView(heading, new LinearLayout.LayoutParams(-2, -2));
+        }
 
         if (a.privateMode) {
             TextView statusPill = a.text("● 隐私空间已锁定", 12, 0xfffbbf24);

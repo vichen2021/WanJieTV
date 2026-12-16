@@ -104,17 +104,45 @@ final class TvCmsLibraryPanel extends LinearLayout {
             return;
         }
         final int binding = ticket;
-        for (final CmsLibrary.Row row : page.rows) addRow(row, binding);
+        View firstPlay = null, previousPlay = null, previousDelete = action;
+        for (final CmsLibrary.Row row : page.rows) {
+            android.util.Pair<TextView, TextView> buttons = addRow(row, binding);
+            if (!history) continue;
+            View play = buttons.first;
+            View delete = buttons.second;
+            previousDelete.setNextFocusDownId(delete.getId());
+            delete.setNextFocusUpId(previousDelete.getId());
+            previousDelete = delete;
+            if (!play.isEnabled()) continue;
+            play.setNextFocusRightId(delete.getId());
+            delete.setNextFocusLeftId(play.getId());
+            if (previousPlay == null) {
+                firstPlay = play;
+                play.setTag("cms-history-play");
+                if (a.homeDock != null) play.setNextFocusUpId(a.homeDock.activeItem().getId());
+            } else {
+                previousPlay.setNextFocusDownId(play.getId());
+                play.setNextFocusUpId(previousPlay.getId());
+            }
+            previousPlay = play;
+        }
         LinearLayout paging = new LinearLayout(a);
         paging.setGravity(Gravity.RIGHT);
         if (from > 0) paging.addView(action("上一页", true, () -> load(Math.max(0, offset - 20))));
         if (page.more) paging.addView(action("下一页", true, () -> load(offset + 20)));
         addView(paging);
-        // The first real action owns focus; arrows then follow the natural row order.
-        action.requestFocus();
+        if (firstPlay != null) {
+            action.setNextFocusLeftId(firstPlay.getId());
+            previousPlay.setNextFocusDownId(paging.getChildCount() == 0
+                    ? previousPlay.getId() : paging.getChildAt(0).getId());
+            for (int i = 0; i < paging.getChildCount(); i++) {
+                paging.getChildAt(i).setNextFocusUpId(previousPlay.getId());
+            }
+            firstPlay.requestFocus();
+        } else if (!history) action.requestFocus();
     }
 
-    private void addRow(final CmsLibrary.Row row, final int binding) {
+    private android.util.Pair<TextView, TextView> addRow(final CmsLibrary.Row row, final int binding) {
         final String name = row.name.isEmpty() ? "影片" : row.name;
         LinearLayout line = new LinearLayout(a);
         line.setGravity(Gravity.CENTER_VERTICAL);
@@ -207,6 +235,7 @@ final class TvCmsLibraryPanel extends LinearLayout {
                 } catch (Exception ignored) { /* Keep truthful record metadata and title placeholder. */ }
             });
         }
+        return new android.util.Pair<>(open, remove);
     }
 
     private static String join(String... values) {
@@ -247,6 +276,7 @@ final class TvCmsLibraryPanel extends LinearLayout {
         view.setGravity(Gravity.CENTER);
         view.setPadding(dp(12), dp(6), dp(12), dp(6));
         view.setMinHeight(dp(42));
+        view.setId(View.generateViewId());
         view.setFocusable(true);
         view.setClickable(true);
         view.setBackground(shape(filled ? 0xff202e40 : Color.TRANSPARENT, 0));
@@ -336,7 +366,12 @@ final class TvCmsLibraryPanel extends LinearLayout {
 
     private int loading() {
         removeAllViews();
-        text("正在加载…");
+        FrameLayout container = new FrameLayout(a);
+        container.addView(new BrandLogoLoaderView(a),
+                new FrameLayout.LayoutParams(dp(42), dp(42), Gravity.CENTER));
+        int inset = a.homeDock == null ? 0 : a.homeDock.pageTopInset();
+        int height = a.windowHeight() - inset - a.body.getPaddingTop() - a.body.getPaddingBottom();
+        addView(container, new LayoutParams(LayoutParams.MATCH_PARENT, Math.max(dp(42), height)));
         return ++ticket;
     }
 

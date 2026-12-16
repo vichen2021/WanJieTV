@@ -35,6 +35,7 @@ final class CastScreen {
 
     void show() {
         a.renderPage("", "");
+        HomeDock.attach(a, "nav-cast", a.scroll);
         a.body.setTag("cast-screen");
         screenTicket = a.generation;
 

@@ -183,14 +183,14 @@ public final class TvUxOptimizationChecks {
         String[] navLabels = HomeDock.tvNavLabels();
         String[] navKeys = HomeDock.tvNavKeys();
         check(
-                navLabels.length == 9
-                        && navKeys.length == 9
-                        && "片源".equals(navLabels[1])
+                navLabels.length == 8
+                        && navKeys.length == 8
+                        && "片库".equals(navLabels[1])
                         && "nav-sources".equals(navKeys[1])
                         && "历史".equals(navLabels[3])
                         && "nav-history".equals(navKeys[3])
-                        && "nav-accounts".equals(navKeys[6]),
-                "HomeDock exposes 9 TV nav items including Sources and dedicated Watch History"
+                        && "nav-cast".equals(navKeys[6]),
+                "HomeDock exposes 8 TV nav items including Sources and dedicated Watch History"
                         + " entry");
 
         check(

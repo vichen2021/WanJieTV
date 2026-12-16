@@ -28,10 +28,12 @@ final class TvCmsMinePanel extends LinearLayout {
         session = CmsAccountScreen.session(a);
         setOrientation(VERTICAL);
         setClipChildren(false);
-        TextView heading = text("我的", 28, TEXT);
-        heading.setTypeface(null, Typeface.BOLD);
-        a.addTvBackHeading(this, heading, a::onBackPressed);
-        gap(this, 14);
+        if (a.homeDock == null) {
+            TextView heading = text("我的", 28, TEXT);
+            heading.setTypeface(null, Typeface.BOLD);
+            a.addTvBackHeading(this, heading, a::onBackPressed);
+            gap(this, 14);
+        }
 
         LinearLayout profile = row();
         profile.setPadding(dp(20), dp(16), dp(22), dp(16));

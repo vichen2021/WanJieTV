@@ -129,6 +129,25 @@ final class TvSettingsRegistry {
                                     "settings-updates",
                                     "检查应用版本更新、运行日志与问题反馈（刷新片源请前往「片源与直播」）。")));
 
+    // Keep internal indices and deep links stable. The CMS rail has its own display order.
+    static final List<CategorySpec> CMS_CATEGORIES = Collections.unmodifiableList(Arrays.asList(
+            cmsSpec(IDX_PLAYBACK, "播放设置", "设置连续播放、画面比例、音效和解码方式。"),
+            cmsSpec(IDX_SOURCES, "直播设置", "添加或管理直播源，设置节目单与频道偏好。"),
+            cmsSpec(IDX_SUBTITLE_DANMU, "字幕与弹幕", "调整字幕、音轨和弹幕显示。"),
+            cmsSpec(IDX_APPEARANCE_REMOTE, "外观与遥控", "调整首页布局、壁纸、播放界面与遥控反馈。"),
+            cmsSpec(IDX_DATA_SYNC, "存储与缓存", "管理本机缓存、搜索记录和播放偏好。"),
+            cmsSpec(IDX_UPDATES_DIAG, "关于", "查看软件版本、公告和服务信息。")));
+
+    private static CategorySpec cmsSpec(int index, String title, String subtitle) {
+        CategorySpec base = CATEGORIES.get(index);
+        return new CategorySpec(index, base.id, title, base.navTag, subtitle);
+    }
+
+    static CategorySpec specFor(int index, boolean cms) {
+        if (cms) for (CategorySpec spec : CMS_CATEGORIES) if (spec.index == index) return spec;
+        return specAt(index);
+    }
+
     private static final Map<String, String> LEGACY_TO_CATEGORY_ID;
     private static final Map<String, String> ROW_TAG_TO_CATEGORY_ID;
 
@@ -168,6 +187,7 @@ final class TvSettingsRegistry {
         m.put("软件更新", CAT_UPDATES_DIAG);
         m.put("运行日志", CAT_UPDATES_DIAG);
         m.put("settings-updates", CAT_UPDATES_DIAG);
+        for (CategorySpec spec : CMS_CATEGORIES) m.put(spec.title, spec.id);
         LEGACY_TO_CATEGORY_ID = Collections.unmodifiableMap(m);
 
         Map<String, String> r = new HashMap<>();
@@ -302,6 +322,9 @@ final class TvSettingsRegistry {
                 }) {
             r.put(tag, CAT_UPDATES_DIAG);
         }
+        r.put("settings-version-number", CAT_UPDATES_DIAG);
+        r.put("settings-developer", CAT_UPDATES_DIAG);
+        r.put("settings-advanced-playback", CAT_PLAYBACK);
         ROW_TAG_TO_CATEGORY_ID = Collections.unmodifiableMap(r);
     }
 

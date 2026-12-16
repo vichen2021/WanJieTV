@@ -185,14 +185,25 @@ final class TvCuratedHome {
     }
 
     static void loadAsync(final MainActivity a, final Listener listener) {
-        if (a == null || a.privateMode || a.isFinishing()) return;
+        loadAsync(a, listener, null);
+    }
+
+    static void loadAsync(final MainActivity a, final Listener listener, final Runnable finished) {
+        if (a == null || a.privateMode || a.isFinishing()) {
+            if (finished != null) finished.run();
+            return;
+        }
         final long now = System.currentTimeMillis();
         Catalog mem = memoryCatalog;
         if (mem != null && mem.live && !mem.stale && (now - memoryLoadedAtMs) < CACHE_TTL_MS) {
             if (listener != null) a.ui.post(() -> listener.onReady(mem));
+            if (finished != null) a.ui.post(finished);
             return;
         }
-        if (fetchInFlight) return;
+        if (fetchInFlight) {
+            if (finished != null) finished.run();
+            return;
+        }
         fetchInFlight = true;
         final File cacheFile = new File(a.getCacheDir(), CACHE_FILE);
         CURATED_POOL.execute(
@@ -260,6 +271,7 @@ final class TvCuratedHome {
                     } catch (Throwable ignored) {
                     } finally {
                         fetchInFlight = false;
+                        if (finished != null) a.ui.post(finished);
                     }
                 });
     }

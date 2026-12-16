@@ -265,28 +265,28 @@ public final class Tv063Batch2Checks {
                         && dockSrc.contains(
                                 "horizontalPress.target(index,items.length,key==KeyEvent.KEYCODE_DPAD_LEFT,"
                                         + "event.getRepeatCount(),event.getDownTime(),android.os.SystemClock.uptimeMillis())")
-                        && dockSrc.contains("if(next!=index)items[next].requestFocus()"),
+                        && dockSrc.contains("if(next!=index){if(tvTopLabeled)activate(next);"),
                 "HomeDock routes repeated horizontal keys through the bounded repeat handler");
     }
 
     private static void checkItem5CustomNavAndLanQrServer() throws Exception {
         List<TvNavConfig.Module> defs = TvNavConfig.defaultModules();
         check(
-                defs.size() == 9 && "nav-home".equals(defs.get(0).key),
-                "Item5 TvNavConfig has 9 canonical modules");
+                defs.size() == 8 && "nav-home".equals(defs.get(0).key),
+                "Item5 TvNavConfig has 8 canonical modules");
 
-        List<TvNavConfig.Module> moved = TvNavConfig.move(defs, 8, 0);
+        List<TvNavConfig.Module> moved = TvNavConfig.move(defs, 7, 0);
         check(
                 "nav-settings".equals(moved.get(0).key) && "nav-home".equals(moved.get(1).key),
                 "Item5 TvNavConfig.move reorders modules cleanly");
 
-        List<TvNavConfig.Module> renamed = TvNavConfig.rename(moved, "nav-accounts", "云盘中心");
+        List<TvNavConfig.Module> renamed = TvNavConfig.rename(moved, "nav-favorites", "个人中心");
         String json = TvNavConfig.toJson(renamed);
         List<TvNavConfig.Module> parsed = TvNavConfig.parseJson(json);
         check(
-                parsed.size() == 9
+                parsed.size() == 8
                         && "nav-settings".equals(parsed.get(0).key)
-                        && "云盘中心".equals(findByKey(parsed, "nav-accounts").label),
+                        && "个人中心".equals(findByKey(parsed, "nav-favorites").label),
                 "Item5 TvNavConfig JSON roundtrips custom order and custom display names");
 
         // Missing or duplicate keys in partial payload are auto-repaired so navigation never bricks
@@ -294,7 +294,7 @@ public final class Tv063Batch2Checks {
                 TvNavConfig.parseJson(
                         "{\"items\":[{\"key\":\"nav-live\",\"label\":\"电视直播\"},{\"key\":\"nav-live\",\"label\":\"重复\"},{\"key\":\"bogus\",\"label\":\"坏数据\"}]}");
         check(
-                repaired.size() == 9
+                repaired.size() == 8
                         && "nav-live".equals(repaired.get(0).key)
                         && "电视直播".equals(repaired.get(0).label)
                         && findByKey(repaired, "nav-settings") != null,

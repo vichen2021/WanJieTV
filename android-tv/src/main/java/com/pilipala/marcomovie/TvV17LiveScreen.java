@@ -283,6 +283,7 @@ final class TvV17LiveScreen {
         shell.setClipToPadding(false);
         shell.setPadding(a.dp(48), a.dp(24), a.dp(48), a.dp(20));
         a.root.addView(shell, new FrameLayout.LayoutParams(-1, -1));
+        HomeDock.attach(a, "nav-live", shell);
 
         buildHeader(shell);
         a.gap(shell, 16);

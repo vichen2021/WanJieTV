@@ -382,6 +382,7 @@ public final class MainActivity extends Activity {
     private int attachedScalePercent;
     HomeAmbient homeAmbient;
     HomeDock homeDock;
+    final HomeDock.HorizontalPress dockPress = new HomeDock.HorizontalPress();
     FrameLayout root;
     LinearLayout body;
     ScrollView scroll;
@@ -3129,6 +3130,10 @@ public final class MainActivity extends Activity {
         ui.post(
                 () -> {
                     if (current != s) return;
+                    if (homeDock != null && homeDock.holdingNavigationFocus()) {
+                        homeDock.activeItem().requestFocus();
+                        return;
+                    }
                     if (scroll != null && scroll.getScrollY() != s.scroll) {
                         scroll.scrollTo(0, s.scroll);
                         if (homeDock != null && s.home) {
@@ -3164,7 +3169,8 @@ public final class MainActivity extends Activity {
                         if (first != null
                                 && (!first.isShown() || !first.isFocusable() || !first.isEnabled()))
                             first = null;
-                        if (first == null) first = root.findViewWithTag("nav-home");
+                        if (first == null && homeDock != null) first = homeDock.firstContentFocus();
+                        if (first == null && homeDock != null) first = homeDock.activeItem();
                         if (first == null) {
                             ArrayList<View> available = new ArrayList<>();
                             body.addFocusables(available, View.FOCUS_FORWARD);
@@ -4118,7 +4124,26 @@ public final class MainActivity extends Activity {
         openSearch("");
     }
 
+    void returnToTvHome(boolean library) {
+        while (!back.isEmpty() && !back.peek().home) back.pop();
+        if (!back.isEmpty()) {
+            current = back.pop();
+            renderReturn(current);
+        } else {
+            open(new Screen(this::home), false);
+        }
+        HomeDock dock = homeDock;
+        if (dock == null) return;
+        // The next DPAD event can arrive before a posted callback would run.
+        if (library) dock.handleSourceNav();
+        else dock.showHomeTop();
+    }
+
     void openSearch(String initial) {
+        openSearch(initial, true);
+    }
+
+    void openSearch(String initial, boolean history) {
         markUserInteraction();
         ensurePhoneticInitialized();
         if (config == null) {
@@ -4138,7 +4163,7 @@ public final class MainActivity extends Activity {
                             searchScreen = screen;
                         });
         s.retainedSearch = screen;
-        open(s, true);
+        open(s, history);
     }
 
     void crossSearch(String keyword) {
@@ -4561,6 +4586,8 @@ public final class MainActivity extends Activity {
             homeKeys.reset();
             shortcutScreen = current;
         }
+        if (current != null && !current.home && homeDock != null && homeDock.ownerRoot == root
+                && !isOwnModalDialogShowing() && homeDock.pageKey(event)) return true;
         if (searchScreen != null
                 && searchScreen.current()
                 && !isOwnModalDialogShowing()
@@ -4612,7 +4639,7 @@ public final class MainActivity extends Activity {
                         || event.getKeyCode() == KeyEvent.KEYCODE_ENTER)) {
             TvFocusSound.onConfirmKey(this);
         }
-        if (current != null && current.home && homeDock != null && homeDock.key(event)) return true;
+        if (homeDock != null && homeDock.ownerRoot == root && homeDock.key(event)) return true;
         if (current != null && current.home && HomeScreen.navigationKey(this, event)) return true;
         if (current != null
                 && current.player
@@ -4751,8 +4778,10 @@ public final class MainActivity extends Activity {
     @Override
     public boolean dispatchTouchEvent(android.view.MotionEvent event) {
         if (event != null
-                && event.getActionMasked() == android.view.MotionEvent.ACTION_DOWN
-                && playbackControls != null) playbackControls.cancelCommittedSeekPreview();
+                && event.getActionMasked() == android.view.MotionEvent.ACTION_DOWN) {
+            if (homeDock != null) homeDock.releaseContent();
+            if (playbackControls != null) playbackControls.cancelCommittedSeekPreview();
+        }
         return super.dispatchTouchEvent(event);
     }
 

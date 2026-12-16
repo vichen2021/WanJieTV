@@ -1412,7 +1412,7 @@ final class TvV17DetailScreen {
 
     void setHeaderTitle(String title, String subtitle, String year, String logoUrl) {
         this.headerTitleText = title == null ? "" : title.trim();
-        this.headerSubtitleText = subtitle == null ? "" : subtitle.trim();
+        this.headerSubtitleText = simpleDetail() ? "" : (subtitle == null ? "" : subtitle.trim());
         this.headerYearText = year == null ? "" : year.trim();
         this.headerLogoUrl = logoUrl == null ? "" : logoUrl.trim();
         fallbackTitleView.setText(this.headerTitleText);
@@ -1542,7 +1542,19 @@ final class TvV17DetailScreen {
         wireWorkbenchFocusLinks();
     }
 
+    boolean simpleDetail() {
+        return CmsLibraryScreen.enabled(host) && !SettingsScreen.developerEnabled(host);
+    }
+
     private void refreshTier1Rail() {
+        boolean simple = simpleDetail();
+        tier1Section.setVisibility(simple ? View.GONE : View.VISIBLE);
+        allSourceSearchBtn.setVisibility(simple ? View.GONE : View.VISIBLE);
+        if (simple) {
+            tier1Buttons.clear();
+            lastFocusedTier1Id = View.NO_ID;
+            return;
+        }
         boolean prevSuppress = suppressBackScrollOnFocus;
         suppressBackScrollOnFocus = true;
         try {
@@ -2467,7 +2479,7 @@ final class TvV17DetailScreen {
 
     void setAllSourceSearchAction(Runnable action) {
         this.allSourceSearchAction = action;
-        allSourceSearchBtn.setVisibility(View.VISIBLE);
+        allSourceSearchBtn.setVisibility(simpleDetail() ? View.GONE : View.VISIBLE);
         wireWorkbenchFocusLinks();
     }
 
@@ -2728,6 +2740,8 @@ final class TvV17DetailScreen {
                         video, officialDetails, detectedSeasonCount);
         for (String token : factTokens) {
             if (token == null || token.trim().isEmpty()) continue;
+            // Official metadata describes the planned season, not the playable episodes.
+            if (simpleDetail() && token.matches("[全共] *[0-9]+ *集")) continue;
             TextView pill =
                     buildNameplatePill(token.trim(), 0xf2f4f7fc, neutralFill, neutralStroke);
             nameplateRow.addView(pill, new ViewGroup.LayoutParams(-2, -2));

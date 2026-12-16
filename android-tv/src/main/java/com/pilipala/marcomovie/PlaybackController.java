@@ -317,6 +317,8 @@ final class PlaybackController {
     }
 
     static boolean looksLikeNetdiskLine(Cms.Site s, Cms.Line line, String url) {
+        // The product gateway path contains "uc" in "products". Keep checking the actual line and URL.
+        if (Cms.isProductVod(s)) s = null;
         String combined =
                 ((s != null && s.name != null ? s.name : "")
                                 + " "

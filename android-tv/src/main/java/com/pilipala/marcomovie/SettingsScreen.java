@@ -16,6 +16,16 @@ import java.io.*;
 /** Remote-friendly settings. Each row changes a setting consumed by the app. */
 final class SettingsScreen {
     final MainActivity a;
+    private static final String DEVELOPER_OPTIONS = "tv_developer_options";
+
+    static boolean developerEnabled(MainActivity a) {
+        return a != null && !a.privateMode && a.isTvDevice() && a.prefs != null
+                && a.prefs.getBoolean(DEVELOPER_OPTIONS, false);
+    }
+
+    private boolean cmsTv() {
+        return a.isTvDevice() && CmsLibraryScreen.enabled(a);
+    }
 
     SettingsScreen(MainActivity activity) {
         a = activity;
@@ -157,8 +167,11 @@ final class SettingsScreen {
         if (a.scroll != null) a.root.removeView(a.scroll);
         if (a.body != null && a.body.getParent() == a.root) a.root.removeView(a.body);
 
-        int winW = a.windowWidth();
-        int winH = a.windowHeight();
+        LinearLayout shell = a.vertical();
+        a.root.addView(shell, new FrameLayout.LayoutParams(-1, -1));
+        HomeDock dock = HomeDock.attach(a, "nav-settings", shell);
+        int winW = a.windowWidth() - (dock == null ? 0 : dock.pageLeftInset());
+        int winH = a.windowHeight() - (dock == null ? 0 : dock.pageTopInset());
         int padH = Math.min(a.dp(48), winW / 18);
         int padTop = Math.min(a.dp(24), winH / 18);
         int padBottom = Math.min(a.dp(20), winH / 22);
@@ -170,11 +183,9 @@ final class SettingsScreen {
         int navGap = Math.min(a.dp(22), innerW / 32);
         int rightW = innerW - navW - navGap;
 
-        LinearLayout shell = a.vertical();
         shell.setClipChildren(false);
         shell.setClipToPadding(false);
         shell.setPadding(padH, padTop, padH, padBottom);
-        a.root.addView(shell, new FrameLayout.LayoutParams(-1, -1));
 
         // Fixed Top Apple tvOS Header Row (Title + Live Clock)
         FrameLayout headerBar = new FrameLayout(a);
@@ -235,14 +246,16 @@ final class SettingsScreen {
         railScroll.addView(railList, new ScrollView.LayoutParams(-1, -2));
         navigation.addView(railScroll, new LinearLayout.LayoutParams(-1, 0, 1f));
 
-        for (TvSettingsRegistry.CategorySpec spec : TvSettingsRegistry.CATEGORIES) {
+        java.util.List<TvSettingsRegistry.CategorySpec> rail = cmsTv()
+                ? TvSettingsRegistry.CMS_CATEGORIES : TvSettingsRegistry.CATEGORIES;
+        for (TvSettingsRegistry.CategorySpec spec : rail) {
             tvCategory(railList, spec.index, spec.title, spec.navTag);
         }
         // Keep vertical navigation strictly inside the left rail (never leaks into right pane)
         for (int i = 0; i < TV_CAT_COUNT; i++) {
-            View cur = tvCategoryViews.get(i);
-            View up = tvCategoryViews.get(Math.max(0, i - 1));
-            View down = tvCategoryViews.get(Math.min(TV_CAT_COUNT - 1, i + 1));
+            View cur = tvCategoryViews.get(rail.get(i).index);
+            View up = tvCategoryViews.get(rail.get(Math.max(0, i - 1)).index);
+            View down = tvCategoryViews.get(rail.get(Math.min(rail.size() - 1, i + 1)).index);
             if (cur != null) {
                 cur.setNextFocusLeftId(cur.getId());
                 if (up != null) cur.setNextFocusUpId(up.getId());
@@ -377,17 +390,10 @@ final class SettingsScreen {
         tvCategoryControls[catIndex].clear();
         tvCategoryControlTags[catIndex].clear();
         a.body = pane;
-        TvSettingsRegistry.CategorySpec spec = TvSettingsRegistry.specAt(catIndex);
+        TvSettingsRegistry.CategorySpec spec = TvSettingsRegistry.specFor(catIndex, cmsTv());
         try {
             renderTvRightHeader(pane, spec.title, spec.subtitle);
-            if (catIndex == TV_CAT_UPDATES && CmsLibraryScreen.enabled(a)) {
-                link("星汇账号", "", "settings-wj-account", () -> CmsAccountScreen.open(a));
-                link("服务导航", "", "settings-app-navigation", () -> open(() -> CmsAccountScreen.showPublic(a, true)));
-                link("软件版本", "", "settings-app-version", () -> open(() -> CmsAccountScreen.showPublic(a, false)));
-                link("公告", "", "settings-notices", () -> new NoticeScreen(a).open());
-            } else {
-                renderTvCategoryRows(catIndex);
-            }
+            renderTvCategoryRows(catIndex);
         } finally {
             tvBuildingCategory = prevBuilding;
             a.body = active ? pane : prevBody;
@@ -433,7 +439,8 @@ final class SettingsScreen {
                 tvDataSyncRows();
                 break;
             case TV_CAT_UPDATES:
-                tvUpdatesDiagRows();
+                if (cmsTv()) tvAboutRows();
+                else tvUpdatesDiagRows();
                 break;
             default:
                 tvSourcesRows();
@@ -612,7 +619,8 @@ final class SettingsScreen {
     void tvCategory(LinearLayout parent, final int catIndex, String title, String tag) {
         final LinearLayout row = a.row();
         row.setGravity(Gravity.CENTER_VERTICAL);
-        row.setPadding(a.dp(14), a.dp(11), a.dp(16), a.dp(11));
+        int padY = a.dp(cmsTv() ? 6 : 11);
+        row.setPadding(a.dp(14), padY, a.dp(16), padY);
         row.setTag(tag);
         row.setId(View.generateViewId());
         row.setFocusable(true);
@@ -672,8 +680,8 @@ final class SettingsScreen {
                     rowSpring.setFocused(focused);
                 });
         row.setOnClickListener(v -> switchTvCategoryInPlace(catIndex, true));
-        LinearLayout.LayoutParams size = new LinearLayout.LayoutParams(-1, a.dp(50));
-        size.bottomMargin = a.dp(8);
+        LinearLayout.LayoutParams size = new LinearLayout.LayoutParams(-1, a.dp(cmsTv() ? 42 : 50));
+        size.bottomMargin = a.dp(cmsTv() ? 4 : 8);
         parent.addView(row, size);
         if (catIndex == tvSelectedCategory) tvActiveCategoryButton = row;
     }
@@ -909,7 +917,8 @@ final class SettingsScreen {
         if (a.isTvDevice()) {
             String savedCat =
                     a.prefs != null ? a.prefs.getString(Prefs.TV_SETTINGS_LAST_CATEGORY, "") : "";
-            String initialCatId = TvSettingsRegistry.resolveInitialHomeEntryCategory(savedCat);
+            String initialCatId = cmsTv() ? TvSettingsRegistry.CAT_PLAYBACK
+                    : TvSettingsRegistry.resolveInitialHomeEntryCategory(savedCat);
             openTvCategoryById(initialCatId, null, false);
             return;
         }
@@ -938,7 +947,7 @@ final class SettingsScreen {
     void openTvCategoryById(String categoryIdOrLegacy, String targetRowTag, boolean directEntry) {
         tvDirectEntryMode = directEntry;
         int idx = TvSettingsRegistry.resolveCategoryIndex(categoryIdOrLegacy);
-        TvSettingsRegistry.CategorySpec spec = TvSettingsRegistry.specAt(idx);
+        TvSettingsRegistry.CategorySpec spec = TvSettingsRegistry.specFor(idx, cmsTv());
         page(spec.title, spec.subtitle);
         renderTvCategoryRows(idx);
         syncTvCategoryRightFocusLink(idx);
@@ -963,7 +972,72 @@ final class SettingsScreen {
         return a.config != null && a.config.sites != null && !a.config.sites.isEmpty();
     }
 
+    private void tvAboutRows() {
+        link(a.body, "版本号", UpdateManager.installedVersion(a),
+                "settings-version-number", new Runnable() {
+                    final TvDeveloperUnlock unlock = new TvDeveloperUnlock();
+                    @Override public void run() {
+                        if (a.privateMode || developerEnabled(a)) {
+                            a.toast("星汇影视 " + UpdateManager.installedVersion(a));
+                            return;
+                        }
+                        int remaining = unlock.tap(android.os.SystemClock.elapsedRealtime());
+                        if (remaining == 0) {
+                            a.prefs.edit().putBoolean(DEVELOPER_OPTIONS, true).apply();
+                            a.toast("已开启开发者选项");
+                            a.refresh();
+                        } else if (remaining <= 4) {
+                            a.toast("再按 " + remaining + " 次开启开发者选项");
+                        }
+                    }
+                });
+        if (developerEnabled(a)) {
+            link("开发者选项", "片源、脚本、网盘与备份", "settings-developer",
+                    () -> open(new SettingsScreen(a)::developerPage));
+        }
+        link("检查更新", "", "settings-app-version", () -> open(() -> CmsAccountScreen.showPublic(a, false)));
+        link("系统公告", "", "settings-notices", () -> new NoticeScreen(a).open());
+        link("意见反馈", "", "settings-feedback", () -> CmsAccountScreen.openFeedback(a));
+        link("服务导航", "", "settings-app-navigation", () -> open(() -> CmsAccountScreen.showPublic(a, true)));
+        episodeCreditsRow();
+    }
+
+    private void developerPage() {
+        if (!developerEnabled(a)) {
+            updatesCategory();
+            return;
+        }
+        a.renderPage("开发者选项", "");
+        link("关闭开发者选项", "隐藏入口并保留本机配置", "settings-developer-close", () -> {
+            a.prefs.edit().remove(DEVELOPER_OPTIONS).apply();
+            a.onBackPressed();
+        });
+        tvSectionHeader("订阅与影视仓");
+        link("管理订阅与影视仓", "管理本机外部源，首页继续使用内置片库", "settings-source-manager",
+                () -> SourcePicker.showManageSubscriptions(a));
+        link("导入订阅", "输入第三方配置地址", "settings-import", () -> SourceController.addressImportDialog(a));
+        link("导入本地配置", "选择配置文件", "settings-import-file",
+                () -> SourceController.pickDocument(a, 41, "请使用订阅地址导入"));
+        tvExternalTools();
+        tvSectionHeader("媒体与界面");
+        metadataOptions();
+        navigationEditor();
+        link("自定义弹幕服务", "服务地址与匹配偏好", "setting-danmu-panel", this::openDanmuPanelFromSettings);
+        tvSectionHeader("数据与诊断");
+        tvBackupRows();
+        link("运行日志", "", "settings-logs", this::diagnostics);
+    }
+
     private void tvSourcesRows() {
+        if (cmsTv()) {
+            tvLiveRows();
+            tvSectionHeader("直播偏好");
+            toggle("直播优先最高画质与 IPv6", Prefs.LIVE_HIGH_QUALITY, true, null);
+            toggle("跨源同名频道智能聚合", Prefs.LIVE_MERGE_SOURCES, true, null);
+            tvSectionHeader("高级网络设置");
+            liveGatewayRow();
+            return;
+        }
         boolean configured = hasConfiguredSites();
         if (configured) {
             link("管理订阅", "切换订阅、多源合并自动分组或管理线路", "settings-source-manager", a::chooseOrImport);
@@ -972,6 +1046,10 @@ final class SettingsScreen {
             link("导入订阅", "手机扫码、遥控输入或本地包（首次使用请先导入配置源）", "settings-import", a::importDialog);
             link("管理订阅", "切换订阅、多源合并自动分组或管理线路", "settings-source-manager", a::chooseOrImport);
         }
+        tvExternalTools();
+    }
+
+    private void tvExternalTools() {
         if (!a.privateMode) {
             link(
                     "片库视图",
@@ -985,29 +1063,17 @@ final class SettingsScreen {
                 "settings-source-check",
                 () -> TvSourceCheckDialog.show(a));
         link(
-                "手机扫码全能配置（导航 / 多仓 / 源管理 / 核验清理 / 全部设置）",
+                cmsTv() ? "手机扫码配置" : "手机扫码全能配置（导航 / 多仓 / 源管理 / 核验清理 / 全部设置）",
                 "同一 Wi-Fi 下手机扫码打开控制台，一站配置电视端全部板块与设置",
                 "settings-qr-remote-console",
                 () -> TvRemoteConfigDialog.show(a, a::refresh));
-        link(
+        if (!cmsTv()) link(
                 "立即刷新全部订阅源",
                 SourceController.subscriptionAutoUpdateSummary(a) + "（刷新片源列表，非软件升级）",
                 "settings-refresh-subs",
                 () -> SourceController.runDailyAutoUpdateIfNeeded(a, true));
-        link(
-                "电视直播源",
-                "导入或管理多份 M3U / TXT / JSON 直播源",
-                "settings-live-import",
-                () -> SourceController.showLiveImportDialog(a));
-        String epgAddr = a.prefs.getString(Prefs.LIVE_EPG_URL, "");
-        link(
-                "节目单 (EPG)",
-                epgAddr.isEmpty()
-                        ? "支持 .xml / .xml.gz 节目单与回看时移（默认读取列表 x-tvg-url）"
-                        : "当前：" + epgAddr,
-                "settings-live-epg",
-                () -> SourceController.showEpgDialog(a));
-        toggle("导入的订阅源每天自动更新", Prefs.SUBSCRIPTION_AUTO_UPDATE, true, null);
+        if (!cmsTv()) tvLiveRows();
+        if (!cmsTv()) toggle("导入的订阅源每天自动更新", Prefs.SUBSCRIPTION_AUTO_UPDATE, true, null);
         if (a.config != null && a.config.depots.length() > 1) {
             link(
                     "切换影视仓线路",
@@ -1044,7 +1110,7 @@ final class SettingsScreen {
 
         Runnable buildAdvancedRows =
                 () -> {
-                    tvSectionHeader("高级");
+                    tvSectionHeader(cmsTv() ? "搜索与脚本引擎" : "高级");
                     ints(
                             "同时搜索的来源数",
                             Prefs.SEARCH_THREADS,
@@ -1063,11 +1129,11 @@ final class SettingsScreen {
                             true,
                             a::closeEngines);
                     toggle(
-                            "异步 JS 源 WebView 兜底引擎",
+                            cmsTv() ? "JavaScript 源 WebView 兼容模式" : "异步 JS 源 WebView 兜底引擎",
                             Prefs.WEBVIEW_JS_FALLBACK,
                             true,
                             a::closeEngines);
-                    toggle("启用来源扩展", Prefs.EXPERIMENTAL_CSP, true, a::closeEngines);
+                    toggle(cmsTv() ? "启用 Spider 来源扩展" : "启用来源扩展", Prefs.EXPERIMENTAL_CSP, true, a::closeEngines);
                     toggle("仅允许 HTTPS 插件", Prefs.ONLY_ALLOW_HTTPS_PLUGINS, false, a::closeEngines);
                     if (!a.privateMode) {
                         link(
@@ -1076,14 +1142,8 @@ final class SettingsScreen {
                                 "settings-spider-gateway",
                                 () -> SpiderGatewayDialog.show(a));
                     }
-                    String udpxyAddr = a.prefs.getString(Prefs.LIVE_UDPXY_URL, "");
-                    link(
-                            "组播转单播网关 (udpxy)",
-                            udpxyAddr.isEmpty()
-                                    ? "配置路由器 udpxy / rtp2httpd 地址播放原画 1080i50 / 4K 组播源"
-                                    : "当前：" + udpxyAddr,
-                            "settings-live-udpxy",
-                            () -> SourceController.showUdpxyDialog(a));
+                    if (cmsTv()) return;
+                    liveGatewayRow();
                     toggle("直播优先最高画质与 IPv6", Prefs.LIVE_HIGH_QUALITY, true, null);
                     toggle("跨源同名频道智能聚合", Prefs.LIVE_MERGE_SOURCES, true, null);
                 };
@@ -1123,13 +1183,34 @@ final class SettingsScreen {
         }
     }
 
+    private void tvLiveRows() {
+        link(
+                "添加与管理直播源",
+                "导入或管理多份 M3U / TXT / JSON 直播源",
+                "settings-live-import",
+                () -> SourceController.showLiveImportDialog(a));
+        String epgAddr = a.prefs.getString(Prefs.LIVE_EPG_URL, "");
+        link(
+                "节目单 (EPG)",
+                epgAddr.isEmpty()
+                        ? "支持 .xml / .xml.gz 节目单与回看时移（默认读取列表 x-tvg-url）"
+                        : "已配置自定义节目单",
+                "settings-live-epg",
+                () -> SourceController.showEpgDialog(a));
+    }
+
+    private void liveGatewayRow() {
+        String udpxyAddr = a.prefs.getString(Prefs.LIVE_UDPXY_URL, "");
+        link(
+                "组播转单播网关 (udpxy)",
+                udpxyAddr.isEmpty()
+                        ? "配置路由器 udpxy / rtp2httpd 地址播放原画 1080i50 / 4K 组播源"
+                        : "已配置组播网关",
+                "settings-live-udpxy",
+                () -> SourceController.showUdpxyDialog(a));
+    }
+
     private void tvPlaybackRows() {
-        toggle(
-                "MPV · HDMI 音频直通",
-                "仅透传 HDMI 设备声明支持的音轨；关闭后由电视解码",
-                Prefs.TV_MPV_PASSTHROUGH,
-                false,
-                null);
         // Row 1: 默认倍速（电视端按剧集连播会话保持，返回主页或切换其他剧集自动重置 1.0×）
         if (a.prefs != null && Math.abs(a.prefs.getFloat(Prefs.PLAY_SPEED, 1f) - 1f) > 0.001f) {
             a.prefs.edit().putFloat(Prefs.PLAY_SPEED, 1f).apply();
@@ -1245,6 +1326,28 @@ final class SettingsScreen {
                 new int[] {0, 1, 2},
                 0);
         ints(
+                "网络缓冲",
+                Prefs.BUFFER_SECONDS,
+                new String[] {"15 秒 · 节省内存", "30 秒 · 均衡", "50 秒 · 网络波动"},
+                new int[] {15, 30, 50},
+                30);
+        if (cmsTv()) {
+            link("高级播放设置", "画面输出、音频直通与兼容选项", "settings-advanced-playback",
+                    () -> open(new SettingsScreen(a)::advancedPlayback));
+        } else {
+            advancedPlayback();
+        }
+    }
+
+    private void advancedPlayback() {
+        if (cmsTv()) a.renderPage("高级播放设置", "");
+        toggle(
+                "MPV · HDMI 音频直通",
+                "仅透传 HDMI 设备声明支持的音轨；关闭后由电视解码",
+                Prefs.TV_MPV_PASSTHROUGH,
+                false,
+                null);
+        ints(
                 "画面输出",
                 Prefs.VIDEO_OUTPUT,
                 new String[] {"保真输出 · HDR 与流畅度优先", "兼容输出 · 支持应用内调色"},
@@ -1261,12 +1364,6 @@ final class SettingsScreen {
                 new String[] {"关闭", "128 MB", "256 MB（默认）", "512 MB", "1024 MB"},
                 new int[] {0, 128, 256, 512, 1024},
                 256);
-        ints(
-                "网络缓冲",
-                Prefs.BUFFER_SECONDS,
-                new String[] {"15 秒 · 节省内存", "30 秒 · 均衡", "50 秒 · 网络波动"},
-                new int[] {15, 30, 50},
-                30);
         toggle("优先使用兼容音频解码", Prefs.SOFTWARE_AUDIO, false, null);
         toggle("优先选择 AAC 音轨", Prefs.PREFER_AAC, false, null);
         link("解码组件", "查看本机已加载的音频与视频扩展", "settings-decoders", () -> open(this::decoders));
@@ -1290,10 +1387,12 @@ final class SettingsScreen {
 
     private void tvSubtitleDanmuRows() {
         // Row 1: 自动加载片源弹幕
-        toggle("自动加载片源弹幕", "片源自带弹幕可独立使用，无需配置自定义服务（以后播放沿用）", Prefs.DANMAKU_DEFAULT, true, null);
+        toggle("自动加载片源弹幕", "播放时显示影片自带的弹幕", Prefs.DANMAKU_DEFAULT, true, null);
         DanmuSettingsPanel.DanmuConfig dmCfg = DanmuSettingsPanel.loadConfig(a, a.isTvDevice());
-        String dmSummary = DanmuSettingsPanel.formatConfigSummary(dmCfg);
-        link("弹幕服务与偏好", dmSummary, "setting-danmu-panel", this::openDanmuPanelFromSettings);
+        if (!cmsTv()) {
+            String dmSummary = DanmuSettingsPanel.formatConfigSummary(dmCfg);
+            link("弹幕服务与偏好", dmSummary, "setting-danmu-panel", this::openDanmuPanelFromSettings);
+        }
         int subSize = Prefs.clampSubtitleSize(a.prefs.getInt(Prefs.SUBTITLE_SIZE, 45));
         int subBottom = Prefs.clampSubtitleBottom(a.prefs.getInt(Prefs.SUBTITLE_BOTTOM, 24));
         int subStyle = Prefs.clampSubtitleStyle(a.prefs.getInt(Prefs.SUBTITLE_STYLE, 0));
@@ -1347,7 +1446,7 @@ final class SettingsScreen {
                 (ruleCount == 0 ? "未设屏蔽规则" : ("已设 " + ruleCount + " 条屏蔽规则")) + " · 滚动/顶部/底部弹幕开关",
                 "setting-danmu-filter",
                 this::openDanmuPanelFromSettings);
-        a.paragraph("片源自带弹幕、插件推送弹幕与本地弹幕文件均可独立使用，无需配置自定义服务地址；填写自定义服务后仅在片源未提供弹幕时参与匹配。");
+        if (!cmsTv()) a.paragraph("片源自带弹幕、插件推送弹幕与本地弹幕文件均可独立使用，无需配置自定义服务地址；填写自定义服务后仅在片源未提供弹幕时参与匹配。");
     }
 
     private void tmdbArtworkDialog() {
@@ -1413,9 +1512,7 @@ final class SettingsScreen {
                 });
     }
 
-    private void tvAppearanceRemoteRows() {
-        toggle("选集详情卡", "显示每集剧照和小结，关闭后使用原版集数按钮", Prefs.TV_EPISODE_CARDS, true, null);
-        toggle("快进预览小窗", "移动进度时在节点上方预览画面，关闭后使用原版进度提示", Prefs.TV_SEEK_PREVIEW, true, null);
+    private void metadataOptions() {
         link("TMDB 高清横版海报", "配置海报来源与致谢", "setting-tmdb-artwork", this::tmdbArtworkDialog);
         toggle(
                 "在线补充分集资料",
@@ -1423,6 +1520,9 @@ final class SettingsScreen {
                 Prefs.TV_EPISODE_METADATA,
                 true,
                 null);
+    }
+
+    private void episodeCreditsRow() {
         link(
                 "分集资料来源",
                 "TVmaze · CC BY-SA，查看来源与授权",
@@ -1442,6 +1542,21 @@ final class SettingsScreen {
                                 .show();
                     }
                 });
+    }
+
+    private void navigationEditor() {
+        link(
+                "自定义导航栏顺序与名称",
+                TvNavConfig.summaryLabel(a),
+                "setting-tv-nav-custom",
+                () -> TvNavCustomizeDialog.show(a, a::refresh));
+    }
+
+    private void tvAppearanceRemoteRows() {
+        toggle("选集详情卡", "显示每集剧照和小结，关闭后使用原版集数按钮", Prefs.TV_EPISODE_CARDS, true, null);
+        toggle("快进预览小窗", "移动进度时在节点上方预览画面，关闭后使用原版进度提示", Prefs.TV_SEEK_PREVIEW, true, null);
+        if (!cmsTv()) metadataOptions();
+        if (!cmsTv()) episodeCreditsRow();
         toggle("详情页海报背景", "关闭后直接显示剧集信息和播放操作", Prefs.TV_DETAIL_ARTWORK, true, null);
         int currentDockStyle = a.useLeftDock() ? 1 : 0;
         String[] dockLabels = new String[] {"顶部极简顶栏（推荐）", "左侧悬浮图标轨"};
@@ -1471,11 +1586,7 @@ final class SettingsScreen {
                                         })
                                 .setNegativeButton("返回", null)
                                 .show());
-        link(
-                "自定义导航栏顺序与名称",
-                TvNavConfig.summaryLabel(a),
-                "setting-tv-nav-custom",
-                () -> TvNavCustomizeDialog.show(a, a::refresh));
+        if (!cmsTv()) navigationEditor();
         link(
                 "首页壁纸与柔光主题",
                 HomeAmbient.activeBackgroundSummary(a),
@@ -1599,9 +1710,10 @@ final class SettingsScreen {
                 });
     }
 
-    private void tvDataSyncRows() {
-        link("观看历史", "查看、继续播放或删除本机观看记录", "settings-history", () -> open(a::historyPage));
-        if (!a.privateMode) {
+    private void tvBackupRows() {
+        if (cmsTv()) {
+            a.paragraph("内置片库模式下已停用 WebDAV 同步。配置与偏好可在本机备份和还原。");
+        } else if (!a.privateMode) {
             link(
                     "多端网络同步",
                     CloudSyncDialog.statusSummary(a),
@@ -1615,7 +1727,7 @@ final class SettingsScreen {
                 () -> pick(45, "application/json", true));
         link(
                 "还原配置与偏好",
-                "从 Marco Movie 备份文件还原",
+                "从本机备份文件还原",
                 "settings-restore",
                 () -> pick(46, "application/json", false));
         File localSafe = lastSafeBackupFile(a);
@@ -1626,8 +1738,14 @@ final class SettingsScreen {
                     "settings-restore-safe-copy",
                     () -> restoreFromLocalSafeCopy(a));
         }
+    }
 
-        tvSectionHeader("缓存与重置");
+    private void tvDataSyncRows() {
+        if (!cmsTv()) {
+            link("观看历史", "查看、继续播放或删除本机观看记录", "settings-history", () -> open(a::historyPage));
+            tvBackupRows();
+            tvSectionHeader("缓存与重置");
+        }
         link(
                 "缓存管理（自动清理 / 上限 / 手动清理）",
                 TvCacheManager.summaryText(a),
@@ -1652,7 +1770,7 @@ final class SettingsScreen {
                                 }));
         link(
                 "清除搜索记录",
-                "清除最近搜索，保留网盘登录",
+                "仅清除本机的搜索记录",
                 "settings-clear-history",
                 () ->
                         confirm(
@@ -1661,7 +1779,7 @@ final class SettingsScreen {
                                     a.prefs.edit().remove(Prefs.GLOBAL_SEARCH_HISTORY).apply();
                                     a.refresh();
                                 }));
-        link(
+        if (!cmsTv()) link(
                 "重置观看历史（保留损坏备份）",
                 "清空本机观看记录并解除损坏锁定，已生成的本地备份继续保留",
                 "settings-reset-history",
@@ -1687,8 +1805,8 @@ final class SettingsScreen {
                                             });
                                 }));
         link(
-                "恢复播放与外观默认设置",
-                "保留来源配置和网盘登录",
+                cmsTv() ? "恢复默认设置" : "恢复播放与外观默认设置",
+                cmsTv() ? "保留账号、收藏、观看记录和直播源" : "保留来源配置和网盘登录",
                 "settings-reset",
                 () ->
                         confirm(
@@ -2851,7 +2969,7 @@ final class SettingsScreen {
                     () -> new WallpaperUploadDialog(a, a::refresh).show());
         }
         link("选择本地图片", "JPG、PNG、WebP", "wallpaper-file", () -> pick(44, "image/*", false));
-        link("从图片地址导入", "输入你自己的 HTTP / HTTPS 图片地址", "wallpaper-url", this::wallpaperUrl);
+        if (!cmsTv() || developerEnabled(a)) link("从图片地址导入", "输入你自己的 HTTP / HTTPS 图片地址", "wallpaper-url", this::wallpaperUrl);
         ints(
                 "壁纸压暗",
                 Prefs.WALLPAPER_DIM,
@@ -3809,7 +3927,7 @@ final class SettingsScreen {
                     "settings-depots",
                     () -> SourcePicker.showWarehouses(a));
         }
-        toggle("启用来源扩展", Prefs.EXPERIMENTAL_CSP, true, a::closeEngines);
+        toggle(cmsTv() ? "启用 Spider 来源扩展" : "启用来源扩展", Prefs.EXPERIMENTAL_CSP, true, a::closeEngines);
         toggle("仅允许 HTTPS 插件", Prefs.ONLY_ALLOW_HTTPS_PLUGINS, false, a::closeEngines);
         link(
                 "网盘与账号",

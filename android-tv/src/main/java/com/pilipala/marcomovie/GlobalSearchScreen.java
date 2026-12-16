@@ -178,6 +178,7 @@ public final class GlobalSearchScreen implements AutoCloseable {
     String qrAddress = "";
     AppDialog qrDialog;
     FrameLayout retainedRoot;
+    private HomeDock retainedDock;
     LinearLayout retainedBody;
     int tvLeftInnerWidthPx;
     int tvResultColumnWidthPx;
@@ -725,7 +726,7 @@ public final class GlobalSearchScreen implements AutoCloseable {
             a.root = retainedRoot;
             a.body = retainedBody;
             a.scroll = null;
-            a.homeDock = null;
+            a.homeDock = retainedDock;
             a.homeAmbient = null;
             a.presentRoot(retainedRoot, true);
             a.watchRootLayout(retainedRoot);
@@ -804,6 +805,7 @@ public final class GlobalSearchScreen implements AutoCloseable {
             return;
         }
         retainedRoot = null;
+        retainedDock = null;
         retainedBody = null;
         show();
     }
@@ -874,6 +876,7 @@ public final class GlobalSearchScreen implements AutoCloseable {
                         && System.currentTimeMillis() - resultTime < 7200000L;
         if (a.isTvDevice()) {
             a.renderDirectTvPage();
+            retainedDock = initial.isEmpty() ? HomeDock.attach(a, "nav-search", a.body) : null;
         } else {
         a.renderPage("", "");
         }
@@ -1004,8 +1007,10 @@ public final class GlobalSearchScreen implements AutoCloseable {
         float density = Math.max(0.5f, dm.density);
         float scaledDensity = Math.max(density, dm.scaledDensity);
         float fontScale = Math.max(0.85f, a.getResources().getConfiguration().fontScale);
-        float windowWidthDp = a.windowWidth() / density;
-        float windowHeightDp = a.windowHeight() / density;
+        int pageWidth = a.windowWidth() - (retainedDock == null ? 0 : retainedDock.pageLeftInset());
+        float windowWidthDp = pageWidth / density;
+        int pageHeight = a.windowHeight() - (retainedDock == null ? 0 : retainedDock.pageTopInset());
+        float windowHeightDp = pageHeight / density;
 
         boolean compactHeader = fontScale > 1.15f || windowHeightDp < 470f;
         int outerHPadDp = windowWidthDp < 780f ? 18 : 26;
@@ -1019,7 +1024,7 @@ public final class GlobalSearchScreen implements AutoCloseable {
         int splitHeightPx =
                 Math.max(
                         a.dp(300),
-                        a.windowHeight() - a.dp(outerTopDp + outerBottomDp));
+                        pageHeight - a.dp(outerTopDp + outerBottomDp));
         int splitHeightDp = Math.max(300, (int) Math.floor(splitHeightPx / density));
         TvLeftKeyboardMetrics leftMetrics =
                 computeTvLeftKeyboardMetrics(
@@ -7541,6 +7546,14 @@ public final class GlobalSearchScreen implements AutoCloseable {
         // Apple TV Trending / Hot Shows Discovery Grid (zero CMS source calls on blank search!)
         List<Cms.Video> hotList = collectTvHotRecommendations();
         if (!hotList.isEmpty()) {
+            TextView hotTitle = a.text("热门推荐", 15f, TEXT_PRIMARY);
+            hotTitle.setTypeface(null, Typeface.BOLD);
+            hotTitle.setIncludeFontPadding(false);
+            LinearLayout.LayoutParams hotTitleLp = new LinearLayout.LayoutParams(-2, -2);
+            hotTitleLp.topMargin = a.dp(8);
+            hotTitleLp.bottomMargin = a.dp(10);
+            tvRecentContainer.addView(hotTitle, hotTitleLp);
+
             final int hotCols = 2;
             LinearLayout row = null;
             for (int i = 0; i < hotList.size(); i++) {

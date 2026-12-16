@@ -74,10 +74,16 @@ def verify(port, serial):
         adb('shell', 'input', 'keyevent', '23')
         time.sleep(1)
 
+    def check_nav_focus(nodes, label):
+        if not any(n.get('content-desc') == label and n.get('focused') == 'true'
+                   and n.get('selected') == 'true' for n in nodes):
+            raise RuntimeError('Expected the active TV tab to retain focus: ' + label)
+
     def account():
-        adb('shell', 'input', 'keyevent', '19', '21', '23')
+        adb('shell', 'input', 'keyevent', '19', '21')
         time.sleep(3)
         mine = screen()
+        check_nav_focus(mine, '我的')
         labels = {n.get('text', '') for n in mine}
         if not {'我的收藏', '观看历史'}.issubset(labels) or labels.intersection({
                 '本机收藏', '本机历史', '资料与在线记录', '管理网盘登录', '服务导航', '最新消息',
@@ -148,12 +154,14 @@ def verify(port, serial):
             adb('shell', 'am', 'force-stop', APP)
             adb('shell', 'am', 'start', '-W', '-n', APP + '/.MainActivity')
             time.sleep(5)
-            adb('shell', 'input', 'keyevent', '19', '22', '23')
+            adb('shell', 'input', 'keyevent', '19', '22')
             time.sleep(4)
-            catalog = page()
+            nodes = screen()
+            check_nav_focus(nodes, '片库')
+            catalog = ' '.join(n.get('text', '') for n in nodes)
             if not all(name in catalog for name in ('Cinema', 'Film', 'Short')):
                 raise RuntimeError('CMS catalog did not load')
-            adb('shell', 'input', 'keyevent', '20', '20', '22', '23')
+            adb('shell', 'input', 'keyevent', '20', '20', '20', '22', '23')
             time.sleep(4)
             adb('shell', 'input', 'keyevent', '23')
             # The on-screen display hides after five seconds. Show it with UP

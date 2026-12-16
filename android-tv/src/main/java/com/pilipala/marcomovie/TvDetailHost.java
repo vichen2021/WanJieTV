@@ -1211,6 +1211,8 @@ final class TvDetailHost {
                 || query.trim().isEmpty()) {
             return;
         }
+        if (!bindFirstPlayable && ui.simpleDetail() && Cms.isProductVod(activeSite[0])
+                && Cms.hasPlayableLines(activeVideo[0])) return;
         session.queryWork = targetVideo;
         final int cacheEpoch = a.engineEpoch;
         List<Cms.Site> allSources = collectUserSearchableSites(a);
@@ -2789,7 +2791,7 @@ final class TvDetailHost {
         List<Cms.Site> allSources = collectUserSearchableSites(a);
         if (allSources.isEmpty()) {
             ui.play.setText("暂无片源");
-            ui.setLoadingStatus("尚未配置可用片源，可点击下方「换仓」或前往设置导入");
+            ui.setLoadingStatus(ui.simpleDetail() ? "暂无可用片源，请稍后重试" : "尚未配置可用片源，可点击下方「换仓」或前往设置导入");
             ui.setPreSearchStatus("当前仓库暂无可搜索片源");
                         return;
                     }

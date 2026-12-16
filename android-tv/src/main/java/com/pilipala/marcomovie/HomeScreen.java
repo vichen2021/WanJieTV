@@ -84,6 +84,7 @@ final class HomeScreen {
     CategoryFlow filters;
     InlineFilters inlineFilters;
     HomeAmbient ambient;
+    private BrandLogoLoaderView heroLoader, libraryLoader, footerLoader;
     TextView status, source, filterToggle, more, earlier, allHistory;
     TextView libraryAction;
     int ticket, request, posterWidth, gridEpoch;
@@ -331,6 +332,8 @@ final class HomeScreen {
                                     || hasModalDialogOpen()) {
                                 return;
                             }
+                            final BrandLogoLoaderView indicator = heroLoader;
+                            if (indicator != null) indicator.setVisibility(View.VISIBLE);
                             TvCuratedHome.loadAsync(
                                     a,
                                     fresh -> {
@@ -412,6 +415,8 @@ final class HomeScreen {
                                                     }
                                                 };
                                         applyFresh.run();
+                                    }, () -> {
+                                        if (indicator != null) indicator.setVisibility(View.GONE);
                                     });
                         };
                 long refreshDelay =
@@ -464,6 +469,9 @@ final class HomeScreen {
         LinearLayout.LayoutParams sourceSize =
                 new LinearLayout.LayoutParams(-2, a.dp(Math.round(34 * navScale)));
         sourceSize.leftMargin = a.dp(14);
+        if (a.isTvDevice() && CmsLibraryScreen.enabled(a) && !SettingsScreen.developerEnabled(a)) {
+            source.setVisibility(View.GONE);
+        }
         heading.addView(source, sourceSize);
         if (a.isTvDevice()) {
             filterToggle = pill("筛选", "home-filters", this::showFilters);
@@ -504,9 +512,11 @@ final class HomeScreen {
         }
         inlineFilters = new InlineFilters(this);
         libraryParent.addView(inlineFilters, new LinearLayout.LayoutParams(-1, -2));
-        status = a.text("正在整理片单…", 13, MainActivity.MUTED);
+        status = a.text("", 13, MainActivity.MUTED);
         status.setPadding(a.dp(4), a.dp(12), 0, a.dp(12));
+        status.setVisibility(View.GONE);
         libraryParent.addView(status);
+        libraryLoader = addLoader(libraryParent, 42, 72);
         earlier =
                 pill(
                         "查看前面的影片",
@@ -547,6 +557,7 @@ final class HomeScreen {
         footer.setClipToPadding(false);
         footer.setGravity(Gravity.CENTER);
         footer.setPadding(0, a.dp(14), 0, a.dp(8));
+        footerLoader = addLoader(footer, 32, 0);
         footer.addView(more, new LinearLayout.LayoutParams(a.dp(180), a.dp(40)));
         libraryParent.addView(footer);
         more.setVisibility(View.GONE);
@@ -560,7 +571,13 @@ final class HomeScreen {
                     boolean scrolling = lastHomeScrollY[0] != Integer.MIN_VALUE;
                     lastHomeScrollY[0] = sy;
                     if (scrolling) beginNavigation();
-                    if (a.homeDock != null) a.homeDock.onScrollY(sy);
+                    if (a.homeDock != null) {
+                        a.homeDock.onScrollY(sy);
+                        if (!a.homeDock.holdingNavigationFocus() && source != null && libraryEntry().getHeight() > 0) {
+                            a.homeDock.selectSection(sy > 0 && sy + catalogInset() + a.dp(4)
+                                    >= viewTopInScrollContent(libraryEntry()));
+                        }
+                    }
                     syncBackdropScrollState(sy);
                     if (ambient != null && !navigationBusy) {
                         ambient.setScrollReveal(
@@ -731,6 +748,28 @@ final class HomeScreen {
                         && !cached.categories.isEmpty());
     }
 
+    private BrandLogoLoaderView addLoader(LinearLayout parent, int side, int margin) {
+        BrandLogoLoaderView loader = new BrandLogoLoaderView(a);
+        loader.setVisibility(View.GONE);
+        LinearLayout.LayoutParams lp = new LinearLayout.LayoutParams(a.dp(side), a.dp(side));
+        lp.gravity = Gravity.CENTER;
+        lp.topMargin = lp.bottomMargin = a.dp(margin);
+        parent.addView(loader, lp);
+        return loader;
+    }
+
+    private void showLibraryLoader(boolean first) {
+        status.setVisibility(View.GONE);
+        libraryLoader.setVisibility(first ? View.VISIBLE : View.GONE);
+        footerLoader.setVisibility(first ? View.GONE : View.VISIBLE);
+    }
+
+    private void finishLibraryLoad() {
+        busy = false;
+        if (libraryLoader != null) libraryLoader.setVisibility(View.GONE);
+        if (footerLoader != null) footerLoader.setVisibility(View.GONE);
+    }
+
     private void offerSourceLibrary() {
         if (snapshot == null) {
             status.setVisibility(View.GONE);
@@ -757,11 +796,15 @@ final class HomeScreen {
         else refreshHomeSilently();
     }
 
+    private int catalogInset() {
+        return a.homeDock != null && a.homeDock.tvTopLabeled ? a.homeDock.topSafeInsetPx() : a.dp(20);
+    }
+
     /** Navigate directly to the existing catalog without reloading its content. */
     void scrollToCatalog() {
         if (!active() || source == null) return;
         pendingSwitchAnchor = new HomeSourceSwitchAnchor(
-                ticket, sourceSwitchSerial, site.key, "source-switcher", a.dp(20), 0);
+                ticket, sourceSwitchSerial, site.key, "source-switcher", catalogInset(), 0);
         alignSwitchAnchorIfActive(true);
     }
 
@@ -820,11 +863,11 @@ final class HomeScreen {
             View scrollChild = a.scroll.getChildAt(0);
             int contentH = scrollChild.getHeight();
             int viewportH = a.scroll.getHeight();
-            layoutMeasured = contentH > 0 && viewportH > 0 && source.getHeight() > 0;
+            layoutMeasured = contentH > 0 && viewportH > 0 && libraryEntry().getHeight() > 0;
             int desiredY =
                     layoutMeasured
                             ? HomeSourceSwitchAnchor.computeAlignedScrollY(
-                                    viewTopInScrollContent(source),
+                                    viewTopInScrollContent(libraryEntry()),
                                     anchor.anchorRelTopPx,
                                     contentH,
                                     viewportH)
@@ -841,13 +884,15 @@ final class HomeScreen {
             }
             if (a.current != null) a.current.scroll = desiredY;
         }
-        if (source != null && source.isShown() && source.isFocusable()) {
+        if ((a.homeDock == null || !a.homeDock.holdingNavigationFocus())
+                && source != null && libraryEntry().isShown() && libraryEntry().isFocusable()) {
             if (a.scroll instanceof TvScrollView) {
                 ((TvScrollView) a.scroll).suppressNextReveal = true;
             }
-            source.requestFocus();
-            a.autoFocus = source;
-            if (a.current != null) a.current.focus = "source-switcher";
+            View entry = libraryEntry();
+            entry.requestFocus();
+            a.autoFocus = entry;
+            if (a.current != null) a.current.focus = String.valueOf(entry.getTag());
         }
         if (consumeNow && layoutMeasured) {
             anchor.consume();
@@ -938,7 +983,7 @@ final class HomeScreen {
         request++;
         gridEpoch++;
         sourceSwitchSerial++;
-        busy = false;
+        finishLibraryLoad();
         pendingFocus = null;
 
         this.site = nextSite;
@@ -980,8 +1025,7 @@ final class HomeScreen {
         if (earlier != null) earlier.setVisibility(View.GONE);
         if (more != null) more.setVisibility(View.GONE);
         if (status != null) {
-            status.setText("正在加载 " + nextSite.name + "…");
-            status.setVisibility(View.VISIBLE);
+            showLibraryLoader(true);
         }
         wireNavigation();
         alignSwitchAnchorIfActive(false);
@@ -1370,8 +1414,7 @@ final class HomeScreen {
         final Cms.Site reqSite = site;
         if (reqSite == null) return;
         busy = true;
-        status.setVisibility(View.VISIBLE);
-        status.setText("正在整理片单…");
+        showLibraryLoader(true);
         more.setVisibility(View.GONE);
         final int reqGeneration = ticket;
         final int token = ++request;
@@ -1404,7 +1447,7 @@ final class HomeScreen {
                                             return;
                                         snapshot = navigation;
                                         renderSnapshot();
-                                        status.setText("正在读取推荐…");
+                                        showLibraryLoader(true);
                                     });
                         }
                         if (list.videos.isEmpty())
@@ -1441,7 +1484,7 @@ final class HomeScreen {
                                         a.prefs.edit().putString(Prefs.LOADING_SITE, "").apply();
                                     }
                                     if (!active() || token != request || reqSite != site) return;
-                                    busy = false;
+                                    finishLibraryLoad();
                                     snapshot = result;
                                     a.homeData.put(reqSite.key, result);
                                     renderSnapshot();
@@ -1455,7 +1498,8 @@ final class HomeScreen {
                                         a.prefs.edit().putString(Prefs.LOADING_SITE, "").apply();
                                     }
                                     if (!active() || token != request || reqSite != site) return;
-                                    busy = false;
+                                    finishLibraryLoad();
+                                    status.setVisibility(View.VISIBLE);
                                     status.setText(a.message(e));
                                     more.setText("重新加载");
                                     more.setVisibility(View.VISIBLE);
@@ -2920,6 +2964,12 @@ final class HomeScreen {
                 });
         curatedHeroBtn = playBtn;
         bindHero.run();
+        heroLoader = new BrandLogoLoaderView(a);
+        heroLoader.setVisibility(View.GONE);
+        FrameLayout.LayoutParams logo = new FrameLayout.LayoutParams(
+                a.dp(42), a.dp(42), Gravity.END | Gravity.CENTER_VERTICAL);
+        logo.rightMargin = a.dp(28);
+        hero.addView(heroLoader, logo);
         return hero;
     }
 
@@ -3581,7 +3631,7 @@ final class HomeScreen {
             return;
         }
         state.ready = false;
-        busy = false;
+        finishLibraryLoad();
         choose(state.category, false);
     }
 
@@ -3749,7 +3799,7 @@ final class HomeScreen {
                     state.category = firstCat;
                     state.filtersExpanded = true;
                     state.ready = false;
-                    busy = false;
+                    finishLibraryLoad();
                     choose(firstCat, false);
                     View target = inlineFilters.firstSelectedChip();
                     if (target != null) target.requestFocus();
@@ -3808,7 +3858,7 @@ final class HomeScreen {
             }
             state.category = category;
             state.ready = false;
-            busy = false;
+            finishLibraryLoad();
             if (a.current != null) a.current.focus = focusTag;
             choose(category, false);
             if (fromSummaryReset && a.isTvDevice()) {
@@ -4002,14 +4052,14 @@ final class HomeScreen {
     View selectedTab() {
         for (View v : tabs) if (tabIds.containsKey(v) && v.isSelected()) return v;
         for (View v : tabs) if ("home-category-more".equals(v.getTag()) && v.isSelected()) return v;
-        return tabs.isEmpty() ? source : tabs.get(0);
+        return tabs.isEmpty() ? libraryEntry() : tabs.get(0);
     }
 
     void choose(String category, boolean user) {
         if (category.equals(state.category) && (state.ready || busy)) return;
         a.cancelPageRequests();
         request++;
-        busy = false;
+        finishLibraryLoad();
         state.categoryFailed = false;
         boolean categoryChanged = !state.category.equals(category);
         if (categoryChanged) {
@@ -4132,8 +4182,7 @@ final class HomeScreen {
             remoteFilters.remove(satisfiedDim);
         }
         final Cms.Listing unfilteredBaseline = first ? state.categoryCache.get(category) : null;
-        status.setVisibility(first ? View.VISIBLE : View.GONE);
-        status.setText(selections.isEmpty() ? "正在读取分类…" : "正在按筛选条件加载…");
+        showLibraryLoader(first);
         more.setVisibility(View.GONE);
         DetailRequest timing = new DetailRequest("MovieCategoryTiming");
         a.submitPage(
@@ -4254,7 +4303,7 @@ final class HomeScreen {
                         a.ui.post(
                                 () -> {
                                     if (!active() || token != request || reqSite != site) return;
-                                    busy = false;
+                                    finishLibraryLoad();
                                     int previous = state.videos.size();
                                     boolean focusMore = more.hasFocus();
                                     Set<String> ids = new HashSet<>();
@@ -4312,7 +4361,7 @@ final class HomeScreen {
                         a.ui.post(
                                 () -> {
                                     if (!active() || token != request || reqSite != site) return;
-                                    busy = false;
+                                    finishLibraryLoad();
                                     state.categoryFailed = true;
                                     status.setVisibility(View.VISIBLE);
                                     status.setText(a.message(e));
@@ -4844,6 +4893,7 @@ final class HomeScreen {
         firstRowCards.addAll(curatedHistoryCards);
         firstRowCards.addAll(curatedDramaCards);
 
+        int libraryEntryId = libraryEntry().getId();
         int firstAfterHeroId =
                 !firstRowCards.isEmpty()
                         ? firstRowCards.get(0).getId()
@@ -4851,13 +4901,13 @@ final class HomeScreen {
                                 ? curatedMovieCards.get(0).getId()
                                 : !historyCards.isEmpty()
                                         ? historyCards.get(0).getId()
-                                        : source.getId();
+                                        : libraryEntryId;
         int firstAfterDramasId =
                 !curatedMovieCards.isEmpty()
                         ? curatedMovieCards.get(0).getId()
-                        : !historyCards.isEmpty() ? historyCards.get(0).getId() : source.getId();
+                        : !historyCards.isEmpty() ? historyCards.get(0).getId() : libraryEntryId;
         int firstAfterMoviesId =
-                !historyCards.isEmpty() ? historyCards.get(0).getId() : source.getId();
+                !historyCards.isEmpty() ? historyCards.get(0).getId() : libraryEntryId;
 
         if (curatedHeroBtn != null) {
             curatedHeroBtn.setNextFocusUpId(
@@ -4935,7 +4985,7 @@ final class HomeScreen {
             card.setNextFocusDownId(
                     stackedHistory && i + 1 < historyCards.size()
                             ? historyCards.get(i + 1).getId()
-                            : source.getId());
+                            : libraryEntryId);
             if (stackedHistory) {
                 card.setNextFocusLeftId(card.getId());
                 card.setNextFocusRightId(card.getId());
@@ -4947,7 +4997,7 @@ final class HomeScreen {
             allHistory.setNextFocusLeftId(
                     stackedHistory ? allHistory.getId() : lastHistory.getId());
             allHistory.setNextFocusDownId(
-                    stackedHistory ? historyCards.get(0).getId() : source.getId());
+                    stackedHistory ? historyCards.get(0).getId() : libraryEntryId);
             if (aboveHistoryId != View.NO_ID) {
                 allHistory.setNextFocusUpId(aboveHistoryId);
                 allHistory.setOnKeyListener(null);
@@ -4960,7 +5010,7 @@ final class HomeScreen {
                 historyCards.isEmpty()
                         ? (aboveHistoryId != View.NO_ID
                                 ? aboveHistoryId
-                                : (topDockHomeId != View.NO_ID ? topDockHomeId : source.getId()))
+                                : (topDockHomeId != View.NO_ID ? topDockHomeId : libraryEntryId))
                         : historyCards.get(stackedHistory ? historyCards.size() - 1 : 0).getId();
         source.setNextFocusUpId(sourceUpId);
         source.setOnKeyListener(
@@ -4969,7 +5019,7 @@ final class HomeScreen {
         boolean filterToggleShown = filterToggle != null && filterToggle.isShown();
         if (filterToggleShown) {
             source.setNextFocusRightId(filterToggle.getId());
-            filterToggle.setNextFocusLeftId(source.getId());
+            filterToggle.setNextFocusLeftId(libraryEntryId);
             filterToggle.setNextFocusRightId(filterToggle.getId());
             filterToggle.setNextFocusUpId(sourceUpId);
             filterToggle.setOnKeyListener(
@@ -4977,7 +5027,7 @@ final class HomeScreen {
                             ? revealTopBarOnUp
                             : null);
         } else {
-            source.setNextFocusRightId(source.getId());
+            source.setNextFocusRightId(libraryEntryId);
         }
         if (libraryAction != null && libraryAction.getVisibility() == View.VISIBLE) {
             View previous = filterToggleShown ? filterToggle : source;
@@ -5020,7 +5070,7 @@ final class HomeScreen {
             for (View tab : line) {
                 tab.setNextFocusUpId(
                         r == 0
-                                ? source.getId()
+                                ? libraryEntryId
                                 : filters.nearest(filters.lines.get(r - 1), tab).getId());
                 int downId =
                         firstFilterChip != null
@@ -5107,7 +5157,7 @@ final class HomeScreen {
             }
         }
         if (tvLeftDock) {
-            a.homeDock.leftEdge(source, false);
+            a.homeDock.leftEdge(libraryEntry(), false);
             if (!historyCards.isEmpty()) a.homeDock.leftEdge(historyCards.get(0), false);
             for (List<View> line : filters.lines)
                 if (!line.isEmpty()) a.homeDock.leftEdge(line.get(0), false);
@@ -5303,6 +5353,13 @@ final class HomeScreen {
                 && a.current != null
                 && a.current.retainedHome != null) {
             HomeScreen home = a.current.retainedHome;
+            if (key == android.view.KeyEvent.KEYCODE_DPAD_UP
+                    && a.homeDock != null && a.homeDock.tvTopLabeled
+                    && "nav-sources".equals(a.homeDock.activeItem().getTag())
+                    && (focus == home.source || focus == home.filterToggle || focus == home.libraryAction)) {
+                a.homeDock.revealTopBarFromUp();
+                return true;
+            }
             if (focus == home.curatedHeroBtn
                     && home.activeHeroList != null
                     && carouselHandlesKey(
@@ -5347,6 +5404,13 @@ final class HomeScreen {
                     new Rect(0, -a.dp(12), target.getWidth(), target.getHeight() + a.dp(12)),
                     false);
         return true;
+    }
+
+    View libraryEntry() {
+        if (source == null || source.getVisibility() == View.VISIBLE) return source;
+        if (filterToggle != null && filterToggle.getVisibility() == View.VISIBLE) return filterToggle;
+        if (libraryAction != null && libraryAction.getVisibility() == View.VISIBLE) return libraryAction;
+        return tabs.isEmpty() ? source : selectedTab();
     }
 
     void styleSource(boolean focused) {

@@ -60,13 +60,12 @@ final class TvNavConfig {
         "nav-history",
         "nav-live",
         "nav-favorites",
-        "nav-accounts",
         "nav-cast",
         "nav-settings"
     };
 
     private static final String[] CANONICAL_LABELS = {
-        "首页", "片库", "搜索", "历史", "直播", "我的", "网盘", "投屏", "设置"
+        "首页", "片库", "搜索", "历史", "直播", "我的", "投屏", "设置"
     };
 
     private static final int[] CANONICAL_ICONS = {
@@ -76,7 +75,6 @@ final class TvNavConfig {
         HomeDock.ICON_HISTORY,
         HomeDock.ICON_LIVE,
         HomeDock.ICON_FAVORITE,
-        HomeDock.ICON_ACCOUNT,
         HomeDock.ICON_CAST,
         HomeDock.ICON_SETTINGS
     };

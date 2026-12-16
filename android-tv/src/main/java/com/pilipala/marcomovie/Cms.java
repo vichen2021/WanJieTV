@@ -17,6 +17,11 @@ public final class Cms {
         productVod = origin.startsWith("https://")
                 ? origin.replaceFirst("/$", "") + "/api/public/products/wjys/cinema/tvbox/vod" : "";
     }
+    static boolean isProductVod(Site site) {
+        String endpoint = productVod;
+        return site != null && !endpoint.isEmpty() && endpoint.equals(site.api);
+    }
+
     public static final int MAX_JSON = 16 * 1024 * 1024;
     public static final String USER_AGENT = "okhttp/3.15";
     public static final String SAFARI_USER_AGENT =

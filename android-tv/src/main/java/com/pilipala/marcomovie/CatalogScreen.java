@@ -1467,6 +1467,7 @@ final class CatalogScreen {
     }
 
     private static final class TvHistoryPageHost {
+        HomeDock dock;
         final FrameLayout root;
         final LinearLayout body;
         final TvHistoryHeaderView headerView;
@@ -1791,6 +1792,9 @@ final class CatalogScreen {
                                         + (a.privateMode ? 1 : 0))
                                 * 31)
                         + sdBits);
+        key = key * 31 + TvNavConfig.signature(a).hashCode();
+        key = key * 31 + (a.useLeftDock() ? 1 : 0);
+        key = key * 31 + a.prefs.getInt(Prefs.NAV_SCALE_PERCENT, 100);
         TvHistoryPageHost existing =
                 a.tvHistoryHostCache instanceof TvHistoryPageHost
                         ? (TvHistoryPageHost) a.tvHistoryHostCache
@@ -2205,6 +2209,7 @@ final class CatalogScreen {
             TvHistoryPageHost oldHost = tvHistoryHostRef == null ? null : tvHistoryHostRef.get();
             if (oldHost != null) oldHost.lastFingerprint = "";
             a.renderPage("", "");
+            HomeDock.attach(a, "nav-history", a.scroll);
             a.body.setPadding(a.dp(48), a.dp(24), a.dp(48), a.dp(36));
             addModernHeader(
                     a,
@@ -2253,6 +2258,8 @@ final class CatalogScreen {
             final boolean attachWatcher = !host.layoutWatcherAttached;
             host.layoutWatcherAttached = true;
             a.presentDirectTvRoot(host.root, host.body, attachWatcher);
+            if (host.dock == null) host.dock = HomeDock.attach(a, "nav-history", host.body);
+            a.homeDock = host.dock;
             host.ensureHeaderActionsDeferred(a);
             String summaryText = entries.size() + " 部观看记录 · 确认继续观看，长按确认或按菜单键管理";
             host.setSummaryText(summaryText);
