@@ -40,10 +40,14 @@ final class TvPageSurface {
     }
 
     static Drawable panel(MainActivity a) {
+        return panel(a, 22);
+    }
+
+    static Drawable panel(MainActivity a, int radius) {
         boolean opaque = a.prefs.getBoolean(Prefs.REDUCED_TRANSPARENCY, false);
         return gradient(
                 a,
-                22,
+                radius,
                 opaque ? 0xff30343f : 0xe239404e,
                 opaque ? 0xff252935 : 0xe0232733,
                 0x37ffffff);

@@ -15,9 +15,8 @@ import java.io.IOException;
 
 /** TV-only Mine dashboard; account state remains scoped to this attached page. */
 final class TvCmsMinePanel extends LinearLayout {
-    private static final int TEXT = 0xfff5f4f1;
-    private static final int MUTED = 0xffbdbab6;
-    private static final int SURFACE = 0xff242426;
+    private static final int TEXT = TvV17Theme.TEXT;
+    private static final int MUTED = TvV17Theme.MUTED;
     private final MainActivity a;
     private final CmsAccountSession session;
     private final TextView name, accountLabel, favoriteHint, historyHint;
@@ -36,12 +35,12 @@ final class TvCmsMinePanel extends LinearLayout {
 
         LinearLayout profile = row();
         profile.setPadding(dp(20), dp(16), dp(22), dp(16));
-        profile.setBackground(surface(SURFACE, false, 12));
-        Glyph avatar = new Glyph(0, 0xffd4c9b5);
-        avatar.setBackground(TvV17Surface.rounded(0xff393739, dp(30), 0, 0));
+        profile.setBackground(TvPageSurface.panel(a, 12));
+        Glyph avatar = new Glyph(0, 0xff75caff);
+        avatar.setBackground(TvV17Surface.rounded(0x335aaeff, dp(30), 0, 0));
         profile.addView(avatar, new LayoutParams(dp(56), dp(56)));
         LinearLayout identity = column();
-        accountLabel = text("星汇账号", 12, 0xffc8bda9);
+        accountLabel = text("星汇账号", 12, MUTED);
         name = text("正在加载账号", 24, TEXT);
         name.setTypeface(null, Typeface.BOLD);
         identity.addView(accountLabel);
@@ -51,17 +50,17 @@ final class TvCmsMinePanel extends LinearLayout {
         identitySize.leftMargin = dp(17);
         identitySize.rightMargin = dp(18);
         profile.addView(identity, identitySize);
-        TextView account = text("进入账号资料  ›", 15, 0xff242321);
+        TextView account = text("进入账号资料  ›", 15, TEXT);
         account.setTypeface(null, Typeface.BOLD);
         account.setGravity(Gravity.CENTER);
-        focus(account, 0xfff7f5ee, 26, () -> CmsAccountScreen.open(a));
+        focus(account, 26, account, null, null, 0, () -> CmsAccountScreen.open(a));
         profile.addView(account, new LayoutParams(dp(146), dp(46)));
         addView(profile, new LayoutParams(LayoutParams.MATCH_PARENT, LayoutParams.WRAP_CONTENT));
 
         sectionTitle("我的片单", 17);
         LinearLayout library = row();
-        favoriteHint = libraryCard(library, "我的收藏", "正在加载收藏", 1, 0xff352f2b, 0xffbea382, this::openFavorites, true);
-        historyHint = libraryCard(library, "观看历史", "正在加载观看记录", 2, 0xff282c31, 0xffa4b6c3, this::openHistory, false);
+        favoriteHint = libraryCard(library, "我的收藏", "正在加载收藏", 1, 0xffffb454, this::openFavorites, true);
+        historyHint = libraryCard(library, "观看历史", "正在加载观看记录", 2, 0xff65caff, this::openHistory, false);
         addView(library);
 
         sectionTitle("服务与设置", 17);
@@ -150,7 +149,7 @@ final class TvCmsMinePanel extends LinearLayout {
     }
 
     private TextView libraryCard(LinearLayout parent, String title, String hint, int icon,
-            int fill, int accent, Runnable open, boolean margin) {
+            int accent, Runnable open, boolean margin) {
         LinearLayout card = row();
         card.setPadding(dp(17), dp(12), dp(24), dp(12));
         LinearLayout info = column();
@@ -161,8 +160,9 @@ final class TvCmsMinePanel extends LinearLayout {
         TextView subtitle = text(hint, 12, MUTED);
         info.addView(subtitle);
         card.addView(info, new LayoutParams(0, -2, 1));
-        card.addView(new Glyph(icon, accent), new LayoutParams(dp(52), dp(52)));
-        focus(card, fill, 12, open);
+        Glyph glyph = new Glyph(icon, accent);
+        card.addView(glyph, new LayoutParams(dp(52), dp(52)));
+        focus(card, 12, label, subtitle, glyph, accent, open);
         LayoutParams size = new LayoutParams(0, dp(84), 1);
         if (margin) size.rightMargin = dp(12);
         parent.addView(card, size);
@@ -177,28 +177,33 @@ final class TvCmsMinePanel extends LinearLayout {
         TextView label = text(title, 14, TEXT);
         label.setTypeface(null, Typeface.BOLD);
         card.addView(label, new LayoutParams(0, LayoutParams.WRAP_CONTENT, 1));
-        card.addView(text("›", 17, MUTED));
-        focus(card, SURFACE, 9, open);
+        TextView arrow = text("›", 17, MUTED);
+        card.addView(arrow);
+        focus(card, 9, label, arrow, null, 0, open);
         LayoutParams size = new LayoutParams(0, LayoutParams.WRAP_CONTENT, 1);
         if (margin) size.rightMargin = dp(10);
         parent.addView(card, size);
     }
 
-    private void focus(View view, int fill, int radius, Runnable open) {
+    private void focus(View view, int radius, TextView label, TextView hint, Glyph glyph, int accent, Runnable open) {
         view.setId(View.generateViewId());
         view.setFocusable(true);
         view.setFocusableInTouchMode(true);
         view.setClickable(true);
         UiCompat.setDefaultFocusHighlightEnabled(view, false);
-        view.setBackground(surface(fill, false, radius));
-        view.setOnFocusChangeListener((v, focused) -> v.setBackground(surface(fill, focused, radius)));
+        view.setBackground(TvPageSurface.panel(a, radius));
+        view.setOnFocusChangeListener((v, focused) -> {
+            v.setBackground(focused ? TvV17Surface.rounded(TvV17Theme.FOCUS, dp(radius), 0, 0)
+                    : TvPageSurface.panel(a, radius));
+            label.setTextColor(focused ? TvV17Theme.FOCUS_TEXT : TEXT);
+            if (hint != null) hint.setTextColor(focused ? TvPageSurface.INK : MUTED);
+            if (glyph != null) {
+                glyph.paint.setColor(focused ? TvPageSurface.INK : accent);
+                glyph.invalidate();
+            }
+        });
         a.pressFeedback(view);
         view.setOnClickListener(v -> open.run());
-    }
-
-    private android.graphics.drawable.GradientDrawable surface(int fill, boolean focused, int radius) {
-        return TvV17Surface.rounded(fill, dp(radius),
-                focused ? 0xffdfcba9 : (fill == 0 ? 0 : 0xff414143), dp(focused ? 2 : 0.5f));
     }
 
     private void sectionTitle(String title, int space) {
