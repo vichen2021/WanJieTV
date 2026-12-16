@@ -200,7 +200,8 @@ public final class CmsAccountClient {
             }
             int status = connection.getResponseCode();
             if (status == 204 && noContent) return null;
-            if (status == 401 || status == 403) throw new Failure(status == 401 && bearer != null || path.equals(PREFIX + "refresh-token"), true);
+            if (status == 401) throw new Failure(bearer != null || path.equals(PREFIX + "refresh-token"), true);
+            if (status == 403) throw new Failure(false, false);
             if (status != 200) {
                 throw new Failure(false, status >= 400 && status < 500 && status != 429);
             }

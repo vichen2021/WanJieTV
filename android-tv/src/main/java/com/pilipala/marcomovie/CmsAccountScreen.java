@@ -48,7 +48,7 @@ final class CmsAccountScreen {
         CmsAccountSession.enqueue(() -> {
             CmsAccountClient.Profile loaded = null;
             try { loaded = account.loadProfile(); } catch (IOException ignored) {}
-            CmsAccountClient.Profile profile = loaded;
+            CmsAccountClient.Profile profile = loaded != null ? loaded : account.displayProfile();
             boolean signed = account.hasSession();
             activity.ui.post(() -> {
                 if (activity.generation != generation || activity.isDestroyed()) return;

@@ -19,4 +19,4 @@ with tempfile.TemporaryDirectory() as classes:
                     TV.parent / 'marcomovie/Cms.java', TV.parent / 'marcomovie/RequestScope.java',
                     *(TV / (name + '.java') for name in CLASSES), TESTS / 'WjysGatewayChecks.java'], check=True)
     subprocess.run([JDK / 'bin' / ('java' + EXE), '-cp', os.pathsep.join((classes, str(JSON))), 'com.pilipala.wjcms.WjysGatewayChecks',
-                    str(int(sys.argv[1]))], check=True)
+                    '--offline' if sys.argv[1] == '--offline' else str(int(sys.argv[1]))], check=True)

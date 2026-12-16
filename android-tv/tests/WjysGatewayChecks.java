@@ -1,6 +1,11 @@
 package com.pilipala.wjcms;
 
 import java.io.InputStream;
+import java.io.ByteArrayInputStream;
+import java.io.ByteArrayOutputStream;
+import java.nio.charset.StandardCharsets;
+import javax.net.ssl.HttpsURLConnection;
+import org.json.JSONObject;
 import java.nio.file.Files;
 import java.nio.file.Path;
 import java.security.KeyStore;
@@ -32,6 +37,7 @@ public final class WjysGatewayChecks {
         CmsAccountSession session = new CmsAccountSession(client, store, "android-tv");
         String id = session.restoreOrRegister().id;
         check(session.hasSession() && "complete".equals(store.setup), "first launch setup");
+        store.refresh = new JSONObject(store.refresh).getString("refresh");
         store.setup = ""; // Simulate an older installation with a saved refresh token only.
         CmsAccountSession upgraded = new CmsAccountSession(client, store, "android-tv");
         check(id.equals(upgraded.restoreOrRegister().id) && "complete".equals(store.setup), "preserve existing member");
@@ -39,7 +45,81 @@ public final class WjysGatewayChecks {
         check(new CmsAccountSession(client, store, "android-tv").restoreOrRegister() == null, "stay signed out");
     }
 
+    static final class Gateway implements CmsAccountClient.ConnectionFactory {
+        int registrations, logins, sequence, refreshStatus = 401;
+        String owner = "42", generated;
+        public HttpsURLConnection open(java.net.URL target) {
+            return new HttpsURLConnection(target) {
+                final ByteArrayOutputStream body = new ByteArrayOutputStream();
+                final String path = target.getPath();
+                public java.io.OutputStream getOutputStream() { return body; }
+                public int getResponseCode() throws java.io.IOException {
+                    if (path.endsWith("/refresh-token")) {
+                        if (refreshStatus == 0) throw new java.net.SocketTimeoutException();
+                        return refreshStatus;
+                    }
+                    if (path.endsWith("/register")) {
+                        registrations++;
+                        generated = body.toString("UTF-8");
+                    } else if (path.endsWith("/login")) {
+                        logins++;
+                        if (owner.equals("42")) check(generated.equals(body.toString("UTF-8")), "same credentials");
+                    }
+                    return 200;
+                }
+                public InputStream getInputStream() {
+                    JSONObject data = path.endsWith("/info") ? new JSONObject().put("id", owner).put("nick", "电视")
+                            : new JSONObject().put("memberId", owner).put("token", "access").put("refreshToken", "r" + ++sequence);
+                    return new ByteArrayInputStream(data.toString().getBytes(StandardCharsets.UTF_8));
+                }
+                public void connect() {}
+                public void disconnect() {}
+                public boolean usingProxy() { return false; }
+                public String getCipherSuite() { return null; }
+                public java.security.cert.Certificate[] getLocalCertificates() { return null; }
+                public java.security.cert.Certificate[] getServerCertificates() { return null; }
+            };
+        }
+    }
+
+    static void offline() throws Exception {
+        Gateway gateway = new Gateway();
+        CmsAccountClient client = new CmsAccountClient("https://127.0.0.1:18474", gateway, null, null);
+        Memory store = new Memory();
+        CmsAccountSession first = new CmsAccountSession(client, store, "tv");
+        first.start(true);
+        check(store.setup.isEmpty(), "private startup");
+        first.restoreOrRegister();
+        for (int status : new int[]{0, 403, 503}) {
+            gateway.refreshStatus = status;
+            CmsAccountSession cold = new CmsAccountSession(client, store, "tv");
+            check(cold.restoreOrRegister() == null && cold.verifiedMemberId().isEmpty(), "unverified");
+            check("电视".equals(cold.displayProfile().nickName) && gateway.logins == 0, "display only");
+        }
+        gateway.refreshStatus = 401;
+        CmsAccountSession restored = new CmsAccountSession(client, store, "tv");
+        check("42".equals(restored.restoreOrRegister().id) && gateway.logins == 1, "automatic recovery");
+        Memory copy = new Memory();
+        copy.refresh = store.refresh;
+        copy.setup = store.setup;
+        gateway.owner = "99";
+        CmsAccountSession mismatch = new CmsAccountSession(client, copy, "tv");
+        try { mismatch.restoreOrRegister(); throw new AssertionError("wrong owner accepted"); }
+        catch (CmsAccountClient.Failure expected) { check(!mismatch.hasSession(), "reject wrong owner"); }
+        restored.authenticate(false, "manual", "manual-secret");
+        check(!store.refresh.contains("manual-secret") && new JSONObject(store.refresh).getString("generated").isEmpty(), "manual");
+        int before = gateway.logins;
+        CmsAccountSession manual = new CmsAccountSession(client, store, "tv");
+        try { manual.restoreOrRegister(); throw new AssertionError("expired manual session"); }
+        catch (CmsAccountClient.Failure expected) { check(gateway.logins == before, "no fallback"); }
+        check(manual.restoreOrRegister() == null && gateway.registrations == 1, "no replacement");
+        gateway.refreshStatus = 200;
+        checkAccountSetup(client);
+        System.out.println("PASS offline TV session, recovery, identity, manual login, migration and logout");
+    }
+
     public static void main(String[] args) throws Exception {
+        if ("--offline".equals(args[0])) { offline(); return; }
         String origin = "https://127.0.0.1:" + Integer.parseInt(args[0]);
         KeyStore trusted = KeyStore.getInstance(KeyStore.getDefaultType());
         trusted.load(null);
@@ -95,7 +175,7 @@ public final class WjysGatewayChecks {
         library.deleteHistory(library.list(true, 0).rows.get(0).recordId);
         library.clearHistory();
         check(library.last(item) == null && !library.setFavorite(item, "Film", false), "remove");
-        String revoked = store.refresh;
+        String revoked = new JSONObject(store.refresh).getString("refresh");
         CmsAccountSession.LogoutResult result = reopened.logout();
         check(result.localErased && result.serverConfirmed && store.refresh.isEmpty(), "logout");
         try {

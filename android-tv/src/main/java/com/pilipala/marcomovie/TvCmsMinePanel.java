@@ -7,6 +7,7 @@ import android.graphics.RectF;
 import android.graphics.Typeface;
 import android.view.Gravity;
 import android.view.View;
+import android.widget.FrameLayout;
 import android.widget.LinearLayout;
 import android.widget.TextView;
 import android.text.TextUtils;
@@ -20,6 +21,8 @@ final class TvCmsMinePanel extends LinearLayout {
     private final MainActivity a;
     private final CmsAccountSession session;
     private final TextView name, accountLabel, favoriteHint, historyHint;
+    private final Glyph avatar;
+    private final BrandLogoLoaderView loader;
     private int ticket;
 
     TvCmsMinePanel(MainActivity activity) {
@@ -38,12 +41,16 @@ final class TvCmsMinePanel extends LinearLayout {
         LinearLayout profile = row();
         profile.setPadding(dp(20), dp(16), dp(22), dp(16));
         profile.setBackground(TvPageSurface.panel(a, 12));
-        Glyph avatar = new Glyph(0, 0xff75caff);
+        avatar = new Glyph(0, 0xff75caff);
         avatar.setBackground(TvV17Surface.rounded(0x335aaeff, dp(30), 0, 0));
-        profile.addView(avatar, new LayoutParams(dp(56), dp(56)));
+        FrameLayout badge = new FrameLayout(a);
+        badge.addView(avatar);
+        loader = new BrandLogoLoaderView(a);
+        badge.addView(loader, new FrameLayout.LayoutParams(dp(42), dp(42), Gravity.CENTER));
+        profile.addView(badge, new LayoutParams(dp(56), dp(56)));
         LinearLayout identity = column();
         accountLabel = text("星汇账号", 12, MUTED);
-        name = text("正在加载账号", 24, TEXT);
+        name = text("", 24, TEXT);
         name.setTypeface(null, Typeface.BOLD);
         identity.addView(accountLabel);
         gap(identity, 5);
@@ -61,8 +68,8 @@ final class TvCmsMinePanel extends LinearLayout {
 
         sectionTitle("我的片单", 17);
         LinearLayout library = row();
-        favoriteHint = libraryCard(library, "我的收藏", "正在加载收藏", 1, 0xffffb454, this::openFavorites, true);
-        historyHint = libraryCard(library, "观看历史", "正在加载观看记录", 2, 0xff65caff, this::openHistory, false);
+        favoriteHint = libraryCard(library, "我的收藏", 1, 0xffffb454, this::openFavorites, true);
+        historyHint = libraryCard(library, "观看历史", 2, 0xff65caff, this::openHistory, false);
         addView(library);
 
         sectionTitle("服务与设置", 17);
@@ -89,19 +96,30 @@ final class TvCmsMinePanel extends LinearLayout {
     @Override protected void onAttachedToWindow() {
         super.onAttachedToWindow();
         final int request = ++ticket;
+        setLoading(false);
         if (a.privateMode) { guest("隐私空间"); return; }
         if (session == null) { guest("账号暂不可用"); return; }
+        setLoading(true);
+        name.setText("");
+        accountLabel.setText("星汇账号");
+        showAccount(session.displayProfile());
+        favoriteHint.setText("");
+        historyHint.setText("");
         CmsAccountSession.enqueue(() -> {
             try {
+                session.hasSession();
+                a.ui.post(() -> { if (current(request)) showAccount(session.displayProfile()); });
                 CmsAccountClient.Profile profile = session.restoreOrRegister();
                 boolean signed = session.hasSession();
                 a.ui.post(() -> {
                     if (!current(request)) return;
                     if (profile == null) {
-                        guest(signed ? "账号暂不可用" : "登录星汇账号");
+                        if (signed) unavailable();
+                        else guest("登录星汇账号");
                     } else if (profile.id.equals(session.verifiedMemberId())) {
-                        name.setText(profile.nickName.isEmpty() ? profile.memberName : profile.nickName);
-                        accountLabel.setText("星汇账号" + (profile.groupName.isEmpty() ? "" : " · " + profile.groupName));
+                        showAccount(profile);
+                    } else {
+                        guest("请重新登录");
                     }
                 });
                 if (profile != null) {
@@ -109,9 +127,31 @@ final class TvCmsMinePanel extends LinearLayout {
                     loadCount(true, request, profile.id);
                 }
             } catch (IOException failure) {
-                a.ui.post(() -> { if (current(request)) guest("账号暂不可用"); });
+                a.ui.post(() -> { if (current(request)) unavailable(); });
+            } finally {
+                a.ui.post(() -> { if (current(request)) setLoading(false); });
             }
         });
+    }
+
+    private void showAccount(CmsAccountClient.Profile profile) {
+        if (profile == null || a.privateMode) return;
+        name.setText(profile.nickName.isEmpty() ? profile.memberName : profile.nickName);
+        accountLabel.setText("星汇账号" + (profile.groupName.isEmpty() ? "" : " · " + profile.groupName));
+    }
+
+    private void unavailable() {
+        CmsAccountClient.Profile cached = session.displayProfile();
+        if (cached != null) showAccount(cached);
+        else if (!session.hasSession()) { guest("请重新登录"); return; }
+        else name.setText("账号暂不可用");
+        favoriteHint.setText("暂时无法加载");
+        historyHint.setText("暂时无法加载");
+    }
+
+    private void setLoading(boolean loading) {
+        avatar.setVisibility(loading ? INVISIBLE : VISIBLE);
+        loader.setVisibility(loading ? VISIBLE : GONE);
     }
 
     @Override protected void onDetachedFromWindow() {
@@ -150,7 +190,7 @@ final class TvCmsMinePanel extends LinearLayout {
         }
     }
 
-    private TextView libraryCard(LinearLayout parent, String title, String hint, int icon,
+    private TextView libraryCard(LinearLayout parent, String title, int icon,
             int accent, Runnable open, boolean margin) {
         LinearLayout card = row();
         card.setPadding(dp(17), dp(12), dp(24), dp(12));
@@ -159,7 +199,7 @@ final class TvCmsMinePanel extends LinearLayout {
         label.setTypeface(null, Typeface.BOLD);
         info.addView(label);
         gap(info, 8);
-        TextView subtitle = text(hint, 12, MUTED);
+        TextView subtitle = text("", 12, MUTED);
         info.addView(subtitle);
         card.addView(info, new LayoutParams(0, -2, 1));
         Glyph glyph = new Glyph(icon, accent);

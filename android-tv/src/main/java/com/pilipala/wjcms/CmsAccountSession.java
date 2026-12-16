@@ -30,6 +30,8 @@ public final class CmsAccountSession {
     private static final String SETUP = "tv_account_setup";
     private static final String COMPLETE = "complete";
     private volatile String refresh;
+    private volatile CmsAccountClient.Profile display;
+    private String generated = "";
     private String access = "";
     private volatile CmsAccountClient.Profile profile;
 
@@ -39,22 +41,37 @@ public final class CmsAccountSession {
     }
 
     public CmsAccountClient.Profile authenticate(boolean register, String memberName, String password) throws IOException {
-        return signIn(client.authenticate(register, memberName, password));
+        return signIn(client.authenticate(register, memberName, password), "");
     }
 
-    private CmsAccountClient.Profile signIn(CmsAccountClient.Credentials credentials) throws IOException {
+    private CmsAccountClient.Profile signIn(CmsAccountClient.Credentials credentials, String recovery) throws IOException {
         CmsAccountClient.Profile current = client.profile(credentials.access);
         if (!current.id.equals(credentials.memberId)) throw new CmsAccountClient.Failure(false, true);
-        adopt(credentials);
-        // Once a refresh token is durable, discard any pending generated password.
+        adopt(credentials, current, recovery);
         store.write(SETUP, COMPLETE);
         profile = current;
         return current;
     }
 
-    public boolean hasSession() {
+    /** Display only. Library ownership always requires verifiedMemberId(). */
+    public CmsAccountClient.Profile displayProfile() { return display; }
+
+    public synchronized boolean hasSession() {
         if (refresh == null) {
             String stored = store.read("refresh");
+            // Earlier versions stored just the raw refresh token.
+            if (stored != null && stored.startsWith("{")) {
+                try {
+                    JSONObject saved = new JSONObject(stored);
+                    stored = saved.getString("refresh");
+                    if (CmsAccountClient.validToken(stored)) {
+                        display = new CmsAccountClient.Profile(saved);
+                        generated = saved.optString("generated", "");
+                    }
+                } catch (org.json.JSONException | IOException invalid) {
+                    stored = "";
+                }
+            }
             refresh = CmsAccountClient.validToken(stored) ? stored : "";
         }
         return !refresh.isEmpty();
@@ -94,7 +111,7 @@ public final class CmsAccountSession {
             String password = new java.math.BigInteger(256, random).setBit(256).toString(16).substring(1);
             // The origin-scoped store encrypts this single value before the first request.
             if (!store.write(SETUP, name + ":" + password)) throw new IOException("Account storage unavailable");
-            return authenticate(true, name.toString(), password);
+            return signIn(client.authenticate(true, name.toString(), password), name + ":" + password);
         }
         if (!pending.matches("tv[a-z0-9]{10}:[0-9a-f]{64}")) throw new IOException("Invalid TV account setup");
         String name = pending.substring(0, 12);
@@ -106,7 +123,7 @@ public final class CmsAccountSession {
             if (!failure.rejected) throw failure;
             credentials = client.authenticate(true, name, password);
         }
-        return signIn(credentials);
+        return signIn(credentials, pending);
     }
 
     public String verifiedMemberId() {
@@ -174,21 +191,47 @@ public final class CmsAccountSession {
 
     private CmsAccountClient.Profile verifiedProfile() throws IOException {
         CmsAccountClient.Profile current = client.profile(access);
-        if (profile != null && !current.id.equals(profile.id))
-            throw new CmsAccountClient.Failure(true, true);
+        if (display != null && !current.id.equals(display.id)) throw new CmsAccountClient.Failure(true, true);
+        if (display == null || !current.nickName.equals(display.nickName) || !current.groupName.equals(display.groupName)) {
+            save(refresh, current, generated);
+        }
+        display = current;
         profile = current;
         return current;
     }
 
     private void renew() throws IOException {
-        CmsAccountClient.Credentials changed = client.refresh(refresh);
-        if (profile != null && !profile.id.equals(changed.memberId)) throw new CmsAccountClient.Failure(true, true);
+        CmsAccountClient.Credentials changed;
+        try {
+            changed = client.refresh(refresh);
+        } catch (CmsAccountClient.Failure failure) {
+            if (!failure.expired || display == null || !generated.matches("tv[a-z0-9]{10}:[0-9a-f]{64}")) throw failure;
+            // A completed setup can only log in again, never register a replacement.
+            try {
+                changed = client.authenticate(false, generated.substring(0, 12), generated.substring(13));
+            } catch (CmsAccountClient.Failure denied) {
+                if (denied.rejected) throw failure;
+                throw denied;
+            }
+        }
+        if (display != null && !display.id.equals(changed.memberId)) throw new CmsAccountClient.Failure(true, true);
         if (changed.refresh.equals(refresh)) throw new CmsAccountClient.Failure(false, false);
-        adopt(changed);
+        adopt(changed, display, generated);
     }
 
-    private void adopt(CmsAccountClient.Credentials credentials) throws IOException {
-        if (!store.write("refresh", credentials.refresh)) throw new IOException("Account storage unavailable");
+    // Commit owner, generated credentials and token together in the encrypted origin store.
+    private boolean save(String token, CmsAccountClient.Profile owner, String recovery) throws IOException {
+        if (owner == null) return store.write("refresh", token);
+        return store.write("refresh", CmsAccountClient.fields("refresh", token, "id", owner.id,
+                "nick", owner.nickName, "isMember", Boolean.toString(!owner.groupName.isEmpty()),
+                "generated", recovery).toString());
+    }
+
+    private synchronized void adopt(CmsAccountClient.Credentials credentials, CmsAccountClient.Profile owner,
+            String recovery) throws IOException {
+        if (!save(credentials.refresh, owner, recovery)) throw new IOException("Account storage unavailable");
+        display = owner;
+        generated = recovery;
         access = credentials.access;
         refresh = credentials.refresh;
     }
@@ -227,7 +270,9 @@ public final class CmsAccountSession {
         }
     }
 
-    private boolean clear() {
+    private synchronized boolean clear() {
+        display = null;
+        generated = "";
         refresh = "";
         access = "";
         profile = null;
