@@ -2,9 +2,9 @@
 
 当前脚本在 Windows 上验证，需 Python 3、JDK 17、Android SDK Build Tools（建议 35.0.0）。脚本不依赖作者电脑的目录，也不需要影视配置。
 
-## 打包时配置玩界 CMS
+## 打包时配置星汇 CMS
 
-公告和玩界账号使用玩界 CMS。发行构建通过 `WJ_CMS_ORIGIN` 指定 CMS 的 HTTPS 源地址，例如 `https://cms.example.test`。需要时可以包含端口。留空时客户端隐藏公告和玩界账号入口。
+公告和星汇账号使用星汇 CMS。发行构建通过 `WJ_CMS_ORIGIN` 指定 CMS 的 HTTPS 源地址，例如 `https://cms.example.test`。需要时可以包含端口。留空时客户端隐藏公告和星汇账号入口。
 
 | 客户端 | 配置入口 |
 | --- | --- |
