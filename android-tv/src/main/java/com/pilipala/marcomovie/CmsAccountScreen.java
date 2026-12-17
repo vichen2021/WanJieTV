@@ -178,7 +178,7 @@ final class CmsAccountScreen {
         return shape;
     }
 
-    static CmsAccountSession session(MainActivity activity) {
+    static CmsAccountSession session(android.content.Context activity) {
         CmsAccountClient client =
                 new CmsAccountClient(CmsNoticeConfig.origin(activity), null, null);
         if (client.originKey().isEmpty()) return null;

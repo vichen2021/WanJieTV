@@ -1,0 +1,338 @@
+package com.pilipala.marcomovie;
+
+import android.app.Activity;
+import android.content.Intent;
+import android.os.Bundle;
+import android.os.SystemClock;
+import com.pilipala.wjcms.CmsAccountClient;
+import com.pilipala.wjcms.CmsAccountSession;
+import com.pilipala.wjcms.CmsNoticeConfig;
+import com.pilipala.wjcms.TvAdSlot;
+import java.io.IOException;
+import org.json.JSONException;
+import android.view.Gravity;
+import android.view.View;
+import android.widget.FrameLayout;
+import android.widget.TextView;
+import com.apex.adx.*;
+import com.apex.adx.constant.ApexAdxConstants;
+import com.apex.adx.domain.ApexAdxError;
+import com.apex.adx.domain.ApexAdxNativeData;
+import com.apex.adx.listener.*;
+import com.apex.adx.req.*;
+import java.util.HashMap;
+import java.util.List;
+
+/** 一次遥控器选择对应一个预览页，返回即释放本次请求 */
+public final class TvAdPreview extends Activity {
+    private FrameLayout container;
+    private TextView status;
+    private ApexAdxReward reward;
+    private ApexAdxInterstitial interstitial;
+    private ApexAdxSplash splash;
+    private ApexAdxBanner banner;
+    private ApexAdxNativeAd feed;
+    private ApexAdxNativeData material;
+    private CmsAccountClient client;
+    private CmsAccountSession session;
+    private String userId;
+    private boolean confirming, closed;
+    private String confirmation;
+    private TvAdSlot slot;
+    private long started;
+    private String stage = "Init";
+    private final Runnable timeout = () -> fail(stage, "Timeout", null, "广告请求超时");
+
+    /** 仅在测试者主动选择后初始化，2.3.0 的异步回调成功后才请求广告 */
+    @Override protected void onCreate(Bundle state) {
+        super.onCreate(state);
+        FrameLayout page = new FrameLayout(this);
+        setContentView(page);
+        status = new TextView(this);
+        status.setGravity(Gravity.CENTER);
+        status.setTextSize(20);
+        status.setText("正在初始化广告服务，按返回键取消");
+        page.addView(status, -1, -1);
+        // 开屏 SDK 会清空传入的容器，状态和业务视图必须独立。
+        container = new FrameLayout(this);
+        page.addView(container, -1, -1);
+        int index = getIntent().getIntExtra("slot", -1);
+        if (index < 0 || index >= TvAdSlot.Format.values().length) { complete("未知广告位"); return; }
+        String origin = CmsNoticeConfig.origin(this);
+        if (origin.isEmpty()) { complete("联调包未配置 CMS 网关"); return; }
+        client = new CmsAccountClient(origin, null, null);
+        if (TvAdSlot.Format.values()[index] == TvAdSlot.Format.Reward) session = CmsAccountScreen.session(this);
+        status.setText("正在获取 CMS 广告位");
+        CmsAccountSession.enqueue(() -> {
+            try {
+                slot = TvAdSlot.fetch(client, index);
+                if (slot == null) { runOnUiThread(() -> complete("CMS 未启用此广告位或配置不完整")); return; }
+                if (slot.format == TvAdSlot.Format.Reward) {
+                    if (session == null || !session.hasSession()) {
+                        runOnUiThread(() -> complete("请先进入电视首页登录会员账号")); return;
+                    }
+                    userId = slot.begin(client, session);
+                }
+                runOnUiThread(this::initialize);
+            } catch (IOException | JSONException unavailable) {
+                runOnUiThread(() -> complete(slot == null ? "获取 CMS 广告配置失败" : "无法创建激励会话，请检查会员登录和奖励配置"));
+            }
+        });
+    }
+
+    /** 广告配置和激励会话就绪后才启动 SDK 计时。 */
+    private void initialize() {
+        if (isFinishing() || isDestroyed()) return;
+        status.setText("正在初始化广告服务，按返回键取消");
+        started = SystemClock.elapsedRealtime();
+        status.postDelayed(timeout, slot.format == TvAdSlot.Format.Splash ? 5000 : 15000);
+        ApexAdx sdk = ApexAdx.getInstance();
+        sdk.setDebugEnabled(false);
+        sdk.initialize(getApplication(), slot.appId, new ApexAdxInitListener() {
+            /** 禁用个性化，测试请求不带 CMS 身份 */
+            @Override public void onInitSuccess() {
+                if (isFinishing() || isDestroyed()) return;
+                sdk.setPersonalizedAdvertisingEnabled(false);
+                status.setText("正在加载广告，按返回键取消");
+                stage = "Load";
+                switch (slot.format) {
+                    case Reward: loadReward(); break;
+                    case Splash: loadSplash(); break;
+                    case Interstitial: loadInterstitial(); break;
+                    case Feed: loadFeed(); break;
+                    case Banner: loadBanner(); break;
+                }
+            }
+            /** 初始化失败时保留厂商错误码 */
+            @Override public void onInitFailed(int code, String message) { fail("Init", "Sdk", String.valueOf(code), "初始化失败 · " + code); }
+        });
+    }
+
+    /** 结束预览，将简短结果交回菜单 */
+    private void complete(String message) {
+        if (isFinishing() || isDestroyed()) return;
+        status.removeCallbacks(timeout);
+        setResult(RESULT_OK, new Intent().putExtra("result", message));
+        finish();
+    }
+
+    /** 只有厂商明确说明无填充时才归为 NoFill，原始消息不出设备。 */
+    private void failed(String phase, ApexAdxError error) {
+        boolean empty = error.msg != null && error.msg.contains("无广告返回");
+        String code = error.code != null && error.code.matches("[A-Za-z0-9_-]{1,24}") ? error.code : "unknown";
+        fail(phase, empty ? "NoFill" : "Sdk", code, (empty ? "无广告返回" : "广告失败") + " · " + code);
+    }
+
+    /** 在主线程结束一次预览，晚到的回调和主动取消不产生额外事件。 */
+    private void fail(String phase, String reason, String code, String message) {
+        runOnUiThread(() -> {
+            if (isFinishing() || isDestroyed()) return;
+            long elapsed = SystemClock.elapsedRealtime() - started;
+            TvAdSlot selected = slot;
+            String origin = CmsNoticeConfig.origin(this);
+            complete(message);
+            AppLog.w("AppAdError", selected.format + " " + selected.placementId + " " + phase + " " + reason
+                    + " code=" + code + " elapsedMs=" + elapsed);
+            if (origin.isEmpty()) return;
+            new Thread(() -> {
+                try {
+                    selected.report(new CmsAccountClient(origin, null, null), phase, reason, code, elapsed);
+                    AppLog.i("AppAdError", "CMS 已接收");
+                } catch (IOException | JSONException unavailable) {
+                    AppLog.w("AppAdError", "CMS 上报失败，仅保留本地记录");
+                }
+            }, "tv-ad-error").start();
+        });
+    }
+
+    /** 展示后取消加载计时，避免中断长视频 */
+    private void shown() {
+        status.removeCallbacks(timeout);
+        status.setText("");
+    }
+
+    /** 预览激励视频，只有校验回调能改变本次结果 */
+    private void loadReward() {
+        ApexAdxRewardRequest request = new ApexAdxRewardRequest(slot.placementId, userId, null);
+        reward = new ApexAdxReward(this, request, new ApexAdxRewardListener() {
+            /** 加载成功后再展示，避免退出后弹出广告 */
+            @Override public void onVideoAdLoadSuccess(String pid) {
+                if (!isFinishing() && !isDestroyed()) { stage = "Show"; reward.show(null); }
+            }
+            /** 开始播放后解除超时 */
+            @Override public void onVideoAdPlayStart() { shown(); }
+            /** 结束播放不代表奖励有效 */
+            @Override public void onVideoAdPlayEnd() {}
+            /** 点击由广告 SDK 处理 */
+            @Override public void onVideoAdClicked() {}
+            /** 在视频关闭前即可提交交易号，避免退出页面丢失确认。 */
+            @Override public void onVideoRewarded(String id, AdRewardVerify result) {
+                if (result == null || !result.isReward() || id == null || id.isEmpty() || confirming) return;
+                confirming = true;
+                confirmReward(id, 0);
+            }
+            /** 关闭后汇报实际激励结果 */
+            @Override public void onVideoAdClosed() {
+                closed = true;
+                if (!confirming) complete("已关闭，未收到有效激励");
+                else if (confirmation != null) complete(confirmation);
+                else status.setText("等待服务端确认奖励");
+            }
+            /** 处理加载失败 */
+            @Override public void onVideoAdLoadError(ApexAdxError e, String pid) { failed("Load", e); }
+            /** 处理播放失败 */
+            @Override public void onVideoAdPlayError(ApexAdxError e, String pid) { failed("Play", e); }
+        });
+        reward.loadRewardAd();
+    }
+
+    /** 厂商通知可能晚于客户端，重试同一交易，不阻塞账号工作线程。 */
+    private void confirmReward(String id, int attempt) {
+        CmsAccountSession.enqueue(() -> {
+            int minutes;
+            try { minutes = slot.confirm(client, session, id); }
+            catch (IOException unavailable) { minutes = -1; }
+            final int value = minutes;
+            runOnUiThread(() -> {
+                if (isFinishing() || isDestroyed()) return;
+                if (value <= 0 && attempt < 2) {
+                    status.postDelayed(() -> confirmReward(id, attempt + 1), 1200);
+                    return;
+                }
+                confirmation = value > 0 ? "已到账 " + value + " 分钟会员权益"
+                        : value == 0 ? "服务端待验奖，请稍后查看会员有效期" : "奖励确认失败，请检查会员状态";
+                if (closed) complete(confirmation);
+            });
+        });
+    }
+
+    /** 在独立全屏容器中测试开屏，不阻塞电视端正常启动 */
+    private void loadSplash() {
+        ApexAdxSplashRequest request = new ApexAdxSplashRequest(slot.placementId, null, null);
+        splash = new ApexAdxSplash(this, request, new ApexAdxSplashListener() {
+            /** 展示成功后交由 SDK 倒计时 */
+            @Override public void onSplashAdSuccessPresent() { shown(); }
+            /** 加载成功后由 SDK 自动展示 */
+            @Override public void onSplashAdSuccessLoad(String pid) { stage = "Show"; }
+            /** 点击由广告 SDK 处理 */
+            @Override public void onSplashAdClicked() {}
+            /** 开屏关闭回到菜单 */
+            @Override public void onSplashClosed() { complete("开屏已关闭"); }
+            /** 返回加载错误码 */
+            @Override public void onSplashAdFailToLoad(ApexAdxError e, String pid) { failed("Load", e); }
+            /** 返回展示错误码 */
+            @Override public void onSplashAdShowError(ApexAdxError e, String pid) { failed("Show", e); }
+        });
+        splash.loadAndShow(container);
+    }
+
+    /** 加载并展示一次插屏 */
+    private void loadInterstitial() {
+        ApexAdxInterstitialRequest request = new ApexAdxInterstitialRequest(slot.placementId, null, null);
+        interstitial = new ApexAdxInterstitial(this, request, new ApexAdxInterstitialListener() {
+            /** 仅在预览仍有效时展示 */
+            @Override public void onInterstitialAdLoadSuccess(String pid) {
+                if (!isFinishing() && !isDestroyed()) { stage = "Show"; interstitial.show(null); }
+            }
+            /** 播放后取消请求超时 */
+            @Override public void onInterstitialAdPlayStart() { shown(); }
+            /** 等待关闭回调再返回 */
+            @Override public void onInterstitialAdPlayEnd() {}
+            /** 点击由广告 SDK 处理 */
+            @Override public void onInterstitialAdClicked() {}
+            /** 关闭后返回菜单 */
+            @Override public void onInterstitialAdClosed() { complete("插屏已关闭"); }
+            /** 返回加载错误码 */
+            @Override public void onInterstitialAdLoadError(ApexAdxError e, String pid) { failed("Load", e); }
+            /** 返回播放错误码 */
+            @Override public void onInterstitialAdPlayError(ApexAdxError e, String pid) { failed("Play", e); }
+        });
+        interstitial.loadInterstitialAd();
+    }
+
+    /** 使用 2.3.0 明确要求的固定高度展示横幅 */
+    private void loadBanner() {
+        banner = new ApexAdxBanner(this, new ApexAdxBannerListener() {
+            /** 给横幅分配底部 90dp 的独立区域 */
+            @Override public void onAdLoadSuccess(String pid) {
+                if (isFinishing() || isDestroyed()) return;
+                int height = Math.round(90 * getResources().getDisplayMetrics().density);
+                stage = "Show";
+                banner.showBannerAd(container, new FrameLayout.LayoutParams(-1, height, Gravity.BOTTOM));
+            }
+            /** 提示遥控器退出方式 */
+            @Override public void onAdShown() { shown(); status.setText("Banner 已展示，按返回键退出"); }
+            /** 点击由广告 SDK 处理 */
+            @Override public void onAdClicked() {}
+            /** 关闭后释放横幅 */
+            @Override public void onAdClosed() { complete("Banner 已关闭"); }
+            /** 返回加载错误码 */
+            @Override public void onAdLoadError(ApexAdxError e, String pid) { failed("Load", e); }
+            /** 刷新沿用同一容器 */
+            @Override public void onAdAutoRefreshed() {}
+            /** 刷新失败时结束测试 */
+            @Override public void onAdAutoRefreshFail(ApexAdxError e, String pid) { failed("Refresh", e); }
+        });
+        banner.loadBannerAd(new ApexAdxBannerRequest(slot.placementId, null, null));
+    }
+
+    /** 每次请求一条模板信息流并绑定渲染及关闭回调 */
+    private void loadFeed() {
+        HashMap<String, Object> options = new HashMap<>();
+        options.put(ApexAdxConstants.AD_WIDTH, getResources().getConfiguration().screenWidthDp);
+        feed = new ApexAdxNativeAd(this, new ApexAdxNativeRequest(slot.placementId, null, 1, options));
+        feed.loadNativeAd(new ApexAdxNativeAdLoadListener() {
+            /** 返回加载错误码 */
+            @Override public void onError(ApexAdxError e, String pid) { failed("Load", e); }
+            /** 仅挂载模板素材，避免空数据导致黑屏 */
+            @Override public void onFeedAdLoad(String pid) {
+                if (isFinishing() || isDestroyed()) return;
+                List<ApexAdxNativeData> items = feed.getNativeListData();
+                if (items == null || items.isEmpty()) { fail("Load", "EmptyMaterial", null, "信息流暂无素材"); return; }
+                material = items.get(0);
+                if (!material.isExpressAd()) { complete("该素材需自渲染，当前测试模板信息流"); return; }
+                // 穿山甲选择不感兴趣时要求宿主主动移除视图。
+                material.setDislikeInteractionCallback(TvAdPreview.this, new ApexAdxNativeData.DislikeInteractionCallback() {
+                    /** 弹层展示时保留广告 */
+                    @Override public void onShow() {}
+                    /** 取消时保留广告 */
+                    @Override public void onCancel() {}
+                    /** 选定原因后移除素材 */
+                    @Override public void onSelected(int index, String reason, boolean flag) {
+                        container.removeAllViews();
+                        complete("信息流已关闭");
+                    }
+                });
+                material.setInteractionListener(new ApexAdxNativeData.NativeAdInteractionListener() {
+                    /** 曝光后停止等待 */
+                    @Override public void onADExposed() { shown(); }
+                    /** 点击由广告 SDK 处理 */
+                    @Override public void onADClicked() {}
+                    /** 素材已绑定，渲染完成后移除加载提示 */
+                    @Override public void onADRenderSuccess(View view, float width, float height) { shown(); }
+                    /** 返回渲染错误码 */
+                    @Override public void onADError(ApexAdxError e) { failed("Render", e); }
+                });
+                // 依照随包示例，在 render 后获取模板视图。
+                stage = "Render";
+                material.render();
+                View view = material.getExpressAdView();
+                if (view == null) fail("Render", "EmptyView", null, "信息流模板视图为空");
+                else container.addView(view, new FrameLayout.LayoutParams(-1, -2, Gravity.CENTER));
+            }
+        });
+    }
+
+    /** 同时释放信息流素材和请求对象，取消本页定时任务 */
+    @Override protected void onDestroy() {
+        status.removeCallbacks(timeout);
+        container.removeAllViews();
+        if (splash != null) splash.destroy();
+        if (reward != null) reward.destroy();
+        if (interstitial != null) interstitial.destroy();
+        if (banner != null) banner.destroyAd();
+        if (material != null) material.destroy();
+        if (feed != null) feed.destroy();
+        super.onDestroy();
+    }
+}

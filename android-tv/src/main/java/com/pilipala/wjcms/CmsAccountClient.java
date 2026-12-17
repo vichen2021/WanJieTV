@@ -208,7 +208,8 @@ public final class CmsAccountClient {
             InputStream input = connection.getInputStream();
             try {
                 String raw = CmsNoticeClient.readBody(input);
-                if (path.equals(ROOT + "app/app-management/shortcuts"))
+                if (path.equals(ROOT + "app/app-management/shortcuts")
+                        || path.equals(ROOT + "app/ad/config?platform=android-tv"))
                     return CmsNoticeClient.parseObject("{\"items\":" + raw + "}");
                 return CmsNoticeClient.parseObject(raw);
             } catch (JSONException invalid) {

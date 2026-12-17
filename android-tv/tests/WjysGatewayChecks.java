@@ -46,6 +46,9 @@ public final class WjysGatewayChecks {
     }
 
     static final class Gateway implements CmsAccountClient.ConnectionFactory {
+        String ads = "[]";
+        String confirmation = "pending";
+        String adRequest;
         int registrations, logins, sequence, refreshStatus = 401;
         String owner = "42", generated;
         public HttpsURLConnection open(java.net.URL target) {
@@ -54,6 +57,15 @@ public final class WjysGatewayChecks {
                 final String path = target.getPath();
                 public java.io.OutputStream getOutputStream() { return body; }
                 public int getResponseCode() throws java.io.IOException {
+                    if (path.endsWith("/app-ad-error")) {
+                        check(getRequestProperty("Authorization") == null, "anonymous diagnostic");
+                        adRequest = body.toString("UTF-8");
+                        return 204;
+                    }
+                    if (path.contains("/rewarded-video/apex/")) {
+                        check("Bearer access".equals(getRequestProperty("Authorization")), "member-only reward");
+                        adRequest = body.toString("UTF-8");
+                    }
                     if (path.endsWith("/refresh-token")) {
                         if (refreshStatus == 0) throw new java.net.SocketTimeoutException();
                         return refreshStatus;
@@ -68,6 +80,14 @@ public final class WjysGatewayChecks {
                     return 200;
                 }
                 public InputStream getInputStream() {
+                    if (path.endsWith("/ad/config")) {
+                        check("platform=android-tv".equals(target.getQuery()), "TV ad scope");
+                        return new ByteArrayInputStream(ads.getBytes(StandardCharsets.UTF_8));
+                    }
+                    if (path.contains("/rewarded-video/apex/")) {
+                        JSONObject response = new JSONObject().put("userId", "a".repeat(32)).put("status", confirmation).put("rewardMinutes", 15);
+                        return new ByteArrayInputStream(response.toString().getBytes(StandardCharsets.UTF_8));
+                    }
                     JSONObject data = path.endsWith("/info") ? new JSONObject().put("id", owner).put("nick", "电视")
                             : new JSONObject().put("memberId", owner).put("token", "access").put("refreshToken", "r" + ++sequence);
                     return new ByteArrayInputStream(data.toString().getBytes(StandardCharsets.UTF_8));
@@ -98,7 +118,33 @@ public final class WjysGatewayChecks {
         }
         gateway.refreshStatus = 401;
         CmsAccountSession restored = new CmsAccountSession(client, store, "tv");
+    /** 以 TV 的实际网络代码核对 CMS 下发、匿名上报和会员验奖。 */
+    static void checkAds() throws Exception {
+        Gateway gateway = new Gateway();
+        CmsAccountClient client = new CmsAccountClient("https://127.0.0.1:18474", gateway, null, null);
+        check(TvAdSlot.fetch(client, 0) == null, "no fallback");
+        org.json.JSONArray items = new org.json.JSONArray();
+        for (int i = 1; i <= 5; i++) items.put(new JSONObject().put("provider", "ApexAdx").put("initId", "1234")
+                .put("slotId", java.util.UUID.randomUUID().toString()).put("placementId", "00" + i).put("adType", i));
+        gateway.ads = items.toString();
+        int[] order = {4, 5, 3, 2, 1};
+        for (int i = 0; i < order.length; i++) check(TvAdSlot.fetch(client, i).placementId.equals("00" + order[i]), "placement");
+        TvAdSlot slot = TvAdSlot.fetch(client, 0);
+        slot.report(client, "Load", "NoFill", "9902", 123);
+        check(new JSONObject(gateway.adRequest).getString("slotId").equals(slot.slotId), "diagnostic slot");
+        CmsAccountSession session = new CmsAccountSession(client, new Memory(), "android-tv");
+        session.restoreOrRegister();
+        check(slot.begin(client, session).equals("a".repeat(32)), "session user");
+        String request = new JSONObject(gateway.adRequest).getString("requestId");
+        check(slot.confirm(client, session, "order") == 0, "pending");
+        gateway.confirmation = "completed";
+        check(slot.confirm(client, session, "order") == 15, "confirmed");
+        check(new JSONObject(gateway.adRequest).getString("requestId").equals(request), "same reward session");
+        System.out.println("PASS TV dynamic slots, anonymous error and member reward confirmation");
+    }
+
         check("42".equals(restored.restoreOrRegister().id) && gateway.logins == 1, "automatic recovery");
+        checkAds();
         Memory copy = new Memory();
         copy.refresh = store.refresh;
         copy.setup = store.setup;

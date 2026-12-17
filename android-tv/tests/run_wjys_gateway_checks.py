@@ -17,6 +17,6 @@ with tempfile.TemporaryDirectory() as classes:
     subprocess.run([JDK / 'bin' / ('javac' + EXE), '-encoding', 'UTF-8', '-d', classes,
                     '-cp', JSON, SOURCE / 'Json.java', SOURCE / 'Warehouse.java',
                     TV.parent / 'marcomovie/Cms.java', TV.parent / 'marcomovie/RequestScope.java',
-                    *(TV / (name + '.java') for name in CLASSES), TESTS / 'WjysGatewayChecks.java'], check=True)
+                    *(TV / (name + '.java') for name in CLASSES), TESTS.parent / 'ads/java/com/pilipala/wjcms/TvAdSlot.java', TESTS / 'WjysGatewayChecks.java'], check=True)
     subprocess.run([JDK / 'bin' / ('java' + EXE), '-cp', os.pathsep.join((classes, str(JSON))), 'com.pilipala.wjcms.WjysGatewayChecks',
                     '--offline' if sys.argv[1] == '--offline' else str(int(sys.argv[1]))], check=True)
