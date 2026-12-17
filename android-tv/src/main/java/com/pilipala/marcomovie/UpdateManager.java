@@ -54,15 +54,16 @@ final class UpdateManager {
 
     final Connector connector;
 
-    private boolean cmsDistribution;
-    private static final String CMS_UPDATE = "此版本由万界影视独立发布，请通过原下载渠道更新";
+    boolean cmsDistribution;
+    volatile String cmsDownload = "";
+    volatile com.pilipala.wjcms.CmsAppServices.Version cmsVersion;
 
     private UpdateManager(Context c) {
         this(c, c.getSharedPreferences("updates", 0), UpdateManager::open);
         cmsDistribution = com.pilipala.wjcms.CmsNoticeConfig.client(c).isConfigured();
         if (cmsDistribution) {
             available = null;
-            message = CMS_UPDATE;
+            message = "可检查当前电视版本的更新";
         }
     }
 
@@ -130,7 +131,8 @@ final class UpdateManager {
     }
 
     String mode() {
-        return prefs.getString("mode", "notify");
+        String saved = prefs.getString("mode", "notify");
+        return cmsDistribution && "download".equals(saved) ? "notify" : saved;
     }
 
     static String installedVersion(Context c) {
@@ -215,18 +217,12 @@ final class UpdateManager {
     }
 
     void automatic() {
-        if (cmsDistribution) return;
         if (!"off".equals(mode())
                 && System.currentTimeMillis() - prefs.getLong("last_attempt", 0)
                         >= 6 * 60 * 60 * 1000L) check(false);
     }
 
     synchronized void check(boolean manual) {
-        if (cmsDistribution) {
-            message = CMS_UPDATE;
-            changed();
-            return;
-        }
         if (busy) return;
         busy = true;
         cancel = false;
@@ -238,6 +234,22 @@ final class UpdateManager {
         worker.execute(
                 () -> {
                     try {
+                        if (cmsDistribution) {
+                            com.pilipala.wjcms.CmsAppServices service = new com.pilipala.wjcms.CmsAppServices(
+                                    new com.pilipala.wjcms.CmsAccountClient(
+                                            com.pilipala.wjcms.CmsNoticeConfig.origin(context), null, null),
+                                    "android-tv", installedCode(context));
+                            com.pilipala.wjcms.CmsAppServices.Version version = service.version();
+                            if (cancel) throw new InterruptedIOException();
+                            cmsVersion = version;
+                            cmsDownload = version.browserDownload;
+                            message = !version.supported ? "当前电视渠道暂不支持更新"
+                                    : !version.updateAvailable ? "当前已是最新版本"
+                                    : (version.required ? "需要升级至 " : "发现新版 ") + version.name
+                                            + (version.notes.isEmpty() ? "" : "\n" + version.notes)
+                                            + (cmsDownload.isEmpty() ? "\n请通过原下载渠道更新" : "");
+                            return;
+                        }
                         JSONObject data = readRelease(channel);
                         Release r = new Release(data, channel, mobileEdition());
                         if (cancel) throw new InterruptedIOException();

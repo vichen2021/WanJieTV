@@ -39,6 +39,7 @@ public final class CmsNoticeClient {
         public final String intro;
         public final String content;
         public final boolean isTop;
+        public final boolean isForce;
         public final String date;
 
         Notice(JSONObject item) {
@@ -47,6 +48,7 @@ public final class CmsNoticeClient {
             intro = text(item, "intro");
             content = text(item, "content");
             isTop = Boolean.TRUE.equals(item.opt("isTop"));
+            isForce = Boolean.TRUE.equals(item.opt("isForce"));
             String time = text(item, "creationTime");
             date = DATE.matcher(time).matches() ? time.substring(0, 10) : "";
         }

@@ -2,6 +2,8 @@ package com.pilipala.marcomovie;
 
 import android.app.*;
 import android.content.*;
+import com.pilipala.wjcms.CmsAppServices;
+import com.pilipala.wjcms.CmsNoticeClient;
 import android.graphics.*;
 import android.graphics.drawable.*;
 import android.media.*;
@@ -1621,6 +1623,7 @@ public final class MainActivity extends Activity {
                 && TvOfficialNotice.shouldShowOnLaunch(MainActivity.this)) {
             TvOfficialNotice.showFirstLaunchDialog(MainActivity.this);
         }
+        maybeShowCmsStartup();
     }
 
     static boolean startupHomeReady(
@@ -3847,8 +3850,54 @@ public final class MainActivity extends Activity {
         phoneConfig.show();
     }
 
+    private CmsAppServices.Version requiredUpdate;
+    private CmsAppServices.Init startupInfo;
+    private boolean noticesShown;
+
+    /** 等待欢迎页及已有弹窗结束，优先处理当前渠道的强制更新。 */
+    private void maybeShowCmsStartup() {
+        if (!foreground || !layoutReady || privateMode || isFinishing() || isDestroyed()
+                || !hasWindowFocus() || isOwnModalDialogShowing()) return;
+        if (requiredUpdate != null) {
+            CmsAppServices.Version version = requiredUpdate;
+            String message = "请升级至 " + version.name + " 后继续使用。"
+                    + (version.notes.isEmpty() ? "" : "\n" + version.notes)
+                    + (version.browserDownload.isEmpty() ? "\n请通过原下载渠道更新。" : "");
+            AppDialog.Builder builder = new AppDialog.Builder(this).setTitle("需要更新")
+                    .setMessage(message).setNegativeButton("退出应用", (d, w) -> exitApp());
+            if (!version.browserDownload.isEmpty()) builder.setPositiveButton("立即更新", null)
+                    .setDefaultFocusButton(DialogInterface.BUTTON_POSITIVE);
+            AppDialog dialog = builder.create();
+            dialog.setCancelable(false);
+            dialog.setCanceledOnTouchOutside(false);
+            dialog.show();
+            // 默认按钮会先关闭对话框，下载返回或无浏览器时仍需保持强更限制。
+            if (!version.browserDownload.isEmpty()) dialog.getButton(DialogInterface.BUTTON_POSITIVE)
+                    .setOnClickListener(v -> UpdateScreen.openCmsDownload(this, version.browserDownload));
+            return;
+        }
+        if (noticesShown || startupInfo == null || startupInfo.notices.isEmpty()) return;
+        StringBuilder message = new StringBuilder();
+        boolean forced = false;
+        for (CmsNoticeClient.Notice notice : startupInfo.notices) {
+            if (message.length() > 0) message.append("\n\n");
+            message.append(notice.title).append("\n").append(notice.body());
+            forced |= notice.isForce;
+        }
+        AppDialog dialog = new AppDialog.Builder(this).setTitle("应用公告")
+                .setMessage(message.toString()).setPositiveButton("我知道了", null).create();
+        dialog.setCancelable(!forced);
+        dialog.setCanceledOnTouchOutside(!forced);
+        noticesShown = true;
+        dialog.show();
+    }
+
     void reloadOfficialContent() {
-        CmsAccountScreen.services(this).initializeInBackground((origin, raw) -> {
+        CmsAccountScreen.services(this).initializeInBackground(info -> ui.post(() -> {
+            startupInfo = info;
+            if (info.version != null && info.version.required) requiredUpdate = info.version;
+            maybeShowCmsStartup();
+        }), (origin, raw) -> {
             try {
                 Cms.Config official = Cms.parseConfig(raw, origin);
                 ui.post(() -> {
@@ -4666,6 +4715,7 @@ public final class MainActivity extends Activity {
         }
         }
         SourceController.onActivityFocusChanged(this, focus);
+        if (focus) maybeShowCmsStartup();
     }
 
     @Override
@@ -4739,6 +4789,12 @@ public final class MainActivity extends Activity {
                 .listen(
                         () -> {
                             if (updateScreen != null) updateScreen.refresh();
+                            CmsAppServices.Version checked = UpdateManager.get(this).cmsVersion;
+                            if (checked != null && checked.required) {
+                                requiredUpdate = checked;
+                                maybeShowCmsStartup();
+                                return;
+                            }
                             if (foreground
                                     && current != null
                                     && current.home

@@ -90,6 +90,22 @@ public final class WjysGatewayChecks {
                     }
                     JSONObject data = path.endsWith("/info") ? new JSONObject().put("id", owner).put("nick", "电视")
                             : new JSONObject().put("memberId", owner).put("token", "access").put("refreshToken", "r" + ++sequence);
+                    if (path.endsWith("/app/config/init")) {
+                        check(target.getQuery().equals("platform=android-tv&versionCode=1&includeAds=false"), "TV startup");
+                        data = new JSONObject().put("contentService", new JSONObject().put("configPath",
+                                CmsAccountClient.ROOT + "cinema/tvbox/official/android-tv/config"))
+                                .put("version", new JSONObject().put("versionCode", 2).put("hasUpdate", true)
+                                        .put("isForce", true).put("downloadUrl", "https://127.0.0.1:18474/tv.apk"))
+                                .put("notices", new org.json.JSONArray()
+                                        .put(new JSONObject().put("id", "1").put("title", "重要").put("isForce", true))
+                                        .put(new JSONObject().put("id", "1").put("title", "重复").put("isTop", true))
+                                        .put(new JSONObject().put("id", "2").put("title", "普通"))
+                                        .put(new JSONObject().put("id", "3").put("title", "置顶").put("isTop", true).put("intro", "摘要")));
+                    } else if (path.endsWith("/app/version/check")) {
+                        check(target.getQuery().equals("platform=android-tv&versionCode=1"), "TV version");
+                        data = new JSONObject().put("hasUpdate", true).put("versionCode", 2).put("isForce", true)
+                                .put("browserDownloadUrl", "https://external.invalid/download");
+                    }
                     return new ByteArrayInputStream(data.toString().getBytes(StandardCharsets.UTF_8));
                 }
                 public void connect() {}
@@ -102,22 +118,6 @@ public final class WjysGatewayChecks {
         }
     }
 
-    static void offline() throws Exception {
-        Gateway gateway = new Gateway();
-        CmsAccountClient client = new CmsAccountClient("https://127.0.0.1:18474", gateway, null, null);
-        Memory store = new Memory();
-        CmsAccountSession first = new CmsAccountSession(client, store, "tv");
-        first.start(true);
-        check(store.setup.isEmpty(), "private startup");
-        first.restoreOrRegister();
-        for (int status : new int[]{0, 403, 503}) {
-            gateway.refreshStatus = status;
-            CmsAccountSession cold = new CmsAccountSession(client, store, "tv");
-            check(cold.restoreOrRegister() == null && cold.verifiedMemberId().isEmpty(), "unverified");
-            check("电视".equals(cold.displayProfile().nickName) && gateway.logins == 0, "display only");
-        }
-        gateway.refreshStatus = 401;
-        CmsAccountSession restored = new CmsAccountSession(client, store, "tv");
     /** 以 TV 的实际网络代码核对 CMS 下发、匿名上报和会员验奖。 */
     static void checkAds() throws Exception {
         Gateway gateway = new Gateway();
@@ -143,8 +143,36 @@ public final class WjysGatewayChecks {
         System.out.println("PASS TV dynamic slots, anonymous error and member reward confirmation");
     }
 
-        check("42".equals(restored.restoreOrRegister().id) && gateway.logins == 1, "automatic recovery");
+    static void offline() throws Exception {
         checkAds();
+        Gateway gateway = new Gateway();
+        CmsAccountClient client = new CmsAccountClient("https://127.0.0.1:18474", gateway, null, null);
+        Memory store = new Memory();
+        CmsAppServices app = new CmsAppServices(client, "android-tv", 1);
+        String config = app.initialization().officialConfig;
+        check(config.endsWith("/cinema/tvbox/official/android-tv/config"), "TV profile");
+        CmsAppServices.Init init = app.cachedInit();
+        check(init.notices.size() == 2 && init.notices.get(0).isForce && init.notices.get(1).isTop
+                && "摘要".equals(init.notices.get(1).body()), "startup notices and deduplication");
+        check(init.version.required && init.version.browserDownload.endsWith("/tv.apk"), "startup upgrade");
+        check(!new CmsAppServices.Version(new JSONObject().put("versionCode", 1).put("hasUpdate", true)
+                .put("isForce", true), 1, client.originKey()).required, "never force current version");
+        client.fetchPublishedConfig(config);
+        CmsAppServices.Version version = app.version();
+        check(version.required && version.browserDownload.isEmpty(), "force update and reject foreign downloads");
+        CmsAccountSession first = new CmsAccountSession(client, store, "tv");
+        first.start(true);
+        check(store.setup.isEmpty(), "private startup");
+        first.restoreOrRegister();
+        for (int status : new int[]{0, 403, 503}) {
+            gateway.refreshStatus = status;
+            CmsAccountSession cold = new CmsAccountSession(client, store, "tv");
+            check(cold.restoreOrRegister() == null && cold.verifiedMemberId().isEmpty(), "unverified");
+            check("电视".equals(cold.displayProfile().nickName) && gateway.logins == 0, "display only");
+        }
+        gateway.refreshStatus = 401;
+        CmsAccountSession restored = new CmsAccountSession(client, store, "tv");
+        check("42".equals(restored.restoreOrRegister().id) && gateway.logins == 1, "automatic recovery");
         Memory copy = new Memory();
         copy.refresh = store.refresh;
         copy.setup = store.setup;

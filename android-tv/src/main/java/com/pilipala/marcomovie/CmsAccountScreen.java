@@ -184,6 +184,13 @@ final class CmsAccountScreen {
         if (client.originKey().isEmpty()) return null;
         if (session == null || !client.originKey().equals(sessionOrigin)) {
             sessionOrigin = client.originKey();
+            android.content.SharedPreferences preferences = activity.getSharedPreferences("cms_installation", 0);
+            String installation = preferences.getString(sessionOrigin, null);
+            if (installation == null) {
+                installation = java.util.UUID.randomUUID().toString();
+                preferences.edit().putString(sessionOrigin, installation).apply();
+            }
+            client.setInstallationId(installation);
             CmsEncryptedAccountStore store =
                     new CmsEncryptedAccountStore(
                             activity.getApplicationContext(),

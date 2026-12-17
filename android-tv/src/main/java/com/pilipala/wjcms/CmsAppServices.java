@@ -44,8 +44,10 @@ public final class CmsAppServices {
             required = updateAvailable && Boolean.TRUE.equals(data.opt("isForce"));
             name = CmsNoticeClient.text(data, "versionName");
             notes = CmsNoticeClient.text(data, "description");
-            browserDownload = updateAvailable ? sameOriginDownload(origin,
-                    CmsNoticeClient.text(data, "browserDownloadUrl")) : "";
+            // 两种下载地址都限定为同源 HTTPS，浏览器链接优先。
+            String browser = sameOriginDownload(origin, CmsNoticeClient.text(data, "browserDownloadUrl"));
+            browserDownload = !updateAvailable ? "" : !browser.isEmpty() ? browser
+                    : sameOriginDownload(origin, CmsNoticeClient.text(data, "downloadUrl"));
         }
     }
 
@@ -53,8 +55,11 @@ public final class CmsAppServices {
         public final List<Shortcut> shortcuts;
         public final Version version;
         public final String officialConfig;
+        public final List<CmsNoticeClient.Notice> notices;
 
-        Init(List<Shortcut> shortcuts, Version version, String officialConfig) {
+        Init(List<Shortcut> shortcuts, Version version, String officialConfig,
+                List<CmsNoticeClient.Notice> notices) {
+            this.notices = notices;
             this.shortcuts = shortcuts;
             this.version = version;
             this.officialConfig = officialConfig;
@@ -75,9 +80,36 @@ public final class CmsAppServices {
     }
 
     public Init initialization() throws IOException {
-        URL config = CmsNoticeClient.endpoint(client.originKey(), CmsAccountClient.ROOT + "cinema/tvbox/main/config");
+        // 旧网关未发布启动接口时仍能使用原来的 main 配置。
+        String path = CmsAccountClient.ROOT + "cinema/tvbox/main/config";
+        Version version = null;
+        List<Shortcut> links = new ArrayList<>();
+        List<CmsNoticeClient.Notice> notices = new ArrayList<>();
+        try {
+            JSONObject init = client.request("GET", CmsAccountClient.ROOT + "app/config/init?platform="
+                    + platform + "&versionCode=" + installed + "&includeAds=false", null, null, false);
+            JSONObject service = init.optJSONObject("contentService");
+            String expected = CmsAccountClient.ROOT + "cinema/tvbox/official/" + platform + "/config";
+            if (service != null && expected.equals(service.optString("configPath"))) path = expected;
+            JSONObject data = init.optJSONObject("version");
+            if (data != null) version = new Version(data, installed, client.originKey());
+            links = shortcuts(init.optJSONArray("navs"));
+            // 启动仅展示有效的强制或置顶公告，普通公告留在公告列表。
+            JSONArray items = init.optJSONArray("notices");
+            Set<String> seen = new HashSet<>();
+            for (int i = 0; items != null && i < items.length() && notices.size() < 5; i++) {
+                JSONObject item = items.optJSONObject(i);
+                if (item == null) continue;
+                CmsNoticeClient.Notice notice = new CmsNoticeClient.Notice(item);
+                if ((notice.isForce || notice.isTop) && !notice.id.isEmpty()
+                        && !notice.title.isEmpty() && seen.add(notice.id)) notices.add(notice);
+            }
+        } catch (IOException unavailable) {
+            // 启动信息不阻断本地播放和原配置读取。
+        }
+        URL config = CmsNoticeClient.endpoint(client.originKey(), path);
         if (config == null) throw new IOException("Missing CMS gateway");
-        Init snapshot = new Init(new ArrayList<>(), null, config.toExternalForm());
+        Init snapshot = new Init(links, version, config.toExternalForm(), notices);
         cachedInit = snapshot;
         return snapshot;
     }
@@ -107,11 +139,18 @@ public final class CmsAppServices {
     }
 
     public void initializeInBackground(final PublishedConfiguration receiver) {
+        initializeInBackground(null, receiver);
+    }
+
+    /** 启动策略先交给界面，片源请求失败或延迟不影响强更和公告。 */
+    public void initializeInBackground(final java.util.function.Consumer<Init> onInit,
+            final PublishedConfiguration receiver) {
         if (client.originKey().isEmpty()) return;
         STARTUP.execute(new Runnable() {
             @Override public void run() {
                 try {
                     Init info = initialization();
+                    if (onInit != null) onInit.accept(info);
                     if (receiver != null && !info.officialConfig.isEmpty())
                         receiver.received(info.officialConfig, client.fetchPublishedConfig(info.officialConfig));
                 } catch (IOException unavailable) {
@@ -122,14 +161,24 @@ public final class CmsAppServices {
     }
 
     public Version version() throws IOException {
-        throw new IOException("TV uses the installed edition update channel");
+        JSONObject data = client.request("GET", CmsAccountClient.ROOT + "app/version/check?platform="
+                + platform + "&versionCode=" + installed, null, null, false);
+        return new Version(data, installed, client.originKey());
     }
 
     public List<Shortcut> navigation() throws IOException {
         JSONObject reply = client.request("GET", CmsAccountClient.ROOT + "app/app-management/shortcuts", null, null, false);
         JSONArray data = reply.optJSONArray("items");
         if (data == null) throw new IOException("Invalid CMS navigation");
-        return shortcuts(data);
+        List<Shortcut> result = new ArrayList<>();
+        Init snapshot = cachedInit;
+        if (snapshot != null) result.addAll(snapshot.shortcuts);
+        for (Shortcut shortcut : shortcuts(data)) {
+            boolean found = false;
+            for (Shortcut current : result) if (current.destination == shortcut.destination) found = true;
+            if (!found) result.add(shortcut);
+        }
+        return result;
     }
 
     private static String sameOriginDownload(String origin, String candidate) {
@@ -158,10 +207,11 @@ public final class CmsAppServices {
         for (int i = 0; i < Math.min(entries.length(), 100); i++) {
             JSONObject item = entries.optJSONObject(i);
             if (item == null) continue;
-            if (item.optInt("jumpType", -1) != 2) continue;
-            Destination match = destination(CmsNoticeClient.text(item, "pagePath"));
+            boolean navigation = item.optInt("action", -1) == 0;
+            if (!navigation && item.optInt("jumpType", -1) != 2) continue;
+            Destination match = destination(CmsNoticeClient.text(item, navigation ? "url" : "pagePath"));
             if (match == null || seen.contains(match)) continue;
-            String label = CmsNoticeClient.text(item, "title");
+            String label = CmsNoticeClient.text(item, navigation ? "name" : "title");
             if (label.isEmpty() || label.length() > 30) continue;
             seen.add(match);
             shortcuts.add(new Shortcut(match, label));

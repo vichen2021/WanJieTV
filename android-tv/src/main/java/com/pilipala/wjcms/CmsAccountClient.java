@@ -65,6 +65,13 @@ public final class CmsAccountClient {
         }
     }
 
+    private String installationId;
+
+    /** 仅传随机安装编号，不读取硬件标识。 */
+    public void setInstallationId(String id) {
+        installationId = id;
+    }
+
     private final URL origin;
     private final ConnectionFactory factory;
     private final CmsNoticeClient.ConnectionConfigurer configure;
@@ -108,7 +115,7 @@ public final class CmsAccountClient {
     String fetchPublishedConfig(String url) throws IOException {
         URL target = new URL(url);
         String path = target.getPath();
-        if (!path.matches(ROOT + "cinema/tvbox/[a-zA-Z0-9_-]{1,80}/config")
+        if (!path.matches(ROOT + "cinema/tvbox/(?:official/android-tv|[a-zA-Z0-9_-]{1,80})/config")
                 || !url.equals(new URL(origin, path).toExternalForm()))
             throw new IOException("Invalid official content service address");
         HttpsURLConnection connection = factory.open(target);
@@ -134,7 +141,8 @@ public final class CmsAccountClient {
 
     Credentials authenticate(boolean register, String memberName, String password) throws IOException {
         return new Credentials(request("POST", PREFIX + (register ? "register" : "login"), null,
-                fields("memberName", memberName, "password", password), false));
+                fields("memberName", memberName, "password", password, "deviceId", installationId,
+                        "deviceType", installationId == null ? null : "android-tv"), false));
     }
 
     Credentials refresh(String token) throws IOException {

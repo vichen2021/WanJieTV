@@ -55,6 +55,11 @@ final class UpdateScreen {
     private TextView modeValueView;
     private String currentRawNotes = "";
 
+    private static final String CMS_GUIDE =
+            "• 通过星汇影视检查 Android TV 版本。\n"
+                    + "• 有新版时，可用浏览器打开下载页。\n"
+                    + "• 电视未安装浏览器时，请通过原下载渠道更新。";
+
     static final int TV_PREVIEW_MAX_ITEMS = 4;
 
     static final class PreviewNotes {
@@ -159,7 +164,7 @@ final class UpdateScreen {
         heading.setTypeface(null, Typeface.BOLD);
         topNav.addView(heading, new LinearLayout.LayoutParams(0, -2, 1f));
 
-        TextView mirrorBadge = a.text("镜像站优先", 11.5f, 0xff34d399);
+        TextView mirrorBadge = a.text(updates.cmsDistribution ? "星汇影视" : "镜像站优先", 11.5f, 0xff34d399);
         mirrorBadge.setTypeface(null, Typeface.BOLD);
         mirrorBadge.setPadding(a.dp(10), a.dp(4), a.dp(10), a.dp(4));
         mirrorBadge.setBackground(cardSurface(0x2630d158, 0x1a30d158, 999, 0x5534d399));
@@ -274,6 +279,8 @@ final class UpdateScreen {
                                 updates.cancel();
                             } else if (updates.ready()) {
                                 install();
+                            } else if (!updates.cmsDownload.isEmpty()) {
+                                openCmsDownload(a, updates.cmsDownload);
                             } else if (updates.available != null) {
                                 updates.download();
                             } else {
@@ -381,7 +388,7 @@ final class UpdateScreen {
         modeRow.addView(modeValueView, new LinearLayout.LayoutParams(-2, -2));
         modeRow.setOnClickListener(
                 v -> {
-                    if (!tv) {
+                    if (!tv && !updates.cmsDistribution) {
                         String[] modes = {"notify", "download", "off"};
                         String[] labels = {"自动检查并提醒（推荐）", "自动下载后提醒", "仅手动检查"};
                         int cur =
@@ -408,7 +415,7 @@ final class UpdateScreen {
                 new LinearLayout.LayoutParams(-1, Math.max(1, a.dp(0.6f)));
         divLp1.leftMargin = a.dp(18);
         divLp1.rightMargin = a.dp(18);
-        groupCard.addView(rowDiv1, divLp1);
+        if (!updates.cmsDistribution) groupCard.addView(rowDiv1, divLp1);
 
         // Row 2: Manual Install Ready Package (if downloaded) or Release Notes Dialog
         LinearLayout installRow = a.row();
@@ -442,7 +449,7 @@ final class UpdateScreen {
         TextView installHint = a.text("覆盖升级保留全部数据  ›", 13f, MainActivity.MUTED);
         installRow.addView(installHint, new LinearLayout.LayoutParams(-2, -2));
         installRow.setOnClickListener(v -> install());
-        groupCard.addView(installRow, new LinearLayout.LayoutParams(-1, -2));
+        if (!updates.cmsDistribution) groupCard.addView(installRow, new LinearLayout.LayoutParams(-1, -2));
 
         View rowDiv2 = new View(a);
         rowDiv2.setBackgroundColor(0x16ffffff);
@@ -459,7 +466,7 @@ final class UpdateScreen {
         TextView sourceTitle = a.text("下载线路优先级", 15f, MainActivity.WHITE);
         sourceTitle.setTypeface(null, Typeface.BOLD);
         sourceRow.addView(sourceTitle, new LinearLayout.LayoutParams(0, -2, 1f));
-        TextView sourceVal = a.text("镜像站优先 · GitHub 备用", 13f, 0xff34d399);
+        TextView sourceVal = a.text(updates.cmsDistribution ? "星汇影视" : "镜像站优先 · GitHub 备用", 13f, 0xff34d399);
         sourceRow.addView(sourceVal, new LinearLayout.LayoutParams(-2, -2));
         groupCard.addView(sourceRow, new LinearLayout.LayoutParams(-1, -2));
 
@@ -468,7 +475,7 @@ final class UpdateScreen {
         a.gap(a.body, 14);
         TextView footer =
                 a.text(
-                        "各平台版本独立推进。检查更新与下载安装包均优先连接镜像站（marcotv.wlj9919.top），不可用时自动无缝回退至 GitHub 官方源。安装前自动核验 SHA-256 摘要与开发者签名。",
+                        updates.cmsDistribution ? CMS_GUIDE : "各平台版本独立推进。检查更新与下载安装包均优先连接镜像站（marcotv.wlj9919.top），不可用时自动无缝回退至 GitHub 官方源。安装前自动核验 SHA-256 摘要与开发者签名。",
                         12f,
                         MainActivity.MUTED);
         footer.setPadding(a.dp(6), 0, a.dp(6), a.dp(16));
@@ -489,7 +496,7 @@ final class UpdateScreen {
         heading.setTypeface(null, Typeface.BOLD);
         titleRow.addView(heading, new LinearLayout.LayoutParams(0, -2, 1f));
 
-        TextView mirrorBadge = a.text("镜像站优先 · 自动校验签名", 12f, 0xff34d399);
+        TextView mirrorBadge = a.text(updates.cmsDistribution ? "星汇影视 · 电视版" : "镜像站优先 · 自动校验签名", 12f, 0xff34d399);
         mirrorBadge.setTypeface(null, Typeface.BOLD);
         mirrorBadge.setPadding(a.dp(12), a.dp(5), a.dp(12), a.dp(5));
         mirrorBadge.setBackground(cardSurface(0x2630d158, 0x1a30d158, 999, 0x5534d399));
@@ -589,6 +596,8 @@ final class UpdateScreen {
                                 updates.cancel();
                             } else if (updates.ready()) {
                                 install();
+                            } else if (!updates.cmsDownload.isEmpty()) {
+                                openCmsDownload(a, updates.cmsDownload);
                             } else if (updates.available != null) {
                                 updates.download();
                             } else {
@@ -798,9 +807,9 @@ final class UpdateScreen {
         installRow.setOnClickListener(v -> install());
         LinearLayout.LayoutParams instLp = new LinearLayout.LayoutParams(0, -2, 1f);
         instLp.rightMargin = a.dp(8);
-        bottomStrip.addView(installRow, instLp);
+        if (!updates.cmsDistribution) bottomStrip.addView(installRow, instLp);
 
-        TextView sourceVal = a.text("线路：镜像站优先 · GitHub 备用", 12f, 0xff34d399);
+        TextView sourceVal = a.text(updates.cmsDistribution ? "下载方式：浏览器" : "线路：镜像站优先 · GitHub 备用", 12f, 0xff34d399);
         sourceVal.setPadding(a.dp(10), 0, a.dp(10), 0);
         bottomStrip.addView(sourceVal, new LinearLayout.LayoutParams(-2, -2));
 
@@ -816,9 +825,9 @@ final class UpdateScreen {
         secondaryActionBtn.setNextFocusLeftId(primaryBtn.getId());
         secondaryActionBtn.setNextFocusRightId(viewAllNotesBtn.getId());
         secondaryActionBtn.setNextFocusDownId(modeRow.getId());
-        viewAllNotesBtn.setNextFocusDownId(installRow.getId());
+        viewAllNotesBtn.setNextFocusDownId(updates.cmsDistribution ? modeRow.getId() : installRow.getId());
         modeRow.setNextFocusUpId(primaryBtn.getId());
-        modeRow.setNextFocusRightId(installRow.getId());
+        if (!updates.cmsDistribution) modeRow.setNextFocusRightId(installRow.getId());
         modeRow.setNextFocusDownId(donateCard.getId());
         installRow.setNextFocusLeftId(modeRow.getId());
         installRow.setNextFocusUpId(viewAllNotesBtn.getId());
@@ -837,7 +846,7 @@ final class UpdateScreen {
         String versionTitle =
                 rel != null && rel.version != null && !rel.version.trim().isEmpty()
                         ? "版本 " + rel.version + " 完整更新内容"
-                        : "版本特性与安全保障";
+                        : updates.cmsDistribution ? "电视版更新说明" : "版本特性与安全保障";
         CharSequence fullNotes =
                 (currentRawNotes != null && !currentRawNotes.trim().isEmpty())
                         ? buildStyledNotes(currentRawNotes)
@@ -920,8 +929,18 @@ final class UpdateScreen {
         }
 
         currentRawNotes = (rel != null && rel.notes != null) ? rel.notes : "";
+        if (updates.cmsDistribution) {
+            currentRawNotes = updates.cmsVersion != null && updates.cmsVersion.updateAvailable
+                            && !updates.cmsVersion.notes.isEmpty()
+                    ? updates.cmsVersion.notes : CMS_GUIDE;
+        }
         if (notesHeading != null && notesBody != null) {
-            if (rel != null && rel.notes != null && !rel.notes.trim().isEmpty()) {
+            if (updates.cmsDistribution) {
+                notesHeading.setText(currentRawNotes.equals(CMS_GUIDE) ? "电视版更新说明" : "新版更新内容");
+                if (notesCountBadge != null) notesCountBadge.setVisibility(View.GONE);
+                notesBody.setText(currentRawNotes);
+                if (viewAllNotesBtn != null) viewAllNotesBtn.setText("查看完整说明  ›");
+            } else if (rel != null && rel.notes != null && !rel.notes.trim().isEmpty()) {
                 if (tv) {
                     PreviewNotes preview = buildPreviewData(rel.notes, TV_PREVIEW_MAX_ITEMS);
                     notesHeading.setText("版本 " + rel.version + " 更新亮点");
@@ -961,8 +980,9 @@ final class UpdateScreen {
         if (primaryBtn != null && secondaryActionBtn != null) {
             String relVer = rel != null ? rel.version : null;
             primaryBtn.setText(
-                    resolvePrimaryButtonLabel(updates.busy, updates.ready(), relVer, tv));
-            boolean showSecondary = !updates.busy && rel != null;
+                    !updates.busy && !updates.cmsDownload.isEmpty() ? "浏览器下载新版"
+                            : resolvePrimaryButtonLabel(updates.busy, updates.ready(), relVer, tv));
+            boolean showSecondary = !updates.busy && (rel != null || !updates.cmsDownload.isEmpty());
             if (showSecondary) {
                 secondaryActionBtn.setText("重新检查");
                 secondaryActionBtn.setVisibility(View.VISIBLE);
@@ -1107,12 +1127,16 @@ final class UpdateScreen {
     }
 
     void mode() {
-        String[] modes = {"notify", "download", "off"};
+        String[] modes = updates.cmsDistribution ? new String[] {"notify", "off"}
+                : new String[] {"notify", "download", "off"};
         new AppDialog.Builder(a)
                 .setTitle("更新方式")
-                .setMessage("自动检查至少间隔六小时，仅在应用首页运行时发起。播放过程中不弹出更新窗口；安装始终由你确认。")
+                .setMessage(updates.cmsDistribution
+                        ? "自动检查至少间隔六小时。启动时仍会获取必要的更新提示。"
+                        : "自动检查至少间隔六小时，仅在应用首页运行时发起。播放过程中不弹出更新窗口；安装始终由你确认。")
                 .setSingleChoiceItems(
-                        new String[] {"自动检查并提醒", "自动下载后提醒", "仅手动检查"},
+                        updates.cmsDistribution ? new String[] {"自动检查并提醒", "仅手动检查"}
+                                : new String[] {"自动检查并提醒", "自动下载后提醒", "仅手动检查"},
                         java.util.Arrays.asList(modes).indexOf(updates.mode()),
                         (d, n) -> {
                             updates.setMode(modes[n]);
@@ -1242,6 +1266,15 @@ final class UpdateScreen {
     static boolean shouldPreferDirectInstallOnTv(
             boolean tvDevice, boolean canRequestPackageInstalls) {
         return tvDevice && !canRequestPackageInstalls;
+    }
+
+    /** 版本页和启动强更共用浏览器跳转及无浏览器提示。 */
+    static void openCmsDownload(MainActivity a, String url) {
+        try {
+            a.startActivity(new Intent(Intent.ACTION_VIEW, Uri.parse(url)));
+        } catch (android.content.ActivityNotFoundException missing) {
+            android.widget.Toast.makeText(a, "未安装浏览器，请通过原下载渠道更新", android.widget.Toast.LENGTH_LONG).show();
+        }
     }
 
     void install() {
