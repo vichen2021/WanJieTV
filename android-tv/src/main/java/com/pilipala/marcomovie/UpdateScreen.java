@@ -1373,24 +1373,24 @@ final class UpdateScreen {
         if (confirmBtn != null) confirmBtn.requestFocus();
     }
 
-    static Intent installIntent() {
+    static Intent installIntent(android.content.Context context) {
         Intent intent =
                 new Intent(Intent.ACTION_INSTALL_PACKAGE)
                         .setDataAndType(
-                                UpdateApkProvider.URI, "application/vnd.android.package-archive")
+                                UpdateApkProvider.releaseUri(context), "application/vnd.android.package-archive")
                         .addFlags(Intent.FLAG_GRANT_READ_URI_PERMISSION)
                         .putExtra(Intent.EXTRA_RETURN_RESULT, true);
-        intent.setClipData(ClipData.newRawUri("星汇影视 update", UpdateApkProvider.URI));
+        intent.setClipData(ClipData.newRawUri("星汇影视 update", UpdateApkProvider.releaseUri(context)));
         return intent;
     }
 
-    static Intent viewInstallIntent() {
+    static Intent viewInstallIntent(android.content.Context context) {
         Intent intent =
                 new Intent(Intent.ACTION_VIEW)
                         .setDataAndType(
-                                UpdateApkProvider.URI, "application/vnd.android.package-archive")
+                                UpdateApkProvider.releaseUri(context), "application/vnd.android.package-archive")
                         .addFlags(Intent.FLAG_GRANT_READ_URI_PERMISSION);
-        intent.setClipData(ClipData.newRawUri("星汇影视 update", UpdateApkProvider.URI));
+        intent.setClipData(ClipData.newRawUri("星汇影视 update", UpdateApkProvider.releaseUri(context)));
         return intent;
     }
 
@@ -1398,7 +1398,7 @@ final class UpdateScreen {
         List<String> order = installActionOrder(Build.VERSION.SDK_INT);
         for (String action : order) {
             Intent intent =
-                    Intent.ACTION_VIEW.equals(action) ? viewInstallIntent() : installIntent();
+                    Intent.ACTION_VIEW.equals(action) ? viewInstallIntent(a) : installIntent(a);
             try {
                 a.startActivityForResult(intent, INSTALL);
                 return true;
@@ -1406,7 +1406,7 @@ final class UpdateScreen {
             }
         }
         try {
-            Intent detached = viewInstallIntent().addFlags(Intent.FLAG_ACTIVITY_NEW_TASK);
+            Intent detached = viewInstallIntent(a).addFlags(Intent.FLAG_ACTIVITY_NEW_TASK);
             a.startActivity(detached);
             return true;
         } catch (RuntimeException ignored) {

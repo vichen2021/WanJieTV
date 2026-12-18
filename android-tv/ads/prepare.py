@@ -87,14 +87,8 @@ app = root.find('application')
 tools = 'http://schemas.android.com/tools'
 ET.register_namespace('tools', tools)
 app.set('{' + tools + '}replace', 'android:label,android:allowBackup')
-app.set(a + 'label', '星汇影视 · 广告测试')
 app.find('provider').set(a + 'authorities', '${applicationId}.updates')
-main = app.find('activity')
-launcher = main.find('intent-filter')
-main.remove(launcher)
-launcher.attrib.clear()
-menu = ET.SubElement(app, 'activity', {a+'name': '.TvAdsActivity', a+'exported': 'true', a+'screenOrientation': 'landscape'})
-menu.append(launcher)
+ET.SubElement(app, 'activity', {a+'name': '.TvAdsActivity', a+'exported': 'false', a+'screenOrientation': 'landscape'})
 ET.SubElement(app, 'activity', {a+'name': '.TvAdPreview', a+'exported': 'false', a+'screenOrientation': 'landscape'})
 for provider, suffix, xml in [('com.bytedance.sdk.openadsdk.TTFileProvider', 'TTFileProvider', 'file_paths'),
                               ('com.qq.e.comm.GDTFileProvider', 'gdt.fileprovider', 'gdt_file_path')]:

@@ -14,7 +14,7 @@ def main():
         raise SystemExit("MARCOMOVIE_SIGNING_KEY must point to the existing TV signing key")
     os.environ["WJ_CMS_ORIGIN"] = origin
     import build_android_tv as build
-    result = build.main()
+    result = build.main(application_id="com.bj.qmj.xh")
     with zipfile.ZipFile(build.DIST / result["apk"]) as apk:
         if apk.read("assets/wj_cms_origin.txt").decode("utf-8") != origin:
             raise RuntimeError("Packaged CMS origin does not match the requested backend")

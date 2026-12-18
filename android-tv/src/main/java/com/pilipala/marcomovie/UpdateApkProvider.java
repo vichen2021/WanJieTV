@@ -12,15 +12,16 @@ import java.io.*;
 
 /** Grants the system installer read access to exactly one verified cache file, never arbitrary paths. */
 public final class UpdateApkProvider extends ContentProvider {
-    static final String AUTHORITY = "com.pilipala.marcomovie.updates";
-    static final Uri URI = Uri.parse("content://" + AUTHORITY + "/release.apk");
+    static Uri releaseUri(Context context) {
+        return Uri.parse("content://" + context.getPackageName() + ".updates/release.apk");
+    }
 
     public boolean onCreate() {
         return true;
     }
 
     private File file(Uri uri) {
-        if (!URI.equals(uri)) throw new IllegalArgumentException("Unknown update URI");
+        if (!releaseUri(getContext()).equals(uri)) throw new IllegalArgumentException("Unknown update URI");
         return new File(getContext().getCacheDir(), "updates/release.apk");
     }
 

@@ -279,22 +279,22 @@ public final class UpdateProbe extends Instrumentation {
             manager = null;
             UpdateApkProvider provider = new UpdateApkProvider();
             android.content.pm.ProviderInfo info = new android.content.pm.ProviderInfo();
-            info.authority = UpdateApkProvider.AUTHORITY;
+            info.authority = UpdateApkProvider.releaseUri(context).getAuthority();
             provider.attachInfo(context, info);
             check(
                     "provider_mime",
-                    provider.getType(UpdateApkProvider.URI)
+                    provider.getType(UpdateApkProvider.releaseUri(context))
                             .equals("application/vnd.android.package-archive"));
-            rejected("provider_rejects_write", () -> provider.openFile(UpdateApkProvider.URI, "w"));
+            rejected("provider_rejects_write", () -> provider.openFile(UpdateApkProvider.releaseUri(context), "w"));
             rejected(
                     "provider_rejects_other_path",
                     () ->
                             provider.getType(
                                     android.net.Uri.parse(
                                             "content://"
-                                                    + UpdateApkProvider.AUTHORITY
+                                                    + UpdateApkProvider.releaseUri(context).getAuthority()
                                                     + "/../config.json")));
-            Intent install = UpdateScreen.installIntent();
+            Intent install = UpdateScreen.installIntent(context);
             check(
                     "installer_read_grant",
                     (install.getFlags() & Intent.FLAG_GRANT_READ_URI_PERMISSION) != 0

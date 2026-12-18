@@ -23,8 +23,15 @@ public final class CmsAccountClient {
         public final boolean expired;
         public final boolean rejected;
 
+        public final int httpStatus;
+
         Failure(boolean expired, boolean rejected) {
+            this(expired, rejected, 0);
+        }
+
+        Failure(boolean expired, boolean rejected, int status) {
             super("CMS account request failed");
+            this.httpStatus = status;
             this.expired = expired;
             this.rejected = rejected;
         }
@@ -186,8 +193,10 @@ public final class CmsAccountClient {
             connection.setInstanceFollowRedirects(false);
             connection.setRequestProperty("X-CMS-Client", "wjys-app");
             connection.setUseCaches(false);
-            connection.setConnectTimeout(5000);
-            connection.setReadTimeout(5000);
+            int timeout = path.equals(ROOT + "app/ad/config?platform=android-tv")
+                    || path.startsWith(ROOT + "member/rewarded-video/apex/") ? 15000 : 5000;
+            connection.setConnectTimeout(timeout);
+            connection.setReadTimeout(timeout);
             connection.setRequestProperty("Accept", "application/json");
             connection.setRequestProperty("Connection", "close");
             if (bearer != null) connection.setRequestProperty("Authorization", "Bearer " + bearer);
@@ -208,10 +217,10 @@ public final class CmsAccountClient {
             }
             int status = connection.getResponseCode();
             if (status == 204 && noContent) return null;
-            if (status == 401) throw new Failure(bearer != null || path.equals(PREFIX + "refresh-token"), true);
-            if (status == 403) throw new Failure(false, false);
+            if (status == 401) throw new Failure(bearer != null || path.equals(PREFIX + "refresh-token"), true, status);
+            if (status == 403) throw new Failure(false, false, status);
             if (status != 200) {
-                throw new Failure(false, status >= 400 && status < 500 && status != 429);
+                throw new Failure(false, status >= 400 && status < 500 && status != 429, status);
             }
             InputStream input = connection.getInputStream();
             try {

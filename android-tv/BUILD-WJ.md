@@ -1,6 +1,6 @@
 # 星汇 TV 二开包构建
 
-二开包使用 `python -X utf8 scripts/build_wj_android_tv.py`。
+星汇影视正式包名为 `com.bj.qmj.xh`。二开包使用 `python -X utf8 scripts/build_wj_android_tv.py`。
 必须提供 `WJ_CMS_ORIGIN`（已联调的 HTTPS 后端地址）和 `MARCOMOVIE_SIGNING_KEY`（原 TV 签名文件），并配置原有 JDK、Android build-tools 与 NDK 环境。签名密码按既有 `MARCOMOVIE_KEY_PASSWORD` 配置传入，不写入仓库。
 
 该入口在缺少后端地址或签名文件时直接失败，并在打包后校验 APK 内的后端地址。上游 `build_android_tv.py` 仍可生成不连接 CMS 的通用包，不能用它的无配置默认值交付二开客户端。

@@ -75,7 +75,10 @@ public final class TvAdPreview extends Activity {
                 }
                 runOnUiThread(this::initialize);
             } catch (IOException | JSONException unavailable) {
-                runOnUiThread(() -> complete(slot == null ? "获取 CMS 广告配置失败" : "无法创建激励会话，请检查会员登录和奖励配置"));
+                String reason = unavailable instanceof CmsAccountClient.Failure && ((CmsAccountClient.Failure) unavailable).httpStatus > 0
+                        ? "HTTP " + ((CmsAccountClient.Failure) unavailable).httpStatus
+                        : unavailable instanceof java.net.SocketTimeoutException ? "网络超时" : unavailable.getClass().getSimpleName();
+                runOnUiThread(() -> complete((slot == null ? "获取广告配置失败 · " : "创建激励会话失败 · ") + reason));
             }
         });
     }
@@ -87,12 +90,12 @@ public final class TvAdPreview extends Activity {
         started = SystemClock.elapsedRealtime();
         status.postDelayed(timeout, slot.format == TvAdSlot.Format.Splash ? 5000 : 15000);
         ApexAdx sdk = ApexAdx.getInstance();
-        sdk.setDebugEnabled(false);
+        sdk.setDebugEnabled(true);
         sdk.initialize(getApplication(), slot.appId, new ApexAdxInitListener() {
-            /** 禁用个性化，测试请求不带 CMS 身份 */
+            /** 按本次联调选择设置个性化推荐 */
             @Override public void onInitSuccess() {
                 if (isFinishing() || isDestroyed()) return;
-                sdk.setPersonalizedAdvertisingEnabled(false);
+                sdk.setPersonalizedAdvertisingEnabled(getIntent().getBooleanExtra("personalized", false));
                 status.setText("正在加载广告，按返回键取消");
                 stage = "Load";
                 switch (slot.format) {

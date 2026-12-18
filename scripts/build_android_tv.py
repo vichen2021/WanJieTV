@@ -58,7 +58,7 @@ def build_tv_python_runtime():
     return native_libs, assets
 
 
-def main():
+def main(application_id='com.pilipala.marcomovie'):
     from prepare_python_html import verify as verify_python_html
     verify_python_html()
     from prepare_python_modules import verify as verify_python_modules
@@ -174,6 +174,8 @@ def main():
     tv_xml = (SRC / 'AndroidManifest.xml').read_text(encoding='utf-8')
     tv_xml = re.sub(r'android:versionCode="[^"]+"', f'android:versionCode="{version_code}"', tv_xml)
     tv_xml = re.sub(r'android:versionName="[^"]+"', f'android:versionName="{version}"', tv_xml)
+    tv_xml = tv_xml.replace('android:authorities="com.pilipala.marcomovie.updates"',
+                            f'android:authorities="{application_id}.updates"')
     tv_manifest.write_text(tv_xml, encoding='utf-8')
 
     run(exe(SDK, 'aapt2'), 'compile', '--dir', SRC / 'res', '-o', BUILD / 'resources.zip')
@@ -193,6 +195,7 @@ def main():
         exe(SDK, 'aapt2'), 'link',
         '-o', BUILD / 'resources.apk',
         '--manifest', tv_manifest,
+        '--rename-manifest-package', application_id,
         '-I', android_jar,
         '-A', SRC / 'assets',
         '-A', cms_config_assets(BUILD),
@@ -277,6 +280,8 @@ def main():
     (DIST / (apk.name + '.sha256')).write_text(digest + '  ' + apk.name + '\n', encoding='ascii')
     compatibility_alias(apk, version, 'tv')
     (BUILD / 'apk-signature.txt').write_text(signature, encoding='utf-8')
+    if f"package: name='{application_id}'" not in badging:
+        raise RuntimeError('Unexpected TV APK application ID')
     (BUILD / 'apk-badging.txt').write_text(badging, encoding='utf-8')
 
     result = {
@@ -288,7 +293,7 @@ def main():
         'signature_verified': True,
         'signer_sha256': signer_sha256,
         'zipalign_verified': True,
-        'package': 'com.pilipala.marcomovie',
+        'package': application_id,
         'version': version,
         'version_code': version_code,
         'git_commit': git_commit,
