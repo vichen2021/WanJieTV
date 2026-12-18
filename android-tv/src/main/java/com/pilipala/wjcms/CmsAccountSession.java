@@ -47,6 +47,7 @@ public final class CmsAccountSession {
     private CmsAccountClient.Profile signIn(CmsAccountClient.Credentials credentials, String recovery) throws IOException {
         CmsAccountClient.Profile current = client.profile(credentials.access);
         if (!current.id.equals(credentials.memberId)) throw new CmsAccountClient.Failure(false, true);
+        clearPageAds();
         adopt(credentials, current, recovery);
         store.write(SETUP, COMPLETE);
         profile = current;
@@ -55,6 +56,67 @@ public final class CmsAccountSession {
 
     /** Display only. Library ownership always requires verifiedMemberId(). */
     public CmsAccountClient.Profile displayProfile() { return display; }
+
+    // 账号工作队列读写，启动只读本地，登录恢复后再刷新。Store 已按 CMS 地址隔离并加密。
+    private static final String AD_CACHE = "tv_page_ads";
+    private int adVersion = -1;
+    private volatile JSONObject pageAds;
+    private volatile long adExpiresAt;
+
+    public JSONObject restorePageAds(int version) {
+        adVersion = version;
+        hasSession();
+        String saved = store.read(AD_CACHE);
+        if (saved == null || saved.isEmpty()) return null;
+        try {
+            JSONObject local = new JSONObject(saved);
+            if (local.getInt("version") == version && local.getString("owner").equals(display == null ? "" : display.id)) {
+                adExpiresAt = local.getLong("expires");
+                pageAds = local.getJSONObject("config");
+                return cachedPageAds();
+            }
+        } catch (org.json.JSONException invalid) {
+            // 损坏的缓存按首次启动处理。
+        }
+        clearPageAds();
+        return null;
+    }
+
+    public JSONObject cachedPageAds() {
+        return System.currentTimeMillis() < adExpiresAt ? pageAds : null;
+    }
+
+    public void clearPageAds() {
+        pageAds = null;
+        store.write(AD_CACHE, "");
+    }
+
+    JSONObject pageAdConfig() throws IOException {
+        JSONObject config = cachedPageAds();
+        if (config == null) config = refreshPageAds();
+        return config;
+    }
+
+    private JSONObject refreshPageAds() throws IOException {
+        JSONObject config = adConfig();
+        long expires = System.currentTimeMillis() + 3_600_000L;
+        try {
+            JSONObject local = new JSONObject().put("version", adVersion).put("expires", expires)
+                    .put("owner", display == null ? "" : display.id).put("config", config);
+            store.write(AD_CACHE, local.toString());
+        } catch (org.json.JSONException invalid) {
+            throw new IOException(invalid);
+        }
+        adExpiresAt = expires;
+        pageAds = config;
+        return config;
+    }
+
+    JSONObject adConfig() throws IOException {
+        String path = CmsAccountClient.ROOT + "app/ad/config?platform=android-tv&switches=true";
+        return hasSession() ? authorized(token -> client.request("GET", path, token, null, false))
+                : client.request("GET", path, null, null, false);
+    }
 
     public synchronized boolean hasSession() {
         if (refresh == null) {
@@ -87,6 +149,7 @@ public final class CmsAccountSession {
             @Override public void run() {
                 try {
                     restoreOrRegister();
+                    if (adVersion >= 0) refreshPageAds();
                 } catch (IOException unavailable) {
                     // Interactive account actions remain available for retry.
                 }
@@ -192,6 +255,8 @@ public final class CmsAccountSession {
     private CmsAccountClient.Profile verifiedProfile() throws IOException {
         CmsAccountClient.Profile current = client.profile(access);
         if (display != null && !current.id.equals(display.id)) throw new CmsAccountClient.Failure(true, true);
+        if (display != null && (!current.groupName.equals(display.groupName)
+                || (profile != null && !current.endTime.equals(profile.endTime)))) clearPageAds();
         if (display == null || !current.nickName.equals(display.nickName) || !current.groupName.equals(display.groupName)) {
             save(refresh, current, generated);
         }
@@ -273,6 +338,7 @@ public final class CmsAccountSession {
     private synchronized boolean clear() {
         display = null;
         generated = "";
+        clearPageAds();
         refresh = "";
         access = "";
         profile = null;

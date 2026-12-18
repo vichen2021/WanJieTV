@@ -729,6 +729,7 @@ public final class GlobalSearchScreen implements AutoCloseable {
             a.homeDock = retainedDock;
             a.homeAmbient = null;
             a.presentRoot(retainedRoot, true);
+            if (a.pageAds != null) a.pageAds.banner(tvRightPanel);
             a.watchRootLayout(retainedRoot);
             hideCollapseReminderBubble(false);
             updateResultHeader();
@@ -1501,6 +1502,7 @@ public final class GlobalSearchScreen implements AutoCloseable {
         resultBody.setClipChildren(false);
         resultBody.setClipToPadding(false);
         right.addView(resultBody, new LinearLayout.LayoutParams(-1, 0, 1));
+        if (a.pageAds != null) a.pageAds.banner(right);
 
         // 1) Recent Searches + Trending Recommendations Scroll Container (empty query state)
         tvRecentScroll = new TvScrollView(a);

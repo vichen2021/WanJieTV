@@ -61,11 +61,11 @@ public final class TvAdPreview extends Activity {
         String origin = CmsNoticeConfig.origin(this);
         if (origin.isEmpty()) { complete("联调包未配置 CMS 网关"); return; }
         client = new CmsAccountClient(origin, null, null);
-        if (TvAdSlot.Format.values()[index] == TvAdSlot.Format.Reward) session = CmsAccountScreen.session(this);
+        session = CmsAccountScreen.session(this);
         status.setText("正在获取 CMS 广告位");
         CmsAccountSession.enqueue(() -> {
             try {
-                slot = TvAdSlot.fetch(client, index);
+                slot = TvAdSlot.fetch(session, index, true);
                 if (slot == null) { runOnUiThread(() -> complete("CMS 未启用此广告位或配置不完整")); return; }
                 if (slot.format == TvAdSlot.Format.Reward) {
                     if (session == null || !session.hasSession()) {
@@ -235,10 +235,17 @@ public final class TvAdPreview extends Activity {
         interstitial = new ApexAdxInterstitial(this, request, new ApexAdxInterstitialListener() {
             /** 仅在预览仍有效时展示 */
             @Override public void onInterstitialAdLoadSuccess(String pid) {
-                if (!isFinishing() && !isDestroyed()) { stage = "Show"; interstitial.show(null); }
+                if (isFinishing() || isDestroyed()) {
+                    AppLog.i("TvInterstitial", "preview loaded, skipped: page closed");
+                    return;
+                }
+                stage = "Show";
+                AppLog.i("TvInterstitial", "preview loaded, calling show");
+                interstitial.show(null);
+                AppLog.i("TvInterstitial", "preview show returned");
             }
             /** 播放后取消请求超时 */
-            @Override public void onInterstitialAdPlayStart() { shown(); }
+            @Override public void onInterstitialAdPlayStart() { AppLog.i("TvInterstitial", "preview play started"); shown(); }
             /** 等待关闭回调再返回 */
             @Override public void onInterstitialAdPlayEnd() {}
             /** 点击由广告 SDK 处理 */
@@ -250,6 +257,7 @@ public final class TvAdPreview extends Activity {
             /** 返回播放错误码 */
             @Override public void onInterstitialAdPlayError(ApexAdxError e, String pid) { failed("Play", e); }
         });
+        AppLog.i("TvInterstitial", "preview load requested");
         interstitial.loadInterstitialAd();
     }
 

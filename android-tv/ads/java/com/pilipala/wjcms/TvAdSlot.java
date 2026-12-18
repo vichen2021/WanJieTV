@@ -23,9 +23,17 @@ public final class TvAdSlot {
     }
 
     /** 按服务端平台优先级取第一条完整配置，不使用本地默认 ID。 */
-    public static TvAdSlot fetch(CmsAccountClient client, int index) throws IOException, JSONException {
-        JSONArray items = client.request("GET", CmsAccountClient.ROOT + "app/ad/config?platform=android-tv",
-                null, null, false).getJSONArray("items");
+    public static TvAdSlot fetch(CmsAccountSession session, int index, boolean preview) throws IOException, JSONException {
+        if (session == null) return null;
+        return select(preview ? session.adConfig() : session.pageAdConfig(), index);
+    }
+
+    public static TvAdSlot select(JSONObject config, int index) throws JSONException {
+        if (config == null) return null;
+        // 老版网关只返回已启用的平台和广告位数组。
+        if (config.has("adsEnabled") && (!config.getBoolean("adsEnabled") || !config.getJSONObject("typeEnabled")
+                .optBoolean(Format.values()[index].name().toLowerCase(java.util.Locale.ROOT)))) return null;
+        JSONArray items = config.getJSONArray("items");
         for (int i = 0; i < items.length(); i++) {
             JSONObject item = items.getJSONObject(i);
             if (item.optInt("adType") == TYPES[index] && "apexadx".equalsIgnoreCase(item.optString("provider"))

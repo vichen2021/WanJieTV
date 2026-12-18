@@ -469,6 +469,10 @@ final class TvCacheManager {
     static CleanOutcome cleanManual(MainActivity a, String category) {
         if (a == null) return new CleanOutcome(0, 0L, 0L, "清理失败");
         String cat = category == null || category.trim().isEmpty() ? CATEGORY_ALL : category.trim();
+        if (CATEGORY_ALL.equals(cat) && a.pageAds != null) {
+            com.pilipala.wjcms.CmsAccountSession session = CmsAccountScreen.session(a);
+            if (session != null) com.pilipala.wjcms.CmsAccountSession.enqueue(session::clearPageAds);
+        }
         if (CATEGORY_ALL.equals(cat) || CATEGORY_IMAGES.equals(cat)) {
             try {
                 if (a.images != null) a.images.evictAll();

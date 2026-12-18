@@ -29,6 +29,7 @@ final class CmsLibraryScreen {
 
     static void show(MainActivity a, boolean history) {
         a.renderPage("", "");
+        if (a.pageAds != null) a.pageAds.banner();
         if (history) HomeDock.attach(a, "nav-history", a.scroll);
         a.scroll.setBackgroundColor(0xff0c121b);
         a.body.setPadding(a.dp(28), a.dp(16), a.dp(28), a.dp(32));

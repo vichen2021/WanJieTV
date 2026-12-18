@@ -1289,6 +1289,14 @@ public final class MainActivity extends Activity {
         } else {
             ensurePhoneticInitialized();
         }
+        if (isTvDevice()) {
+            try {
+                pageAds = (PageAds) Class.forName("com.pilipala.marcomovie.TvPageAds").getDeclaredConstructor().newInstance();
+                pageAds.start(this);
+            } catch (ReflectiveOperationException ignored) {
+                // 无广告构建不包含 SDK。
+            }
+        }
         layoutIntro = b == null || b.getBoolean("layout_initial_launch", false);
         root = newGlassBackdropRoot();
         root.setBackgroundColor(DARK);
@@ -1296,7 +1304,6 @@ public final class MainActivity extends Activity {
         if (isTvDevice()) {
             StartupIntro.show(this);
             observeStartupDraw();
-            TvFocusSound.prewarm(this);
             root.getViewTreeObserver()
                     .addOnGlobalFocusChangeListener(
                             (oldFocus, newFocus) ->
@@ -1657,8 +1664,14 @@ public final class MainActivity extends Activity {
                         new ViewTreeObserver.OnPreDrawListener() {
                             @Override
                             public boolean onPreDraw() {
-                                if (startupFirstFrameAt == 0)
+                                if (startupFirstFrameAt == 0) {
                                     startupFirstFrameAt = SystemClock.elapsedRealtime();
+                                    ui.post(() -> {
+                                        if (isFinishing() || isDestroyed()) return;
+                                        if (pageAds != null) pageAds.firstFrame();
+                                        TvFocusSound.prewarm(MainActivity.this);
+                                    });
+                                }
                                 boolean modal = appDialog != null && appDialog.isShowing();
                                 View focus =
                                         modal ? appDialog.getCurrentFocus() : getCurrentFocus();
@@ -2266,6 +2279,7 @@ public final class MainActivity extends Activity {
      * + FOCUS_BLOCK_DESCENDANTS), eliminating full-tree rebuilds on BACK.
      */
     void presentRoot(FrameLayout nextRoot, boolean preserveRetainedHome) {
+        if (pageAds != null) pageAds.leave();
         if (nextRoot == null) return;
         if (!isTvDevice()) {
             if (nextRoot.getParent() instanceof ViewGroup) {
@@ -3430,7 +3444,8 @@ public final class MainActivity extends Activity {
 
     void exitApp() {
         allowSystemFinish = true;
-        super.finish();
+        if (isTvDevice()) super.finishAndRemoveTask();
+        else super.finish();
     }
 
     private void interceptPluginFinish(String method) {
@@ -3707,6 +3722,17 @@ public final class MainActivity extends Activity {
     static final String FIRST_RUN_DECLARATION =
             "本产品仅为播放工具，不内置、不提供、不托管任何影视资源或配置地址。请自行合法获取内容与配置，并确保拥有相应使用权。";
 
+    interface PageAds {
+        void start(MainActivity activity);
+        void firstFrame();
+        void home();
+        default void banner() { banner(null); }
+        void banner(LinearLayout panel);
+        void leave();
+        void destroy();
+    }
+    PageAds pageAds;
+
     void home() {
         if (!privateMode && officialConfig != null && config != officialConfig) {
             closeEngines();
@@ -3733,9 +3759,27 @@ public final class MainActivity extends Activity {
                 contentHome(site);
                 return;
             }
-            renderPage("内容服务", "", true);
-            paragraph("暂时无法加载内容");
-            addButton(body, navButton("重新加载", "primary", this::reloadOfficialContent));
+            renderDirectTvPage();
+            if (current != null) current.home = true;
+            FrameLayout loadingRoot = root;
+            body.setGravity(Gravity.CENTER);
+            ImageView logo = new ImageView(this);
+            logo.setImageResource(R.drawable.tv_start_lockup);
+            body.addView(logo, getResources().getDimensionPixelSize(R.dimen.tv_start_brand_width),
+                    getResources().getDimensionPixelSize(R.dimen.tv_start_brand_height));
+            TextView message = text("正在加载…", 16, MUTED);
+            message.setGravity(Gravity.CENTER);
+            body.addView(message);
+            ui.postDelayed(() -> {
+                if (root != loadingRoot || !loadingRoot.isAttachedToWindow()) return;
+                message.setText("加载超时");
+                Button retry = navButton("重新加载", "primary", () -> {
+                    home();
+                    reloadOfficialContent();
+                });
+                body.addView(retry, dp(180), dp(48));
+                retry.requestFocus();
+            }, 10000);
             return;
         }
         new TvV17WelcomeHomeScreen(this).show();
@@ -4910,6 +4954,7 @@ public final class MainActivity extends Activity {
 
     @Override
     protected void onDestroy() {
+        if (pageAds != null) pageAds.destroy();
         CloudSyncDialog.cancel(this);
         if (isTvDevice() && privateMode && !switchingPrivacy) VideoMarkerRepository.clearPrivate();
         if (privateMode && isFinishing() && !switchingPrivacy) {

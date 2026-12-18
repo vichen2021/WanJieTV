@@ -19,6 +19,11 @@ public final class TvAdsActivity extends Activity {
     /** 保留返回开发者选项的独立路径，未选广告时不主动初始化 Apex */
     @Override public void onCreate(Bundle state) {
         super.onCreate(state);
+        // 覆盖安装后，旧联调包的启动任务仍可能被系统恢复。
+        if (isTaskRoot() || !getIntent().getBooleanExtra("fromDeveloperOptions", false)) {
+            finish();
+            return;
+        }
         LinearLayout page = new LinearLayout(this);
         page.setOrientation(LinearLayout.VERTICAL);
         page.setGravity(Gravity.CENTER);

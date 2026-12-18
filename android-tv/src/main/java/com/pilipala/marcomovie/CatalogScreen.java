@@ -2210,6 +2210,7 @@ final class CatalogScreen {
             if (oldHost != null) oldHost.lastFingerprint = "";
             a.renderPage("", "");
             HomeDock.attach(a, "nav-history", a.scroll);
+            if (a.pageAds != null) a.pageAds.banner();
             a.body.setPadding(a.dp(48), a.dp(24), a.dp(48), a.dp(36));
             addModernHeader(
                     a,
@@ -2258,6 +2259,7 @@ final class CatalogScreen {
             final boolean attachWatcher = !host.layoutWatcherAttached;
             host.layoutWatcherAttached = true;
             a.presentDirectTvRoot(host.root, host.body, attachWatcher);
+            if (a.pageAds != null) a.pageAds.banner();
             if (host.dock == null) host.dock = HomeDock.attach(a, "nav-history", host.body);
             a.homeDock = host.dock;
             host.ensureHeaderActionsDeferred(a);

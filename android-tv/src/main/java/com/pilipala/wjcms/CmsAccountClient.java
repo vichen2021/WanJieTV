@@ -198,7 +198,11 @@ public final class CmsAccountClient {
             connection.setConnectTimeout(timeout);
             connection.setReadTimeout(timeout);
             connection.setRequestProperty("Accept", "application/json");
-            connection.setRequestProperty("Connection", "close");
+            // 冷启动刷新登录后紧接着读取广告配置，允许复用同一 HTTPS 连接。
+            if (!path.equals(PREFIX + "refresh-token") && !path.startsWith(ROOT + "app/ad/config?"))
+                connection.setRequestProperty("Connection", "close");
+            if (installationId != null && path.startsWith(ROOT + "app/ad/config?"))
+                connection.setRequestProperty("X-TV-Installation", installationId);
             if (bearer != null) connection.setRequestProperty("Authorization", "Bearer " + bearer);
             connection.setRequestMethod(method);
             if (body != null || method.equals("POST")) {
@@ -226,7 +230,7 @@ public final class CmsAccountClient {
             try {
                 String raw = CmsNoticeClient.readBody(input);
                 if (path.equals(ROOT + "app/app-management/shortcuts")
-                        || path.equals(ROOT + "app/ad/config?platform=android-tv"))
+                        || (path.startsWith(ROOT + "app/ad/config?") && raw.trim().startsWith("[")))
                     return CmsNoticeClient.parseObject("{\"items\":" + raw + "}");
                 return CmsNoticeClient.parseObject(raw);
             } catch (JSONException invalid) {

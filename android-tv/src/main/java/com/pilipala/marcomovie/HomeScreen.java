@@ -241,6 +241,7 @@ final class HomeScreen {
             PlaybackControls.resetTvSessionSpeed();
         }
         a.renderPage("", "", true);
+        if (a.pageAds != null) a.pageAds.home();
         ambient = a.homeAmbient;
         ticket = a.generation;
         if (a.current != null) a.current.home = true;

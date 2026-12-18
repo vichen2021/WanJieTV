@@ -1014,7 +1014,7 @@ final class SettingsScreen {
         });
         Intent ads = new Intent().setClassName(a, "com.pilipala.marcomovie.TvAdsActivity");
         if (ads.resolveActivityInfo(a.getPackageManager(), 0) != null) {
-            link("广告联调", "测试广告位与激励视频", "settings-ads", () -> a.startActivity(ads));
+            link("广告联调", "测试广告位与激励视频", "settings-ads", () -> a.startActivity(ads.putExtra("fromDeveloperOptions", true)));
         }
         tvSectionHeader("订阅与影视仓");
         link("管理订阅与影视仓", "管理本机外部源，首页继续使用内置片库", "settings-source-manager",
