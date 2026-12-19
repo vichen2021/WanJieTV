@@ -3726,8 +3726,8 @@ public final class MainActivity extends Activity {
         void start(MainActivity activity);
         void firstFrame();
         void home();
-        default void banner() { banner(null); }
-        void banner(LinearLayout panel);
+        default void banner(LinearLayout panel) { banner(panel, "Search"); }
+        void banner(LinearLayout panel, String scene);
         void leave();
         void destroy();
     }

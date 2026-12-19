@@ -65,7 +65,7 @@ final class FavoritesScreen {
 
     void showLocal() {
         a.renderPage("", "");
-        if (a.pageAds != null) a.pageAds.banner();
+        if (a.pageAds != null) a.pageAds.banner(null, "Favorites");
         int padHPx = a.dp(48);
         a.body.setPadding(padHPx, a.dp(24), padHPx, a.dp(36));
         a.body.setClipChildren(false);

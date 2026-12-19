@@ -3,7 +3,6 @@ package com.pilipala.marcomovie;
 import android.app.Activity;
 import android.content.Intent;
 import android.os.Bundle;
-import android.os.SystemClock;
 import com.pilipala.wjcms.CmsAccountClient;
 import com.pilipala.wjcms.CmsAccountSession;
 import com.pilipala.wjcms.CmsNoticeConfig;
@@ -39,7 +38,7 @@ public final class TvAdPreview extends Activity {
     private boolean confirming, closed;
     private String confirmation;
     private TvAdSlot slot;
-    private long started;
+    private boolean displayed, ended;
     private String stage = "Init";
     private final Runnable timeout = () -> fail(stage, "Timeout", null, "广告请求超时");
 
@@ -67,14 +66,19 @@ public final class TvAdPreview extends Activity {
             try {
                 slot = TvAdSlot.fetch(session, index, true);
                 if (slot == null) { runOnUiThread(() -> complete("CMS 未启用此广告位或配置不完整")); return; }
+                slot.startTracking(session, "Preview");
                 if (slot.format == TvAdSlot.Format.Reward) {
                     if (session == null || !session.hasSession()) {
+                        ended = true;
+                        slot.report("Session", "SessionFailed", null);
                         runOnUiThread(() -> complete("请先进入电视首页登录会员账号")); return;
                     }
                     userId = slot.begin(client, session);
                 }
                 runOnUiThread(this::initialize);
             } catch (IOException | JSONException unavailable) {
+                ended = true;
+                if (slot != null) slot.report("Session", "SessionFailed", null);
                 String reason = unavailable instanceof CmsAccountClient.Failure && ((CmsAccountClient.Failure) unavailable).httpStatus > 0
                         ? "HTTP " + ((CmsAccountClient.Failure) unavailable).httpStatus
                         : unavailable instanceof java.net.SocketTimeoutException ? "网络超时" : unavailable.getClass().getSimpleName();
@@ -87,7 +91,6 @@ public final class TvAdPreview extends Activity {
     private void initialize() {
         if (isFinishing() || isDestroyed()) return;
         status.setText("正在初始化广告服务，按返回键取消");
-        started = SystemClock.elapsedRealtime();
         status.postDelayed(timeout, slot.format == TvAdSlot.Format.Splash ? 5000 : 15000);
         ApexAdx sdk = ApexAdx.getInstance();
         sdk.setDebugEnabled(true);
@@ -114,6 +117,7 @@ public final class TvAdPreview extends Activity {
     /** 结束预览，将简短结果交回菜单 */
     private void complete(String message) {
         if (isFinishing() || isDestroyed()) return;
+        recordClose();
         status.removeCallbacks(timeout);
         setResult(RESULT_OK, new Intent().putExtra("result", message));
         finish();
@@ -130,26 +134,25 @@ public final class TvAdPreview extends Activity {
     private void fail(String phase, String reason, String code, String message) {
         runOnUiThread(() -> {
             if (isFinishing() || isDestroyed()) return;
-            long elapsed = SystemClock.elapsedRealtime() - started;
-            TvAdSlot selected = slot;
-            String origin = CmsNoticeConfig.origin(this);
+            ended = true;
+            slot.report(phase, reason, code);
             complete(message);
-            AppLog.w("AppAdError", selected.format + " " + selected.placementId + " " + phase + " " + reason
-                    + " code=" + code + " elapsedMs=" + elapsed);
-            if (origin.isEmpty()) return;
-            new Thread(() -> {
-                try {
-                    selected.report(new CmsAccountClient(origin, null, null), phase, reason, code, elapsed);
-                    AppLog.i("AppAdError", "CMS 已接收");
-                } catch (IOException | JSONException unavailable) {
-                    AppLog.w("AppAdError", "CMS 上报失败，仅保留本地记录");
-                }
-            }, "tv-ad-error").start();
         });
+    }
+
+    /** SDK 关闭和遥控器返回只记录一次，未展示就退出按取消处理。 */
+    private void recordClose() {
+        if (slot != null && !ended) {
+            ended = true;
+            slot.event(displayed ? "Close" : "Cancel");
+        }
     }
 
     /** 展示后取消加载计时，避免中断长视频 */
     private void shown() {
+        if (ended) return;
+        displayed = true;
+        slot.event("Show");
         status.removeCallbacks(timeout);
         status.setText("");
     }
@@ -160,22 +163,24 @@ public final class TvAdPreview extends Activity {
         reward = new ApexAdxReward(this, request, new ApexAdxRewardListener() {
             /** 加载成功后再展示，避免退出后弹出广告 */
             @Override public void onVideoAdLoadSuccess(String pid) {
-                if (!isFinishing() && !isDestroyed()) { stage = "Show"; reward.show(null); }
+                if (!isFinishing() && !isDestroyed()) { slot.event("Load"); stage = "Show"; reward.show(null); }
             }
             /** 开始播放后解除超时 */
             @Override public void onVideoAdPlayStart() { shown(); }
             /** 结束播放不代表奖励有效 */
-            @Override public void onVideoAdPlayEnd() {}
+            @Override public void onVideoAdPlayEnd() { if (!ended) slot.event("PlayEnd"); }
             /** 点击由广告 SDK 处理 */
-            @Override public void onVideoAdClicked() {}
+            @Override public void onVideoAdClicked() { if (!ended) slot.event("Click"); }
             /** 在视频关闭前即可提交交易号，避免退出页面丢失确认。 */
             @Override public void onVideoRewarded(String id, AdRewardVerify result) {
                 if (result == null || !result.isReward() || id == null || id.isEmpty() || confirming) return;
+                slot.event("Reward");
                 confirming = true;
                 confirmReward(id, 0);
             }
             /** 关闭后汇报实际激励结果 */
             @Override public void onVideoAdClosed() {
+                recordClose();
                 closed = true;
                 if (!confirming) complete("已关闭，未收到有效激励");
                 else if (confirmation != null) complete(confirmation);
@@ -216,9 +221,9 @@ public final class TvAdPreview extends Activity {
             /** 展示成功后交由 SDK 倒计时 */
             @Override public void onSplashAdSuccessPresent() { shown(); }
             /** 加载成功后由 SDK 自动展示 */
-            @Override public void onSplashAdSuccessLoad(String pid) { stage = "Show"; }
+            @Override public void onSplashAdSuccessLoad(String pid) { slot.event("Load"); stage = "Show"; }
             /** 点击由广告 SDK 处理 */
-            @Override public void onSplashAdClicked() {}
+            @Override public void onSplashAdClicked() { if (!ended) slot.event("Click"); }
             /** 开屏关闭回到菜单 */
             @Override public void onSplashClosed() { complete("开屏已关闭"); }
             /** 返回加载错误码 */
@@ -239,7 +244,7 @@ public final class TvAdPreview extends Activity {
                     AppLog.i("TvInterstitial", "preview loaded, skipped: page closed");
                     return;
                 }
-                stage = "Show";
+                slot.event("Load"); stage = "Show";
                 AppLog.i("TvInterstitial", "preview loaded, calling show");
                 interstitial.show(null);
                 AppLog.i("TvInterstitial", "preview show returned");
@@ -247,9 +252,9 @@ public final class TvAdPreview extends Activity {
             /** 播放后取消请求超时 */
             @Override public void onInterstitialAdPlayStart() { AppLog.i("TvInterstitial", "preview play started"); shown(); }
             /** 等待关闭回调再返回 */
-            @Override public void onInterstitialAdPlayEnd() {}
+            @Override public void onInterstitialAdPlayEnd() { if (!ended) slot.event("PlayEnd"); }
             /** 点击由广告 SDK 处理 */
-            @Override public void onInterstitialAdClicked() {}
+            @Override public void onInterstitialAdClicked() { if (!ended) slot.event("Click"); }
             /** 关闭后返回菜单 */
             @Override public void onInterstitialAdClosed() { complete("插屏已关闭"); }
             /** 返回加载错误码 */
@@ -268,19 +273,19 @@ public final class TvAdPreview extends Activity {
             @Override public void onAdLoadSuccess(String pid) {
                 if (isFinishing() || isDestroyed()) return;
                 int height = Math.round(90 * getResources().getDisplayMetrics().density);
-                stage = "Show";
+                slot.event("Load"); stage = "Show";
                 banner.showBannerAd(container, new FrameLayout.LayoutParams(-1, height, Gravity.BOTTOM));
             }
             /** 提示遥控器退出方式 */
             @Override public void onAdShown() { shown(); status.setText("Banner 已展示，按返回键退出"); }
             /** 点击由广告 SDK 处理 */
-            @Override public void onAdClicked() {}
+            @Override public void onAdClicked() { if (!ended) slot.event("Click"); }
             /** 关闭后释放横幅 */
             @Override public void onAdClosed() { complete("Banner 已关闭"); }
             /** 返回加载错误码 */
             @Override public void onAdLoadError(ApexAdxError e, String pid) { failed("Load", e); }
             /** 刷新沿用同一容器 */
-            @Override public void onAdAutoRefreshed() {}
+            @Override public void onAdAutoRefreshed() { if (!ended) slot.event("Refresh"); }
             /** 刷新失败时结束测试 */
             @Override public void onAdAutoRefreshFail(ApexAdxError e, String pid) { failed("Refresh", e); }
         });
@@ -300,6 +305,7 @@ public final class TvAdPreview extends Activity {
                 if (isFinishing() || isDestroyed()) return;
                 List<ApexAdxNativeData> items = feed.getNativeListData();
                 if (items == null || items.isEmpty()) { fail("Load", "EmptyMaterial", null, "信息流暂无素材"); return; }
+                slot.event("Load");
                 material = items.get(0);
                 if (!material.isExpressAd()) { complete("该素材需自渲染，当前测试模板信息流"); return; }
                 // 穿山甲选择不感兴趣时要求宿主主动移除视图。
@@ -318,9 +324,9 @@ public final class TvAdPreview extends Activity {
                     /** 曝光后停止等待 */
                     @Override public void onADExposed() { shown(); }
                     /** 点击由广告 SDK 处理 */
-                    @Override public void onADClicked() {}
+                    @Override public void onADClicked() { if (!ended) slot.event("Click"); }
                     /** 素材已绑定，渲染完成后移除加载提示 */
-                    @Override public void onADRenderSuccess(View view, float width, float height) { shown(); }
+                    @Override public void onADRenderSuccess(View view, float width, float height) { if (!ended) slot.event("Render"); }
                     /** 返回渲染错误码 */
                     @Override public void onADError(ApexAdxError e) { failed("Render", e); }
                 });
@@ -336,6 +342,7 @@ public final class TvAdPreview extends Activity {
 
     /** 同时释放信息流素材和请求对象，取消本页定时任务 */
     @Override protected void onDestroy() {
+        if (isFinishing()) recordClose();
         status.removeCallbacks(timeout);
         container.removeAllViews();
         if (splash != null) splash.destroy();

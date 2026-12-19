@@ -53,11 +53,12 @@ public final class TvPageAds implements MainActivity.PageAds {
         if (active != null && active.format != TvAdSlot.Format.Splash) active.close();
     }
 
-    public void banner(android.widget.LinearLayout panel) {
+    public void banner(android.widget.LinearLayout panel, String scene) {
         if (client == null) return;
         if (active != null) active.close();
         active = new Request(TvAdSlot.Format.Banner);
         active.panel = panel;
+        active.scene = scene;
         active.load();
     }
 
@@ -73,7 +74,8 @@ public final class TvPageAds implements MainActivity.PageAds {
 
     private final class Request {
         final TvAdSlot.Format format;
-        long start;
+        String scene;
+        boolean displayed;
         final FrameLayout container = new FrameLayout(activity);
         final Runnable timeout = () -> fail("Timeout", null);
         ApexAdxSplash splash;
@@ -100,7 +102,6 @@ public final class TvPageAds implements MainActivity.PageAds {
         }
 
         void load() {
-            start = requestedAt;
             stage = "Config";
             traceSplash("request");
             if (format == TvAdSlot.Format.Splash) activity.ui.postDelayed(timeout, 5000);
@@ -124,7 +125,6 @@ public final class TvPageAds implements MainActivity.PageAds {
                         if (active != this) return;
                         slot = selected;
                         if (slot == null) { close(); return; }
-                        start = SystemClock.elapsedRealtime();
                         activity.ui.postDelayed(timeout, 15000);
                         initialize();
                     });
@@ -138,6 +138,8 @@ public final class TvPageAds implements MainActivity.PageAds {
 
         void initialize() {
             stage = "Init";
+            slot.startTracking(session, format == TvAdSlot.Format.Splash ? "Startup" :
+                    format == TvAdSlot.Format.Interstitial ? "Home" : scene);
             traceSplash("init start");
             ApexAdx sdk = ApexAdx.getInstance();
             sdk.initialize(activity.getApplication(), slot.appId, new ApexAdxInitListener() {
@@ -154,7 +156,11 @@ public final class TvPageAds implements MainActivity.PageAds {
             });
         }
 
+        /** 仅 SDK 确认曝光才记录展示，加载成功不代表展示成功。 */
         void shown() {
+            if (active != this) return;
+            displayed = true;
+            slot.event("Show");
             activity.ui.removeCallbacks(timeout);
             AppLog.i("TvPageAds", format + " shown");
         }
@@ -166,17 +172,19 @@ public final class TvPageAds implements MainActivity.PageAds {
         void fail(String reason, String code) {
             if (active != this) return;
             traceSplash(stage + " " + reason + " " + code);
-            long elapsed = SystemClock.elapsedRealtime() - start;
             AppLog.w("TvPageAds", format + " " + stage + " " + reason + " " + code);
-            close();
-            if (slot != null) new Thread(() -> {
-                try { slot.report(client, stage, reason, code, elapsed); }
-                catch (IOException | JSONException e) { AppLog.w("TvPageAds", "CMS 上报失败"); }
-            }, "tv-ad-error").start();
+            if (slot != null) slot.report(stage, reason, code);
+            release();
         }
 
         void close() {
             if (active != this) return;
+            if (slot != null) slot.event(displayed ? "Close" : "Cancel");
+            release();
+        }
+
+        /** 失败后的资源释放不是一次用户关闭。 */
+        void release() {
             traceSplash("closed at " + stage);
             active = null;
             activity.ui.removeCallbacks(timeout);
@@ -201,6 +209,7 @@ public final class TvPageAds implements MainActivity.PageAds {
                 }
                 public void onSplashAdSuccessLoad(String pid) {
                     if (active != Request.this) return;
+                    slot.event("Load");
                     traceSplash("loaded");
                     // 若后台刷新已返回，尊重新开关；此处只看内存，不等待联网。
                     try {
@@ -216,7 +225,7 @@ public final class TvPageAds implements MainActivity.PageAds {
                     activity.addContentView(container, new FrameLayout.LayoutParams(-1, -1));
                     splash.showAd(container);
                 }
-                public void onSplashAdClicked() {}
+                public void onSplashAdClicked() { if (active == Request.this) slot.event("Click"); }
                 public void onSplashClosed() { close(); }
                 public void onSplashAdFailToLoad(ApexAdxError e, String pid) { error(e); }
                 public void onSplashAdShowError(ApexAdxError e, String pid) { error(e); }
@@ -231,6 +240,7 @@ public final class TvPageAds implements MainActivity.PageAds {
                         AppLog.i("TvInterstitial", "home loaded, skipped: page closed");
                         return;
                     }
+                    slot.event("Load");
                     stage = "Show";
                     AppLog.i("TvInterstitial", "home loaded, calling show");
                     TvInterstitialHost.pending = screen -> {
@@ -242,8 +252,8 @@ public final class TvPageAds implements MainActivity.PageAds {
 
                 }
                 public void onInterstitialAdPlayStart() { shown(); if (host != null) host.showClose(); }
-                public void onInterstitialAdPlayEnd() {}
-                public void onInterstitialAdClicked() {}
+                public void onInterstitialAdPlayEnd() { if (active == Request.this) slot.event("PlayEnd"); }
+                public void onInterstitialAdClicked() { if (active == Request.this) slot.event("Click"); }
                 public void onInterstitialAdClosed() { close(); }
                 public void onInterstitialAdLoadError(ApexAdxError e, String pid) { error(e); }
                 public void onInterstitialAdPlayError(ApexAdxError e, String pid) { stage = "Play"; error(e); }
@@ -256,6 +266,7 @@ public final class TvPageAds implements MainActivity.PageAds {
             banner = new ApexAdxBanner(activity, new ApexAdxBannerListener() {
                 public void onAdLoadSuccess(String pid) {
                     if (active != Request.this) return;
+                    slot.event("Load");
                     stage = "Show";
                     int height = activity.dp(90);
                     if (panel != null) panel.addView(container, -1, height);
@@ -279,10 +290,10 @@ public final class TvPageAds implements MainActivity.PageAds {
                         creative.setY(container.getHeight() - h * scale);
                     });
                 }
-                public void onAdClicked() {}
+                public void onAdClicked() { if (active == Request.this) slot.event("Click"); }
                 public void onAdClosed() { close(); }
                 public void onAdLoadError(ApexAdxError e, String pid) { error(e); }
-                public void onAdAutoRefreshed() {}
+                public void onAdAutoRefreshed() { if (active == Request.this) slot.event("Refresh"); }
                 public void onAdAutoRefreshFail(ApexAdxError e, String pid) { stage = "Refresh"; error(e); }
             });
             banner.loadBannerAd(new ApexAdxBannerRequest(slot.placementId, null, null));

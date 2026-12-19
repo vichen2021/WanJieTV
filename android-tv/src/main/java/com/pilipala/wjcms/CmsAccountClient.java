@@ -201,7 +201,7 @@ public final class CmsAccountClient {
             // 冷启动刷新登录后紧接着读取广告配置，允许复用同一 HTTPS 连接。
             if (!path.equals(PREFIX + "refresh-token") && !path.startsWith(ROOT + "app/ad/config?"))
                 connection.setRequestProperty("Connection", "close");
-            if (installationId != null && path.startsWith(ROOT + "app/ad/config?"))
+            if (installationId != null && (path.startsWith(ROOT + "app/ad/config?") || path.equals(ROOT + "app/ad/event")))
                 connection.setRequestProperty("X-TV-Installation", installationId);
             if (bearer != null) connection.setRequestProperty("Authorization", "Bearer " + bearer);
             connection.setRequestMethod(method);
