@@ -1,0 +1,10 @@
+<manifest xmlns:android="http://schemas.android.com/apk/res/android" package="com.bj.qmj.boxidentity" android:versionCode="1" android:versionName="1.0">
+    <uses-sdk android:minSdkVersion="23" android:targetSdkVersion="35" />
+    <uses-feature android:name="android.hardware.touchscreen" android:required="false" />
+    <queries><package android:name="com.bj.qmj.xh" /></queries>
+    <application android:allowBackup="false" android:label="星汇设备身份">
+        <!-- 无界面、无网络权限；call 区分工厂制备与同签名正式 TV 客户端。 -->
+        <provider android:name=".BoxIdentityProvider" android:authorities="com.bj.qmj.boxidentity"
+            android:exported="true" android:grantUriPermissions="false" />
+    </application>
+</manifest>

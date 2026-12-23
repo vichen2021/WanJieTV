@@ -1,6 +1,6 @@
 # 星汇影视 Android TV 广告接入与联调
 
-`ads` 分支在电视端增加独立的 Debug 构建。安装 `xinghui-tv-ads-debug.apk` 后，启动后进入电视首页。在设置中连续按 7 次「版本号」，进入「开发者选项 → 广告联调」。按方向键选择广告位，按确认发起请求，按返回回到设置。调试包使用构建时指定的 CMS 网关。用专用测试会员联调，避免更改真实用户权益。
+`ads` 分支在电视端增加独立的 Debug 构建。安装 `xinghui-tv-ads-debug.apk` 后，启动后进入电视首页。在设置中连续按 7 次「版本号」，进入「开发者选项 → 广告联调」。按方向键选择广告位，按确认发起请求，按返回回到设置。调试包与 TV 常规包统一使用 `api.wjys.top`。用专用测试会员联调，避免更改真实用户权益。
 
 ## 接入范围
 
@@ -66,18 +66,17 @@
 ```powershell
 $docs = Read-Host '输入工单 docs 的绝对路径'
 $sdk = Read-Host '输入 ApexAdx_2.3.0.zip 的绝对路径'
-$testOrigin = Read-Host '输入测试网关 HTTPS 源地址，不含 API 路径和凭据'
 $out = Join-Path $docs '_tmp/tv-ads'
-python -B -X utf8 android-tv/ads/prepare.py $sdk $out --cms-origin $testOrigin
+python -B -X utf8 android-tv/ads/prepare.py $sdk $out
 gradle -p android-tv/ads --no-daemon --project-cache-dir "$out/cache" "-PadsDir=$out" --no-problems-report --max-workers=4 assembleDebug
 adb install -r "$out/build/outputs/apk/debug/xinghui-tv-ads-debug.apk"
 ```
 
-如需验证厂商登记包名，在上述 Gradle 命令的 `assembleDebug` 前加 `-PxinghuiPackage=true`，生成 `com.bj.qmj.xh` 的独立 Debug 包。这个参数只切换包名，不切换网关或广告位。使用单独的 `$out` 目录重新准备资源，避免覆盖默认测试 APK。发起请求前确认隔离网关下发 `85682` 和对应正式位，并确认厂商允许联调。调试签名不能覆盖安装签名不同的同名应用。
+如需验证厂商登记包名，在上述 Gradle 命令的 `assembleDebug` 前加 `-PxinghuiPackage=true`，生成 `com.bj.qmj.xh` 的独立 Debug 包。这个参数只切换包名，不切换网关或广告位。使用单独的 `$out` 目录重新准备资源，避免覆盖默认测试 APK。发起请求前确认 TV 网关下发 `85682` 和对应正式位，并确认厂商允许联调。调试签名不能覆盖安装签名不同的同名应用。
 
 ## CMS App 广告错误日志
 
-出现「未配置 CMS 网关」时，用正确的 `--cms-origin` 和新输出目录重建。网关也供调试包内其他 TV 功能使用。未配置时不会请求广告。
+广告和片源共用 `android-tv/cms-assets/wj_cms_origin.txt`，由 Gradle 打入联调包，不再传 `--cms-origin`。
 
 菜单显示「错误将尝试上报 CMS」时，选择一次广告，发生错误后用 `adb logcat -s AppAdError` 查看本地记录及上报结果。远端写入为后台单次尝试，无离线补传。主动退出、关闭、未获得奖励和暂不支持的自渲染素材不计入错误。
 

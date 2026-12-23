@@ -1320,7 +1320,7 @@ final class TvDetailHost {
                         ui.play.setEnabled(false);
                         ui.play.setText("暂未匹配片源");
                         ui.setLoadingStatus(
-                                snap.isEmpty() ? ("已添加的片源中暂未找到《" + query + "》") : "已匹配片源均暂无可用播放线路");
+                                snap.isEmpty() ? "" : "已匹配片源均暂无可用播放线路");
                     }
                 };
         session.bindFirstPlayable = bindFirstPlayable;

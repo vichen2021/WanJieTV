@@ -67,6 +67,16 @@ public final class TvAdSlot {
     private CmsAccountSession account;
     private String scene;
     private long started;
+    private boolean showReported;
+
+    /** 只在业务页确认可见后关联预装设备，不改变原始展示日志与关闭时序 */
+    public void confirmVisible(android.content.Context context) {
+        android.content.Context app = context.getApplicationContext();
+        // 与前面的 Show 依次经过账号和网络两个单线程队列，失败或预览不产生展示证明。
+        CmsAccountSession.enqueue(() -> REPORTS.execute(() -> {
+            if (showReported && !"Preview".equals(scene)) TvBoxUse.onShow(app, requestId);
+        }));
+    }
 
     /** 广告交互和激励会话共用同一请求号。 */
     public void startTracking(CmsAccountSession session, String scene) {
@@ -98,7 +108,11 @@ public final class TvAdSlot {
                 body.put("eventTimeMs", time);
                 String token = account.hasSession() ? account.authorized(access -> access) : null;
                 REPORTS.execute(() -> {
-                    try { account.request("POST", CmsAccountClient.ROOT + "app/ad/event", token, body, true); }
+                    try {
+                        account.request("POST", CmsAccountClient.ROOT + "app/ad/event", token, body, true);
+                        // 仅标记发送成功，是否匹配唯一有效日志仍由核验服务判断。
+                        if ("Show".equals(stage) && "None".equals(reason)) showReported = true;
+                    }
                     catch (IOException e) { android.util.Log.w("TvAdSlot", "广告事件上报失败: " + stage); }
                 });
             } catch (IOException | JSONException e) {

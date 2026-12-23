@@ -19,6 +19,8 @@ android {
         assets.srcDirs = [new File(input, 'assets')]
         jniLibs.srcDirs = [new File(input, 'lib')]
     }
+    // Debug 资源优先于 main，复用旧联调目录也不会打入旧网关。
+    sourceSets.debug.assets.srcDirs = ['../cms-assets']
     // 电视播放器与媒体 SDK 均包含运行库，优先保留 TV 基包的副本。
     packaging.jniLibs.pickFirsts += ['**/libc++_shared.so']
 }
