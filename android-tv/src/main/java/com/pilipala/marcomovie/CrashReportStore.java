@@ -994,6 +994,17 @@ final class CrashReportStore {
         return out;
     }
 
+    /** Compatibility adapter for the CMS uploader used by the 星汇 TV build. */
+    static String formatReport(CrashReport report) {
+        if (report == null) return "";
+        return formatIssueMarkdown(java.util.Collections.singletonList(report));
+    }
+
+    static synchronized void markSubmitted(File filesDir, CrashReport report) {
+        if (report == null) return;
+        markSubmitted(filesDir, java.util.Collections.singletonList(report), 0, "");
+    }
+
     static synchronized void markSubmitted(
             File filesDir, List<CrashReport> reports, int issueNumber, String issueUrl) {
         if (filesDir == null || reports == null) return;
