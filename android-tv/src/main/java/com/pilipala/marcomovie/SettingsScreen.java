@@ -690,6 +690,7 @@ final class SettingsScreen {
         openTvCategoryById(TvSettingsRegistry.CAT_UPDATES_DIAG, null, false);
     }
 
+    /** TV 更新及诊断区显示日志自动上传状态。 */
     private void tvUpdatesDiagRows() {
         final UpdateManager updates = UpdateManager.get(a);
         String installed = UpdateManager.installedVersion(a);
@@ -747,13 +748,13 @@ final class SettingsScreen {
             int pendingCrashes = CrashReportStore.loadUnsubmittedReports(a.getFilesDir()).size();
             String crashSub =
                     pendingCrashes > 0
-                            ? ("待提交 " + pendingCrashes + " 条崩溃日志 · 自动提交 GitHub Issue / 扫码导出")
-                            : "闪退自动留痕，支持一键提交 GitHub Issue 或扫码导出脱敏日志";
+                            ? ("待上传 " + pendingCrashes + " 条脱敏日志 · 启动时自动重试")
+                            : "异常退出后，下次启动将自动上传脱敏日志。";
             link(
                     "崩溃日志与问题反馈",
                     crashSub,
                     "settings-crash-feedback",
-                    () -> CrashReportDialog.show(a, true));
+                    () -> CrashReportDialog.show(a));
         }
         link(
                 TvOfficialNotice.SETTINGS_ROW_TITLE,
@@ -3968,6 +3969,7 @@ final class SettingsScreen {
                 () -> TvTmdbArtworkClient.showSettingsDialog(a, a::refresh));
     }
 
+    /** 备份及诊断区保留本机日志预览与补交入口。 */
     void backupRows() {
         if (!a.privateMode && !CmsLibraryScreen.enabled(a)) {
             link(
@@ -4058,13 +4060,13 @@ final class SettingsScreen {
             int pendingCrashes = CrashReportStore.loadUnsubmittedReports(a.getFilesDir()).size();
             String crashSub =
                     pendingCrashes > 0
-                            ? ("待提交 " + pendingCrashes + " 条崩溃日志 · 自动提交 GitHub Issue / 扫码导出")
-                            : "闪退自动留痕，支持一键提交 GitHub Issue 或扫码导出脱敏日志";
+                            ? ("待上传 " + pendingCrashes + " 条脱敏日志 · 启动时自动重试")
+                            : "异常退出后，下次启动将自动上传脱敏日志。";
             link(
                     "崩溃日志与问题反馈",
                     crashSub,
                     "settings-crash-feedback",
-                    () -> CrashReportDialog.show(a, true));
+                    () -> CrashReportDialog.show(a));
         }
         link(
                 "恢复播放与外观默认设置",

@@ -42,7 +42,7 @@ public final class TvUxOptimizationChecks {
         testApi23MiTvCrashFixes();
         testEpisodeHoldSwitchController();
         testOnlineMkvResiliencePolicies();
-        testHybridCrashReportingAndQrFallback();
+        testCmsCrashReporting();
         testSeriesSubtitlePersistenceToastLayoutAndSpecBanner();
         testCompactLoadingCardFastFailoverAndDvColorWarning();
         testLanSpiderGatewayAndTvQrInputBubble();
@@ -1278,7 +1278,8 @@ public final class TvUxOptimizationChecks {
                         + " closed");
     }
 
-    private static void testHybridCrashReportingAndQrFallback() throws Exception {
+    /** 验证上报失败留存、重试去重与脱敏正文。 */
+    private static void testCmsCrashReporting() throws Exception {
         // 1. Strict privacy sanitization strips URLs, credentials, Bearer, cookies, and storage
         // paths
         String dirty =
@@ -1333,76 +1334,24 @@ public final class TvUxOptimizationChecks {
                     "CrashReportStore bounds stored reports to MAX_REPORTS (5) sorted"
                             + " newest-first");
 
-            // 3. GitHub Issue Markdown + pre-filled URL formatting
-            List<CrashReportStore.CrashReport> batch =
-                    java.util.Collections.singletonList(loaded.get(0));
-            String title = CrashReportStore.formatIssueTitle(batch);
-            String md = CrashReportStore.formatIssueMarkdown(batch);
-            String ghUrl = CrashReportStore.buildGithubNewIssueUrl(batch);
-            check(
-                    title.startsWith("[Crash][TV 0.6.0]")
-                            && md.contains(
-                                    "<!-- crash-fingerprint: " + loaded.get(0).fingerprint + " -->")
-                            && md.contains("MiTV_TEST")
-                            && ghUrl.startsWith(
-                                    "https://github.com/Pilipala9919/MarcoMovie/issues/new?labels="),
-                    "CrashReportStore generates fingerprinted GitHub Issue Markdown and pre-filled"
-                            + " URL");
-
-            // 4. Hybrid uploader: auto GitHub relay success vs failure -> QR fallback
-            CrashReportUploader.UploadResult okRes =
-                    CrashReportUploader.submit(
-                            CrashReportStore.RELAY_ENDPOINT,
-                            batch,
-                            (url, body) ->
-                                    new CrashReportUploader.Response(
-                                            200,
-                                            "{\"ok\":true,\"issue_number\":128,"
-                                                    + "\"issue_url\":\"https://github.com/Pilipala9919/MarcoMovie/issues/128\"}"));
-            check(
-                    okRes.ok && okRes.issueNumber == 128 && okRes.issueUrl.endsWith("/issues/128"),
-                    "CrashReportUploader parses GitHub Issue relay success with issue number &"
-                            + " URL");
-
-            CrashReportStore.markSubmitted(filesDir, batch, okRes.issueNumber, okRes.issueUrl);
-            List<CrashReportStore.CrashReport> unsubmitted =
-                    CrashReportStore.loadUnsubmittedReports(filesDir);
-            check(
-                    unsubmitted.size() == CrashReportStore.MAX_REPORTS - 1,
-                    "CrashReportStore.markSubmitted persists submitted state across reloads");
-
-            CrashReportUploader.UploadResult failRes =
-                    CrashReportUploader.submit(
-                            CrashReportStore.RELAY_ENDPOINT,
-                            batch,
-                            (url, body) -> new CrashReportUploader.Response(404, "not deployed"));
-            check(
-                    !failRes.ok && failRes.errorMessage.contains("404"),
-                    "CrashReportUploader surfaces relay failure cleanly to trigger QR fallback");
-
-            // 5. QR fallback LAN share server serves HTML GitHub button + .txt download and
-            // enforces
-            // Host check
-            try (CrashReportShareServer server =
-                    new CrashReportShareServer(
-                            batch, 60_000L, new java.net.InetSocketAddress("127.0.0.1", 0))) {
-                int port = server.socket.getLocalPort();
-                String htmlResp = httpGetLoopback(port, server.path, "127.0.0.1:" + port);
-                String txtResp =
-                        httpGetLoopback(port, server.path + "/download", "127.0.0.1:" + port);
-                String badHost = httpGetLoopback(port, server.path, "evil.example:80");
-                check(
-                        htmlResp.startsWith("HTTP/1.1 200")
-                                && htmlResp.contains(
-                                        "github.com/Pilipala9919/MarcoMovie/issues/new")
-                                && htmlResp.contains("复制完整日志")
-                                && txtResp.startsWith("HTTP/1.1 200")
-                                && txtResp.contains("MarcoMovie-crash-report.txt")
-                                && txtResp.contains(loaded.get(0).fingerprint)
-                                && badHost.startsWith("HTTP/1.1 403"),
-                        "CrashReportShareServer serves token-scoped HTML & .txt download and"
-                                + " rejects Host mismatch");
-            }
+            // 模拟第二条提交时断网：首条已入库，其余应留给下次启动。
+            loaded.get(0).recentLogs = dirty;
+            int[] sent = {0};
+            boolean complete = CrashReportUploader.submit(filesDir, loaded, (title, content) -> {
+                if (++sent[0] == 2) throw new java.io.IOException("offline");
+                check(title.startsWith("【TV 崩溃】") && title.length() <= 100
+                                && content.contains(loaded.get(0).fingerprint)
+                                && content.contains("MiTV_TEST") && content.contains("DetailScreen.java:42")
+                                && !content.contains("supersecret123") && !content.contains("private.mkv"),
+                        "CMS receives a sanitized TV crash with device and stack");
+            });
+            List<CrashReportStore.CrashReport> pending = CrashReportStore.loadUnsubmittedReports(filesDir);
+            check(!complete && pending.size() == CrashReportStore.MAX_REPORTS - 1,
+                    "only confirmed feedback is marked submitted");
+            boolean retried = CrashReportUploader.submit(filesDir, pending, (title, content) -> sent[0]++);
+            check(retried && sent[0] == CrashReportStore.MAX_REPORTS + 1
+                            && CrashReportStore.loadUnsubmittedReports(filesDir).isEmpty(),
+                    "retry delivers pending reports without resending confirmed feedback");
             CrashReportStore.clearAll(filesDir);
             check(
                     CrashReportStore.loadReports(filesDir).isEmpty(),

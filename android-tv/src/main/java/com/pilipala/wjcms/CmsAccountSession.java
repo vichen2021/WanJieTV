@@ -226,8 +226,14 @@ public final class CmsAccountSession {
         }
     }
 
-    public void feedback(final String content) throws IOException {
-        authorized(token -> { client.feedback(token, content); return null; });
+    /** 普通意见沿用 CMS 的「其他」类型。 */
+    public void feedback(String content) throws IOException {
+        authorized(token -> { client.feedback(token, 3, "Android TV", content); return null; });
+    }
+
+    /** 脱敏诊断使用 BUG 反馈类型，会员和租户由服务端鉴权确定。 */
+    public void reportCrash(String title, String content) throws IOException {
+        authorized(token -> { client.feedback(token, 1, title, content); return null; });
     }
 
     interface Authorized<T> {

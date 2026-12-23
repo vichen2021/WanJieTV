@@ -165,10 +165,13 @@ public final class CmsAccountClient {
         request("POST", PREFIX + "logout", token, fields("refreshToken", refresh), true);
     }
 
-    void feedback(String token, String content) throws IOException {
-        JSONObject body = fields("title", "Android TV", "content", content);
-        try { body.put("type", 3); } catch (JSONException invalid) { throw new IOException(invalid); }
-        request("POST", ROOT + "app/app-feedback-for-client", token, body, false);
+    /** 普通反馈与脱敏诊断共用 CMS 会员反馈接口。 */
+    void feedback(String token, int type, String title, String content) throws IOException {
+        JSONObject body = fields("title", title, "content", content);
+        try { body.put("type", type); } catch (JSONException invalid) { throw new IOException(invalid); }
+        JSONObject result = request("POST", ROOT + "app/app-feedback-for-client", token, body, false);
+        // 服务端返回已入库的反馈编号后，客户端才能将日志标记为已提交。
+        if (result.optString("id").isEmpty()) throw new IOException("未收到反馈编号");
     }
 
     static JSONObject fields(String... pairs) throws Failure {

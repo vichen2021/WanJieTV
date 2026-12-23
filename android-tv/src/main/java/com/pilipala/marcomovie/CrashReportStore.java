@@ -12,12 +12,10 @@ import java.io.FileOutputStream;
 import java.io.IOException;
 import java.io.PrintWriter;
 import java.io.StringWriter;
-import java.net.URLEncoder;
 import java.nio.charset.StandardCharsets;
 import java.security.MessageDigest;
 import java.text.SimpleDateFormat;
 import java.util.ArrayList;
-import java.util.Arrays;
 import java.util.Collections;
 import java.util.Date;
 import java.util.List;
@@ -26,26 +24,19 @@ import java.util.regex.Pattern;
 import org.json.JSONObject;
 
 /**
- * Local crash report capture, privacy redaction, bounded storage, and GitHub Issue Markdown
- * formatting.
+ * 在本机采集、脱敏和限量保存异常退出记录，供星汇反馈及本地预览使用。
  *
  * <p>Never records or surfaces reports while Privacy Space ({@code privateMode}) is active.
  * Strict API 23 compatibility: all Android 11+ ({@code ApplicationExitInfo}) APIs are isolated in
  * {@link Api30ExitReasonHelper}.
  */
 final class CrashReportStore {
-    static final String GITHUB_REPO = "Pilipala9919/MarcoMovie";
-    static final String RELAY_ENDPOINT = "https://marcotv.wlj9919.top/movie/api/crash-report";
-    static final String GITHUB_ISSUES_NEW_URL =
-            "https://github.com/Pilipala9919/MarcoMovie/issues/new";
-
     static final String DIR_NAME = "crash_reports";
     static final int MAX_REPORTS = 5;
     static final int MAX_REPORT_BYTES = 60 * 1024;
     static final long MAX_AGE_MS = 14L * 24L * 60L * 60L * 1000L;
     static final int MAX_APPLOG_LINES = 80;
     static final int MAX_STACK_CHARS = 12_000;
-    static final int MAX_GITHUB_URL_BODY_CHARS = 3400;
 
     static final String KIND_JAVA = "java_exception";
     static final String KIND_NATIVE = "native_crash";
@@ -95,8 +86,6 @@ final class CrashReportStore {
         String stackTrace = "";
         String recentLogs = "";
         boolean submitted;
-        int submittedIssueNumber;
-        String submittedIssueUrl = "";
 
         JSONObject toJson() throws Exception {
             JSONObject o = new JSONObject();
@@ -121,8 +110,6 @@ final class CrashReportStore {
             o.put("stackTrace", stackTrace);
             o.put("recentLogs", recentLogs);
             o.put("submitted", submitted);
-            o.put("submittedIssueNumber", submittedIssueNumber);
-            o.put("submittedIssueUrl", submittedIssueUrl);
             return o;
         }
 
@@ -150,8 +137,6 @@ final class CrashReportStore {
             r.stackTrace = o.optString("stackTrace", "");
             r.recentLogs = o.optString("recentLogs", "");
             r.submitted = o.optBoolean("submitted", false);
-            r.submittedIssueNumber = o.optInt("submittedIssueNumber", 0);
-            r.submittedIssueUrl = o.optString("submittedIssueUrl", "");
             return r.id.isEmpty() ? null : r;
         }
 
@@ -565,18 +550,10 @@ final class CrashReportStore {
         return out;
     }
 
-    static synchronized void markSubmitted(
-            File filesDir, List<CrashReport> reports, int issueNumber, String issueUrl) {
-        if (filesDir == null || reports == null) return;
-        for (CrashReport r : reports) {
-            if (r == null || r.id.isEmpty()) continue;
-            r.submitted = true;
-            r.submittedIssueNumber = issueNumber;
-            r.submittedIssueUrl = issueUrl == null ? "" : issueUrl;
-            if (!KIND_DIAGNOSTIC.equals(r.kind)) {
-                saveReport(filesDir, r);
-            }
-        }
+    /** 单条反馈入库后立即持久化进度，手动诊断不写入崩溃队列。 */
+    static synchronized void markSubmitted(File filesDir, CrashReport report) {
+        report.submitted = true;
+        if (!KIND_DIAGNOSTIC.equals(report.kind)) saveReport(filesDir, report);
     }
 
     static synchronized void clearAll(File filesDir) {
@@ -612,108 +589,16 @@ final class CrashReportStore {
         }
     }
 
-    static String formatIssueTitle(List<CrashReport> reports) {
-        if (reports == null || reports.isEmpty()) {
-            return "[Crash] MarcoMovie 异常反馈";
-        }
-        CrashReport first = reports.get(0);
-        String ed = "android-mobile".equals(first.edition) ? "Mobile" : "TV";
-        String ver = first.appVersion.isEmpty() ? "unknown" : first.appVersion;
-        String sum =
-                first.summary == null || first.summary.isEmpty()
-                        ? first.kindLabel()
-                        : first.summary;
-        if (sum.length() > 72) sum = sum.substring(0, 72) + "…";
-        String suffix = reports.size() > 1 ? " (+" + (reports.size() - 1) + "条)" : "";
-        return "[Crash][" + ed + " " + ver + "] " + sum + suffix;
-    }
-
-    static String formatIssueMarkdown(List<CrashReport> reports) {
-        if (reports == null || reports.isEmpty()) return "";
-        CrashReport primary = reports.get(0);
-        StringBuilder sb = new StringBuilder(4096);
-        sb.append("<!-- crash-fingerprint: ").append(primary.fingerprint).append(" -->\n");
-        sb.append("### 设备与版本信息\n");
-        sb.append("| 字段 | 值 |\n| --- | --- |\n");
-        sb.append("| 应用版本 | `")
-                .append(primary.appVersion)
-                .append("` (code ")
-                .append(primary.appVersionCode)
-                .append(", ")
-                .append(primary.edition)
-                .append(") |\n");
-        sb.append("| 设备型号 | `")
-                .append(primary.manufacturer)
-                .append(' ')
-                .append(primary.deviceModel)
-                .append("` (board=`")
-                .append(primary.board)
-                .append("`, hw=`")
-                .append(primary.hardware)
-                .append("`, abi=`")
-                .append(primary.abi)
-                .append("`) |\n");
-        sb.append("| 系统版本 | Android ")
-                .append(primary.androidRelease)
-                .append(" (API ")
-                .append(primary.sdkInt)
-                .append(") · 堆内存上限 ")
-                .append(primary.memoryClassMb)
-                .append(" MB |\n");
-        if (!primary.playbackSnapshot.isEmpty()) {
-            sb.append("| 播放状态 | `").append(sanitize(primary.playbackSnapshot)).append("` |\n");
-        }
-        sb.append("| 崩溃指纹 | `").append(primary.fingerprint).append("` |\n\n");
-
-        for (int i = 0; i < reports.size(); i++) {
-            CrashReport r = reports.get(i);
-            sb.append("### 记录 #")
-                    .append(i + 1)
-                    .append(" · ")
-                    .append(r.displayTime())
-                    .append(" · ")
-                    .append(r.kindLabel())
-                    .append("\n");
-            sb.append("- **页面**：").append(r.screen).append('\n');
-            sb.append("- **摘要**：").append(sanitize(r.summary)).append("\n\n");
-            if (!r.stackTrace.isEmpty()) {
-                sb.append("<details>\n<summary>异常堆栈 / 进程退出信息（已脱敏）</summary>\n\n```text\n")
-                        .append(sanitize(r.stackTrace))
-                        .append("\n```\n</details>\n\n");
-            }
-            if (!r.recentLogs.isEmpty()) {
-                sb.append("<details>\n<summary>最近运行日志（已脱敏）</summary>\n\n```text\n")
-                        .append(sanitize(r.recentLogs))
-                        .append("\n```\n</details>\n\n");
-            }
-        }
-        sb.append("_由 星汇影视 客户端脱敏生成（不含片源链接、网盘凭证与个人隐私数据）。_\n");
-        return sb.toString();
-    }
-
-    /**
-     * Builds a pre-filled GitHub New Issue URL within browser URL length limits so users on mobile
-     * can file a GitHub Issue with one tap when the automatic relay is unreachable.
-     */
-    static String buildGithubNewIssueUrl(List<CrashReport> reports) {
-        String title = formatIssueTitle(reports);
-        String body = formatIssueMarkdown(reports);
-        if (body.length() > MAX_GITHUB_URL_BODY_CHARS) {
-            body =
-                    body.substring(0, MAX_GITHUB_URL_BODY_CHARS)
-                            + "\n\n...(完整日志已截断，请点击页面「一键复制完整日志」粘贴补充)";
-        }
-        try {
-            return GITHUB_ISSUES_NEW_URL
-                    + "?labels="
-                    + URLEncoder.encode("bug,crash-report", "UTF-8")
-                    + "&title="
-                    + URLEncoder.encode(title, "UTF-8")
-                    + "&body="
-                    + URLEncoder.encode(body, "UTF-8");
-        } catch (Exception e) {
-            return GITHUB_ISSUES_NEW_URL;
-        }
+    /** 设置页与 CMS 使用相同的脱敏纯文本，便于直接查看堆栈。 */
+    static String formatReport(CrashReport r) {
+        String time = new SimpleDateFormat("yyyy-MM-dd HH:mm:ss Z", Locale.US).format(new Date(r.timestampMs));
+        return sanitize("记录时间：" + time + "\n类型：" + r.kindLabel() + " · " + r.fingerprint
+                + "\n版本：" + r.appVersion + " (" + r.appVersionCode + ")"
+                + "\n设备：" + r.manufacturer + " " + r.deviceModel + " · Android " + r.androidRelease
+                + " (API " + r.sdkInt + ") · " + r.abi
+                + "\n页面：" + r.screen + "\n摘要：" + r.summary
+                + "\n播放状态：" + r.playbackSnapshot + "\n\n异常堆栈：\n" + r.stackTrace
+                + "\n\n近期运行日志：\n" + r.recentLogs);
     }
 
     private static String sanitizeFileName(String raw) {
@@ -738,13 +623,5 @@ final class CrashReportStore {
             }
             return out.toByteArray();
         }
-    }
-
-    static List<String> buildIssueLabels(CrashReport primary) {
-        String edition =
-                primary != null && "android-mobile".equals(primary.edition)
-                        ? "android-mobile"
-                        : "android-tv";
-        return Arrays.asList("bug", "crash-report", edition);
     }
 }

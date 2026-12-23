@@ -1232,6 +1232,7 @@ public final class MainActivity extends Activity {
         super.attachBaseContext(base.createConfigurationContext(layout));
     }
 
+    /** 初始化 TV 界面及启动任务，崩溃日志在后台上报。 */
     @Override
     public void onCreate(Bundle b) {
         setTheme(R.style.AppTheme);
@@ -1289,6 +1290,8 @@ public final class MainActivity extends Activity {
         } else {
             ensurePhoneticInitialized();
         }
+        // 开屏阶段也可能再次闪退，不等首页延迟任务才补交上次日志。
+        CrashReportUploader.onStartup(this);
         if (isTvDevice()) {
             try {
                 pageAds = (PageAds) Class.forName("com.pilipala.marcomovie.TvPageAds").getDeclaredConstructor().newInstance();
@@ -1612,7 +1615,6 @@ public final class MainActivity extends Activity {
                     }
                                     if (!privateMode) {
                                         CloudSyncDialog.pullOnStartup(MainActivity.this);
-                                        CrashReportDialog.maybePromptOnStartup(MainActivity.this);
                                         if (priorBootCrashes < 2) {
                             SourceController.runDailyAutoUpdateIfNeeded(MainActivity.this, false);
                                         }
@@ -4918,7 +4920,6 @@ public final class MainActivity extends Activity {
             session.close();
             if (session.dialog != null) session.dialog.dismiss();
         }
-        CrashReportDialog.closeActiveShareSession();
         TvQrInputHelper.dismissActive();
         if (searchScreen != null) {
             searchScreen.closeQrServer();
