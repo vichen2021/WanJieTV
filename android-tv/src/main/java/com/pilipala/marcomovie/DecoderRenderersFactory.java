@@ -15,6 +15,7 @@ import androidx.media3.common.audio.AudioProcessor;
 import androidx.media3.common.util.Util;
 import androidx.media3.decoder.av1.Libgav1VideoRenderer;
 import androidx.media3.decoder.ffmpeg.FfmpegLibrary;
+import androidx.media3.decoder.vp9.LibvpxVideoRenderer;
 import androidx.media3.exoplayer.DecoderReuseEvaluation;
 import androidx.media3.exoplayer.DefaultRenderersFactory;
 import androidx.media3.exoplayer.ExoPlaybackException;
@@ -646,8 +647,21 @@ final class DecoderRenderersFactory extends DefaultRenderersFactory {
                 mode == 1
                         ? EXTENSION_RENDERER_MODE_OFF
                         : mode == 2 ? EXTENSION_RENDERER_MODE_PREFER : EXTENSION_RENDERER_MODE_ON;
+        // Media3 discovers the VP9 extension through reflection. The TV build ships the
+        // renderer source directly, so call it explicitly instead of letting a stale or
+        // mismatched media3 decoder class abort player initialization with NoSuchMethodException.
         super.buildVideoRenderers(
-                context, effectiveMode, selector, fallback, handler, listener, joiningMs, out);
+                context, EXTENSION_RENDERER_MODE_OFF, selector, fallback, handler, listener, joiningMs, out);
+        if (effectiveMode != EXTENSION_RENDERER_MODE_OFF) {
+            int vp9Index = effectiveMode == EXTENSION_RENDERER_MODE_PREFER ? 0 : out.size();
+            out.add(
+                    vp9Index,
+                    new LibvpxVideoRenderer(
+                            joiningMs,
+                            handler,
+                            listener,
+                            MAX_DROPPED_VIDEO_FRAME_COUNT_TO_NOTIFY));
+        }
         MediaCodecVideoRenderer doviFallbackRenderer =
                 new MediaCodecVideoRenderer(
                         context,
