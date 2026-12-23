@@ -159,8 +159,10 @@ public final class TvPageAds implements MainActivity.PageAds {
         /** 仅 SDK 确认曝光才记录展示，加载成功不代表展示成功。 */
         void shown() {
             if (active != this) return;
-            displayed = true;
             slot.event("Show");
+            // 保留 SDK 原始回调记录；只核验首次展示，横幅还需等待布局确认。
+            if (!displayed && format != TvAdSlot.Format.Banner) slot.confirmVisible(activity);
+            displayed = true;
             activity.ui.removeCallbacks(timeout);
             AppLog.i("TvPageAds", format + " shown");
         }
@@ -274,13 +276,17 @@ public final class TvPageAds implements MainActivity.PageAds {
                     banner.showBannerAd(container, new FrameLayout.LayoutParams(-1, height));
                 }
                 public void onAdShown() {
+                    boolean first = !displayed;
                     shown();
-                    if (panel == null) return;
+                    // SDK 高度为零也可能回调；原始事件照常归档，仅有效可见面积参与分摊。
                     container.post(() -> {
                         if (active != Request.this || container.getChildCount() == 0) return;
                         android.view.View creative = container.getChildAt(0);
                         int w = creative.getWidth(), h = creative.getHeight();
                         if (w == 0 || h == 0) return;
+                        if (first && creative.isShown() && creative.getGlobalVisibleRect(new android.graphics.Rect()))
+                            slot.confirmVisible(activity);
+                        if (panel == null) return;
                         float scale = Math.min((float) container.getWidth() / w, (float) container.getHeight() / h);
                         creative.setPivotX(0);
                         creative.setPivotY(0);

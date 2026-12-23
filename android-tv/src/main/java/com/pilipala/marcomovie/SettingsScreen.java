@@ -176,9 +176,9 @@ final class SettingsScreen {
         int padTop = Math.min(a.dp(24), winH / 18);
         int padBottom = Math.min(a.dp(20), winH / 22);
         int innerW = winW - padH * 2;
-        int headerH = a.dp(42);
-        int headerGap = a.dp(16);
-        int columnsH = Math.max(1, winH - padTop - padBottom - headerH - headerGap);
+
+
+        int columnsH = Math.max(1, winH - padTop - padBottom);
         int navW = Math.min(a.dp(274), innerW * 31 / 100);
         int navGap = Math.min(a.dp(22), innerW / 32);
         int rightW = innerW - navW - navGap;
@@ -186,19 +186,6 @@ final class SettingsScreen {
         shell.setClipChildren(false);
         shell.setClipToPadding(false);
         shell.setPadding(padH, padTop, padH, padBottom);
-
-        // Fixed Top Apple tvOS Header Row (Title + Live Clock)
-        FrameLayout headerBar = new FrameLayout(a);
-        TextView heading = a.text("设置", 30, TvV17Theme.TEXT);
-        heading.setTypeface(null, Typeface.BOLD);
-        headerBar.addView(
-                heading,
-                new FrameLayout.LayoutParams(-2, -2, Gravity.START | Gravity.CENTER_VERTICAL));
-        TextView clock = TvPageSurface.clock(a);
-        headerBar.addView(
-                clock, new FrameLayout.LayoutParams(-2, -2, Gravity.END | Gravity.CENTER_VERTICAL));
-        shell.addView(headerBar, new LinearLayout.LayoutParams(innerW, headerH));
-        shell.addView(new View(a), new LinearLayout.LayoutParams(1, headerGap));
 
         LinearLayout columns = a.row();
         columns.setGravity(Gravity.TOP);

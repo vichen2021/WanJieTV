@@ -307,6 +307,8 @@ for p in files:
             host=escaped.group(1).replace('\\.','.').lower() if escaped else authority.split(':')[0].lower().rstrip('.,;')
         else:
             host=authority.split(':')[0].lower().rstrip('.,;')
+        # Only the fixed Android TV gateway asset may reference this public endpoint.
+        if relative.as_posix() == 'android-tv/cms-assets/wj_cms_origin.txt' and text == 'https://api.wjys.top':continue
         # TMDB TV failover uses only the fixed HTTPS endpoint in the artwork client.
         if (relative.as_posix() == 'android-tv/src/main/java/com/pilipala/marcomovie/TmdbArtwork.java'
                 and authority == 'api.tmdb.org' and match.group(0).startswith('https://')):continue

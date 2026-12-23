@@ -347,12 +347,6 @@ final class TvV17LiveScreen {
                             () -> SourceController.showLiveImportDialog(a)));
         }
 
-        TextView clock = TvPageSurface.clock(a);
-        clock.setTypeface(null, Typeface.BOLD);
-        LinearLayout.LayoutParams clkLp = new LinearLayout.LayoutParams(-2, -2);
-        clkLp.leftMargin = a.dp(14);
-        header.addView(clock, clkLp);
-
         shell.addView(header, new LinearLayout.LayoutParams(-1, -2));
     }
 

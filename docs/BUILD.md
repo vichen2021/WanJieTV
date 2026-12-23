@@ -4,12 +4,13 @@
 
 ## 打包时配置星汇 CMS
 
-公告和星汇账号使用星汇 CMS。发行构建通过 `WJ_CMS_ORIGIN` 指定 CMS 的 HTTPS 源地址，例如 `https://cms.example.test`。需要时可以包含端口。留空时客户端隐藏公告和星汇账号入口。
+公告和星汇账号使用星汇 CMS。除 Android TV 外，发行构建通过 `WJ_CMS_ORIGIN` 指定 CMS 的 HTTPS 源地址，例如 `https://cms.example.test`。需要时可以包含端口。留空时客户端隐藏公告和星汇账号入口。
 
 | 客户端 | 配置入口 |
 | --- | --- |
 | Flutter（Windows、macOS、iOS/iPadOS、HarmonyOS NEXT） | 给对应的 `flutter build` 命令添加 `--dart-define=WJ_CMS_ORIGIN=https://cms.example.test`。 |
-| Android 手机/平板、Android TV、Android Lite | 运行 `scripts/build_android.py` 或 `scripts/build_lite.py` 前设置环境变量 `WJ_CMS_ORIGIN`。 |
+| Android TV | 常规、二开和广告联调构建统一使用 `android-tv/cms-assets/wj_cms_origin.txt`（`api.wjys.top`），不读取环境变量。 |
+| Android 手机/平板、Android Lite | 运行 `scripts/build_android.py` 或 `scripts/build_lite.py` 前设置环境变量 `WJ_CMS_ORIGIN`。 |
 | Apple TV | 运行 `tvos/prepare_tvos.py` 前设置环境变量 `WJ_CMS_ORIGIN`，再使用 Xcode 构建。 |
 
 GitHub Actions 的多端构建流程读取同名的仓库变量。

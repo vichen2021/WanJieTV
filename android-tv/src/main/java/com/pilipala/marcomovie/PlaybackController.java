@@ -3257,6 +3257,7 @@ final class PlaybackController {
                                                                             || a.player != ready
                                                                             || a.isFinishing())
                                                                         return;
+                                                                    com.pilipala.wjcms.TvBoxUse.onPlayback(a);
                                                                     TvWatchedEpisodeStill
                                                                             .afterFirstFrame(
                                                                                     a, s, v, ep,

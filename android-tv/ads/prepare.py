@@ -2,7 +2,6 @@
 import argparse
 import hashlib
 import json
-import os
 from pathlib import Path
 import shutil
 import sys
@@ -12,13 +11,10 @@ import zipfile
 TV = Path(__file__).resolve().parents[1]
 sys.path.insert(0, str(TV))
 from tv_java_sources import java_sources
-sys.path.insert(0, str(TV.parent / 'scripts'))
-from android_build_common import cms_config_assets
 
 parser = argparse.ArgumentParser(description=__doc__)
 parser.add_argument('sdk', type=Path)
 parser.add_argument('out', type=Path)
-parser.add_argument('--cms-origin', default='', help='广告联调专用 CMS HTTPS 网关，未配置时不请求广告')
 args = parser.parse_args()
 out = args.out
 # 原生包和 Flutter 插件内的 Android 依赖相同，按已核验的压缩包选择目录。
@@ -33,12 +29,6 @@ else:
     parser.error('请使用已核验的 ApexAdx_2.3.0.zip 或 flutter_sdk_2.3.0.zip，升级时重新核对依赖和接口')
 (out / 'libs').mkdir(parents=True)
 (out / 'res/xml').mkdir(parents=True)
-# 只使用本次显式指定的测试网关，忽略环境中的正式构建配置。
-if args.cms_origin:
-    os.environ['WJ_CMS_ORIGIN'] = args.cms_origin
-    origin = cms_config_assets(out) / 'wj_cms_origin.txt'
-    (out / 'assets').mkdir(exist_ok=True)
-    origin.replace(out / 'assets' / origin.name)
 
 # 只提取 Android 依赖和 Provider 配置，保留电视端原有网络策略。
 with zipfile.ZipFile(args.sdk) as sdk:

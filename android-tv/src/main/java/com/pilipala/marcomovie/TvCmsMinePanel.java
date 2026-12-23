@@ -7,7 +7,6 @@ import android.graphics.RectF;
 import android.graphics.Typeface;
 import android.view.Gravity;
 import android.view.View;
-import android.widget.FrameLayout;
 import android.widget.LinearLayout;
 import android.widget.TextView;
 import android.text.TextUtils;
@@ -21,8 +20,6 @@ final class TvCmsMinePanel extends LinearLayout {
     private final MainActivity a;
     private final CmsAccountSession session;
     private final TextView name, accountLabel, favoriteHint, historyHint;
-    private final Glyph avatar;
-    private final BrandLogoLoaderView loader;
     private int ticket;
 
     TvCmsMinePanel(MainActivity activity) {
@@ -41,13 +38,9 @@ final class TvCmsMinePanel extends LinearLayout {
         LinearLayout profile = row();
         profile.setPadding(dp(20), dp(16), dp(22), dp(16));
         profile.setBackground(TvPageSurface.panel(a, 12));
-        avatar = new Glyph(0, 0xff75caff);
+        Glyph avatar = new Glyph(0, 0xff75caff);
         avatar.setBackground(TvV17Surface.rounded(0x335aaeff, dp(30), 0, 0));
-        FrameLayout badge = new FrameLayout(a);
-        badge.addView(avatar);
-        loader = new BrandLogoLoaderView(a);
-        badge.addView(loader, new FrameLayout.LayoutParams(dp(42), dp(42), Gravity.CENTER));
-        profile.addView(badge, new LayoutParams(dp(56), dp(56)));
+        profile.addView(avatar, new LayoutParams(dp(56), dp(56)));
         LinearLayout identity = column();
         accountLabel = text("星汇账号", 12, MUTED);
         name = text("", 24, TEXT);
@@ -96,10 +89,8 @@ final class TvCmsMinePanel extends LinearLayout {
     @Override protected void onAttachedToWindow() {
         super.onAttachedToWindow();
         final int request = ++ticket;
-        setLoading(false);
         if (a.privateMode) { guest("隐私空间"); return; }
         if (session == null) { guest("账号暂不可用"); return; }
-        setLoading(true);
         name.setText("");
         accountLabel.setText("星汇账号");
         showAccount(session.displayProfile());
@@ -128,8 +119,6 @@ final class TvCmsMinePanel extends LinearLayout {
                 }
             } catch (IOException failure) {
                 a.ui.post(() -> { if (current(request)) unavailable(); });
-            } finally {
-                a.ui.post(() -> { if (current(request)) setLoading(false); });
             }
         });
     }
@@ -147,11 +136,6 @@ final class TvCmsMinePanel extends LinearLayout {
         else name.setText("账号暂不可用");
         favoriteHint.setText("暂时无法加载");
         historyHint.setText("暂时无法加载");
-    }
-
-    private void setLoading(boolean loading) {
-        avatar.setVisibility(loading ? INVISIBLE : VISIBLE);
-        loader.setVisibility(loading ? VISIBLE : GONE);
     }
 
     @Override protected void onDetachedFromWindow() {
