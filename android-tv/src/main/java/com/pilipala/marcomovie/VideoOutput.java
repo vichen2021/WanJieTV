@@ -342,9 +342,20 @@ final class VideoOutput extends FrameLayout
         void accept(Bitmap bitmap);
     }
 
+    static boolean shouldSkipEpisodePictureCapture(
+            boolean hasSurfaceView,
+            boolean tvDevice,
+            boolean hdrContent,
+            boolean externalNativeRenderer) {
+        return shouldSkipSurfacePixelCopy(
+                hasSurfaceView, tvDevice, hdrContent, externalNativeRenderer);
+    }
+
     /** One reduced SDR output image from this video surface; never copies the window or overlays. */
     void readEpisodePicture(int width, int height, EpisodePicture callback) {
-        if (externalNativeRenderer
+        if (shouldSkipEpisodePictureCapture(
+                        surfaceView != null, tvDevice, hdrContent, externalNativeRenderer)
+                || externalNativeRenderer
                 || hdrContent
                 || current == null
                 || !current.isValid()
