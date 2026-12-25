@@ -9,38 +9,59 @@ import java.util.List;
 final class CrashReportUploader {
     private CrashReportUploader() {}
 
-    /** 启动时直接后台补交上次异常，不等待首页加载或弹窗确认。 */
+    /** 启动时后台补交崩溃及播放失败，不等待首页加载或弹窗确认 */
     static void onStartup(MainActivity activity) {
         if (activity.privateMode || !activity.cmsConfigured) return;
         CmsAccountSession account = CmsAccountScreen.session(activity);
         if (account == null) return;
         CmsAccountSession.enqueue(() -> {
+            // 队列执行前再次尊重隐私状态，不在隐私空间读取或上传历史记录。
+            if (activity.privateMode) return;
             CrashReportStore.collectHistoricalExitReasons(activity);
-            File files = activity.getFilesDir();
-            List<CrashReportStore.CrashReport> pending = CrashReportStore.loadUnsubmittedReports(files);
-            if (pending.isEmpty()) return;
-            // 首次启动可能在自动登录前就已闪退。复用账号队列原有的恢复流程，主动退出的账号不会重新注册。
-            if (!account.hasSession()) {
-                try {
-                    if (account.restoreOrRegister() == null) return;
-                } catch (IOException unavailable) {
-                    // 尚未取得会员身份时保留本地记录，不改走匿名接口。
-                    return;
-                }
-            }
-            submit(files, pending, account::reportCrash);
+            submitPending(activity.getFilesDir(), account);
         });
+    }
+
+    /** 在恢复策略已耗尽时保存现场并后台上报，失败记录留待下一次启动补交 */
+    static void onPlaybackFailure(MainActivity activity, int code, String message, String diagnostics) {
+        if (activity.privateMode) return;
+        CrashReportStore.CrashReport report =
+                CrashReportStore.buildPlaybackFailure(activity, code, message, diagnostics);
+        File files = activity.getFilesDir();
+        CmsAccountSession account = activity.cmsConfigured ? CmsAccountScreen.session(activity) : null;
+        // 现场在 UI 线程捕获，磁盘和网络沿用会员串行队列，避免阻塞重试或换线操作。
+        CmsAccountSession.enqueue(() -> {
+            if (activity.privateMode) return;
+            CrashReportStore.saveReport(files, report);
+            if (account != null) submitPending(files, account);
+        });
+    }
+
+    /** 复用会员恢复、成功标记和下次补交机制，不新增匿名上传通道 */
+    private static void submitPending(File files, CmsAccountSession account) {
+        List<CrashReportStore.CrashReport> pending = CrashReportStore.loadUnsubmittedReports(files);
+        if (pending.isEmpty()) return;
+        // 首次异常可能早于自动登录；主动退出的账号仍由原恢复流程决定是否上传。
+        if (!account.hasSession()) {
+            try {
+                if (account.restoreOrRegister() == null) return;
+            } catch (IOException unavailable) {
+                return;
+            }
+        }
+        submit(files, pending, account::reportCrash);
     }
 
     interface Feedback {
         void send(String title, String content) throws IOException;
     }
 
-    /** 每条异常单独建立反馈；网络或登录失败时保留未成功的记录，下次启动再试。 */
+    /** 每条异常按实际类型建立反馈，网络或登录失败时保留未成功记录 */
     static boolean submit(File files, List<CrashReportStore.CrashReport> reports, Feedback feedback) {
         for (CrashReportStore.CrashReport report : reports) {
             if (report.submitted) continue;
             String category = CrashReportStore.KIND_DIAGNOSTIC.equals(report.kind) ? "运行诊断" : "崩溃";
+            if (CrashReportStore.KIND_PLAYBACK.equals(report.kind)) category = "播放失败";
             String title = "【TV " + category + "】" + report.appVersion + " · " + report.kindLabel()
                     + " · " + report.deviceModel;
             try {

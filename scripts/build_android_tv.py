@@ -30,7 +30,11 @@ from build_quickjs_deadline import build as build_quickjs_deadline
 MODULE = ROOT / 'android-tv'
 SRC = MODULE / 'src/main'
 BUILD = MODULE / 'build'
-ABIS = ('armeabi-v7a',)
+# arm64 仅用于显式指定的 TV 真机测试，默认发行架构保持 armv7。
+TV_ABI = os.environ.get('MARCOMOVIE_TV_ABI', 'armeabi-v7a')
+if TV_ABI not in ('armeabi-v7a', 'arm64-v8a'):
+    raise ValueError('Unsupported TV ABI: ' + TV_ABI)
+ABIS = (TV_ABI,)
 
 
 def build_tv_python_runtime():
@@ -58,6 +62,7 @@ def build_tv_python_runtime():
 
 
 def main(application_id='com.pilipala.marcomovie'):
+    """构建独立 TV 包，原生库统一使用显式选择的目标架构"""
     from prepare_python_html import verify as verify_python_html
     verify_python_html()
     from prepare_python_modules import verify as verify_python_modules
@@ -99,7 +104,7 @@ def main(application_id='com.pilipala.marcomovie'):
                 if pkg:
                     packages.append(pkg)
                 for name in z.namelist():
-                    if name.startswith('jni/armeabi-v7a/') and name.endswith('.so'):
+                    if name.startswith(f'jni/{TV_ABI}/') and name.endswith('.so'):
                         native_files['lib/' + name[4:]] = z.read(name)
                     if name.startswith('res/') and not name.endswith('/'):
                         target = (unpack / name).resolve()
@@ -122,13 +127,13 @@ def main(application_id='com.pilipala.marcomovie'):
                     for name in item['native_members']:
                         if not (name.startswith('lib/armeabi-v7a/') or name.startswith('lib/arm64-v8a/')) or not name.endswith('.so'):
                             raise RuntimeError('Unexpected native dependency member')
-                        if name.startswith('lib/armeabi-v7a/'):
+                        if name.startswith(f'lib/{TV_ABI}/'):
                             native_files[name] = z.read(name)
 
     import sys
     sys.path.insert(0, str(MODULE))
     from build_media3_video_jni import build as build_video_jni
-    native_files.update(build_video_jni(toolchain(), native_files))
+    native_files.update(build_video_jni(toolchain(), native_files, abi=TV_ABI))
 
     deadline_files = build_quickjs_deadline(module_dir=MODULE, abis=ABIS)
     native_files.update(deadline_files)
@@ -285,6 +290,7 @@ def main(application_id='com.pilipala.marcomovie'):
 
     result = {
         'edition': 'tv',
+        'abis': list(ABIS),
         'module': 'android-tv',
         'apk': apk.name,
         'sha256': digest,

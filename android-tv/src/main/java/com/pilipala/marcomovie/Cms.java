@@ -3077,6 +3077,7 @@ public final class Cms {
         return false;
     }
 
+    /** 读取 CMS 分集列表，兼容集名、地址、播放器标识三字段格式 */
     private static void parsePlayLines(Video v, String[] from, String[] urls) {
         for (int i = 0; i < urls.length; i++) {
             if (urls[i] == null || urls[i].trim().isEmpty()) continue;
@@ -3090,6 +3091,13 @@ public final class Cms {
                 if (part.trim().isEmpty()) continue;
                 int at = part.indexOf('$');
                 String target = at >= 0 ? part.substring(at + 1) : part;
+                // 仅将与当前线路一致的第三字段视作播放器标识，保留地址内其他美元符号。
+                int playerAt = target.lastIndexOf('$');
+                if (at >= 0 && playerAt > 0
+                        && target.substring(playerAt + 1).equals(l.name)
+                        && isHttp(target.substring(0, playerAt))) {
+                    target = target.substring(0, playerAt);
+                }
                 if (pendingLinkNotice(at >= 0 ? part.substring(0, at) : part))
                     v.hasPendingLinkNotice = true;
                 if (!hasEpisodeTarget(target)) {

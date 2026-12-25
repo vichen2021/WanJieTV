@@ -2058,6 +2058,7 @@ public class MoviePlayer {
         return onMain(() -> PlaybackFailure.message(code, lastHttpStatus, lastTlsError));
     }
 
+    /** 汇总解码状态及最近的播放错误，供现有诊断和失败上报复用 */
     public org.json.JSONObject decoderDiagnostics() {
         return onMain(
                 () -> {
@@ -2066,6 +2067,9 @@ public class MoviePlayer {
                                     .put("video_decoder", videoDecoder)
                                     .put("audio_decoder", audioDecoder)
                                     .put("output_state", videoOutputStateName())
+                                    // 保留 HTTP 状态，避免仅凭播放器错误码将源站拒绝误判为解码失败。
+                                    .put("http_status", lastHttpStatus)
+                                    .put("error_name", lastError)
                                     .put("tls_error", lastTlsError);
                     if (!videoInitFailure.name.isEmpty()) {
                         info.put("video_init_failed_decoder", videoInitFailure.name)

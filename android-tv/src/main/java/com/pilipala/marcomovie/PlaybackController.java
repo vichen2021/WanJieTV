@@ -175,7 +175,9 @@ final class PlaybackController {
         }
     }
 
+    /** 保留当前页面展示解析失败，并将终态失败交给现有诊断队列 */
     static void failInPlaceSwitch(MainActivity a, String message) {
+        CrashReportUploader.onPlaybackFailure(a, 0, message, "phase=resolve");
         clearPendingHistoryMigration(a);
         if (a.playerChrome != null) a.playerChrome.setLoading(false);
         if (a.current != null && a.current.player) {
@@ -1163,6 +1165,8 @@ final class PlaybackController {
                                                     || a.isFinishing()) return;
                                             a.resumeAt = Math.max(0, resumePos);
                                             clearPlaybackLoading(a);
+                                            // 原线路无法恢复属于终态失败，保留诊断以便后台排查资源变更。
+                                            CrashReportUploader.onPlaybackFailure(a, 0, msg, "phase=refresh-line");
                                             if (a.playStatus != null) {
                                                 a.playStatus.setText(msg);
                                             }
@@ -2643,6 +2647,7 @@ final class PlaybackController {
         playerPage(a, s, v, ep, true);
     }
 
+    /** 创建播放页并执行自动恢复，恢复耗尽后记录终态播放失败 */
     private static void playerPage(
             MainActivity a, Cms.Site s, Cms.Video v, Cms.Episode ep, boolean playWhenPrepared) {
         ep.url = LocalProxy.rewrite(ep.url);
@@ -3304,6 +3309,10 @@ final class PlaybackController {
                                                                                     == null) return;
                                                                     a.playerChrome.setTerminalError(
                                                                             "硬件解码启动失败，切换软解后仍未出画。请切换解码或换线。");
+                                                                    // 解码启动恢复已经耗尽，不能仅展示错误而丢失诊断。
+                                                                    CrashReportUploader.onPlaybackFailure(a, 0,
+                                                                            "硬件解码启动失败，切换软解后仍未出画",
+                                                                            mp.decoderDiagnostics().toString());
                                                                     showControls(a, true);
                                                                 }
 
@@ -4067,6 +4076,9 @@ final class PlaybackController {
                                                                             + "（"
                                                                             + what
                                                                                 + "）";
+                                                                // 自动换线和解码恢复均已耗尽，记录最终失败及真实 HTTP 状态。
+                                                                CrashReportUploader.onPlaybackFailure(
+                                                                        a, what, failMsg, mp.decoderDiagnostics().toString());
                                                                 if (a.playerChrome != null) {
                                                                     a.playerChrome.setTerminalError(
                                                                             failMsg);
@@ -4130,6 +4142,9 @@ final class PlaybackController {
                                                         && sessionId == a.playbackSessionId) {
                                                     clearPendingHistoryMigration(a);
                                                     String failMsg = a.message(ex);
+                                                    // 初始化失败没有播放器错误回调，仍走同一条脱敏上报链路。
+                                                    CrashReportUploader.onPlaybackFailure(
+                                                            a, 0, failMsg, CrashReportStore.formatStackTrace(ex));
                                                     if (a.playerChrome != null) {
                                                         a.playerChrome.setTerminalError(failMsg);
                                                     } else if (a.playStatus != null) {
@@ -4521,6 +4536,7 @@ final class PlaybackController {
         a.prefs.edit().putString(Prefs.LIVE_STREAM_METRICS, updated).apply();
     }
 
+    /** 优先恢复播放器，恢复无效时展示错误并上报失败现场 */
     private static void handleRecoverablePlaybackException(
             MainActivity a,
             int ticket,
@@ -4587,6 +4603,9 @@ final class PlaybackController {
         }
         clearPendingHistoryMigration(a);
         String failMsg = "播放器启动异常，请重试或切换内核";
+        // 已无自动恢复分支才上报，避免把成功恢复的内部切换记为播放失败。
+        CrashReportUploader.onPlaybackFailure(
+                a, 0, failMsg, "phase=" + phase + "\n" + CrashReportStore.formatStackTrace(error));
         if (a.playerChrome != null) {
             a.playerChrome.setTerminalError(failMsg);
         } else if (a.playStatus != null) {

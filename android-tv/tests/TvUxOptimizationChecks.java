@@ -24,6 +24,12 @@ public final class TvUxOptimizationChecks {
     }
 
     public static void main(String[] args) throws Exception {
+        if (args.length > 0 && "playback-feedback".equals(args[0])) {
+            testCmsPlayerFlagSuffix();
+            testCmsCrashReporting();
+            System.out.println("OK " + checks + " playback feedback checks");
+            return;
+        }
         testDialogAndQrSizing();
         testStoragePermissionFallbacks();
         testSettingsCategoryAndTopDockShrink();
@@ -43,6 +49,7 @@ public final class TvUxOptimizationChecks {
         testEpisodeHoldSwitchController();
         testOnlineMkvResiliencePolicies();
         testCmsCrashReporting();
+        testCmsPlayerFlagSuffix();
         testSeriesSubtitlePersistenceToastLayoutAndSpecBanner();
         testCompactLoadingCardFastFailoverAndDvColorWarning();
         testLanSpiderGatewayAndTvQrInputBubble();
@@ -1278,7 +1285,29 @@ public final class TvUxOptimizationChecks {
                         + " closed");
     }
 
-    /** 验证上报失败留存、重试去重与脱敏正文。 */
+    /** 验证三字段分集兼容及正常 URL 内美元符号的保留 */
+    private static void testCmsPlayerFlagSuffix() throws Exception {
+        org.json.JSONObject video = new org.json.JSONObject()
+                .put("vod_id", "fixture").put("vod_name", "模拟动画")
+                .put("vod_play_from", "jsm3u8$$$jsyun")
+                .put("vod_play_url", "第01集$https://media.example/play/first/index.m3u8$jsm3u8"
+                        + "#第02集$https://media.example/a$b/index.m3u8?x=1$2"
+                        + "#第03集$https://media.example/third.m3u8$other"
+                        + "$$$第01集$https://media.example/play/first$jsyun");
+        Cms.Video parsed = Cms.listing(new org.json.JSONObject()
+                .put("list", new org.json.JSONArray().put(video)).toString()).videos.get(0);
+        check(parsed.lines.get(0).episodes.get(0).url.equals("https://media.example/play/first/index.m3u8")
+                        && Cms.isDirectStreamUrl(parsed.lines.get(0).episodes.get(0).url),
+                "CMS player field removed before HLS classification");
+        check(parsed.lines.get(0).episodes.get(1).url.equals("https://media.example/a$b/index.m3u8?x=1$2"),
+                "CMS keeps dollars inside media path and query");
+        check(parsed.lines.get(0).episodes.get(2).url.endsWith("$other"),
+                "CMS does not strip an unrelated suffix");
+        check(parsed.lines.get(1).episodes.get(0).url.equals("https://media.example/play/first"),
+                "CMS cloud-play page accepts matching player field");
+    }
+
+    /** 验证上报失败留存、重试去重与脱敏正文 */
     private static void testCmsCrashReporting() throws Exception {
         // 1. Strict privacy sanitization strips URLs, credentials, Bearer, cookies, and storage
         // paths
@@ -1356,6 +1385,27 @@ public final class TvUxOptimizationChecks {
             check(
                     CrashReportStore.loadReports(filesDir).isEmpty(),
                     "CrashReportStore.clearAll deletes all stored crash reports");
+            // 播放失败共用成功确认与断网补交机制，但后台分类不能混入崩溃。
+            CrashReportStore.CrashReport playback = new CrashReportStore.CrashReport();
+            playback.id = "playback_fixture";
+            playback.timestampMs = System.currentTimeMillis();
+            playback.kind = CrashReportStore.KIND_PLAYBACK;
+            playback.summary = "播放失败（2004）";
+            playback.stackTrace = "http_status=444; " + dirty;
+            playback.playbackSnapshot = "title=模拟动画, line=jsm3u8, episode=第01集";
+            CrashReportStore.saveReport(filesDir, playback);
+            check(!CrashReportUploader.submit(filesDir, Arrays.asList(playback), (title, content) -> {
+                throw new java.io.IOException("offline");
+            }) && CrashReportStore.loadUnsubmittedReports(filesDir).size() == 1,
+                    "playback failure is retained when upload is offline");
+            CrashReportUploader.submit(filesDir, CrashReportStore.loadUnsubmittedReports(filesDir), (title, content) -> {
+                check(title.startsWith("【TV 播放失败】") && content.contains("2004")
+                                && content.contains("http_status=444") && content.contains("模拟动画")
+                                && !content.contains("supersecret123") && !content.contains("pan.quark.example"),
+                        "CMS playback feedback retains error context and redacts secrets");
+            });
+            check(CrashReportStore.loadUnsubmittedReports(filesDir).isEmpty(),
+                    "acknowledged playback feedback is not submitted again");
         } finally {
             CrashReportStore.clearAll(tempDir.toFile());
             java.io.File sub = CrashReportStore.reportDir(tempDir.toFile());

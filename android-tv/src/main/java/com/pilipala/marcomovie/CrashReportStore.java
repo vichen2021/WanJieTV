@@ -53,6 +53,7 @@ final class CrashReportStore {
     static final String KIND_LOW_MEMORY = "low_memory";
     static final String KIND_ANR = "anr";
     static final String KIND_DIAGNOSTIC = "manual_diagnostic";
+    static final String KIND_PLAYBACK = "playback_failure";
 
     private static final Pattern URL_PATTERN =
             Pattern.compile("(?i)(https?|rtsp|rtmp|magnet|davs?|ftp)://[^\\s\"'<>()\\]]+");
@@ -166,6 +167,7 @@ final class CrashReportStore {
             if (KIND_LOW_MEMORY.equals(kind)) return "内存不足 (OOM/LMK)";
             if (KIND_ANR.equals(kind)) return "无响应 (ANR)";
             if (KIND_DIAGNOSTIC.equals(kind)) return "运行诊断日志";
+            if (KIND_PLAYBACK.equals(kind)) return "播放失败";
             return "应用异常闪退";
         }
     }
@@ -387,6 +389,26 @@ final class CrashReportStore {
                         KIND_DIAGNOSTIC,
                         report.appVersion + "_" + report.sdkInt,
                         report.deviceModel);
+        report.recentLogs = collectSanitizedAppLogs(MAX_APPLOG_LINES);
+        return report;
+    }
+
+    /** 在失败现场捕获播放上下文，复用崩溃记录的脱敏和有界存储 */
+    static CrashReport buildPlaybackFailure(
+            MainActivity activity, int code, String message, String diagnostics) {
+        if (activity.privateMode) return null;
+        CrashReport report = createBaseReport(activity, KIND_PLAYBACK);
+        report.screen = detectScreenLabel(activity);
+        report.summary = sanitize("播放失败（" + code + "） · " + message);
+        // 只记录片名、线路和集名，不采集播放 URL、请求头或会员凭据。
+        PlaybackControls controls = activity.playbackControls;
+        report.playbackSnapshot = sanitize(capturePlaybackSnapshot(activity)
+                + ", source=" + (controls == null ? "" : controls.site.name)
+                + ", title=" + (controls == null ? "" : controls.video.title)
+                + ", line=" + (activity.activeLine == null ? "" : activity.activeLine.name)
+                + ", episode=" + (activity.activeEpisode == null ? "" : activity.activeEpisode.name));
+        report.stackTrace = sanitize(diagnostics);
+        report.fingerprint = computeFingerprint(KIND_PLAYBACK, Integer.toString(code), report.stackTrace);
         report.recentLogs = collectSanitizedAppLogs(MAX_APPLOG_LINES);
         return report;
     }

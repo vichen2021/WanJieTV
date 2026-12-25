@@ -155,6 +155,7 @@ with tempfile.TemporaryDirectory(prefix="tv-ux-opt-checks-") as tmp:
             "-cp",
             run_cp,
             "com.pilipala.marcomovie.TvUxOptimizationChecks",
+            *sys.argv[1:],
         ],
         cwd=ROOT,
         check=True,

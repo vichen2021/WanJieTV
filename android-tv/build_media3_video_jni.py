@@ -1,4 +1,4 @@
-"""Build the TV's v7a video JNI adapters against its pinned libgav1 and libvpx engines."""
+"""Build the TV's video JNI adapters against its pinned libgav1 and libvpx engines."""
 
 from io import BytesIO
 from pathlib import Path
@@ -80,12 +80,15 @@ def adapt_private_handle(path, field):
     path.write_text(source, encoding="utf-8")
 
 
-def build(ndk, packaged):
-    work = MODULE / "build/media3-video-jni"
+def build(ndk, packaged, abi=ABI):
+    """按 TV 测试包目标架构编译视频 JNI，默认仍为 armv7"""
+    work = MODULE / "build/media3-video-jni" / abi
+    target = {"armeabi-v7a": "armv7a-linux-androideabi23",
+              "arm64-v8a": "aarch64-linux-android23"}[abi]
     work.mkdir(parents=True, exist_ok=True)
     copy_jni_inputs(source_archive(), work)
     compiler = ndk / "bin" / ("clang++.exe" if os.name == "nt" else "clang++")
-    common = [str(compiler), "--target=armv7a-linux-androideabi23", "--sysroot=" + str(ndk / "sysroot"),
+    common = [str(compiler), "--target=" + target, "--sysroot=" + str(ndk / "sysroot"),
               "-std=c++17", "-fPIC", "-shared", "-O2", "-static-libstdc++",
               "-ffile-prefix-map=" + str(work.resolve()) + "=.",
               "-Wl,--no-undefined,-Bsymbolic,-z,max-page-size=16384", "-Wl,--strip-all"]
@@ -95,7 +98,7 @@ def build(ndk, packaged):
         ("av1", "gav1", "gav1", "context->decoder_private_field"),
     ]:
         engine_file = f"lib{engine}JNI.so"
-        (work / engine_file).write_bytes(packaged[f"lib/{ABI}/{engine_file}"])
+        (work / engine_file).write_bytes(packaged[f"lib/{abi}/{engine_file}"])
         source = work / "media" / (JNI_PREFIX + group) / "src/main/jni" / (name + "_jni.cc")
         adapt_private_handle(source, field)
         soname = f"libmarco_{name}_media3.so"
@@ -105,5 +108,5 @@ def build(ndk, packaged):
         subprocess.run([*common, *["-I" + str(p) for p in includes], str(source),
                         "-L" + str(work), "-l:" + engine_file, "-llog", "-landroid", "-lz", "-lm",
                         "-Wl,-soname," + soname, "-o", str(out)], check=True)
-        result[f"lib/{ABI}/{soname}"] = out.read_bytes()
+        result[f"lib/{abi}/{soname}"] = out.read_bytes()
     return result
