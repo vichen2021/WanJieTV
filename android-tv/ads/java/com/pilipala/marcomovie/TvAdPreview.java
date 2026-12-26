@@ -40,6 +40,7 @@ public final class TvAdPreview extends Activity {
     private TvAdSlot slot;
     private boolean displayed, ended;
     private boolean granted, skipPrompt, returnRequested;
+    private boolean scanFallback;
     private String stage = "Init";
     private final Runnable timeout = () -> fail(stage, "Timeout", null, "广告请求超时");
 
@@ -57,16 +58,16 @@ public final class TvAdPreview extends Activity {
         container = new FrameLayout(this);
         page.addView(container, -1, -1);
         int index = getIntent().getIntExtra("slot", -1);
-        if (index < 0 || index >= TvAdSlot.Format.values().length) { complete("未知广告位"); return; }
+        if (index < 0 || index >= TvAdSlot.Format.values().length) { unavailable("未知广告位"); return; }
         String origin = CmsNoticeConfig.origin(this);
-        if (origin.isEmpty()) { complete("联调包未配置 CMS 网关"); return; }
+        if (origin.isEmpty()) { unavailable("未配置 CMS 网关"); return; }
         client = new CmsAccountClient(origin, null, null);
         session = CmsAccountScreen.session(this);
         status.setText("正在获取 CMS 广告位");
         CmsAccountSession.enqueue(() -> {
             try {
                 slot = TvAdSlot.fetch(session, index, true);
-                if (slot == null) { runOnUiThread(() -> complete("CMS 未启用此广告位或配置不完整")); return; }
+                if (slot == null) { runOnUiThread(() -> unavailable("CMS 未启用此广告位或配置不完整")); return; }
                 slot.startTracking(session, getIntent().getBooleanExtra("playbackReward", false) ? "PlaybackReward" : "Preview");
                 if (slot.format == TvAdSlot.Format.Reward) {
                     if (session == null || !session.hasSession()) {
@@ -88,7 +89,7 @@ public final class TvAdPreview extends Activity {
                 String reason = unavailable instanceof CmsAccountClient.Failure && ((CmsAccountClient.Failure) unavailable).httpStatus > 0
                         ? "HTTP " + ((CmsAccountClient.Failure) unavailable).httpStatus
                         : unavailable instanceof java.net.SocketTimeoutException ? "网络超时" : unavailable.getClass().getSimpleName();
-                runOnUiThread(() -> complete((slot == null ? "获取广告配置失败 · " : "创建激励会话失败 · ") + reason));
+                runOnUiThread(() -> unavailable((slot == null ? "获取广告配置失败 · " : "创建激励会话失败 · ") + reason));
             }
         });
     }
@@ -98,26 +99,37 @@ public final class TvAdPreview extends Activity {
         if (isFinishing() || isDestroyed()) return;
         status.setText("正在初始化广告服务，按返回键取消");
         status.postDelayed(timeout, slot.format == TvAdSlot.Format.Splash ? 5000 : 15000);
-        ApexAdx sdk = ApexAdx.getInstance();
-        sdk.setDebugEnabled(!getIntent().getBooleanExtra("playbackReward", false));
-        sdk.initialize(getApplication(), slot.appId, new ApexAdxInitListener() {
-            /** 按本次联调选择设置个性化推荐 */
-            @Override public void onInitSuccess() {
-                if (isFinishing() || isDestroyed()) return;
-                sdk.setPersonalizedAdvertisingEnabled(getIntent().getBooleanExtra("personalized", false));
-                status.setText("正在加载广告，按返回键取消");
-                stage = "Load";
-                switch (slot.format) {
-                    case Reward: loadReward(); break;
-                    case Splash: loadSplash(); break;
-                    case Interstitial: loadInterstitial(); break;
-                    case Feed: loadFeed(); break;
-                    case Banner: loadBanner(); break;
+        // SDK 同步抛错与异步失败走同一兜底，不让直看异常阻断扫码。
+        try {
+            ApexAdx sdk = ApexAdx.getInstance();
+            sdk.setDebugEnabled(!getIntent().getBooleanExtra("playbackReward", false));
+            sdk.initialize(getApplication(), slot.appId, new ApexAdxInitListener() {
+                /** 按本次选择设置个性化推荐，加载失败交回业务入口。 */
+                @Override public void onInitSuccess() {
+                    if (isFinishing() || isDestroyed()) return;
+                    try {
+                        sdk.setPersonalizedAdvertisingEnabled(getIntent().getBooleanExtra("personalized", false));
+                        status.setText("正在加载广告，按返回键取消");
+                        stage = "Load";
+                        switch (slot.format) {
+                            case Reward: loadReward(); break;
+                            case Splash: loadSplash(); break;
+                            case Interstitial: loadInterstitial(); break;
+                            case Feed: loadFeed(); break;
+                            case Banner: loadBanner(); break;
+                        }
+                    } catch (RuntimeException sdkFailure) {
+                        fail("Load", "Sdk", "unknown", "广告加载失败");
+                    }
                 }
-            }
-            /** 初始化失败时保留厂商错误码 */
-            @Override public void onInitFailed(int code, String message) { fail("Init", "Sdk", String.valueOf(code), "初始化失败 · " + code); }
-        });
+                /** 初始化失败时保留厂商错误码。 */
+                @Override public void onInitFailed(int code, String message) {
+                    fail("Init", "Sdk", String.valueOf(code), "初始化失败 · " + code);
+                }
+            });
+        } catch (RuntimeException sdkFailure) {
+            fail("Init", "Sdk", "unknown", "广告初始化失败");
+        }
     }
 
     /** 结束广告页面，将实际领取结果交回调用方 */
@@ -125,8 +137,15 @@ public final class TvAdPreview extends Activity {
         if (isFinishing() || isDestroyed()) return;
         recordClose();
         status.removeCallbacks(timeout);
-        setResult(RESULT_OK, new Intent().putExtra("result", message).putExtra("rewardGranted", granted));
+        setResult(RESULT_OK, new Intent().putExtra("result", message).putExtra("rewardGranted", granted)
+                .putExtra("scanFallback", scanFallback).putExtra("rewardRequestId", slot == null ? null : slot.requestId));
         finish();
+    }
+
+    /** 业务直看失败交回扫码入口；联调页仍展示原错误，不消耗主动跳过次数。 */
+    private void unavailable(String message) {
+        scanFallback = getIntent().getBooleanExtra("playbackReward", false) && !granted;
+        complete(message);
     }
 
     /** 只有厂商明确说明无填充时才归为 NoFill，原始消息不出设备。 */
@@ -141,8 +160,8 @@ public final class TvAdPreview extends Activity {
         runOnUiThread(() -> {
             if (isFinishing() || isDestroyed()) return;
             ended = true;
-            slot.report(phase, reason, code);
-            complete(message);
+            if (slot != null) slot.report(phase, reason, code);
+            unavailable(message);
         });
     }
 
@@ -169,7 +188,10 @@ public final class TvAdPreview extends Activity {
         reward = new ApexAdxReward(this, request, new ApexAdxRewardListener() {
             /** 加载成功后再展示，避免退出后弹出广告 */
             @Override public void onVideoAdLoadSuccess(String pid) {
-                if (!isFinishing() && !isDestroyed()) { slot.event("Load"); stage = "Show"; reward.show(null); }
+                if (isFinishing() || isDestroyed() || ended) return;
+                slot.event("Load"); stage = "Show";
+                try { reward.show(null); }
+                catch (RuntimeException sdkFailure) { fail("Show", "Sdk", "unknown", "广告展示失败"); }
             }
             /** 开始播放后解除超时 */
             @Override public void onVideoAdPlayStart() { shown(); }
@@ -179,6 +201,7 @@ public final class TvAdPreview extends Activity {
             @Override public void onVideoAdClicked() { if (!ended) slot.event("Click"); }
             /** 在视频关闭前即可提交交易号，避免退出页面丢失确认。 */
             @Override public void onVideoRewarded(String id, AdRewardVerify result) {
+                if (isFinishing() || isDestroyed() || ended) return;
                 if (result == null || !result.isReward() || id == null || id.isEmpty() || confirming) return;
                 slot.event("Reward");
                 confirming = true;

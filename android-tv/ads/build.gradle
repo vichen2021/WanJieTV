@@ -1,13 +1,17 @@
 plugins { id 'com.android.application' version '8.11.1' }
 
-// 仅生成隔离的 TV 联调包，正式构建不读取此目录。
+// 扫码包仍走原 API 23 构建；本工程同时提供隔离联调包及 API 26 正式直看包。
 def input = file(providers.gradleProperty('adsDir').get())
+def productionTv = providers.gradleProperty('productionTv').getOrElse('false').toBoolean()
+def tvVersion = new groovy.json.JsonSlurper().parse(file('../edition-versions.json'))['android-tv']
 layout.buildDirectory.set(new File(input, 'build'))
 android {
     namespace 'com.pilipala.marcomovie'
     compileSdk 36
     defaultConfig {
-        applicationId (providers.gradleProperty('xinghuiPackage').getOrElse('false').toBoolean() ? 'com.bj.qmj.xh' : 'com.ld.cww.apex')
+        applicationId (productionTv || providers.gradleProperty('xinghuiPackage').getOrElse('false').toBoolean() ? 'com.bj.qmj.xh' : 'com.ld.cww.apex')
+        versionCode tvVersion.versionCode
+        versionName tvVersion.versionName
         minSdk 26
         targetSdk 28
         ndk { abiFilters 'armeabi-v7a' }
@@ -19,12 +23,14 @@ android {
         assets.srcDirs = [new File(input, 'assets')]
         jniLibs.srcDirs = [new File(input, 'lib')]
     }
-    // Debug 资源优先于 main，复用旧联调目录也不会打入旧网关。
+    // 两种构建都覆盖基包网关资源；Release 由外部既有正式签名流程签名。
     sourceSets.debug.assets.srcDirs = ['../cms-assets']
+    sourceSets.release.assets.srcDirs = ['../cms-assets']
+    buildTypes.release { minifyEnabled false }
     // 电视播放器与媒体 SDK 均包含运行库，优先保留 TV 基包的副本。
     packaging.jniLibs.pickFirsts += ['**/libc++_shared.so']
 }
-androidComponents.beforeVariants(androidComponents.selector().withBuildType('release')) { it.enable = false }
+androidComponents.beforeVariants(androidComponents.selector().withBuildType('release')) { it.enable = productionTv }
 
 dependencies {
     implementation fileTree(dir: new File(input, 'libs'), include: ['*.jar', '*.aar'])

@@ -1,10 +1,34 @@
 # 星汇影视 Android TV 广告接入与联调
 
+## 正式双构建与激励兜底
+
+当前 TV 发行入口为 `scripts/build_wj_android_tv.py`，复用同一 TV 源码、版本清单、包名和原签名：
+
+| 构建参数 | 最低系统 | 激励渠道 | 输出后缀 |
+| --- | --- | --- | --- |
+| `--variant scan`（默认） | Android 6 / API 23 | 星汇助手扫码 | `-android6-scan.apk` |
+| `--variant direct` | Android 8 / API 26 | 扫码及 TV 直接观看激励广告 | `-android8-reward.apk` |
+| `--variant both` | 分别为 API 23 / 26 | 同时生成上述两个包 | 两套 APK、校验值和构建记录 |
+
+Android 6/7 安装扫码包；Android 8 及以上可安装直看包。扫码包也能在新系统运行，但不含广告 SDK，不显示 TV 直看入口。两包包名相同，不能并装；更新分发必须按系统和构建类型选择安装包，不得将 API 26 包作为所有旧设备的统一更新。此命令只构建，不发布更新配置。
+
+后台继续使用「App 模块 → 广告管理」的现有平台与广告位开关：配置启用 Android TV 的 `wechat` 激励位提供扫码；再启用配置完整的 `apexadx` 激励位提供 TV 直看。关闭 Apex 位即可只保留扫码。扫码位是直看的必需兜底，需一直保持可用；同时关闭全部激励位则不触发本播放前激励流程。账号、设备、有效会员组及逐位免广告规则仍按后台现有配置执行。
+
+TV 直看的初始化、加载、展示或播放失败，以及超时、无填充，自动回到星汇助手扫码；不因为失败扣月跳过次数。主动返回仍进入“不方便观看”确认。扫码兜底复用已创建的直看会话，服务端保留原奖励时长、奖励组和有效期，扫码与晚到的直看回调最多发一次奖励。无扫码配置、二维码故障或发奖失败均不直接放行影视播放。
+
+准备好原 TV 签名环境和既有 Android 构建工具后，在仓库根目录运行；`--ads-out` 必须是任务临时目录中的新目录：
+
+```powershell
+python -B -X utf8 scripts/build_wj_android_tv.py --variant both --ads-sdk $sdk --ads-out $out --gradle $gradle
+```
+
+其中 `$sdk` 为已核验 SDK ZIP，`$out` 为临时输出目录，`$gradle` 为 Gradle 8.14 可执行文件。签名仍由 `MARCOMOVIE_SIGNING_KEY`、`MARCOMOVIE_KEY_PASSWORD` 和既有签名校验环境提供，不写入 Gradle 文件。脚本先重建 API 23 基包，再准备对应资源并执行 `-PproductionTv=true assembleRelease`；直看包不使用 Debug 签名，完成后核对两包签名、包名、版本、最低系统、ABI 和网关资源。以下联调章节中的 Debug 构建仍供单独排查使用。
+
 `ads` 分支在电视端增加独立的 Debug 构建。安装 `xinghui-tv-ads-debug.apk` 后，启动后进入电视首页。在设置中连续按 7 次「版本号」，进入「开发者选项 → 广告联调」。按方向键选择广告位，按确认发起请求，按返回回到设置。调试包与 TV 常规包统一使用 `api.wjys.top`。用专用测试会员联调，避免更改真实用户权益。
 
 ## 接入范围
 
-现有电视端使用原生 Java。构建示例使用原生 `ApexAdx_2.3.0.zip`，也可将命令中的文件名换成 `flutter_sdk_2.3.0.zip`。两份包中的 22 个 AAR 与 3 份 XML 已逐个比对，SHA-256 全部相同。`prepare.py` 校验压缩包后提取 22 个 AAR 和两份 Provider 路径 XML，保留电视端现有网络安全配置。无需安装 Flutter。2.3.0 全套 AAR 一起升级，AndroidX 工程启用 Jetifier 转换旧 Support FileProvider 依赖。Gradle 负责合并广告组件、资源与依赖。正式 TV 构建不引用本目录，手机端和其他客户端没有接入广告。
+现有电视端使用原生 Java。构建示例使用原生 `ApexAdx_2.3.0.zip`，也可将命令中的文件名换成 `flutter_sdk_2.3.0.zip`。两份包中的 22 个 AAR 与 3 份 XML 已逐个比对，SHA-256 全部相同。`prepare.py` 校验压缩包后提取 22 个 AAR 和两份 Provider 路径 XML，保留电视端现有网络安全配置。无需安装 Flutter。2.3.0 全套 AAR 一起升级，AndroidX 工程启用 Jetifier 转换旧 Support FileProvider 依赖。Gradle 负责合并广告组件、资源与依赖。API 26 正式直看构建引用本目录，API 23 扫码包、手机端和其他客户端不引入该 SDK。
 
 ## 星汇影视 Android 正式广告资料
 

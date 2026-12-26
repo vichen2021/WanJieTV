@@ -59,6 +59,9 @@ final class TvRewardGate {
                     canDirect |= "apexadx".equalsIgnoreCase(item.optString("provider"));
                 }
                 if (!canScan && !canDirect) { activity.ui.post(this::admit); return; }
+                // 后台广告位控制渠道；扫码版不包含 SDK，不能显示无法启动的直看按钮。
+                canDirect &= android.os.Build.VERSION.SDK_INT >= 26 && new Intent().setClassName(activity,
+                        "com.pilipala.marcomovie.TvAdPreview").resolveActivity(activity.getPackageManager()) != null;
                 if (!account.hasSession()) {
                     activity.ui.post(() -> { cancel(); CmsAccountScreen.open(activity); }); return;
                 }
@@ -78,14 +81,17 @@ final class TvRewardGate {
 
     /** 复用电视端统一弹窗，由用户选择自有小程序或直接观看。 */
     private void chooseChannel() {
+        if (!current()) { cancel(); return; }
+        // 扫码既服务旧设备也是直看失败的兜底，缺少后台扫码位时不可直接放行。
+        if (!canScan) { fail("扫码广告尚未配置，请联系管理员"); return; }
         AppDialog.Builder builder = new AppDialog.Builder(activity).setTitle("观看广告领取会员时长")
                 .setMessage("会员时长已结束，领取后继续播放");
         if (canScan) builder.setPositiveButton("星汇助手扫码", (d, w) -> openCode());
-        if (canDirect) builder.setNeutralButton("直接观看", (d, w) -> {
+        if (canDirect) builder.setNeutralButton("TV 观看激励广告", (d, w) -> {
                     Intent intent = new Intent().setClassName(activity, "com.pilipala.marcomovie.TvAdPreview")
                             .putExtra("slot", 0).putExtra("playbackReward", true);
                     if (intent.resolveActivity(activity.getPackageManager()) == null) {
-                        fail("此版本不支持直接观看，请使用星汇助手扫码"); return;
+                        openCode(); return;
                     }
                     activity.startActivityForResult(intent, DIRECT_REQUEST);
                 });
@@ -105,8 +111,12 @@ final class TvRewardGate {
                 .setOnCancelListener(d -> returnFromCode()).show();
         CmsAccountSession.enqueue(() -> {
             try {
-                account.rewardRequest("POST", "xinghui/sessions",
+                JSONObject created = account.rewardRequest("POST", "xinghui/sessions",
                         new JSONObject().put("requestId", creatingId).put("platform", "android-tv"));
+                // 直看验奖可能先于扫码兜底到达，同一会话已经到账就继续播放。
+                if ("completed".equals(created.optString("status"))) {
+                    account.rewardGranted(); activity.ui.post(this::admit); return;
+                }
                 sessionReady = true;
                 if (skipAfterCreate) { activity.ui.post(this::confirmSkip); return; }
                 JSONObject code = account.rewardRequest("GET", "xinghui/sessions/" + creatingId + "/code", null);
@@ -200,7 +210,14 @@ final class TvRewardGate {
 
     /** 直看页面仅在服务端确认到账后返回通过标记。 */
     void onResult(int result, Intent data) {
+        if (!current()) { cancel(); return; }
         if (result == android.app.Activity.RESULT_OK && data != null && data.getBooleanExtra("rewardGranted", false)) admit();
+        else if (result == android.app.Activity.RESULT_OK && data != null && data.getBooleanExtra("scanFallback", false)) {
+            // 失败不属于主动跳过；保留原请求号，由服务端复用奖励记录，不扣月次数。
+            requestId = data.getStringExtra("rewardRequestId");
+            activity.toast("TV 广告暂不可用，已转为星汇助手扫码");
+            openCode();
+        }
         else if (result == android.app.Activity.RESULT_OK && data != null && data.hasExtra("skipRequestId")) {
             requestId = data.getStringExtra("skipRequestId");
             confirmSkip();

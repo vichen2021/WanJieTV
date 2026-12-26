@@ -1,4 +1,4 @@
-"""在独立输出目录准备 Android TV 广告调试构建，不向正式工程写入 SDK。"""
+"""在独立输出目录准备 TV 广告构建，API 23 扫码包不引入 SDK。"""
 import argparse
 import hashlib
 import json
@@ -15,6 +15,7 @@ from tv_java_sources import java_sources
 parser = argparse.ArgumentParser(description=__doc__)
 parser.add_argument('sdk', type=Path)
 parser.add_argument('out', type=Path)
+parser.add_argument('--base-apk', type=Path, default=TV / 'build/unsigned.apk')
 args = parser.parse_args()
 out = args.out
 # 原生包和 Flutter 插件内的 Android 依赖相同，按已核验的压缩包选择目录。
@@ -44,7 +45,7 @@ for source in java_sources(TV.parent):
         target = out / 'shared' / Path(*source.relative_to(TV.parent / 'shared').parts[1:])
         target.parent.mkdir(parents=True, exist_ok=True)
         shutil.copyfile(source, target)
-with zipfile.ZipFile(TV / 'build/unsigned.apk') as apk:
+with zipfile.ZipFile(args.base_apk) as apk:
     for name in apk.namelist():
         if name.startswith(('assets/', 'lib/armeabi-v7a/')) and name != 'assets/wj_cms_origin.txt':
             apk.extract(name, out)
