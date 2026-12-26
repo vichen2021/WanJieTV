@@ -1002,6 +1002,7 @@ public final class GlobalSearchScreen implements AutoCloseable {
         updateStatus(sourceCount);
     }
 
+    /** 构建 TV 搜索页，结果标题与操作提示在同一行左右排列 */
     private void buildTvAppleStyleLayout(
             boolean reuse, String restored, boolean searchAgain, int restoredCandidatePage) {
         android.util.DisplayMetrics dm = a.getResources().getDisplayMetrics();
@@ -1060,9 +1061,11 @@ public final class GlobalSearchScreen implements AutoCloseable {
         int headerLinePx = (int) Math.ceil(21f * scaledDensity * 1.32f);
         int statusLinePx = (int) Math.ceil(12f * scaledDensity * 1.35f) + a.dp(6);
         int rvVertPadPx = a.dp(10) + a.dp(12);
-        int hintRowPx = a.dp(leftMetrics.leftPadVDp) + a.dp(leftMetrics.inputRowHDp);
+        // 标题与提示共用一行，只预留一次行高，避免结果区上方出现空白。
+        int headerRowPx = a.dp(leftMetrics.leftPadVDp)
+                + Math.max(a.dp(leftMetrics.inputRowHDp), headerLinePx);
         int rightChromePx =
-                hintRowPx + headerLinePx
+                headerRowPx
                         + filterBarH
                         + filterBarTop
                         + statusLinePx
@@ -1356,19 +1359,24 @@ public final class GlobalSearchScreen implements AutoCloseable {
         layoutPaneProgress(0f);
         observePaneFocus(split, keyboardScroll, right);
 
-        // Match the input row center using the same keyboard metrics at every font scale.
-        LinearLayout topBar = a.row();
-        topBar.setGravity(Gravity.CENTER_VERTICAL);
-        topBar.setBaselineAligned(false);
+        // 标题占据剩余宽度，操作提示靠右，沿用输入行高度并垂直居中。
+        LinearLayout rightHeader = a.row();
+        rightHeader.setGravity(Gravity.CENTER_VERTICAL | Gravity.END);
+        rightHeader.setBaselineAligned(false);
+        rightHeader.setMinimumHeight(Math.max(inputRowH, headerLinePx));
+        tvHeaderTitle = a.text("", 21, TEXT_PRIMARY);
+        tvHeaderTitle.setTypeface(null, Typeface.BOLD);
+        tvHeaderTitle.setSingleLine(true);
+        tvHeaderTitle.setEllipsize(TextUtils.TruncateAt.END);
+        tvHeaderTitle.setIncludeFontPadding(false);
+        rightHeader.addView(tvHeaderTitle, new LinearLayout.LayoutParams(0, -2, 1));
         if (a.privateMode) {
             TextView brandSub = a.text("· 隐私空间", 11.5f, TEXT_MUTED);
             brandSub.setIncludeFontPadding(false);
             LinearLayout.LayoutParams brandLp = new LinearLayout.LayoutParams(-2, -2);
             brandLp.leftMargin = a.dp(8);
-            topBar.addView(brandSub, brandLp);
+            rightHeader.addView(brandSub, brandLp);
         }
-        View spacer = new View(a);
-        topBar.addView(spacer, new LinearLayout.LayoutParams(0, 1, 1));
         tvTopHint = a.text("↑↓←→ 移动  ·  确认选择  ·  返回退出", 10.5f, TEXT_SECONDARY);
         tvTopHint.setIncludeFontPadding(false);
         tvTopHint.setSingleLine(true);
@@ -1377,20 +1385,6 @@ public final class GlobalSearchScreen implements AutoCloseable {
         hintPillBg.setColor(0x16ffffff);
         hintPillBg.setCornerRadius(a.dp(11));
         tvTopHint.setBackground(hintPillBg);
-        topBar.addView(tvTopHint, new LinearLayout.LayoutParams(-2, -2));
-        LinearLayout.LayoutParams hintLp = new LinearLayout.LayoutParams(-1, inputRowH);
-        hintLp.topMargin = a.dp(leftPadVDp);
-        right.addView(topBar, hintLp);
-
-        // Right Header: Apple TV bold section title + glass pill mode & count badge
-        LinearLayout rightHeader = a.row();
-        rightHeader.setGravity(Gravity.CENTER_VERTICAL);
-        tvHeaderTitle = a.text("", 21, TEXT_PRIMARY);
-        tvHeaderTitle.setTypeface(null, Typeface.BOLD);
-        tvHeaderTitle.setSingleLine(true);
-        tvHeaderTitle.setEllipsize(TextUtils.TruncateAt.END);
-        tvHeaderTitle.setIncludeFontPadding(false);
-        rightHeader.addView(tvHeaderTitle, new LinearLayout.LayoutParams(0, -2, 1));
 
         groupScopeBtn =
                 makeTvActionPill("全部分组 ▾", "search-group-scope", false, this::chooseSearchGroup);
@@ -1449,7 +1443,12 @@ public final class GlobalSearchScreen implements AutoCloseable {
         LinearLayout.LayoutParams metaLp = new LinearLayout.LayoutParams(-2, -2);
         metaLp.leftMargin = a.dp(10);
         rightHeader.addView(tvHeaderMeta, metaLp);
-        right.addView(rightHeader, new LinearLayout.LayoutParams(-1, -2));
+        LinearLayout.LayoutParams hintLp = new LinearLayout.LayoutParams(-2, -2);
+        hintLp.leftMargin = a.dp(10);
+        rightHeader.addView(tvTopHint, hintLp);
+        LinearLayout.LayoutParams headerLp = new LinearLayout.LayoutParams(-1, -2);
+        headerLp.topMargin = a.dp(leftPadVDp);
+        right.addView(rightHeader, headerLp);
 
         // Horizontal Source Filter Pills
         filterScrollView = new HorizontalScrollView(a);
