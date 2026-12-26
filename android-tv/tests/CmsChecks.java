@@ -40,6 +40,15 @@ public final class CmsChecks {
                 v.lines.size() == 2 && v.lines.get(0).episodes.size() == 2,
                 "multi-line and episode separators");
         check(v.lines.get(0).episodes.get(0).url.contains("x=1$2"), "episode URL dollar retained");
+        Cms.Video variants = Cms.listing("{\"list\":[{\"vod_id\":\"merged\",\"vod_name\":\"聚合样片\","
+                + "\"vod_play_from\":\"co$$$co\",\"vod_play_url\":\"第1集$first$$$第1集$second\","
+                + "\"vod_play_list\":[{\"player_info\":{\"from\":\"co\",\"show\":\"咖啡版本一\"}},"
+                + "{\"player_info\":{\"from\":\"co\",\"show\":\"咖啡版本二\"}}]}]}").videos.get(0);
+        check(variants.lines.size() == 2, "same parser variants retain both lines");
+        check("咖啡版本一".equals(variants.lines.get(0).displayName)
+                && "咖啡版本二".equals(variants.lines.get(1).displayName), "same parser display metadata pairs by complete order");
+        check("first".equals(variants.lines.get(0).episodes.get(0).url)
+                && "second".equals(variants.lines.get(1).episodes.get(0).url), "variant display does not swap playback addresses");
         check(Cms.listing(engine.search("中文", 1)).videos.size() == 1, "mock unicode search");
         boolean blocked = false;
         try {

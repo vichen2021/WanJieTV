@@ -3139,9 +3139,16 @@ public final class Cms {
         }
     }
 
-    /** 按线路编码合并结构化信息，显示名称只用于界面展示 */
+    /** 按同序播放组及线路编码合并结构化信息，显示名称只用于界面展示 */
     private static void readStructuredPlayLines(Video video, JSONArray rows, boolean hasLegacy) {
         if (rows == null) return;
+        // 官方片库聚合后可有相同解析编码的不同版本，仅完整同序时按位置匹配。
+        boolean aligned = hasLegacy && rows.length() == video.lines.size();
+        for (int index = 0; aligned && index < rows.length(); index++) {
+            JSONObject alignedRow = rows.optJSONObject(index);
+            JSONObject alignedInfo = alignedRow == null ? null : alignedRow.optJSONObject("player_info");
+            aligned = video.lines.get(index).name.equals(optSafeString(alignedInfo, "from", "").trim());
+        }
         for (int i = 0; i < rows.length(); i++) {
             JSONObject row = rows.optJSONObject(i);
             if (row == null) continue;
@@ -3154,7 +3161,8 @@ public final class Cms {
             if (pendingLinkNotice(name)) video.hasPendingLinkNotice = true;
             Line line = null;
             if (hasLegacy) {
-                for (Line candidate : video.lines) {
+                if (aligned) line = video.lines.get(i);
+                for (Line candidate : aligned ? java.util.Collections.<Line>emptyList() : video.lines) {
                     if (!name.equals(candidate.name)) continue;
                     if (line != null) {
                         line = null;
