@@ -63,59 +63,55 @@ public final class CmsAccountSession {
     private volatile JSONObject pageAds;
     private volatile long adExpiresAt;
 
+    /** 恢复进程后先联网校准，不把持久化时间当作有效权益。 */
     public JSONObject restorePageAds(int version) {
         adVersion = version;
-        hasSession();
-        String saved = store.read(AD_CACHE);
-        if (saved == null || saved.isEmpty()) return null;
-        try {
-            JSONObject local = new JSONObject(saved);
-            if (local.getInt("version") == version && local.getString("owner").equals(display == null ? "" : display.id)) {
-                adExpiresAt = local.getLong("expires");
-                pageAds = local.getJSONObject("config");
-                return cachedPageAds();
-            }
-        } catch (org.json.JSONException invalid) {
-            // 损坏的缓存按首次启动处理。
-        }
         clearPageAds();
         return null;
     }
 
+    /** 以单调时钟检查缓存，设备修改日期不会延长免广告权益。 */
     public JSONObject cachedPageAds() {
-        return System.currentTimeMillis() < adExpiresAt ? pageAds : null;
+        return System.nanoTime() / 1_000_000L < adExpiresAt ? pageAds : null;
     }
 
     public void clearPageAds() {
         pageAds = null;
+        adExpiresAt = 0;
         store.write(AD_CACHE, "");
     }
 
     JSONObject pageAdConfig() throws IOException {
         JSONObject config = cachedPageAds();
-        if (config == null) config = refreshPageAds();
-        return config;
+        return config == null ? refreshPageAds() : config;
     }
 
+    /** 服务端给出的有效期同时约束五分钟缓存与会员截止时间。 */
     private JSONObject refreshPageAds() throws IOException {
+        long started = System.nanoTime() / 1_000_000L;
         JSONObject config = adConfig();
-        long expires = System.currentTimeMillis() + 3_600_000L;
-        try {
-            JSONObject local = new JSONObject().put("version", adVersion).put("expires", expires)
-                    .put("owner", display == null ? "" : display.id).put("config", config);
-            store.write(AD_CACHE, local.toString());
-        } catch (org.json.JSONException invalid) {
-            throw new IOException(invalid);
-        }
-        adExpiresAt = expires;
+        long remaining = Math.max(0, Math.min(300_000L, config.optLong("cacheMilliseconds", 300_000L)));
+        adExpiresAt = started + remaining;
         pageAds = config;
         return config;
     }
 
-    JSONObject adConfig() throws IOException {
+    public JSONObject adConfig() throws IOException {
         String path = CmsAccountClient.ROOT + "app/ad/config?platform=android-tv&switches=true";
         return hasSession() ? authorized(token -> client.request("GET", path, token, null, false))
                 : client.request("GET", path, null, null, false);
+    }
+
+    /** 广告会话操作复用账号队列与续期，登录凭证只发往当前 CMS。 */
+    public JSONObject rewardRequest(String method, String action, JSONObject body) throws IOException {
+        return authorized(token -> client.request(method, CmsAccountClient.ROOT + "member/rewarded-video/" + action, token, body, false));
+    }
+
+    /** 到账后立即重读会员资料并清除旧广告权益。 */
+    public void rewardGranted() {
+        clearPageAds();
+        try { loadProfile(); }
+        catch (IOException unavailable) { /* 服务端已确认到账，资料刷新失败不阻止当前播放；下次读取重试。 */ }
     }
 
     public synchronized boolean hasSession() {

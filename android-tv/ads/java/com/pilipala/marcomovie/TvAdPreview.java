@@ -39,10 +39,11 @@ public final class TvAdPreview extends Activity {
     private String confirmation;
     private TvAdSlot slot;
     private boolean displayed, ended;
+    private boolean granted, skipPrompt, returnRequested;
     private String stage = "Init";
     private final Runnable timeout = () -> fail(stage, "Timeout", null, "广告请求超时");
 
-    /** 仅在测试者主动选择后初始化，2.3.0 的异步回调成功后才请求广告 */
+    /** 仅在用户主动选择后初始化，2.3.0 的异步回调成功后才请求广告 */
     @Override protected void onCreate(Bundle state) {
         super.onCreate(state);
         FrameLayout page = new FrameLayout(this);
@@ -66,7 +67,7 @@ public final class TvAdPreview extends Activity {
             try {
                 slot = TvAdSlot.fetch(session, index, true);
                 if (slot == null) { runOnUiThread(() -> complete("CMS 未启用此广告位或配置不完整")); return; }
-                slot.startTracking(session, "Preview");
+                slot.startTracking(session, getIntent().getBooleanExtra("playbackReward", false) ? "PlaybackReward" : "Preview");
                 if (slot.format == TvAdSlot.Format.Reward) {
                     if (session == null || !session.hasSession()) {
                         ended = true;
@@ -74,8 +75,13 @@ public final class TvAdPreview extends Activity {
                         runOnUiThread(() -> complete("请先进入电视首页登录会员账号")); return;
                     }
                     userId = slot.begin(client, session);
+                    if (getIntent().getBooleanExtra("playbackReward", false)
+                            && session.rewardRequest("GET", "quota", null).optInt("dailyRemaining", -1) == 0) {
+                        runOnUiThread(this::askSkip);
+                        return;
+                    }
                 }
-                runOnUiThread(this::initialize);
+                runOnUiThread(() -> { if (returnRequested) askSkip(); else initialize(); });
             } catch (IOException | JSONException unavailable) {
                 ended = true;
                 if (slot != null) slot.report("Session", "SessionFailed", null);
@@ -93,7 +99,7 @@ public final class TvAdPreview extends Activity {
         status.setText("正在初始化广告服务，按返回键取消");
         status.postDelayed(timeout, slot.format == TvAdSlot.Format.Splash ? 5000 : 15000);
         ApexAdx sdk = ApexAdx.getInstance();
-        sdk.setDebugEnabled(true);
+        sdk.setDebugEnabled(!getIntent().getBooleanExtra("playbackReward", false));
         sdk.initialize(getApplication(), slot.appId, new ApexAdxInitListener() {
             /** 按本次联调选择设置个性化推荐 */
             @Override public void onInitSuccess() {
@@ -114,12 +120,12 @@ public final class TvAdPreview extends Activity {
         });
     }
 
-    /** 结束预览，将简短结果交回菜单 */
+    /** 结束广告页面，将实际领取结果交回调用方 */
     private void complete(String message) {
         if (isFinishing() || isDestroyed()) return;
         recordClose();
         status.removeCallbacks(timeout);
-        setResult(RESULT_OK, new Intent().putExtra("result", message));
+        setResult(RESULT_OK, new Intent().putExtra("result", message).putExtra("rewardGranted", granted));
         finish();
     }
 
@@ -182,7 +188,8 @@ public final class TvAdPreview extends Activity {
             @Override public void onVideoAdClosed() {
                 recordClose();
                 closed = true;
-                if (!confirming) complete("已关闭，未收到有效激励");
+                if (!confirming && getIntent().getBooleanExtra("playbackReward", false)) askSkip();
+                else if (!confirming) complete("已关闭，未收到有效激励");
                 else if (confirmation != null) complete(confirmation);
                 else status.setText("等待服务端确认奖励");
             }
@@ -200,6 +207,10 @@ public final class TvAdPreview extends Activity {
             int minutes;
             try { minutes = slot.confirm(client, session, id); }
             catch (IOException unavailable) { minutes = -1; }
+            if (minutes > 0) {
+                session.clearPageAds();
+                session.rewardGranted();
+            }
             final int value = minutes;
             runOnUiThread(() -> {
                 if (isFinishing() || isDestroyed()) return;
@@ -207,11 +218,31 @@ public final class TvAdPreview extends Activity {
                     status.postDelayed(() -> confirmReward(id, attempt + 1), 1200);
                     return;
                 }
+                granted = value > 0;
                 confirmation = value > 0 ? "已到账 " + value + " 分钟会员权益"
                         : value == 0 ? "服务端待验奖，请稍后查看会员有效期" : "奖励确认失败，请检查会员状态";
                 if (closed) complete(confirmation);
             });
         });
+    }
+
+    /** 正式播放入口按返回先询问，联调页维持原关闭行为。 */
+    @Override public void onBackPressed() {
+        if (getIntent().getBooleanExtra("playbackReward", false) && !granted) {
+            returnRequested = true;
+            if (userId != null) askSkip();
+            else status.setText("正在准备领取记录，请稍候");
+        } else super.onBackPressed();
+    }
+
+    /** 把未完成的原会话交回主页面，复用统一 TV 弹窗确认月额度跳过。 */
+    private void askSkip() {
+        if (skipPrompt || isFinishing() || isDestroyed()) return;
+        skipPrompt = true;
+        recordClose();
+        status.removeCallbacks(timeout);
+        setResult(RESULT_OK, new Intent().putExtra("skipRequestId", slot.requestId));
+        finish();
     }
 
     /** 在独立全屏容器中测试开屏，不阻塞电视端正常启动 */

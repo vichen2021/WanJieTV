@@ -1392,9 +1392,13 @@ final class PlaybackController {
     static void resolvePlayer(
             MainActivity a, Cms.Site s, Cms.Video v, Cms.Line line, Cms.Episode ep) {
         if (a.playbackLoading != null && !s.supported()) return;
-        a.playbackResolveSerial++;
-        MediaOptions.copyRecoveryState(null, ep);
-        resolveWithinPlayRequest(a, s, v, line, ep);
+        // 新分集在解析前检查激励，内部重试和同集恢复不插入中途广告。
+        if (a.rewardGate == null) a.rewardGate = new TvRewardGate(a);
+        a.rewardGate.before(s, v, ep, () -> {
+            a.playbackResolveSerial++;
+            MediaOptions.copyRecoveryState(null, ep);
+            resolveWithinPlayRequest(a, s, v, line, ep);
+        });
     }
 
     private static void resolveWithinPlayRequest(

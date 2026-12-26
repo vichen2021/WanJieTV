@@ -686,6 +686,7 @@ public final class MainActivity extends Activity {
                         }
                     });
     AppDialog appDialog;
+    TvRewardGate rewardGate;
     FrameLayout playbackLayer;
     MiniDetails miniDetails;
     boolean miniMode;
@@ -3972,6 +3973,7 @@ public final class MainActivity extends Activity {
     protected void onActivityResult(int request, int result, Intent data) {
         super.onActivityResult(request, result, data);
         SourceController.onActivityResult(this, request, result, data);
+        if (request == TvRewardGate.DIRECT_REQUEST && rewardGate != null) rewardGate.onResult(result, data);
     }
 
     void saveConfig(Cms.Config c, String origin) throws Exception {
@@ -4818,6 +4820,8 @@ public final class MainActivity extends Activity {
     protected void onStart() {
         super.onStart();
         activeActivity = this;
+        com.pilipala.wjcms.CmsAccountSession account = CmsAccountScreen.session(this);
+        if (account != null) com.pilipala.wjcms.CmsAccountSession.enqueue(account::clearPageAds);
         foreground = true;
         if (playbackOutputState != null) {
             playbackOutputState.onForegroundChanged(true, SystemClock.elapsedRealtime());
@@ -4856,6 +4860,8 @@ public final class MainActivity extends Activity {
     protected void onResume() {
         super.onResume();
         activeActivity = this;
+        com.pilipala.wjcms.CmsAccountSession account = CmsAccountScreen.session(this);
+        if (account != null) com.pilipala.wjcms.CmsAccountSession.enqueue(account::clearPageAds);
         foreground = true;
         startupResumed = true;
         openStartupHomeIfResumed();

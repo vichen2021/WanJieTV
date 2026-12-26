@@ -17,7 +17,7 @@ public final class TvAdSlot {
     private static final String REWARDS = CmsAccountClient.ROOT + "member/rewarded-video/apex/";
     public final Format format;
     public final String placementId, appId, slotId;
-    private final String requestId = UUID.randomUUID().toString();
+    public final String requestId = UUID.randomUUID().toString();
 
     private TvAdSlot(Format format, JSONObject item) throws JSONException {
         this.format = format;
