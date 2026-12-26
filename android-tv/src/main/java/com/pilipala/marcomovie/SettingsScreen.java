@@ -1544,8 +1544,8 @@ final class SettingsScreen {
                 () -> TvNavCustomizeDialog.show(a, a::refresh));
     }
 
+    /** 配置 TV 外观与遥控器，选集固定使用纯集数按钮 */
     private void tvAppearanceRemoteRows() {
-        toggle("选集详情卡", "显示每集剧照和小结，关闭后使用原版集数按钮", Prefs.TV_EPISODE_CARDS, true, null);
         toggle("快进预览小窗", "移动进度时在节点上方预览画面，关闭后使用原版进度提示", Prefs.TV_SEEK_PREVIEW, true, null);
         if (!cmsTv()) metadataOptions();
         if (!cmsTv()) episodeCreditsRow();

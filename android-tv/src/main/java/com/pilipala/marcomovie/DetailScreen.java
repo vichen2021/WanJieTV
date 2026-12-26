@@ -1123,24 +1123,26 @@ final class DetailScreen {
         if (width <= 0) width = a.windowWidth() - a.dp(96);
         TvCompactEpisodeGrid compact =
                 TvCompactEpisodeGrid.forPage(
-                        a, scrapedLine, orderedIndices, start, end, hasOverrideOrScrambled);
-        final int columns = compact == null ? episodeColumns(a, width) : compact.columns;
+                        a, width, scrapedLine, orderedIndices, start, end);
+        final int columns = compact.columns;
         Object batchToken = new Object();
         panel.setTag(batchToken);
         LinearLayout cells = a.vertical();
         cells.setClipChildren(false);
         cells.setClipToPadding(false);
         panel.addView(cells, new LinearLayout.LayoutParams(-1, -2));
-        if (compact == null)
-            cells.addOnLayoutChangeListener(
+        cells.addOnLayoutChangeListener(
                     (v, l, t, r, b, ol, ot, or, ob) -> {
-                        if (r - l <= 0 || r - l == or - ol || episodeColumns(a, r - l) == columns)
+                        if (r - l <= 0 || r - l == or - ol
+                                || TvCompactEpisodeGrid.forPage(a, r - l, scrapedLine,
+                                        orderedIndices, start, end).columns == columns)
                             return;
                         v.post(
                                 () -> {
                                     if (panel.getTag() != batchToken
                                             || !v.isAttachedToWindow()
-                                            || episodeColumns(a, v.getWidth()) == columns) return;
+                                            || TvCompactEpisodeGrid.forPage(a, v.getWidth(), scrapedLine,
+                                                    orderedIndices, start, end).columns == columns) return;
                                     View current = panel.findFocus();
                                     String keep =
                                             current != null && current.getTag() instanceof String
@@ -1203,6 +1205,7 @@ final class DetailScreen {
                 1, Math.min(5, (Math.max(0, innerWidthPx) + gap) / Math.max(1, minCard + gap)));
     }
 
+    /** 创建仅显示集数或期数的选集按钮，保留播放、续播标识和遥控器焦点行为 */
     static View episodeCard(
             MainActivity a,
             Cms.Site site,
@@ -1220,9 +1223,7 @@ final class DetailScreen {
                 bookmarkedEpisode != null
                         && !bookmarkedEpisode.isEmpty()
                         && bookmarkedEpisode.equals(episode.name);
-        String[] parts =
-                TvSeriesScraper.formatGridEpisodeCardParts(
-                        scraped, compact != null && bookmarked, scrapedOrder);
+        String label = TvCompactEpisodeGrid.label(scraped, episode.name);
         String lineName = line.name == null ? "" : line.name;
         String tag = "episode:" + lineName + ":" + originalIndex;
         Runnable play =
@@ -1240,23 +1241,13 @@ final class DetailScreen {
                         a.resolvePlayer(site, video, line, episode);
                     }
                 };
-        View card;
-        if (compact != null) {
-            card = compact.button(a, tag, episode.name, parts, bookmarked, play);
-        } else {
-            TvEpisodeFocusCard rich = new TvEpisodeFocusCard(a, site, video, line);
-            String state = bookmarked ? "上次观看" : "";
-            if (!parts[1].isEmpty()) state = state.isEmpty() ? parts[1] : state + " · " + parts[1];
-            rich.setTag(tag);
-            rich.bindEpisode(episode, scraped, parts[0], state);
-            rich.setOnClickListener(v -> play.run());
-            card = rich;
-        }
+        // 统一使用纯文字按钮，不创建详情卡，也不触发卡片的分集资料查询。
+        Button card = compact.button(a, tag, label, bookmarked, play);
+        card.setTag(R.id.tv_episode_item, episode);
         card.setId(View.generateViewId());
         card.setOnFocusChangeListener(
                 (v, focused) -> {
-                    if (compact != null)
-                        TvCompactEpisodeGrid.style(a, (Button) v, parts, focused, bookmarked);
+                    TvCompactEpisodeGrid.styleAppleEpisodeCard(a, card, focused, bookmarked);
                     if (focused && a.current != null) {
                         a.current.focus = (String) card.getTag();
                         a.current.episodeFocus = originalIndex;

@@ -82,7 +82,7 @@ final class TvEpisodeFirstPaint
 
         Slot(View card) {
             this.card = card;
-            number = card.findViewWithTag("episode-card-number");
+            number = card instanceof TextView ? (TextView) card : card.findViewWithTag("episode-card-number");
             summary = card.findViewWithTag("episode-preview-summary");
         }
     }
@@ -110,7 +110,8 @@ final class TvEpisodeFirstPaint
         }
         if (grid == null || grid.getChildCount() == 0) return;
         ViewGroup first = (ViewGroup) grid.getChildAt(0);
-        if (!linesReady && first.getChildAt(0) instanceof TvEpisodeFocusCard) {
+        if (!linesReady && (first.getChildAt(0) instanceof TvEpisodeFocusCard
+                || first.getChildAt(0) instanceof android.widget.Button)) {
             linesReady = true;
             log("lines_ready", "");
         }
@@ -125,7 +126,8 @@ final class TvEpisodeFirstPaint
             goal = 0;
             for (int i = 0; i < Math.min(first.getChildCount(), slots.length); i++) {
                 View card = first.getChildAt(i);
-                if (card instanceof TvEpisodeFocusCard) slots[goal++] = new Slot(card);
+                if (card instanceof TvEpisodeFocusCard || card instanceof android.widget.Button)
+                    slots[goal++] = new Slot(card);
             }
             for (int i = goal; i < slots.length; i++) slots[i] = null;
         }
@@ -133,7 +135,8 @@ final class TvEpisodeFirstPaint
         for (int i = 0; i < goal; i++) {
             Slot s = slots[i];
             if (s.number.length() == 0 || !fullyVisible(s.number)) continue;
-            if (s.summary.length() == 0 || !fullyVisible(s.summary)) continue;
+            // 紧凑按钮没有小结节点，首屏统计只要求集数文字完整可见。
+            if (s.summary != null && (s.summary.length() == 0 || !fullyVisible(s.summary))) continue;
             texts++;
             if (s.card instanceof TvEpisodeFocusCard
                     && ((TvEpisodeFocusCard) s.card).hasEpisodeOverview()) summaries++;

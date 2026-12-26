@@ -1684,12 +1684,12 @@ final class TvV17DetailScreen {
         renderTier3Episodes(focusTag);
     }
 
+    /** 用按钮绑定的原始剧集保持刷新后的焦点，不依赖会变化的显示名称 */
     private String focusTagAfterRefresh(Cms.Site nextSite, Cms.Video nextVideo) {
         View card = tier3Cells.findFocus();
+        Object bound = card == null ? null : card.getTag(R.id.tv_episode_item);
         Cms.Episode focused =
-                card instanceof TvEpisodeFocusCard
-                        ? ((TvEpisodeFocusCard) card).boundEpisode()
-                        : null;
+                bound instanceof Cms.Episode ? (Cms.Episode) bound : null;
         if (focused == null
                 || video == null
                 || activeInlineLineIdx < 0
@@ -2118,9 +2118,8 @@ final class TvV17DetailScreen {
                     host.windowWidth() - content.getPaddingLeft() - content.getPaddingRight();
         TvCompactEpisodeGrid compact =
                 TvCompactEpisodeGrid.forPage(
-                        host, scrapedLine, orderedIndices, start, end, hasOverrideOrScrambled);
-        final int columns =
-                compact == null ? DetailScreen.episodeColumns(host, contentWidth) : compact.columns;
+                        host, contentWidth, scrapedLine, orderedIndices, start, end);
+        final int columns = compact.columns;
         workbenchState.descending = descending;
         workbenchState.selectLine(activeInlineLineIdx, totalEpisodes, safePage, columns);
 
@@ -2161,10 +2160,6 @@ final class TvV17DetailScreen {
                                 for (Button control : tier3ControlButtons)
                                     control.setNextFocusDownId(v.getId());
                             });
-            if (card instanceof TvEpisodeFocusCard
-                    && totalEpisodes > 1
-                    && TvEpisodeFocusCard.inWarmRow(i - start, columns))
-                ((TvEpisodeFocusCard) card).warmFirstRowMetadata();
             LinearLayout.LayoutParams cell =
                     new LinearLayout.LayoutParams(0, ViewGroup.LayoutParams.WRAP_CONTENT, 1f);
             cell.setMargins(col == 0 ? 0 : aDp(5), aDp(5), col == columns - 1 ? 0 : aDp(5), aDp(6));

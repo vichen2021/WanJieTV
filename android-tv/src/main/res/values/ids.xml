@@ -1,1 +1,4 @@
-<resources><item name="focus_motion" type="id" /></resources>
+<resources>
+    <item name="focus_motion" type="id" />
+    <item name="tv_episode_item" type="id" />
+</resources>

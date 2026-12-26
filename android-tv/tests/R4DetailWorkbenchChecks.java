@@ -762,6 +762,21 @@ public final class R4DetailWorkbenchChecks {
                 "TvInPlayerSourceSwitcher resolves preferred 4K line, aligns 第07集 on reversed list, and preserves 1,234,567ms timestamp");
     }
 
+    /** 验证实际刮削后的紧凑标签保留长日期期号，并去掉分集标题和规格 */
+    private static void testCompactEpisodeLabels() {
+        List<Cms.Episode> episodes = Arrays.asList(
+                ep("第01集 星光初现 1080P", "one"),
+                ep("第202611021期", "variety"),
+                ep("花絮1", "extra"));
+        TvSeriesScraper.ScrapedLine parsed = TvSeriesScraper.scrapeLine("节目", episodes, null);
+        String first = TvCompactEpisodeGrid.label(parsed.atSourceIndex(0), episodes.get(0).name);
+        check(first.matches("第0?1集"), "Compact episodes show only their ordinal without title or specs");
+        check("第202611021期".equals(TvCompactEpisodeGrid.label(parsed.atSourceIndex(1), episodes.get(1).name)),
+                "Long variety period identifiers survive scraping and compact presentation intact");
+        check(TvCompactEpisodeGrid.label(parsed.atSourceIndex(2), episodes.get(2).name).contains("花絮"),
+                "Special clips retain a distinguishing label");
+    }
+
     private static void testEpisodeFocusAfterAsyncRefresh() {
         Cms.Site site = site("my-library", "My Library", 1, "");
         Cms.Video before = new Cms.Video(), after = new Cms.Video();
@@ -1021,6 +1036,7 @@ public final class R4DetailWorkbenchChecks {
         check(
                 TvEpisodeFirstPaint.start() > afterOtherClick,
                 "A click that never opened a detail cannot time an unrelated refresh");
+        testCompactEpisodeLabels();
         testEpisodeFocusAfterAsyncRefresh();
         File storeDir =
                 args != null && args.length > 0

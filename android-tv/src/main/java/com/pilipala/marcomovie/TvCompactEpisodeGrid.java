@@ -7,105 +7,77 @@ import android.view.Gravity;
 import android.widget.Button;
 import java.util.List;
 
-/** Original text-only TV selection controls, shared by the detail page and player picker. */
+/** 详情页和播放中选集共用的紧凑集数按钮，不展示分集资料 */
 final class TvCompactEpisodeGrid {
     final int columns;
     final int gravity;
     final int minHeightDp;
 
-    private TvCompactEpisodeGrid(int longest, boolean hasSpecs, boolean longTitle) {
-        columns = longest >= 24 ? 3 : longest >= 13 ? 4 : longest >= 7 ? 5 : 6;
-        gravity =
-                columns <= 4 || hasSpecs || longTitle
-                        ? Gravity.START | Gravity.CENTER_VERTICAL
-                        : Gravity.CENTER;
-        minHeightDp = hasSpecs ? 62 : 52;
+    private TvCompactEpisodeGrid(int columns) {
+        this.columns = columns;
+        gravity = Gravity.CENTER;
+        minHeightDp = 40;
     }
 
+    /** 按可用宽度与实际标签文字分列，长日期期数适当加宽，超长名称允许换行 */
     static TvCompactEpisodeGrid forPage(
             MainActivity host,
+            int widthPx,
             TvSeriesScraper.ScrapedLine line,
             List<Integer> order,
             int start,
-            int end,
-            boolean scrapedOrder) {
-        if (host.prefs.getBoolean(Prefs.TV_EPISODE_CARDS, true)) return null;
-        int longest = 0;
-        boolean hasSpecs = false, longTitle = false;
+            int end) {
+        android.graphics.Paint text = new android.graphics.Paint();
+        text.setTypeface(Typeface.DEFAULT_BOLD);
+        text.setTextSize(TypedValue.applyDimension(
+                TypedValue.COMPLEX_UNIT_SP, 14f, host.getResources().getDisplayMetrics()));
+        float longest = 0;
         for (int i = start; i < end; i++) {
             TvSeriesScraper.ScrapedEpisode episode = line.atSourceIndex(order.get(i));
-            String label = TvSeriesScraper.formatGridEpisodeLabel(episode, false, scrapedOrder);
-            String[] parts =
-                    TvSeriesScraper.formatGridEpisodeCardParts(episode, false, scrapedOrder);
-            if (label != null) longest = Math.max(longest, label.length());
-            hasSpecs |= !parts[1].isEmpty();
-            longTitle |= parts[0].length() > 12;
+            longest = Math.max(longest, text.measureText(label(episode, episode == null ? "" : episode.rawName)));
         }
-        return new TvCompactEpisodeGrid(longest, hasSpecs, longTitle);
+        // 普通集数保持小按钮；宽度封顶后依靠多行容纳特殊长名称。
+        int cardWidth = Math.max(host.dp(80), Math.min(host.dp(160), (int) Math.ceil(longest) + host.dp(24)));
+        int gap = 2 * host.dp(5);
+        return new TvCompactEpisodeGrid(Math.max(1, (widthPx + gap) / (cardWidth + gap)));
     }
 
+    /** 只保留集数、期数及区分花絮的必要标签，不附加分集标题和规格 */
+    static String label(TvSeriesScraper.ScrapedEpisode episode, String fallback) {
+        if (episode == null) return fallback;
+        // 日期式期号可能超过刮削器支持的集数位数，完整保留原始标识。
+        if (episode.rawName.matches("第[0-9]{6,}期.*")) return episode.rawName;
+        // 普通集数复用编号格式化，避免详情标题或重复资源后缀混入按钮文案。
+        if (!episode.isSpecial && episode.episodeNumber > 0 && episode.dateKey.isEmpty())
+            return TvSeriesScraper.formatEpisodeBadge(episode.season, episode.episodeNumber,
+                    episode.endEpisodeNumber, episode.season > 1, episode.isVarietyPeriod,
+                    episode.partTag, episode.variantTag);
+        return episode.cleanDisplayLabel.isEmpty() ? fallback : episode.cleanDisplayLabel;
+    }
+
+    /** 创建仅含集数标签的按钮，长名称自然换行且保持完整可读 */
     Button button(
             MainActivity host,
             String tag,
-            String name,
-            String[] parts,
+            String label,
             boolean bookmarked,
             Runnable action) {
-        Button button = host.button(parts[0], tag, action);
-        button.setContentDescription(name);
+        Button button = host.button(label, tag, action);
+        button.setContentDescription(label);
         button.setSingleLine(false);
         button.setMaxLines(6);
         button.setEllipsize(null);
         button.setIncludeFontPadding(false);
-        button.setTextSize(TypedValue.COMPLEX_UNIT_SP, columns <= 3 ? 13.5f : 14f);
+        button.setTextSize(TypedValue.COMPLEX_UNIT_SP, 14f);
         button.setLineSpacing(host.dp(2.5f), 1.06f);
         button.setGravity(gravity);
         button.setMinHeight(host.dp(minHeightDp));
         button.setMinimumHeight(host.dp(minHeightDp));
-        style(host, button, parts, false, bookmarked);
+        styleAppleEpisodeCard(host, button, false, bookmarked);
         return button;
     }
 
-    static void style(
-            MainActivity host, Button button, String[] parts, boolean focus, boolean bookmarked) {
-        styleAppleEpisodeCard(host, button, focus, bookmarked);
-        bindEpisodeCardText(button, parts[0], parts[1], focus);
-    }
-
-    static void bindEpisodeCardText(Button b, String titlePart, String specPart, boolean focused) {
-        String safeTitle = titlePart == null ? "" : titlePart;
-        String safeSpec = specPart == null ? "" : specPart.trim();
-        if (safeSpec.isEmpty()) {
-            b.setText(safeTitle);
-            return;
-        }
-        android.text.SpannableStringBuilder ssb = new android.text.SpannableStringBuilder();
-        ssb.append(safeTitle);
-        int titleEnd = ssb.length();
-        ssb.append('\n');
-        int specStart = ssb.length();
-        ssb.append(safeSpec);
-        int specEnd = ssb.length();
-        int titleColor = focused ? 0xff0b0e14 : 0xfff5f5f7;
-        int specColor = focused ? 0xcc1e293b : 0xccbfd0e6;
-        ssb.setSpan(
-                new android.text.style.ForegroundColorSpan(titleColor),
-                0,
-                titleEnd,
-                android.text.Spanned.SPAN_EXCLUSIVE_EXCLUSIVE);
-        ssb.setSpan(
-                new android.text.style.ForegroundColorSpan(specColor),
-                specStart,
-                specEnd,
-                android.text.Spanned.SPAN_EXCLUSIVE_EXCLUSIVE);
-        ssb.setSpan(
-                new android.text.style.RelativeSizeSpan(0.84f),
-                specStart,
-                specEnd,
-                android.text.Spanned.SPAN_EXCLUSIVE_EXCLUSIVE);
-        b.setText(ssb);
-    }
-
+    /** 保留焦点和上次观看的颜色反馈，不添加额外状态文字 */
     static void styleAppleEpisodeCard(
             MainActivity a, Button b, boolean focused, boolean activeBookmark) {
         FocusMotion.unclipAncestors(b);
@@ -133,6 +105,6 @@ final class TvCompactEpisodeGrid {
             b.animate().scaleX(1f).scaleY(1f).setDuration(a.reduced ? 0 : 130).start();
         }
         b.setBackground(d);
-        b.setPadding(a.dp(13), a.dp(10), a.dp(13), a.dp(10));
+        b.setPadding(a.dp(10), a.dp(8), a.dp(10), a.dp(8));
     }
 }
