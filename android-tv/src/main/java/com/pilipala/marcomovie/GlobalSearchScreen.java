@@ -846,7 +846,8 @@ public final class GlobalSearchScreen implements AutoCloseable {
             searchSites.addAll(saved.sites);
             excludedBySourceCheck = saved.excludedByCheck;
             sourceCount = searchSites.size();
-            activeFilter = saved.filter;
+            // TV 固定展示全部结果，恢复缓存时不再沿用旧的单来源筛选。
+            activeFilter = a.isTvDevice() ? "" : saved.filter;
             sourceScroll.putAll(saved.scroll);
             sourceLimits.putAll(saved.limits);
             sourceScrollPos.putAll(saved.scrollPos);
@@ -1053,8 +1054,6 @@ public final class GlobalSearchScreen implements AutoCloseable {
         // Reserve FULL 2 title lines + FULL 1 metadata line + focus-ring & chrome heights using
         // real scaledDensity BEFORE deriving 2:3 poster height so Row 1 metadata is 100% visible
         // in normal and focused states across 1080p, simulated 720p, and 1.3x fontScale.
-        int filterBarH = a.dp(fontScale > 1.15f ? 38 : 44);
-        int filterBarTop = a.dp(fontScale > 1.15f ? 3 : 4);
         int sugBarH = a.dp(fontScale > 1.15f ? 38 : 34);
         int sugBarBottom = a.dp(4);
         int footerBarH = a.dp(fontScale > 1.15f ? 36 : 40);
@@ -1066,8 +1065,6 @@ public final class GlobalSearchScreen implements AutoCloseable {
                 + Math.max(a.dp(leftMetrics.inputRowHDp), headerLinePx);
         int rightChromePx =
                 headerRowPx
-                        + filterBarH
-                        + filterBarTop
                         + statusLinePx
                         + sugBarH
                         + sugBarBottom
@@ -1396,7 +1393,7 @@ public final class GlobalSearchScreen implements AutoCloseable {
                 (v, keyCode, event) -> {
                     if (event.getAction() != KeyEvent.ACTION_DOWN) return false;
                     if (keyCode == KeyEvent.KEYCODE_DPAD_DOWN) {
-                        return focusActiveFilterPill();
+                        return focusRightFromLeft();
                     }
                     if (keyCode == KeyEvent.KEYCODE_DPAD_LEFT) {
                         return restoreLeftFocus();
@@ -1450,22 +1447,8 @@ public final class GlobalSearchScreen implements AutoCloseable {
         headerLp.topMargin = a.dp(leftPadVDp);
         right.addView(rightHeader, headerLp);
 
-        // Horizontal Source Filter Pills
-        filterScrollView = new HorizontalScrollView(a);
-        filterScrollView.setTag("search-source-scroll");
-        filterScrollView.setHorizontalScrollBarEnabled(false);
-        filterScrollView.setClipChildren(true);
-        filterScrollView.setClipToPadding(true);
-        sourceFilters = a.row();
-        sourceFilters.setGravity(Gravity.CENTER_VERTICAL);
-        sourceFilters.setClipChildren(false);
-        sourceFilters.setClipToPadding(false);
-        sourceFilters.setPadding(a.dp(4), a.dp(4), a.dp(8), a.dp(4));
-        filterScrollView.addView(sourceFilters);
-        filterScrollView.setVisibility(View.GONE);
-        LinearLayout.LayoutParams filterScrollLp = new LinearLayout.LayoutParams(-1, filterBarH);
-        filterScrollLp.topMargin = filterBarTop;
-        right.addView(filterScrollView, filterScrollLp);
+        // TV 不创建来源筛选栏，全部结果直接展示，也不留下行高或焦点节点。
+        sourceFilters = null;
 
         // Status line
         status = a.text("", 12, TEXT_MUTED);
@@ -4415,7 +4398,8 @@ public final class GlobalSearchScreen implements AutoCloseable {
         searchSites.addAll(sources);
 
         activeFilter = "";
-        if (preserveFilter != null && !preserveFilter.isEmpty()) {
+        // TV 重试也保持全部结果，只有旧版布局保留来源筛选。
+        if (!a.isTvDevice() && preserveFilter != null && !preserveFilter.isEmpty()) {
             for (Cms.Site s : sources) {
                 if (preserveFilter.equals(s.key)) {
                     activeFilter = preserveFilter;
@@ -4429,9 +4413,6 @@ public final class GlobalSearchScreen implements AutoCloseable {
             if (tvRecentContainer != null) tvRecentContainer.setVisibility(View.GONE);
             if (tvResultAdapter != null) tvResultAdapter.clearAll();
             if (tvResultRecycler != null) tvResultRecycler.setVisibility(View.GONE);
-            if (filterScrollView != null) {
-                filterScrollView.setVisibility(total > 0 ? View.VISIBLE : View.GONE);
-        }
         } else {
             resetGrid();
         }
@@ -5304,14 +5285,10 @@ public final class GlobalSearchScreen implements AutoCloseable {
     private int visibleSourceLimit = 25;
     private Button moreSourcesButton;
 
-    /** 渲染来源筛选，单来源时只保留全部标签，避免重复展示相同结果数 */
+    /** 为保留来源筛选栏的布局渲染按钮，TV 未创建该栏时直接跳过 */
     void renderFilters() {
         if (sourceFilters == null) return;
         if (!filterButtons.containsKey("")) addFilter("全部", "");
-        if (a.isTvDevice() && sourceCount == 1 && activeFilter.isEmpty()) {
-            updateFilterLabels();
-            return;
-        }
         if (filterButtons.size() == 1) visibleSourceLimit = 25;
         int addedNow = 0;
         final int maxPerPass = a.isTvDevice() ? 16 : Integer.MAX_VALUE;
@@ -5902,7 +5879,6 @@ public final class GlobalSearchScreen implements AutoCloseable {
         }
         if (tvRecentScroll != null) tvRecentScroll.setVisibility(View.GONE);
         if (tvRecentContainer != null) tvRecentContainer.setVisibility(View.GONE);
-        if (filterButtons.isEmpty() && sourceCount > 0) renderFilters();
         renderPasses++;
 
         // Preserve focus strictly on the same siteKey:vodId without letting slow arrivals evict or
