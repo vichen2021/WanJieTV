@@ -1,6 +1,5 @@
 package com.pilipala.marcomovie;
 
-import android.graphics.Bitmap;
 import android.graphics.Color;
 import android.graphics.Rect;
 import android.graphics.Typeface;
@@ -12,14 +11,10 @@ import android.text.TextUtils;
 import android.view.Gravity;
 import android.view.View;
 import android.view.ViewTreeObserver;
-import android.widget.FrameLayout;
-import android.widget.ImageView;
 import android.widget.LinearLayout;
 import android.widget.TextView;
 
-import java.lang.ref.WeakReference;
 import java.util.LinkedHashSet;
-import java.util.Set;
 import java.util.WeakHashMap;
 import java.util.concurrent.ArrayBlockingQueue;
 import java.util.concurrent.Future;
@@ -27,13 +22,10 @@ import java.util.concurrent.RejectedExecutionException;
 import java.util.concurrent.ThreadPoolExecutor;
 import java.util.concurrent.TimeUnit;
 
-/** One real episode per focusable tile, with still imagery independent of focus. */
+/** 仅展示分集文字和观看状态，不加载图片或抽取视频画面 */
 final class TvEpisodeFocusCard extends LinearLayout {
     static final float SUMMARY_SP = 12.5f;
-    private static final int IMAGE_WAIT_MS = 6000;
-    private static final long FAILURE_COOLDOWN_MS = 60_000L;
     private static final ThreadPoolExecutor LOOKUPS = pool("tv-episode-metadata", 2, 12);
-    private static final ThreadPoolExecutor FRAMES = pool("tv-episode-still", 1, 8);
     private static final WeakHashMap<View, Viewport> VIEWPORTS = new WeakHashMap<>();
 
     private static ThreadPoolExecutor pool(String name, int workers, int pending) {
@@ -55,7 +47,7 @@ final class TvEpisodeFocusCard extends LinearLayout {
     }
 
     /**
-     * A single viewport observer per window. Only the settled, visible tiles start image/metadata
+     * A single viewport observer per window. Only the settled, visible tiles start metadata
      * work.
      */
     private static final class Viewport
@@ -114,32 +106,22 @@ final class TvEpisodeFocusCard extends LinearLayout {
 
     private final MainActivity host;
     private final Handler clock = new Handler(Looper.getMainLooper());
-    private final FrameLayout media;
-    private final ImageView art;
-    private final TextView placeholder, number, status, title, summary;
-    private final Object stillOwner = new Object();
-    private final Set<String> failedImages = new LinkedHashSet<>();
+    private final TextView number, status, title, summary;
     private final Rect visibleBounds = new Rect();
     private final int[] screenPosition = new int[2];
     private final Cms.Site site;
     private final Cms.Video video;
-    private final Cms.Line line;
-    private Future<?> lookup, frameTask;
-    private TvEpisodeStillFrame frameJob;
-    private WeakReference<Bitmap> lastStill;
-    private Runnable imageTimeout;
+    private Future<?> lookup;
     private Viewport viewport;
     private Cms.Episode episode;
     private TvSeriesScraper.ScrapedEpisode scraped;
-    private String label = "", statusLabel = "", requestedImage = "", lastImageUrl = "";
+    private String label = "", statusLabel = "";
     private TvEpisodeMetadata info;
     private int epoch, ticket;
-    private Bitmap still;
-    private boolean loadingArtwork, warmFirstRow, lookedUp, frameUnavailable;
-    private long retryFailuresAfter, retryMetadataAt;
+    private boolean loadingMetadata, warmFirstRow, lookedUp;
+    private long retryMetadataAt;
     private int metadataAttempts;
-    private boolean retryMetadataPosted, frameReadFailed;
-    private long sourceFrameAfter;
+    private boolean retryMetadataPosted;
     private final Runnable retryMetadata =
             () -> {
                 retryMetadataPosted = false;
@@ -148,24 +130,18 @@ final class TvEpisodeFocusCard extends LinearLayout {
                     startLookup();
                 }
             };
-    private boolean waitingForLookupSlot, waitingForFrameSlot;
+    private boolean waitingForLookupSlot;
     private final Runnable retryLookup =
             () -> {
                 waitingForLookupSlot = false;
                 startLookup();
             };
-    private final Runnable retryFrame =
-            () -> {
-                waitingForFrameSlot = false;
-                bindStill(epoch);
-            };
-
+    /** 创建保留焦点、观看状态和小结的纯文字选集卡片 */
     TvEpisodeFocusCard(MainActivity host, Cms.Site site, Cms.Video video, Cms.Line line) {
         super(host);
         this.host = host;
         this.site = site;
         this.video = video;
-        this.line = line;
         setOrientation(VERTICAL);
         setFocusable(true);
         setFocusableInTouchMode(host.isTvDevice());
@@ -184,34 +160,6 @@ final class TvEpisodeFocusCard extends LinearLayout {
                 });
         int pad = host.dp(4);
         setPadding(pad, pad, pad, host.dp(6));
-
-        media =
-                new FrameLayout(host) {
-                    @Override
-                    protected void onMeasure(int widthSpec, int heightSpec) {
-                        int width = MeasureSpec.getSize(widthSpec);
-                        super.onMeasure(
-                                widthSpec,
-                                MeasureSpec.makeMeasureSpec(
-                                        Math.max(1, Math.round(width * 9f / 16f)),
-                                        MeasureSpec.EXACTLY));
-                    }
-                };
-        GradientDrawable matte = new GradientDrawable();
-        matte.setColor(0xff111a23);
-        matte.setCornerRadius(host.dp(5));
-        media.setBackground(matte);
-        media.setClipToOutline(true);
-        addView(media, new LayoutParams(-1, -2));
-        art = new ImageView(host);
-        art.setTag("episode-preview-art");
-        art.setImportantForAccessibility(IMPORTANT_FOR_ACCESSIBILITY_NO);
-        art.setScaleType(ImageView.ScaleType.FIT_CENTER);
-        media.addView(art, new FrameLayout.LayoutParams(-1, -1));
-        placeholder = host.text("暂无本集画面", 12, 0xffaab4c1);
-        placeholder.setTag("episode-card-no-art");
-        placeholder.setGravity(Gravity.CENTER);
-        media.addView(placeholder, new FrameLayout.LayoutParams(-1, -1));
 
         LinearLayout body = host.vertical();
         body.setPadding(host.dp(4), host.dp(3), host.dp(4), 0);
@@ -250,6 +198,7 @@ final class TvEpisodeFocusCard extends LinearLayout {
         return view;
     }
 
+    /** 绑定分集文字并清理上一集的资料任务 */
     void bindEpisode(
             Cms.Episode next,
             TvSeriesScraper.ScrapedEpisode nextScraped,
@@ -266,18 +215,10 @@ final class TvEpisodeFocusCard extends LinearLayout {
         info = TvEpisodeMetadata.fromSource(next);
         ticket = host.generation;
         lookedUp = false;
-        failedImages.clear();
-        lastStill = null;
-        lastImageUrl = "";
-        retryFailuresAfter = 0;
         retryMetadataAt = 0;
-        sourceFrameAfter = 0;
         metadataAttempts = 0;
-        frameReadFailed = false;
-        frameUnavailable = false;
         status.setText(statusLabel);
         status.setVisibility(statusLabel.isEmpty() ? GONE : VISIBLE);
-        applyMissingLayout(false);
         presentText();
         applyStyle(hasFocus());
         if (viewport != null) viewport.schedule();
@@ -309,7 +250,7 @@ final class TvEpisodeFocusCard extends LinearLayout {
         return displayOffset >= 0 && displayOffset < Math.min(4, columns);
     }
 
-    void warmFirstRowArtwork() {
+    void warmFirstRowMetadata() {
         warmFirstRow = true;
     }
 
@@ -317,7 +258,7 @@ final class TvEpisodeFocusCard extends LinearLayout {
         return getLocalVisibleRect(visibleBounds) && !visibleBounds.isEmpty();
     }
 
-    private boolean inArtworkRange() {
+    private boolean inMetadataRange() {
         if (!isAttachedToWindow()
                 || getWindowVisibility() != VISIBLE
                 || !hasWindowFocus()
@@ -332,25 +273,15 @@ final class TvEpisodeFocusCard extends LinearLayout {
         return !visibleBounds.isEmpty() && screenPosition[1] >= visibleBounds.bottom;
     }
 
+    /** 仅为可见卡片加载分集文字，离开视口时取消任务 */
     private void updateVisibility() {
-        if (episode == null || ticket != host.generation || !inArtworkRange()) {
-            if (loadingArtwork) dropResources();
+        if (episode == null || ticket != host.generation || !inMetadataRange()) {
+            if (loadingMetadata) dropResources();
             return;
         }
-        if (!loadingArtwork
-                && retryFailuresAfter != 0
-                && SystemClock.uptimeMillis() >= retryFailuresAfter) {
-            failedImages.clear();
-            frameReadFailed = false;
-            frameUnavailable = false;
-            retryFailuresAfter = 0;
-        }
-        loadingArtwork = true;
-        if (frameJob != null && !onScreen()) cancelFrame();
-        bindStill(epoch);
+        loadingMetadata = true;
         startLookup();
         scheduleMetadataRetry();
-        updateArtHint();
     }
 
     private void scheduleMetadataRetry() {
@@ -365,21 +296,19 @@ final class TvEpisodeFocusCard extends LinearLayout {
 
     private boolean current(int id) {
         return id == epoch
-                && loadingArtwork
+                && loadingMetadata
                 && episode != null
                 && ticket == host.generation
-                && inArtworkRange();
+                && inMetadataRange();
     }
 
+    /** 加载缺失的分集文字资料，不为画面请求额外资源 */
     private void startLookup() {
         if (!current(epoch) || lookedUp || lookup != null || waitingForLookupSlot) return;
+        // 已有小结时不再为获取画面而补查元数据。
         if (!info.overview.isEmpty()) {
-            if (!info.stillUrl.isEmpty()) {
-                lookedUp = true;
-                return;
-            }
-            // Source frames plus source text are already sufficient. Enrich if those images fail.
-            if (still != null || !requestedImage.isEmpty()) return;
+            lookedUp = true;
+            return;
         }
         final int id = epoch;
         final Cms.Episode selected = episode;
@@ -412,9 +341,6 @@ final class TvEpisodeFocusCard extends LinearLayout {
                                                             com.pilipala.emby.EmbyLibrary.PREFIX))
                                                 info = resolved;
                                             else info = TvEpisodeMetadata.fromSource(selected);
-                                            if (frameJob != null
-                                                    && !nextStillUrl(info, failedImages).isEmpty())
-                                                cancelFrame();
                                             if (!host.privateMode
                                                     && !host.switchingPrivacy
                                                     && android.util.Log.isLoggable(
@@ -437,8 +363,6 @@ final class TvEpisodeFocusCard extends LinearLayout {
                                                         SystemClock.uptimeMillis() + 50000L;
                                             scheduleMetadataRetry();
                                             presentText();
-                                            bindStill(id);
-                                            updateArtHint();
                                         });
                             });
             metadataAttempts++;
@@ -495,58 +419,6 @@ final class TvEpisodeFocusCard extends LinearLayout {
         if (loading) return attempts > 1 ? "正在重试分集资料…" : "正在加载分集资料…";
         if (info.temporarilyUnavailable) return attempts < 2 ? "分集资料暂未加载，稍后重试" : "分集资料暂不可用，可重新进入重试";
         return "暂无本集小结";
-    }
-
-    private void updateArtHint() {
-        if (still != null || episode == null) return;
-        // Offscreen warm-up may establish that no supported frame source exists without any
-        // request.
-        if (lookedUp
-                && !frameUnavailable
-                && !onScreen()
-                && info.overview.isEmpty()
-                && nextStillUrl(info, failedImages).isEmpty()
-                && TvEpisodeStillFrame.sourceFor(site, episode, info.clipUrl, host.privateMode)
-                        == null) frameUnavailable = true;
-        boolean compact =
-                collapseMissingArt(
-                        lookedUp,
-                        info,
-                        frameUnavailable,
-                        frameJob != null || !requestedImage.isEmpty());
-        // A retry can replace a failed picture in this cell. Keep the settled compact layout
-        // until real artwork or an overview is available, so focus and scroll do not jump twice.
-        applyMissingLayout(compact || media.getVisibility() == GONE && info.overview.isEmpty());
-        String text;
-        if (!requestedImage.isEmpty() || frameJob != null || !lookedUp) text = "正在加载本集画面…";
-        else if (frameReadFailed || !failedImages.isEmpty()) text = "本集画面加载失败";
-        else text = "暂无本集画面";
-        if (!TextUtils.equals(placeholder.getText(), text)) placeholder.setText(text);
-    }
-
-    static boolean collapseMissingArt(
-            boolean resolved,
-            TvEpisodeMetadata metadata,
-            boolean frameSourcesFinished,
-            boolean imageRequestInFlight) {
-        return resolved
-                && metadata != null
-                && metadata.overview.isEmpty()
-                && frameSourcesFinished
-                && !imageRequestInFlight;
-    }
-
-    private void applyMissingLayout(boolean compact) {
-        int visibility = compact ? GONE : VISIBLE;
-        if (media.getVisibility() != visibility) media.setVisibility(visibility);
-        boolean noText =
-                compact
-                        && lookedUp
-                        && !info.temporarilyUnavailable
-                        && info.broadcastFacts.isEmpty();
-        summary.setVisibility(noText ? GONE : VISIBLE);
-        int minHeight = compact ? host.dp(42) : 0;
-        if (getMinimumHeight() != minHeight) setMinimumHeight(minHeight);
     }
 
     static String numberLabel(
@@ -611,178 +483,25 @@ final class TvEpisodeFocusCard extends LinearLayout {
         return name.isEmpty() ? extra : extra.isEmpty() ? name : name + " · " + extra;
     }
 
-    /** Select a single picture. Extra URLs are fallback candidates only when a request fails. */
-    static String nextStillUrl(TvEpisodeMetadata info, Set<String> failed) {
-        String primary = info.stillUrl;
-        if (!primary.isEmpty() && !failed.contains(primary)) return primary;
-        Set<String> alternatives = new LinkedHashSet<>();
-        for (String frame : info.frameUrls) {
-            if (frame == null
-                    || frame.isEmpty()
-                    || frame.equals(primary)
-                    || !alternatives.add(frame)) continue;
-            if (!failed.contains(frame)) return frame;
-            if (alternatives.size() == 2) break;
-        }
-        return "";
-    }
-
-    private void bindStill(int id) {
-        if (!current(id) || still != null || !requestedImage.isEmpty() || frameJob != null) return;
-        // Frames supplied with the episode can paint immediately, alongside the optional metadata
-        // lookup.
-        Bitmap cached = lastStill == null ? null : lastStill.get();
-        if (cached == null) cached = TvWatchedEpisodeStill.get(host, site, video, line, episode);
-        if (cached != null && !cached.isRecycled()) {
-            showBitmap(cached);
-            return;
-        }
-        String request =
-                !lastImageUrl.isEmpty() && !failedImages.contains(lastImageUrl)
-                        ? lastImageUrl
-                        : nextStillUrl(info, failedImages);
-        if (!request.isEmpty()) {
-            requestedImage = request;
-            imageTimeout = () -> imageResult(id, request, null);
-            clock.postDelayed(imageTimeout, IMAGE_WAIT_MS);
-            TvEpisodeFirstPaint.requested(this);
-            ImageLoader.loadPosterBitmap(
-                    host,
-                    request,
-                    320,
-                    180,
-                    ticket,
-                    0,
-                    stillOwner,
-                    new ImageLoader.BitmapFallbackCallback() {
-                        @Override
-                        public void onBitmap(Bitmap bitmap) {
-                            imageResult(id, request, bitmap);
-                        }
-
-                        @Override
-                        public void onUnavailable() {
-                            imageResult(id, request, null);
-                        }
-                    });
-        } else if (!frameUnavailable && !waitingForFrameSlot && onScreen()) {
-            long now = SystemClock.uptimeMillis();
-            if (sourceFrameAfter == 0) sourceFrameAfter = now + 1200;
-            if (!lookedUp && now < sourceFrameAfter) {
-                waitingForFrameSlot = true;
-                clock.postAtTime(retryFrame, sourceFrameAfter);
-            } else requestFrame(id);
-        }
-    }
-
-    private void imageResult(int id, String request, Bitmap bitmap) {
-        if (id != epoch || !request.equals(requestedImage)) return;
-        clock.removeCallbacks(imageTimeout);
-        imageTimeout = null;
-        requestedImage = "";
-        if (!current(id)) return;
-        if (bitmap != null && !bitmap.isRecycled()) {
-            lastImageUrl = request;
-            showBitmap(bitmap);
-        } else {
-            failedImages.add(request);
-            retryFailuresAfter = SystemClock.uptimeMillis() + FAILURE_COOLDOWN_MS;
-            ImageLoader.unbindBitmapTarget(host, stillOwner);
-            bindStill(id);
-            startLookup();
-            updateArtHint();
-        }
-    }
-
-    private void requestFrame(int id) {
-        final TvEpisodeStillFrame job =
-                TvEpisodeStillFrame.forEpisode(host, site, episode, info.clipUrl);
-        if (job == null) {
-            frameUnavailable = true;
-            updateArtHint();
-            return;
-        }
-        frameJob = job;
-        try {
-            frameTask =
-                    FRAMES.submit(
-                            () -> {
-                                final Bitmap frame = job.read();
-                                clock.post(
-                                        () -> {
-                                            if (id != epoch || job != frameJob) return;
-                                            frameTask = null;
-                                            frameJob = null;
-                                            if (!current(id) || !onScreen()) return;
-                                            if (frame == null || frame.isRecycled()) {
-                                                frameUnavailable = true;
-                                                frameReadFailed = true;
-                                                updateArtHint();
-                                                retryFailuresAfter =
-                                                        SystemClock.uptimeMillis()
-                                                                + FAILURE_COOLDOWN_MS;
-                                            } else {
-                                                lastImageUrl = "";
-                                                showBitmap(frame);
-                                            }
-                                        });
-                            });
-            TvEpisodeFirstPaint.requested(this);
-        } catch (RejectedExecutionException full) {
-            job.cancel();
-            frameJob = null;
-            waitingForFrameSlot = true;
-            clock.postDelayed(retryFrame, 350);
-        }
-    }
-
-    private void showBitmap(Bitmap image) {
-        still = image;
-        if (image == null) art.setImageDrawable(null);
-        else {
-            applyMissingLayout(false);
-            lastStill = new WeakReference<>(image);
-            art.setImageBitmap(image);
-        }
-        placeholder.setVisibility(image == null ? VISIBLE : GONE);
-    }
-
+    /** 取消分集资料任务，释放卡片离屏后的后台工作 */
     private void dropResources() {
         ++epoch;
-        loadingArtwork = false;
+        loadingMetadata = false;
         clock.removeCallbacksAndMessages(null);
         retryMetadataPosted = false;
         waitingForLookupSlot = false;
-        waitingForFrameSlot = false;
-        imageTimeout = null;
-        requestedImage = "";
         if (lookup != null) {
             metadataAttempts = Math.max(0, metadataAttempts - 1);
             lookup.cancel(true);
             if (lookup instanceof Runnable) LOOKUPS.remove((Runnable) lookup);
             lookup = null;
         }
-        cancelFrame();
-        ImageLoader.unbindBitmapTarget(host, stillOwner);
-        showBitmap(null);
-    }
-
-    private void cancelFrame() {
-        if (frameJob != null) {
-            frameJob.cancel();
-            frameJob = null;
-        }
-        if (frameTask != null) {
-            frameTask.cancel(true);
-            if (frameTask instanceof Runnable) FRAMES.remove((Runnable) frameTask);
-            frameTask = null;
-        }
     }
 
     @Override
     protected void onFocusChanged(boolean focus, int direction, Rect previous) {
         super.onFocusChanged(focus, direction, previous);
-        if (host != null && art != null) applyStyle(focus);
+        if (host != null) applyStyle(focus);
     }
 
     @Override
@@ -813,7 +532,7 @@ final class TvEpisodeFocusCard extends LinearLayout {
         super.onWindowFocusChanged(focus);
         if (viewport == null) return;
         if (focus) viewport.schedule();
-        else if (loadingArtwork) dropResources();
+        else if (loadingMetadata) dropResources();
     }
 
     @Override
@@ -821,6 +540,6 @@ final class TvEpisodeFocusCard extends LinearLayout {
         super.onWindowVisibilityChanged(visibility);
         if (viewport == null) return;
         if (visibility == VISIBLE) viewport.schedule();
-        else if (loadingArtwork) dropResources();
+        else if (loadingMetadata) dropResources();
     }
 }

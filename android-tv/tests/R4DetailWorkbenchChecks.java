@@ -1095,42 +1095,7 @@ public final class R4DetailWorkbenchChecks {
                         && TvEpisodeFocusCard.inWarmRow(3, 4)
                         && !TvEpisodeFocusCard.inWarmRow(4, 5)
                         && !TvEpisodeFocusCard.inWarmRow(-1, 4),
-                "Only the first displayed row, capped at four, is eligible for image prefetch");
-        Cms.Episode withPictures = new Cms.Episode();
-        String mainStill = "https://images.test/main";
-        String frame1 = "https://images.test/one", frame2 = "https://images.test/two";
-        withPictures.details =
-                new org.json.JSONObject()
-                        .put(
-                                "preview_frames",
-                                new org.json.JSONArray()
-                                        .put(frame1)
-                                        .put(frame1)
-                                        .put(frame2)
-                                        .put("https://images.test/three"));
-        java.util.Set<String> attempted = new java.util.HashSet<>();
-        check(
-                frame1.equals(
-                        TvEpisodeFocusCard.nextStillUrl(
-                                TvEpisodeMetadata.fromSource(withPictures), attempted)),
-                "An episode's own frame is ready before optional remote metadata resolves");
-        withPictures.details.put("still_url", mainStill);
-        TvEpisodeMetadata mapped = TvEpisodeMetadata.fromSource(withPictures);
-        check(
-                mainStill.equals(TvEpisodeFocusCard.nextStillUrl(mapped, attempted)),
-                "The episode's primary still comes before its frame list");
-        attempted.add(mainStill);
-        check(
-                frame1.equals(TvEpisodeFocusCard.nextStillUrl(mapped, attempted)),
-                "A failed official still allows one representative frame");
-        attempted.add(frame1);
-        check(
-                frame2.equals(TvEpisodeFocusCard.nextStillUrl(mapped, attempted)),
-                "Duplicate image addresses are skipped on fallback");
-        attempted.add(frame2);
-        check(
-                TvEpisodeFocusCard.nextStillUrl(mapped, attempted).isEmpty(),
-                "Each card tries at most two distinct backup images");
+                "Only the first displayed row, capped at four, is eligible for metadata prefetch");
         check(
                 !TvLocalEpisodeSample.candidate("/storage/emulated/0/My episode.mkv").isEmpty()
                         && !TvLocalEpisodeSample.candidate("file:///sdcard/demo.mp4").isEmpty()

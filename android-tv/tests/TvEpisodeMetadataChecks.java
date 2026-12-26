@@ -518,15 +518,6 @@ public final class TvEpisodeMetadataChecks {
                         && TvWatchedEpisodeStill.restricted(new JSONObject().put("live", true))
                         && !TvWatchedEpisodeStill.restricted(new JSONObject()),
                 "live and protected content excluded");
-        TvEpisodeMetadata missing = TvEpisodeMetadata.fromSource(null);
-        expect(
-                TvEpisodeFocusCard.collapseMissingArt(true, missing, true, false)
-                        && !TvEpisodeFocusCard.collapseMissingArt(false, missing, true, false)
-                        && !TvEpisodeFocusCard.collapseMissingArt(true, missing, true, true)
-                        && !TvEpisodeFocusCard.collapseMissingArt(true, missing, false, false)
-                        && !TvEpisodeFocusCard.collapseMissingArt(
-                                true, missing.fill("", "剧情", ""), true, false),
-                "a missing or failed last picture folds immediately once the request is finished");
         String[] variants = {"第 1 集", "第一集", "EP01", "Episode 1", "1"};
         for (String v : variants) {
             expect(

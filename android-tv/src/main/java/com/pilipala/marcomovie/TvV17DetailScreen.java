@@ -2161,7 +2161,7 @@ final class TvV17DetailScreen {
             if (card instanceof TvEpisodeFocusCard
                     && totalEpisodes > 1
                     && TvEpisodeFocusCard.inWarmRow(i - start, columns))
-                ((TvEpisodeFocusCard) card).warmFirstRowArtwork();
+                ((TvEpisodeFocusCard) card).warmFirstRowMetadata();
             LinearLayout.LayoutParams cell =
                     new LinearLayout.LayoutParams(0, ViewGroup.LayoutParams.WRAP_CONTENT, 1f);
             cell.setMargins(col == 0 ? 0 : aDp(5), aDp(5), col == columns - 1 ? 0 : aDp(5), aDp(6));

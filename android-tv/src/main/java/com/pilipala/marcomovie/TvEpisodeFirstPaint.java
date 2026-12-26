@@ -1,20 +1,14 @@
 package com.pilipala.marcomovie;
 
-import android.graphics.Bitmap;
 import android.graphics.Rect;
-import android.graphics.drawable.BitmapDrawable;
-import android.graphics.drawable.Drawable;
 import android.os.SystemClock;
 import android.util.Log;
 import android.view.View;
 import android.view.ViewGroup;
 import android.view.ViewParent;
 import android.view.ViewTreeObserver;
-import android.widget.ImageView;
 import android.widget.TextView;
 
-import java.lang.ref.WeakReference;
-import java.util.WeakHashMap;
 
 /** Opt-in, main-thread timings for a normal TV detail visit. Outputs only timings and counts. */
 final class TvEpisodeFirstPaint
@@ -30,13 +24,11 @@ final class TvEpisodeFirstPaint
     private final ViewGroup grid, sources;
     private final long started;
     private final Rect visible = new Rect();
-    private final WeakHashMap<View, Integer> starts = new WeakHashMap<>();
     private final Slot[] slots = new Slot[4];
     private ViewGroup row;
-    private int goal, textPeak, artPeak, summaryPeak;
+    private int goal, textPeak, summaryPeak;
     private long gridVisible;
     private boolean drawn, sourceReady, linesReady;
-    private Runnable focusCheck;
 
     /** Scope the timestamp to synchronous navigation from this main-thread click. */
     static void fromClick(Runnable action) {
@@ -78,43 +70,21 @@ final class TvEpisodeFirstPaint
         root.getViewTreeObserver().addOnGlobalFocusChangeListener(this);
     }
 
-    /** A static-image or frame-extraction task actually started; cache hits can also count. */
-    static void requested(View card) {
-        TvEpisodeFirstPaint page = active;
-        if (page != null && page.owns(card)) page.starts.put(card, page.count(card) + 1);
-    }
-
     private boolean owns(View card) {
         for (ViewParent p = card.getParent(); p != null; p = p.getParent())
             if (p == root) return true;
         return false;
     }
 
-    private int count(View card) {
-        Integer n = starts.get(card);
-        return n == null ? 0 : n;
-    }
-
     private static final class Slot {
         final View card;
-        final ImageView art;
         final TextView number, summary;
-        WeakReference<Bitmap> lastImage;
-        int lastStarts;
 
         Slot(View card) {
             this.card = card;
-            art = card.findViewWithTag("episode-preview-art");
             number = card.findViewWithTag("episode-card-number");
             summary = card.findViewWithTag("episode-preview-summary");
         }
-    }
-
-    private static Bitmap image(ImageView art) {
-        Drawable drawable = art.getDrawable();
-        if (!(drawable instanceof BitmapDrawable)) return null;
-        Bitmap bitmap = ((BitmapDrawable) drawable).getBitmap();
-        return bitmap == null || bitmap.isRecycled() ? null : bitmap;
     }
 
     private boolean fullyVisible(View v) {
@@ -126,6 +96,7 @@ final class TvEpisodeFirstPaint
                 && visible.height() >= v.getHeight() - 1;
     }
 
+    /** 记录纯文字选集卡片的首屏可见数量 */
     @Override
     public void onDraw() {
         if (!drawn) {
@@ -158,23 +129,17 @@ final class TvEpisodeFirstPaint
             }
             for (int i = goal; i < slots.length; i++) slots[i] = null;
         }
-        int texts = 0, images = 0, summaries = 0;
+        int texts = 0, summaries = 0;
         for (int i = 0; i < goal; i++) {
             Slot s = slots[i];
-            Bitmap b = image(s.art);
-            if (s.lastImage == null ? b != null : s.lastImage.get() != b)
-                s.lastImage = b == null ? null : new WeakReference<>(b);
-            s.lastStarts = count(s.card);
-            if (b != null && fullyVisible(s.art)) images++;
             if (s.number.length() == 0 || !fullyVisible(s.number)) continue;
             if (s.summary.length() == 0 || !fullyVisible(s.summary)) continue;
             texts++;
             if (s.card instanceof TvEpisodeFocusCard
                     && ((TvEpisodeFocusCard) s.card).hasEpisodeOverview()) summaries++;
         }
-        if (texts > textPeak || images > artPeak || summaries > summaryPeak) {
+        if (texts > textPeak || summaries > summaryPeak) {
             textPeak = Math.max(textPeak, texts);
-            artPeak = Math.max(artPeak, images);
             summaryPeak = Math.max(summaryPeak, summaries);
             log(
                     "row_draw",
@@ -182,50 +147,19 @@ final class TvEpisodeFirstPaint
                             + goal
                             + " texts="
                             + texts
-                            + " images="
-                            + images
                             + " summaries="
                             + summaries);
         }
     }
 
+    /** 记录选集焦点切换，不再观测图片 */
     @Override
     public void onGlobalFocusChanged(View old, View target) {
         if (!(old instanceof TvEpisodeFocusCard)
                 || !(target instanceof TvEpisodeFocusCard)
                 || !owns(old)
                 || !owns(target)) return;
-        if (focusCheck != null) focusCheck.run();
-        ImageView art = target.findViewWithTag("episode-preview-art");
-        Bitmap prior = image(art);
-        int before = count(target);
-        for (Slot s : slots) {
-            if (s == null || s.card != target) continue;
-            prior = s.lastImage == null ? null : s.lastImage.get();
-            before = s.lastStarts;
-            break;
-        }
-        final int baseline = before;
-        final boolean hadImage = prior != null;
-        final WeakReference<Bitmap> priorPixels = new WeakReference<>(prior);
-        final long changed = SystemClock.uptimeMillis();
-        focusCheck =
-                () -> {
-                    root.removeCallbacks(focusCheck);
-                    focusCheck = null;
-                    Bitmap current = image(art);
-                    log(
-                            "focus",
-                            "had_image="
-                                    + (hadImage ? 1 : 0)
-                                    + " same_image="
-                                    + (current != null && current == priorPixels.get() ? 1 : 0)
-                                    + " image_starts="
-                                    + (count(target) - baseline)
-                                    + " observed_ms="
-                                    + (SystemClock.uptimeMillis() - changed));
-                };
-        root.postDelayed(focusCheck, 750);
+        log("focus", "");
     }
 
     private void log(String event, String counts) {
@@ -252,9 +186,9 @@ final class TvEpisodeFirstPaint
         close();
     }
 
+    /** 结束文字首屏统计并解除观察器 */
     private void close() {
         if (active != this) return;
-        if (focusCheck != null) focusCheck.run();
         active = null;
         root.removeOnAttachStateChangeListener(this);
         ViewTreeObserver obs = root.getViewTreeObserver();
@@ -266,8 +200,6 @@ final class TvEpisodeFirstPaint
                 "close",
                 "peak_texts="
                         + textPeak
-                        + " peak_images="
-                        + artPeak
                         + " peak_summaries="
                         + summaryPeak);
     }
