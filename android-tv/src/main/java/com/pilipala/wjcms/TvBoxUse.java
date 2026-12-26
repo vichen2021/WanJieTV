@@ -14,7 +14,7 @@ import org.json.JSONObject;
 /** 正式播放首帧和广告展示分别异步核验。无对应固件、联调包或网络异常均不影响播放。 */
 public final class TvBoxUse {
     private static final String PROVIDER = "com.bj.qmj.boxidentity";
-    private static final String PATH = CmsAccountClient.ROOT + "app/tv-box/";
+    private static final String PATH = "/api/public/products/wjys/cinema/tv-box/";
     private static long nextAttempt;
     private static final java.util.concurrent.Executor SHOWS = java.util.concurrent.Executors.newSingleThreadExecutor();
 
