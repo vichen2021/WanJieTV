@@ -833,7 +833,8 @@ final class DetailScreen {
             final boolean selected = n == safeLineIdx;
             final Cms.Line candidateLine = video.lines.get(n);
             if (candidateLine == null) continue;
-            final String candName = candidateLine.name == null ? "" : candidateLine.name;
+            // 线路标签使用后台显示名称，选择与续播仍保存原始编码。
+            final String candName = candidateLine.getDisplayName() == null ? "" : candidateLine.getDisplayName();
             final java.util.List<MediaBadges.Badge> lineBadges =
                     MediaBadgeView.extractForLineOnly(a, candidateLine, null);
             final String lineSpec =

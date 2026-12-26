@@ -176,7 +176,7 @@ final class TvInPlayerSourceSwitcher {
                 Cms.Line l = video.lines.get(i);
                 String name =
                         l != null
-                                ? TvSeriesScraper.cleanLineDisplayName(l.name)
+                                ? TvSeriesScraper.cleanLineDisplayName(l.getDisplayName())
                                 : ("线路 " + (i + 1));
                 if (name.isEmpty()) name = "线路 " + (i + 1);
                 String quality = TvSeriesScraper.extractLineAndSourceQualityTag("", "", l);
@@ -368,7 +368,7 @@ final class TvInPlayerSourceSwitcher {
                                             ? matched.name.trim()
                                             : "";
                             if (!nextName.isEmpty() && !nextName.equalsIgnoreCase(prevName)) {
-                                a.toast("已切至 " + line.name + " · " + nextName);
+                                a.toast("已切至 " + line.getDisplayName() + " · " + nextName);
                             }
                             int resumePos = currentResumePos(a, isLiveMode, 0);
                             PlaybackControls.markSleepTimerInPlaceSwitch();

@@ -154,13 +154,14 @@ final class SourcePreferences {
         chooseLine(a, video, null);
     }
 
+    /** 默认线路列表展示自定义名称，偏好匹配和保存保持原始编码 */
     static void chooseLine(MainActivity a, Cms.Video video, Runnable onChanged) {
         String[] names = new String[video.lines.size() + 1];
         names[0] = "自动选择";
         String preferred = a.prefs.getString(Prefs.PREFERRED_LINE, "");
         for (int i = 0; i < video.lines.size(); i++) {
             String name = video.lines.get(i).name;
-            names[i + 1] = (name.equals(preferred) ? "★ " : "") + name;
+            names[i + 1] = (name.equals(preferred) ? "★ " : "") + video.lines.get(i).getDisplayName();
         }
         new AppDialog.Builder(a)
                 .wrapChoices()

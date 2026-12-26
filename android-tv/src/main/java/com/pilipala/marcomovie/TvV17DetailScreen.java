@@ -1743,6 +1743,7 @@ final class TvV17DetailScreen {
         return null;
     }
 
+    /** 渲染线路显示名称与集数，线路选择继续按原索引和编码处理 */
     private void renderTier2Lines() {
         tier2Row.removeAllViews();
         tier2Buttons.clear();
@@ -1760,7 +1761,7 @@ final class TvV17DetailScreen {
             final Cms.Line line = video.lines.get(n);
             if (line == null) continue;
             final boolean selected = n == activeInlineLineIdx;
-            String cleanName = TvSeriesScraper.cleanLineDisplayName(line.name);
+            String cleanName = TvSeriesScraper.cleanLineDisplayName(line.getDisplayName());
             if (cleanName.isEmpty()) cleanName = "线路 " + (n + 1);
             List<MediaBadges.Badge> lineBadges =
                     MediaBadgeView.extractForLineOnly(host, line, null);
@@ -2620,9 +2621,10 @@ final class TvV17DetailScreen {
         return "上次播放：" + resource;
     }
 
+    /** 组合线路显示名称与剧集文件说明，线路编码仍由播放流程使用 */
     static String formatEpisodeFileCaption(Cms.Line line, Cms.Episode episode) {
         if (episode == null) return "";
-        String lineName = line == null || line.name == null ? "" : line.name.trim();
+        String lineName = line == null || line.getDisplayName() == null ? "" : line.getDisplayName().trim();
         String epName = episode.name == null ? "" : episode.name.trim();
         String urlFile = extractFilenameFromUrl(episode.url);
         String display = epName;

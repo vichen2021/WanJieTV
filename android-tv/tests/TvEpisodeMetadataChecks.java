@@ -705,7 +705,36 @@ public final class TvEpisodeMetadataChecks {
                 "unqualified title does not persist a mapping");
     }
 
+    /** 验证线路改名不改变播放编码、地址及结构化剧集匹配 */
+    private static void lineDisplayNameTests() throws Exception {
+        JSONObject info = new JSONObject().put("from", "co").put("show", " 咖啡 ");
+        JSONObject item = new JSONObject().put("player_info", info);
+        JSONObject input = new JSONObject().put("vod_id", "display-name")
+                .put("vod_play_from", "co$$$other")
+                .put("vod_play_url", "1$https://media.test/1.mp4$co$$$1$https://media.test/2.mp4")
+                .put("vod_play_list", new JSONArray().put(item));
+        Cms.Video video = parse(input);
+        Cms.Line line = video.lines.get(0);
+        expect("co".equals(line.name) && "咖啡".equals(line.getDisplayName()), "display name preserves player code");
+        expect("https://media.test/1.mp4".equals(line.episodes.get(0).url), "player suffix still uses code");
+        expect(TvV17DetailScreen.formatEpisodeFileCaption(line, line.episodes.get(0)).startsWith("咖啡"), "detail caption uses display name");
+        expect("other".equals(video.lines.get(1).getDisplayName()), "unmapped line retains code");
+        // 后台改名及清空名称都不能改变线路身份或集数。
+        info.put("show", "新名称");
+        video = parse(input);
+        expect("co".equals(video.lines.get(0).name) && "新名称".equals(video.lines.get(0).getDisplayName()), "rename preserves identity");
+        info.put("show", " ");
+        expect("co".equals(parse(input).lines.get(0).getDisplayName()), "blank name falls back to code");
+        info.put("show", "咖啡");
+        input.remove("vod_play_from");
+        input.remove("vod_play_url");
+        item.put("urls", new JSONArray().put(row("1", "https://media.test/1.mp4")));
+        video = parse(input);
+        expect("co".equals(video.lines.get(0).name) && "咖啡".equals(video.lines.get(0).getDisplayName()), "structured-only response separates code and label");
+    }
+
     public static void main(String[] args) throws Exception {
+        lineDisplayNameTests();
         if (args.length == 2 && (args[0].equals("--seed") || args[0].equals("--recall"))) {
             diskCheck(new java.io.File(args[1]), args[0].equals("--seed"));
             return;

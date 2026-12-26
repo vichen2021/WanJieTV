@@ -380,7 +380,13 @@ public final class Cms {
 
     public static final class Line {
         public String name;
+        public String displayName;
         public final List<Episode> episodes = new ArrayList<>();
+
+        /** 展示名称独立于播放编码，未配置时沿用编码 */
+        public String getDisplayName() {
+            return displayName == null || displayName.isEmpty() ? name : displayName;
+        }
     }
 
     public static final class Episode {
@@ -3133,16 +3139,18 @@ public final class Cms {
         }
     }
 
-    /** Some CMS engines emit both a legacy playlist and richer per-episode objects. */
+    /** 按线路编码合并结构化信息，显示名称只用于界面展示 */
     private static void readStructuredPlayLines(Video video, JSONArray rows, boolean hasLegacy) {
         if (rows == null) return;
         for (int i = 0; i < rows.length(); i++) {
             JSONObject row = rows.optJSONObject(i);
             if (row == null) continue;
             JSONObject info = row.optJSONObject("player_info");
-            String name = optSafeString(info, "show", optSafeString(info, "from", "")).trim();
+            String displayName = optSafeString(info, "show", "").trim();
+            String name = optSafeString(info, "from", "").trim();
             if (name.isEmpty())
-                name = optSafeString(row, "from", optSafeString(row, "name", "默认线路")).trim();
+                name = optSafeString(row, "from", optSafeString(row, "name",
+                        displayName.isEmpty() ? "默认线路" : displayName)).trim();
             if (pendingLinkNotice(name)) video.hasPendingLinkNotice = true;
             Line line = null;
             if (hasLegacy) {
@@ -3168,6 +3176,8 @@ public final class Cms {
                     line.name = name;
                 }
             }
+            // 同名显示文案不参与线路匹配，避免后台改名影响解析和续播。
+            line.displayName = displayName;
             boolean attach = hasLegacy || !line.episodes.isEmpty();
             Map<String, Episode> targets = new HashMap<>();
             if (attach) {

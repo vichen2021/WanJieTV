@@ -3111,7 +3111,7 @@ final class PlaybackControls {
         if (total <= EPISODE_GROUP_SIZE) {
             String[] labels = buildEpisodePickerLabels(line, 0, total);
             choose(
-                    line.name + " · 选集",
+                    line.getDisplayName() + " · 选集",
                     labels,
                     current,
                     i -> {
@@ -3142,7 +3142,7 @@ final class PlaybackControls {
             if (epIndex == current) selected = i + 1;
         }
         choose(
-                line.name + " · 选集 (" + (start + 1) + "-" + end + ")",
+                line.getDisplayName() + " · 选集 (" + (start + 1) + "-" + end + ")",
                 labels,
                 selected,
                 i -> {
@@ -3167,7 +3167,7 @@ final class PlaybackControls {
             int gEnd = Math.min(total, (g + 1) * EPISODE_GROUP_SIZE);
             groupLabels[g] = "第 " + gStart + " - " + gEnd + " 集";
         }
-        choose(line.name + " · 选择分组", groupLabels, currentGroup, g -> chooseEpisodePage(line, g));
+        choose(line.getDisplayName() + " · 选择分组", groupLabels, currentGroup, g -> chooseEpisodePage(line, g));
     }
 
     void chooseLine() {
@@ -3217,7 +3217,7 @@ final class PlaybackControls {
             if (useHeaders) rows.add(PlayerBubble.Row.header("本片线路"));
             for (int i = 0; i < lineCount; i++) {
                 boolean active = (i == curLineIdx);
-                String name = video.lines.get(i).name;
+                String name = video.lines.get(i).getDisplayName();
                 rows.add(
                         PlayerBubble.Row.item(
                                 nextActionIdx++, active ? (name + "（当前）") : name, active));
@@ -3371,7 +3371,7 @@ final class PlaybackControls {
                                             ? matched.name.trim()
                                             : "";
                             if (!nextName.isEmpty() && !nextName.equalsIgnoreCase(prevName)) {
-                                a.toast("已切至 " + line.name + " · " + nextName);
+                                a.toast("已切至 " + line.getDisplayName() + " · " + nextName);
                             }
                             int resumePos =
                                     !isLiveMode && a.prepared && a.player != null
