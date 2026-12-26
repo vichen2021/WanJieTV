@@ -24,9 +24,15 @@ final class CrashReportUploader {
 
     /** 在恢复策略已耗尽时保存现场并后台上报，失败记录留待下一次启动补交 */
     static void onPlaybackFailure(MainActivity activity, int code, String message, String diagnostics) {
+        onPlaybackFailure(activity, code, message, diagnostics, null, null);
+    }
+
+    /** 将解析请求上下文交给既有存储和会员队列，不新增上传通道 */
+    static void onPlaybackFailure(MainActivity activity, int code, String message, String diagnostics,
+            Cms.Site site, Cms.Video video) {
         if (activity.privateMode) return;
         CrashReportStore.CrashReport report =
-                CrashReportStore.buildPlaybackFailure(activity, code, message, diagnostics);
+                CrashReportStore.buildPlaybackFailure(activity, code, message, diagnostics, site, video);
         File files = activity.getFilesDir();
         CmsAccountSession account = activity.cmsConfigured ? CmsAccountScreen.session(activity) : null;
         // 现场在 UI 线程捕获，磁盘和网络沿用会员串行队列，避免阻塞重试或换线操作。

@@ -396,6 +396,12 @@ final class CrashReportStore {
     /** 在失败现场捕获播放上下文，复用崩溃记录的脱敏和有界存储 */
     static CrashReport buildPlaybackFailure(
             MainActivity activity, int code, String message, String diagnostics) {
+        return buildPlaybackFailure(activity, code, message, diagnostics, null, null);
+    }
+
+    /** 解析发生在播放器建立前，优先使用当前请求的片名和来源避免空值或旧片串入 */
+    static CrashReport buildPlaybackFailure(MainActivity activity, int code, String message,
+            String diagnostics, Cms.Site site, Cms.Video video) {
         if (activity.privateMode) return null;
         CrashReport report = createBaseReport(activity, KIND_PLAYBACK);
         report.screen = detectScreenLabel(activity);
@@ -403,8 +409,8 @@ final class CrashReportStore {
         // 只记录片名、线路和集名，不采集播放 URL、请求头或会员凭据。
         PlaybackControls controls = activity.playbackControls;
         report.playbackSnapshot = sanitize(capturePlaybackSnapshot(activity)
-                + ", source=" + (controls == null ? "" : controls.site.name)
-                + ", title=" + (controls == null ? "" : controls.video.title)
+                + ", source=" + (site != null ? site.name : controls == null ? "" : controls.site.name)
+                + ", title=" + (video != null ? video.title : controls == null ? "" : controls.video.title)
                 + ", line=" + (activity.activeLine == null ? "" : activity.activeLine.name)
                 + ", episode=" + (activity.activeEpisode == null ? "" : activity.activeEpisode.name));
         report.stackTrace = sanitize(diagnostics);

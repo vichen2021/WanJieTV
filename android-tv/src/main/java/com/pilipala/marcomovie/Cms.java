@@ -2271,6 +2271,12 @@ public final class Cms {
     public static String fetch(
             String address, Map<String, String> headers, Map<String, String> form, String defaultUa)
             throws Exception {
+        return fetch(address, headers, form, defaultUa, null);
+    }
+
+    /** 解析诊断复用原有请求及重试，状态为0表示最后一次连接尚未收到HTTP响应 */
+    static String fetch(String address, Map<String, String> headers, Map<String, String> form,
+            String defaultUa, int[] httpStatus) throws Exception {
         if (!isHttp(address)) throw new IOException("只支持 HTTP(S) 地址");
         URL initialUrl = new URL(normalizeHttp(address));
         Map<String, String> baseForwarded = new LinkedHashMap<>();
@@ -2317,7 +2323,7 @@ public final class Cms {
 
         Exception firstFailure;
         try {
-            return fetchOnce(initialUrl, baseForwarded, body, primaryUa, false, false);
+            return fetchOnce(initialUrl, baseForwarded, body, primaryUa, false, false, httpStatus);
         } catch (NonRetryableFetchException fatal) {
             if (fatal.getCause() instanceof IOException) throw (IOException) fatal.getCause();
             throw new IOException(fatal.getMessage());
@@ -2347,7 +2353,7 @@ public final class Cms {
                 if (candidateUa.equals(primaryUa)) continue;
                 if (Thread.currentThread().isInterrupted()) throw new InterruptedIOException();
                 try {
-                    return fetchOnce(initialUrl, baseForwarded, body, candidateUa, true, false);
+                    return fetchOnce(initialUrl, baseForwarded, body, candidateUa, true, false, httpStatus);
                 } catch (NonRetryableFetchException fatal) {
                     if (fatal.getCause() instanceof IOException)
                         throw (IOException) fatal.getCause();
@@ -2379,7 +2385,7 @@ public final class Cms {
                             body,
                             candidateUa,
                             !candidateUa.equals(primaryUa),
-                            true);
+                            true, httpStatus);
                 } catch (NonRetryableFetchException fatal) {
                     if (fatal.getCause() instanceof IOException)
                         throw (IOException) fatal.getCause();
@@ -2404,6 +2410,18 @@ public final class Cms {
             boolean forceUaOverride,
             boolean useDoh)
             throws Exception {
+        return fetchOnce(startUrl, initialHeaders, initialBody, effectiveUa, forceUaOverride, useDoh, null);
+    }
+
+    /** 在每次实际连接处采集状态，避免把先前重试的响应误记为最终结果 */
+    private static String fetchOnce(
+            URL startUrl,
+            Map<String, String> initialHeaders,
+            byte[] initialBody,
+            String effectiveUa,
+            boolean forceUaOverride,
+            boolean useDoh, int[] httpStatus)
+            throws Exception {
         URL next = startUrl;
         Map<String, String> forwarded = new LinkedHashMap<>(initialHeaders);
         byte[] body = initialBody;
@@ -2418,6 +2436,7 @@ public final class Cms {
             }
             boolean canFallbackDirect =
                     !forceDirect && dohOverride == null && hasActiveHttpProxy(next);
+            if (httpStatus != null) httpStatus[0] = 0;
             HttpURLConnection c = openConnectionWithOverride(next, dohOverride, forceDirect);
             c.setConnectTimeout(6500);
             c.setReadTimeout(11000);
@@ -2447,6 +2466,7 @@ public final class Cms {
                         }
                     }
                     status = c.getResponseCode();
+                    if (httpStatus != null) httpStatus[0] = status;
                 } catch (ConnectException | SocketTimeoutException proxyIo) {
                     if (canFallbackDirect) {
                         forceDirect = true;

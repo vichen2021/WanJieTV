@@ -177,7 +177,13 @@ final class PlaybackController {
 
     /** 保留当前页面展示解析失败，并将终态失败交给现有诊断队列 */
     static void failInPlaceSwitch(MainActivity a, String message) {
-        CrashReportUploader.onPlaybackFailure(a, 0, message, "phase=resolve");
+        failInPlaceSwitch(a, message, "phase=resolve", null, null);
+    }
+
+    /** 终态解析失败只上报一次，并保留本次请求的上下文及脱敏诊断 */
+    static void failInPlaceSwitch(MainActivity a, String message, String diagnostics,
+            Cms.Site site, Cms.Video video) {
+        CrashReportUploader.onPlaybackFailure(a, 0, message, diagnostics, site, video);
         clearPendingHistoryMigration(a);
         if (a.playerChrome != null) a.playerChrome.setLoading(false);
         if (a.current != null && a.current.player) {
@@ -2173,6 +2179,7 @@ final class PlaybackController {
         return "";
     }
 
+    /** 依次尝试现有解析器，终态失败记录每个候选的HTTP状态且不采集接口地址 */
     static void resolveCmsWithParser(
             MainActivity a, Cms.Site s, Cms.Video v, Cms.Episode ep, String preferredPrefix) {
         if (a.playbackLoading != null) return;
@@ -2228,6 +2235,9 @@ final class PlaybackController {
                             }
                             String webFallbackPrefix =
                                     preferredPrefix != null ? preferredPrefix : "";
+                            // 只保存序号、状态和异常类别，不保存含凭据的URL或响应正文。
+                            StringBuilder diagnostics = new StringBuilder("phase=resolve; parser_count=")
+                                    .append(candidates.size());
                             for (int i = 0; i < Math.min(4, candidates.size()); i++) {
                                 if (Thread.currentThread().isInterrupted()) return;
                                 Cms.Parse p = candidates.get(i);
@@ -2235,10 +2245,12 @@ final class PlaybackController {
                                     webFallbackPrefix = p.url;
                                 }
                                 if (p.type == 1 || p.type == 2 || p.type == 3 || i == 0) {
+                                    int[] httpStatus = {0};
+                                    String outcome = "invalid_response";
                                     try {
                                         String targetUrl =
                                                 p.url + java.net.URLEncoder.encode(ep.url, "UTF-8");
-                                        String resp = Cms.fetch(targetUrl, p.headers);
+                                        String resp = Cms.fetch(targetUrl, p.headers, null, Cms.USER_AGENT, httpStatus);
                                         if (resp != null && resp.trim().startsWith("{")) {
                                             JSONObject jo = new JSONObject(resp.trim());
                                             String mediaUrl = jo.optString("url", "").trim();
@@ -2257,8 +2269,13 @@ final class PlaybackController {
                                                 return;
                                             }
                                         }
-                                    } catch (Exception ignored) {
+                                    } catch (Exception error) {
+                                        outcome = error.getClass().getSimpleName();
                                     }
+                                    diagnostics.append("; parser_index=").append(i + 1)
+                                            .append(", http_status=").append(httpStatus[0] > 0
+                                                    ? Integer.toString(httpStatus[0]) : "unavailable")
+                                            .append(", outcome=").append(outcome);
                                 }
                             }
                             final String finalPrefix = webFallbackPrefix;
@@ -2276,7 +2293,8 @@ final class PlaybackController {
                                         } else {
                                             a.changingMiniEpisode = false;
                                             clearPlaybackLoading(a);
-                                            failInPlaceSwitch(a, "此剧集需要外部解析，未找到可用解析接口");
+                                            failInPlaceSwitch(a, "此剧集需要外部解析，未找到可用解析接口",
+                                                    diagnostics.toString(), s, v);
                                         }
                                     });
                         });
