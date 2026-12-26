@@ -4445,7 +4445,7 @@ public final class GlobalSearchScreen implements AutoCloseable {
         }
         if (status != null) {
             setSearchStatus(
-                    activeSearchGroup.isEmpty()
+                    a.isTvDevice() ? "正在搜索..." : activeSearchGroup.isEmpty()
                             ? ("正在搜索全部 " + total + " 个来源…")
                             : ("正在搜索" + "「" + activeSearchGroup + "」分组 " + total + " 个来源…"));
         }
@@ -5161,21 +5161,23 @@ public final class GlobalSearchScreen implements AutoCloseable {
         status.setVisibility(message.isEmpty() ? View.GONE : View.VISIBLE);
     }
 
+    /** 更新搜索标题，数量由全部标签展示，不再重复显示右上角计数 */
     void updateResultHeader() {
         if (tvHeaderTitle == null || tvHeaderMeta == null) return;
         int visibility = submitted.isEmpty() ? View.GONE : View.VISIBLE;
         tvHeaderTitle.setVisibility(visibility);
-        tvHeaderMeta.setVisibility(visibility);
+        tvHeaderMeta.setVisibility(View.GONE);
         if (submitted.isEmpty()) return;
         tvHeaderTitle.setText("“" + submitted + "” 的结果");
-        int count = collectCurrentRankedHits().size();
-        String suffix =
-                finished < sourceCount ? (count > 0 ? count + " 项 · 搜索中" : "搜索中…") : (count + " 项");
-        tvHeaderMeta.setText(suffix);
     }
 
+    /** TV 搜索仅展示简洁进度文案，完成后移除来源统计 */
     void updateStatus(int total) {
         updateResultHeader();
+        if (a.isTvDevice()) {
+            if (status != null) setSearchStatus(finished < total ? "正在搜索..." : "");
+            return;
+        }
         String text =
                 "搜索"
                         + " · "
@@ -5303,9 +5305,14 @@ public final class GlobalSearchScreen implements AutoCloseable {
     private int visibleSourceLimit = 25;
     private Button moreSourcesButton;
 
+    /** 渲染来源筛选，单来源时只保留全部标签，避免重复展示相同结果数 */
     void renderFilters() {
         if (sourceFilters == null) return;
         if (!filterButtons.containsKey("")) addFilter("全部", "");
+        if (a.isTvDevice() && sourceCount == 1 && activeFilter.isEmpty()) {
+            updateFilterLabels();
+            return;
+        }
         if (filterButtons.size() == 1) visibleSourceLimit = 25;
         int addedNow = 0;
         final int maxPerPass = a.isTvDevice() ? 16 : Integer.MAX_VALUE;
@@ -6035,6 +6042,7 @@ public final class GlobalSearchScreen implements AutoCloseable {
         if (renderElapsed > maxRenderUiMs) maxRenderUiMs = renderElapsed;
     }
 
+    /** 展示简洁搜索占位，保留失败与空结果时的重试说明 */
     private void bindEmptyOrErrorState() {
         SourceResult selected = results.get(activeFilter);
         boolean selectedDeferred =
@@ -6049,7 +6057,7 @@ public final class GlobalSearchScreen implements AutoCloseable {
             emptyResult.setText(noSearchSourcesMessage());
         } else if (!activeFilter.isEmpty()) {
             if (selected == null) {
-                emptyResult.setText("正在等待此来源的搜索结果…");
+                emptyResult.setText(a.isTvDevice() ? "正在搜索..." : "正在等待此来源的搜索结果…");
             } else if (selectedDeferred) {
                 emptyResult.setText(
                         pageRequests.get() != null ? "正在读取此来源的后续分页…" : "当前页已过滤无关项，此来源仍有后续分页可继续查找。");
@@ -6073,7 +6081,7 @@ public final class GlobalSearchScreen implements AutoCloseable {
             // "全部" filter active
             if (!doneAll) {
                 emptyResult.setText(
-                        "正在搜索"
+                        a.isTvDevice() ? "正在搜索..." : "正在搜索"
                                 + "全部 "
                                 + sourceCount
                                 + " 个来源（已完成 "
