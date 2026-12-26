@@ -1,6 +1,7 @@
 package com.pilipala.marcomovie;
 
 import android.util.TypedValue;
+import android.view.View;
 import android.widget.Button;
 import java.util.ArrayList;
 import java.util.Collections;
@@ -89,6 +90,7 @@ final class TvInPlayerSourceSwitcher {
         return season <= 0 || targetSeason <= 0 || targetSeason == season;
     }
 
+    /** 播放详情中的换源入口仅在开发者选项开启时显示 */
     static Button buildMiniSwitchButton(MainActivity a, PlaybackControls controls) {
         Button btn =
                 DetailScreen.glassNavButton(
@@ -97,6 +99,8 @@ final class TvInPlayerSourceSwitcher {
                         "mini-switch-source",
                         false,
                         () -> chooseLineOrSource(a, controls, null));
+        // GONE 同时移除布局占位和遥控器焦点，不影响常规选集线路入口。
+        btn.setVisibility(SettingsScreen.developerEnabled(a) ? View.VISIBLE : View.GONE);
         btn.setTextSize(TypedValue.COMPLEX_UNIT_SP, 14f);
         btn.setPadding(a.dp(18), a.dp(10), a.dp(18), a.dp(10));
         return btn;
