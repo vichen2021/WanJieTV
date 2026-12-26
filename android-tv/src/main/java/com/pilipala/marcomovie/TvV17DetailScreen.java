@@ -2070,44 +2070,47 @@ final class TvV17DetailScreen {
         tier3ControlStrip.addView(orderBtn, orderLp);
         tier3ControlButtons.add(orderBtn);
 
-        Button scrapeEpBtn =
-                DetailScreen.makeCompactShelfAction(
-                        host,
-                        "✨ 剧集刮削",
-                        "episodes-scrape",
-                        scrapeOverride != null,
-                        () ->
-                                TvSeriesScrapeDialog.show(
-                                        host,
-                                        site,
-                                        video,
-                                        line,
-                                        () -> {
-                                            SeriesScrapeStore.OverrideRecord nextOv =
-                                                    SeriesScrapeStore.load(
-                                                            host, siteKey, videoId, rawTitle);
-                                            if (nextOv != null) {
-                                                TvSeriesScrapeDialog.applyOverrideToVideo(
-                                                        video, nextOv);
-                                            }
-                                            refreshArtworkAfterScrapeUpdate(nextOv);
-                                            selectInlineLine(
-                                                    activeInlineLineIdx,
-                                                    0,
-                                                    false,
-                                                    "episodes-scrape");
-                                        }));
-        scrapeEpBtn.setId(View.generateViewId());
-        scrapeEpBtn.setOnFocusChangeListener(
-                (v, focus) -> {
-                    if (focus) ensureHorizontalReveal(tier3ControlScroll, scrapeEpBtn);
-                    DetailScreen.styleAppleShelfPill(
-                            host, scrapeEpBtn, focus, scrapeEpBtn.isSelected());
-                });
-        LinearLayout.LayoutParams scrapeLp = new LinearLayout.LayoutParams(-2, aDp(34));
-        scrapeLp.leftMargin = aDp(8);
-        tier3ControlStrip.addView(scrapeEpBtn, scrapeLp);
-        tier3ControlButtons.add(scrapeEpBtn);
+        // 刮削属于开发调试入口，普通模式不创建按钮或焦点节点。
+        if (SettingsScreen.developerEnabled(host)) {
+            Button scrapeEpBtn =
+                    DetailScreen.makeCompactShelfAction(
+                            host,
+                            "✨ 剧集刮削",
+                            "episodes-scrape",
+                            scrapeOverride != null,
+                            () ->
+                                    TvSeriesScrapeDialog.show(
+                                            host,
+                                            site,
+                                            video,
+                                            line,
+                                            () -> {
+                                                SeriesScrapeStore.OverrideRecord nextOv =
+                                                        SeriesScrapeStore.load(
+                                                                host, siteKey, videoId, rawTitle);
+                                                if (nextOv != null) {
+                                                    TvSeriesScrapeDialog.applyOverrideToVideo(
+                                                            video, nextOv);
+                                                }
+                                                refreshArtworkAfterScrapeUpdate(nextOv);
+                                                selectInlineLine(
+                                                        activeInlineLineIdx,
+                                                        0,
+                                                        false,
+                                                        "episodes-scrape");
+                                            }));
+            scrapeEpBtn.setId(View.generateViewId());
+            scrapeEpBtn.setOnFocusChangeListener(
+                    (v, focus) -> {
+                        if (focus) ensureHorizontalReveal(tier3ControlScroll, scrapeEpBtn);
+                        DetailScreen.styleAppleShelfPill(
+                                host, scrapeEpBtn, focus, scrapeEpBtn.isSelected());
+                    });
+            LinearLayout.LayoutParams scrapeLp = new LinearLayout.LayoutParams(-2, aDp(34));
+            scrapeLp.leftMargin = aDp(8);
+            tier3ControlStrip.addView(scrapeEpBtn, scrapeLp);
+            tier3ControlButtons.add(scrapeEpBtn);
+        }
 
         int contentWidth = tier3Cells.getWidth();
         if (contentWidth <= 0)
@@ -2472,9 +2475,11 @@ final class TvV17DetailScreen {
         wireWorkbenchFocusLinks();
     }
 
+    /** 仅在开发者模式展示详情页片头片尾与刮削入口 */
     void setScrapeAction(Runnable action) {
         this.scrapeAction = action;
-        scrapeBtn.setVisibility(action == null ? View.GONE : View.VISIBLE);
+        scrapeBtn.setVisibility(action != null && SettingsScreen.developerEnabled(host)
+                ? View.VISIBLE : View.GONE);
         wireWorkbenchFocusLinks();
     }
 

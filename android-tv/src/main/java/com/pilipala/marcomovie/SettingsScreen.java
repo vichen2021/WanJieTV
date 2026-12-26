@@ -3656,7 +3656,8 @@ final class SettingsScreen {
                                                 if (order.size()
                                                         >= TvPlayerToolbarOrder
                                                                 .MAX_CUSTOM_TOOLBAR_ITEMS) {
-                                                    a.toast("主栏最多显示 12 个按钮，请先移除不常用项");
+                                                    a.toast("主栏最多显示 " + TvPlayerToolbarOrder.MAX_CUSTOM_TOOLBAR_ITEMS
+                                                            + " 个按钮，请先移除不常用项");
                                                     return;
                                                 }
                                                 int moreIdx =

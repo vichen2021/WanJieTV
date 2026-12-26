@@ -949,30 +949,33 @@ final class DetailScreen {
                         0x94ebebf5);
         orderRow.addView(count, new LinearLayout.LayoutParams(0, -2, 1));
 
-        Button scrapeEpBtn =
-                makeCompactShelfAction(
-                        a,
-                        "✨ 剧集刮削",
-                        "episodes-scrape",
-                        scrapeOverride != null,
-                        () ->
-                                TvSeriesScrapeDialog.show(
-                                        a,
-                                        site,
-                                        video,
-                                        line,
-                                        () ->
-                                                renderEpisodes(
-                                                        a,
-                                                        site,
-                                                        video,
-                                                        safeLineIdx,
-                                                        0,
-                                                        panel,
-                                                        "episodes-scrape")));
-        LinearLayout.LayoutParams scrapeLp = new LinearLayout.LayoutParams(-2, a.dp(34));
-        scrapeLp.rightMargin = a.dp(8);
-        orderRow.addView(scrapeEpBtn, scrapeLp);
+        // 旧版详情和播放中选集弹窗沿用相同的开发者入口限制。
+        if (SettingsScreen.developerEnabled(a)) {
+            Button scrapeEpBtn =
+                    makeCompactShelfAction(
+                            a,
+                            "✨ 剧集刮削",
+                            "episodes-scrape",
+                            scrapeOverride != null,
+                            () ->
+                                    TvSeriesScrapeDialog.show(
+                                            a,
+                                            site,
+                                            video,
+                                            line,
+                                            () ->
+                                                    renderEpisodes(
+                                                            a,
+                                                            site,
+                                                            video,
+                                                            safeLineIdx,
+                                                            0,
+                                                            panel,
+                                                            "episodes-scrape")));
+            LinearLayout.LayoutParams scrapeLp = new LinearLayout.LayoutParams(-2, a.dp(34));
+            scrapeLp.rightMargin = a.dp(8);
+            orderRow.addView(scrapeEpBtn, scrapeLp);
+        }
 
         Button order =
                 makeCompactShelfAction(
@@ -1170,7 +1173,10 @@ final class DetailScreen {
         if ("episodes-order".equals(focusTag)) {
             order.requestFocus();
         } else if ("episodes-scrape".equals(focusTag)) {
-            scrapeEpBtn.requestFocus();
+            // 普通模式不创建刮削入口，旧焦点记录回退到排序按钮。
+            if (SettingsScreen.developerEnabled(a))
+                panel.findViewWithTag("episodes-scrape").requestFocus();
+            else order.requestFocus();
         } else if (focusTag != null && focusTag.startsWith("episodes-range:")) {
             View seg = panel.findViewWithTag(focusTag);
             if (seg != null) seg.requestFocus();

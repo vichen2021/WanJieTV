@@ -36,11 +36,11 @@ final class TvPlayerToolbarOrder {
     static final String KEY_SKIP_OUTRO = "skip-outro-tool";
     static final String KEY_MORE = "more";
 
-    static final int MAX_CUSTOM_TOOLBAR_ITEMS = 12;
+    static final int MAX_CUSTOM_TOOLBAR_ITEMS = 13;
 
     /**
-     * Modern TV VOD default (12 quick-access items, left-aligned): Play · Next · Episodes · Lines ·
-     * Tracks · Danmu · Speed · Aspect · SkipIntro · Decoder · SleepTimer · More.
+     * Modern TV VOD default (13 quick-access items, left-aligned): Play · Next · Episodes · Lines ·
+     * Tracks · Danmu · Speed · Aspect · SkipIntro · SkipOutro · Decoder · SleepTimer · More.
      */
     private static final List<String> DEFAULT_MODERN_ORDER =
             Collections.unmodifiableList(
@@ -54,6 +54,7 @@ final class TvPlayerToolbarOrder {
                             KEY_SPEED,
                             KEY_ASPECT,
                             KEY_SKIP_INTRO,
+                            KEY_SKIP_OUTRO,
                             KEY_DECODER,
                             KEY_SLEEP_TIMER,
                             KEY_MORE));

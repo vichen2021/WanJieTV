@@ -2925,7 +2925,7 @@ public final class TvUxOptimizationChecks {
     }
 
     private static void testTvPlaybackTooltipAndCustomToolbarOrder() throws Exception {
-        // 1. Default orders match Modern TV (12 quick-access, left-aligned) & Classic TV (7) VOD
+        // 1. Default orders match Modern TV (13 quick-access, left-aligned) & Classic TV (7) VOD
         // defaults, single-episode collapse, and Live TV priority
         List<String> defModern = TvPlayerToolbarOrder.resolveOrder("", true);
         List<String> defClassic = TvPlayerToolbarOrder.resolveOrder(null, false);
@@ -2941,10 +2941,11 @@ public final class TvUxOptimizationChecks {
                                 TvPlayerToolbarOrder.KEY_SPEED,
                                 TvPlayerToolbarOrder.KEY_ASPECT,
                                 TvPlayerToolbarOrder.KEY_SKIP_INTRO,
+                                TvPlayerToolbarOrder.KEY_SKIP_OUTRO,
                                 TvPlayerToolbarOrder.KEY_DECODER,
                                 TvPlayerToolbarOrder.KEY_SLEEP_TIMER,
                                 TvPlayerToolbarOrder.KEY_MORE)),
-                "TvPlayerToolbarOrder provides 12-button Modern TV VOD default order with aspect/skip/decoder/sleep");
+                "TvPlayerToolbarOrder provides 13-button Modern TV VOD default order with aspect/skip/decoder/sleep");
         check(
                 defClassic.equals(
                         Arrays.asList(
@@ -2970,6 +2971,7 @@ public final class TvUxOptimizationChecks {
                                         TvPlayerToolbarOrder.KEY_SPEED,
                                         TvPlayerToolbarOrder.KEY_ASPECT,
                                         TvPlayerToolbarOrder.KEY_SKIP_INTRO,
+                                        TvPlayerToolbarOrder.KEY_SKIP_OUTRO,
                                         TvPlayerToolbarOrder.KEY_DECODER,
                                         TvPlayerToolbarOrder.KEY_SLEEP_TIMER,
                                         TvPlayerToolbarOrder.KEY_MORE))
@@ -3043,7 +3045,8 @@ public final class TvUxOptimizationChecks {
                 resolvedModern.equals(edited) && !TvPlayerToolbarOrder.isDefaultOrder(merged, true),
                 "Modern TV toolbar resolves exact custom order after merge");
         check(
-                resolvedClassic.size() == 11
+                resolvedClassic.size() == 12
+                        && resolvedClassic.contains(TvPlayerToolbarOrder.KEY_SKIP_OUTRO)
                         && TvPlayerToolbarOrder.KEY_EPISODES.equals(resolvedClassic.get(0))
                         && resolvedClassic.contains(TvPlayerToolbarOrder.KEY_DANMAKU)
                         && resolvedClassic.contains(TvPlayerToolbarOrder.KEY_TRACKS)
