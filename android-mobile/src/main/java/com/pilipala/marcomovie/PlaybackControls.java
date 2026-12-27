@@ -3760,7 +3760,7 @@ final class PlaybackControls {
         final String sampleText =
                 previewTitle != null && !previewTitle.trim().isEmpty()
                         ? previewTitle.trim()
-                        : "MARCO 影院";
+                        : a.getString(R.string.mm_app_name);
         final MobileArtisticTitleView previewWm = new MobileArtisticTitleView(a);
         previewWm.showFallbackNow(sampleText, "");
         FrameLayout.LayoutParams pvWmLp =
@@ -4794,7 +4794,7 @@ final class PlaybackControls {
             String[] labels = new String[total];
             for (int i = 0; i < total; i++) labels[i] = line.episodes.get(i).name;
             choose(
-                    line.name + " · 选集",
+                    line.getDisplayName() + " · 选集",
                     labels,
                     current,
                     i -> {
@@ -4824,7 +4824,7 @@ final class PlaybackControls {
             if (epIndex == current) selected = i + 1;
         }
         choose(
-                line.name + " · 选集 (" + (start + 1) + "-" + end + ")",
+                line.getDisplayName() + " · 选集 (" + (start + 1) + "-" + end + ")",
                 labels,
                 selected,
                 i -> {
@@ -4849,7 +4849,7 @@ final class PlaybackControls {
             int gEnd = Math.min(total, (g + 1) * EPISODE_GROUP_SIZE);
             groupLabels[g] = "第 " + gStart + " - " + gEnd + " 集";
         }
-        choose(line.name + " · 选择分组", groupLabels, currentGroup, g -> chooseEpisodePage(line, g));
+        choose(line.getDisplayName() + " · 选择分组", groupLabels, currentGroup, g -> chooseEpisodePage(line, g));
     }
 
     void chooseLine() {
@@ -4909,7 +4909,7 @@ final class PlaybackControls {
         }
         final int lineStart = items.size();
         for (int i = 0; i < video.lines.size(); i++) {
-            items.add((qCount > 0 ? "线路 · " : "") + video.lines.get(i).name);
+            items.add((qCount > 0 ? "线路 · " : "") + video.lines.get(i).getDisplayName());
         }
         final int manageLinesIndex = canManageLines ? items.size() : -1;
         if (canManageLines) {
@@ -7636,7 +7636,7 @@ final class PlaybackControls {
                         ? video.title.trim()
                         : (resolved != null && resolved.name != null
                                 ? resolved.name.trim()
-                                : "Marco Movie");
+                                : a.getString(R.string.mm_app_name));
         if (a.activeEpisode != null
                 && a.activeEpisode.name != null
                 && !a.activeEpisode.name.trim().isEmpty()

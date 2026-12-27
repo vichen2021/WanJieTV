@@ -94,7 +94,7 @@ final class DetailScreen {
         topBar.addView(topSpacer, new LinearLayout.LayoutParams(0, 1, 1f));
 
         final boolean initialFav =
-                Favorites.contains(a.prefs.getString(Prefs.FAVORITES, "[]"), s.key, listing.id);
+                Favorites.contains(CmsLibraryScreen.localFavorites(a), s.key, listing.id);
         final Button favorite =
                 glassNavButton(
                         a,
@@ -413,12 +413,22 @@ final class DetailScreen {
         return selected;
     }
 
+    /** 迷你播放器的文字按钮与主详情使用相同归属，不读取另一套收藏 */
     static void bindFavoriteAction(MainActivity a, Cms.Site s, Cms.Video v, Button favorite) {
-        boolean isFav = Favorites.contains(a.prefs.getString(Prefs.FAVORITES, "[]"), s.key, v.id);
+        if (CmsLibraryScreen.accountLibrary(a)) {
+            CmsLibraryScreen.bindFavorite(a, s, v, favorite, null, favorite);
+            return;
+        }
+        boolean isFav = Favorites.contains(CmsLibraryScreen.localFavorites(a), s.key, v.id);
         favorite.setText(isFav ? "♥ 已收藏" : "♡ 加入收藏");
         styleGlassButton(a, favorite, favorite.hasFocus(), isFav);
         favorite.setOnClickListener(
                 view -> {
+                    if (a.cmsOriginSupplied) {
+                        CloudSyncDialog.toggleFavoriteWithTombstone(
+                                a, s.key, v, checked -> bindFavoriteAction(a, s, v, favorite));
+                        return;
+                    }
                     boolean nowFav = toggleFavorite(a, s, v);
                     favorite.setText(nowFav ? "♥ 已收藏" : "♡ 加入收藏");
                     styleGlassButton(a, favorite, favorite.hasFocus(), nowFav);
@@ -426,8 +436,7 @@ final class DetailScreen {
         favorite.setOnFocusChangeListener(
                 (view, focus) -> {
                     boolean nowFav =
-                            Favorites.contains(
-                                    a.prefs.getString(Prefs.FAVORITES, "[]"), s.key, v.id);
+                            Favorites.contains(CmsLibraryScreen.localFavorites(a), s.key, v.id);
                     styleGlassButton(a, favorite, focus, nowFav);
                 });
     }
@@ -792,7 +801,7 @@ final class DetailScreen {
             final boolean selected = n == safeLineIdx;
             final Cms.Line candidateLine = video.lines.get(n);
             if (candidateLine == null) continue;
-            final String candName = candidateLine.name == null ? "" : candidateLine.name;
+            final String candName = candidateLine.getDisplayName() == null ? "" : candidateLine.getDisplayName();
             final java.util.List<MediaBadges.Badge> lineBadges =
                     MediaBadgeView.extractForLineOnly(a, candidateLine, null);
             final String lineSpec =
@@ -1026,7 +1035,7 @@ final class DetailScreen {
                                                             descending ? totalEpisodes - 1 - n : n)
                                                     .name;
                                 new AppDialog.Builder(a)
-                                        .setTitle(line.name)
+                                        .setTitle(line.getDisplayName())
                                         .setItems(
                                                 labels,
                                                 (dialog, n) ->

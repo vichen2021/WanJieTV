@@ -71,7 +71,49 @@ public final class CmsChecks {
                 "actual poster header suffix separated from image URL");
         testLaneCAdditions();
         testModuleBAdditions();
+        testProductClientHeader();
+        Cms.Video tagged = Cms.listing("{\"list\":[{\"vod_id\":\"tagged\",\"vod_name\":\"test\",\"vod_play_from\":\"direct\",\"vod_play_url\":\"first$https://example.test/a.mp4?x=1$2$direct#second$https://example.test/b.mp4?x=$other\"}]}" ).videos.get(0);
+        check(tagged.lines.get(0).episodes.get(0).url.equals("https://example.test/a.mp4?x=1$2"),
+                "matching trailing player identifier removed without truncating URL");
+        check(tagged.lines.get(0).episodes.get(1).url.endsWith("?x=$other"),
+                "different trailing field remains part of URL");
         System.out.println("OK " + count + " checks");
+    }
+
+    /** 用本机 HTTP 夹具验证官方请求携带标识且重定向不泄露到其他接口 */
+    private static void testProductClientHeader() throws Exception {
+        HttpServer server = HttpServer.create(new InetSocketAddress("127.0.0.1", 0), 0);
+        server.createContext("/", exchange -> {
+            // 只在官方路径发起跳转，用目标实际收到的头验证每跳隔离。
+            if ("redirect".equals(exchange.getRequestURI().getQuery())) {
+                exchange.getResponseHeaders().set("Location", "/third-party");
+                exchange.sendResponseHeaders(302, -1);
+            } else {
+                String header = exchange.getRequestHeaders().getFirst("X-CMS-Client");
+                byte[] body = (header == null ? "absent" : header).getBytes(StandardCharsets.UTF_8);
+                exchange.sendResponseHeaders(200, body.length);
+                exchange.getResponseBody().write(body);
+            }
+            exchange.close();
+        });
+        server.start();
+        java.lang.reflect.Method configure = Cms.class.getDeclaredMethod("setProductGateway", String.class);
+        configure.setAccessible(true);
+        String origin = "http://127.0.0.1:" + server.getAddress().getPort();
+        try {
+            // 生产调用方已校验 HTTPS；测试以本地 HTTP 避免依赖外部网关和证书。
+            configure.invoke(null, origin);
+            String vod = origin + "/api/public/products/wjys/cinema/tvbox/vod";
+            check("wjys-app".equals(Cms.fetch(vod + "?ac=detail", Collections.emptyMap())),
+                    "official mobile catalog carries product client");
+            check("absent".equals(Cms.fetch(origin + "/third-party", Collections.emptyMap())),
+                    "unrelated endpoint has no product client");
+            check("absent".equals(Cms.fetch(vod + "?redirect", Collections.emptyMap())),
+                    "redirect does not forward product client");
+        } finally {
+            configure.invoke(null, "");
+            server.stop(0);
+        }
     }
 
     private static void testModuleBAdditions() throws Exception {

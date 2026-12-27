@@ -444,7 +444,7 @@ final class PlayerChrome {
         heading = a.vertical();
         heading.setTag("player-heading");
         heading.setMotionEventSplittingEnabled(false);
-        String line = a.activeLine == null ? "" : a.activeLine.name;
+        String line = a.activeLine == null ? "" : a.activeLine.getDisplayName();
         boolean multiEp =
                 a.activeLine != null
                         && a.activeLine.episodes != null
@@ -2321,7 +2321,7 @@ final class PlayerChrome {
                             ? a.player.mediaBadges()
                             : java.util.Collections.emptyList();
             String lineName =
-                    a.activeLine != null && a.activeLine.name != null ? a.activeLine.name : "";
+                    a.activeLine != null && a.activeLine.name != null ? a.activeLine.getDisplayName() : "";
             String epName =
                     a.activeEpisode != null && a.activeEpisode.name != null
                             ? a.activeEpisode.name
@@ -2386,7 +2386,7 @@ final class PlayerChrome {
         if (a.playbackControls != null) {
             a.playbackControls.resetEpisodeTransientState();
         }
-        String lineName = line == null || line.name == null ? "" : line.name;
+        String lineName = line == null || line.name == null ? "" : line.getDisplayName();
         String epName = episode == null || episode.name == null ? "" : episode.name;
         if (a.isTvDevice()) {
             episodeLabel.setText(epName + (lineName.isEmpty() ? "" : "  ·  " + lineName));

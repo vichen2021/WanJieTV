@@ -1071,7 +1071,7 @@ final class FoldableTabletopController {
             deckQualityResLabel.setText(res);
         }
         if (deckLineLabel != null && a.activeLine != null && a.activeLine.name != null) {
-            String ln = a.activeLine.name.trim();
+            String ln = a.activeLine.getDisplayName().trim();
             deckLineLabel.setText(ln.length() > 6 ? "智能" : (ln.isEmpty() ? "智能" : ln));
         }
         if (deckHintBanner != null && a.activeEpisode != null && a.activeEpisode.name != null) {

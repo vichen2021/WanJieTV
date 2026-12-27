@@ -660,7 +660,7 @@ final class MobileDownloads {
         handleRef[0] =
                 MobileBottomSheet.showHandle(
                         a,
-                        "离线缓存 · " + line.name,
+                        "离线缓存 · " + line.getDisplayName(),
                         summaryText(chosen),
                         countChosen(chosen) > 0 ? "清空" : "",
                         onClear,

@@ -134,7 +134,7 @@ final class SourcePreferences {
         String preferred = a.prefs.getString(Prefs.PREFERRED_LINE, "");
         for (int i = 0; i < video.lines.size(); i++) {
             Cms.Line line = video.lines.get(i);
-            names[i + 1] = (PlaybackLineRules.matchesLine(line, preferred) ? "★ " : "") + line.name;
+            names[i + 1] = (PlaybackLineRules.matchesLine(line, preferred) ? "★ " : "") + line.getDisplayName();
         }
         new AppDialog.Builder(a)
                 .wrapChoices()

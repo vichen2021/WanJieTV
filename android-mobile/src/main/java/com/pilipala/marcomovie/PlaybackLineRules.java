@@ -232,6 +232,7 @@ final class PlaybackLineRules {
         return applyToLines(inputLines, rule, null);
     }
 
+    /** 应用线路排序和用户别名，复制时保留服务器显示名称及稳定标识 */
     static List<Cms.Line> applyToLines(
             List<Cms.Line> inputLines, JSONObject rule, List<String> netdiskDriveOrder) {
         if (inputLines == null || inputLines.isEmpty()) return new ArrayList<>();
@@ -269,6 +270,8 @@ final class PlaybackLineRules {
             }
 
             Cms.Line copy = new Cms.Line();
+            // 线路规则复制时保留服务端显示名称，稳定标识及用户别名仍按原规则处理。
+            copy.displayName = orig.displayName;
             copy.rawName = raw;
             copy.lineId = id;
             String alias = "";
@@ -382,7 +385,7 @@ final class PlaybackLineRules {
                 || savedLineName.equals(line.name);
     }
 
-    /** Interactive long-press line management sheet (rename, move up/down/top, default, delete, restore). */
+    /** 展示线路管理操作，文案使用显示名称，规则仍按稳定标识保存 */
     static void showManageLineSheet(
             final MainActivity a,
             final Cms.Site site,
@@ -411,7 +414,7 @@ final class PlaybackLineRules {
                     setPreferred(rule, isPref ? "" : lid);
                     saveRuleForScope(a, scope, rule);
                     applyToVideo(a, site, video);
-                    a.toast(isPref ? "已取消默认线路" : ("已设「" + line.name + "」为默认线路"));
+                    a.toast(isPref ? "已取消默认线路" : ("已设「" + line.getDisplayName() + "」为默认线路"));
                     if (onChanged != null) onChanged.run();
                 });
 
@@ -425,7 +428,7 @@ final class PlaybackLineRules {
                         setOrder(rule, curOrder);
                         saveRuleForScope(a, scope, rule);
                         applyToVideo(a, site, video);
-                        a.toast("已置顶线路「" + line.name + "」");
+                        a.toast("已置顶线路「" + line.getDisplayName() + "」");
                         if (onChanged != null) onChanged.run();
                     });
             labels.add("上移一位");
@@ -462,7 +465,7 @@ final class PlaybackLineRules {
                     () ->
                             MobileBottomSheet.showConfirm(
                                     a,
-                                    "删除线路「" + line.name + "」？",
+                                    "删除线路「" + line.getDisplayName() + "」？",
                                     "仅隐藏当前订阅该片源下的此播放线路，不影响其他订阅或历史收藏，可随时恢复。",
                                     "删除线路",
                                     true,
@@ -470,7 +473,7 @@ final class PlaybackLineRules {
                                         setHidden(rule, lid, true);
                                         saveRuleForScope(a, scope, rule);
                                         applyToVideo(a, site, video);
-                                        a.toast("已删除线路「" + line.name + "」");
+                                        a.toast("已删除线路「" + line.getDisplayName() + "」");
                                         if (onChanged != null) onChanged.run();
                                     }));
         }
@@ -492,7 +495,7 @@ final class PlaybackLineRules {
                         : ("原始标识：" + lid + "（已重命名）");
         MobileBottomSheet.showPicker(
                 a,
-                "管理线路 · " + line.name,
+                "管理线路 · " + line.getDisplayName(),
                 subtitle,
                 labels.toArray(new String[0]),
                 -1,
@@ -501,6 +504,7 @@ final class PlaybackLineRules {
                 });
     }
 
+    /** 编辑用户线路别名，清空后恢复服务端默认显示名称 */
     private static void showRenameLineSheet(
             final MainActivity a,
             final String scope,
@@ -511,14 +515,14 @@ final class PlaybackLineRules {
         LinearLayout box = a.vertical();
         box.setPadding(a.dp(4), a.dp(4), a.dp(4), a.dp(8));
 
-        TextView hint = a.text("原始线路名：" + line.rawName() + "\n留空将恢复为原始名称。", 12f, p.textSecondary);
+        TextView hint = a.text("原始线路名：" + line.rawName() + "\n留空将恢复为默认名称。", 12f, p.textSecondary);
         box.addView(hint);
         a.gap(box, 10);
 
         final EditText et = new EditText(a);
         et.setHint("输入自定义线路名称");
-        et.setText(line.name);
-        et.setSelection(line.name == null ? 0 : line.name.length());
+        et.setText(line.getDisplayName());
+        et.setSelection(et.length());
         et.setHintTextColor(p.textTertiary);
         et.setTextColor(p.textPrimary);
         et.setTextSize(14f);
@@ -541,7 +545,7 @@ final class PlaybackLineRules {
                     saveRuleForScope(a, scope, rule);
                     line.name = nextName.isEmpty() ? line.rawName() : nextName;
                     if (handleRef[0] != null) handleRef[0].dismiss();
-                    a.toast("已保存线路名称：" + line.name);
+                    a.toast("已保存线路名称：" + line.getDisplayName());
                     if (onChanged != null) onChanged.run();
                 });
         box.addView(saveBtn, new LinearLayout.LayoutParams(-1, -2));

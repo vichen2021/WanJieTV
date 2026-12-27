@@ -488,9 +488,17 @@ public final class Cms {
 
     public static final class Line {
         public String name;
+        /** 服务端播放器显示名称，不参与解析、线路标识和续播匹配 */
+        public String displayName;
         public String rawName;
         public String lineId;
         public final List<Episode> episodes = new ArrayList<>();
+
+        /** 优先保留用户别名，其次使用播放器显示名称，未配置时沿用原名称 */
+        public String getDisplayName() {
+            if (rawName != null && !rawName.isEmpty() && name != null && !rawName.equals(name)) return name;
+            return displayName == null || displayName.isEmpty() ? name : displayName;
+        }
 
         public String rawName() {
             return (rawName != null && !rawName.isEmpty()) ? rawName : (name == null ? "" : name);
@@ -3721,6 +3729,7 @@ public final class Cms {
         return primary != null && !primary.trim().isEmpty() ? primary.trim() : PLACEHOLDER_TITLE;
     }
 
+    /** 解析影片与播放线路，展示名称单独读取，编码继续用于解析和续播 */
     private static Video video(JSONObject j) {
         Video v = new Video();
         v.id = optSafeString(j, "vod_id", "");
@@ -3796,13 +3805,15 @@ public final class Cms {
                     }
                     if (u.isEmpty()) continue;
                     JSONObject pInfo = p.optJSONObject("player_info");
-                    String showName =
+                    String playerCode =
                             pInfo != null
-                                    ? Json.str(pInfo, "show", Json.str(pInfo, "from", ""))
+                                    ? Json.str(pInfo, "from", "").trim()
                                     : "";
-                    if (showName.isEmpty())
-                        showName = Json.str(p, "from", Json.str(p, "name", "默认线路"));
-                    froms.add(showName);
+                    // 结构化协议也保留播放器编码，不能用中文显示名替代解析标识。
+                    if (playerCode.isEmpty())
+                        playerCode = Json.str(p, "from", Json.str(p, "name",
+                                optSafeString(pInfo, "show", "默认线路")));
+                    froms.add(playerCode);
                     urls.add(u);
                 }
                 if (!froms.isEmpty()) {
@@ -3813,6 +3824,34 @@ public final class Cms {
         }
         String[] from = rawFrom.split("\\$\\$\\$", -1), urls = rawUrl.split("\\$\\$\\$", -1);
         parsePlayLines(v, from, urls);
+        // 与 TV 相同：完整同序时支持同编码的不同版本，否则只给唯一编码补充名称。
+        JSONArray displayRows = j.optJSONArray("vod_play_list");
+        if (displayRows != null) {
+            boolean aligned = displayRows.length() == v.lines.size();
+            for (int i = 0; aligned && i < displayRows.length(); i++) {
+                JSONObject row = displayRows.optJSONObject(i);
+                JSONObject info = row == null ? null : row.optJSONObject("player_info");
+                aligned = v.lines.get(i).name.equals(optSafeString(info, "from", "").trim());
+            }
+            for (int i = 0; i < displayRows.length(); i++) {
+                JSONObject row = displayRows.optJSONObject(i);
+                if (row == null) continue;
+                JSONObject info = row.optJSONObject("player_info");
+                String code = optSafeString(info, "from", "").trim();
+                if (code.isEmpty()) code = optSafeString(row, "from", optSafeString(row, "name",
+                        optSafeString(info, "show", "默认线路"))).trim();
+                Line target = aligned ? v.lines.get(i) : null;
+                if (!aligned) {
+                    // 缺少同序依据时，相同编码可能代表不同版本，不能猜测对应关系。
+                    for (Line candidate : v.lines) {
+                        if (!code.equals(candidate.name)) continue;
+                        if (target != null) { target = null; break; }
+                        target = candidate;
+                    }
+                }
+                if (target != null) target.displayName = optSafeString(info, "show", "").trim();
+            }
+        }
         prioritizeDirectStreamLines(v);
         return v;
     }
