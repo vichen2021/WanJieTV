@@ -15,9 +15,10 @@ PROBES = (
     'DecoderProbe', 'InteractionProbe', 'HomeProbe', 'LoadingProbe', 'StartupProbe',
     'ExperienceProbe', 'MotionProbe', 'SearchCaseProbe', 'PerformanceProbe', 'DetailProbe',
     'ConfigLiveProbe', 'UpdateProbe', 'LayoutProbe', 'ResponsiveProbe', 'MobilePlayerProbe',
-    'SourceHostProbe',
+    'SourceHostProbe', 'MobileProductUiProbe',
 )
 OUT_NAMES = {
+    'MobileProductUiProbe': 'mobile-product-ui-probe',
     'SourceHostProbe': 'source-host-probe',
     'MobilePlayerProbe': 'mobile-player-probe',
     'ResponsiveProbe': 'responsive-probe',
@@ -38,6 +39,7 @@ OUT_NAMES = {
 
 parser = argparse.ArgumentParser(description=__doc__)
 parser.add_argument('probe_name', nargs='?', default='DecoderProbe', choices=PROBES)
+parser.add_argument('--media-file', type=Path, help='仅测试 APK 打包的本地无声视频夹具')
 parser.add_argument(
     '--module',
     choices=('android-tv', 'android-mobile'),
@@ -75,6 +77,13 @@ manifest.write_text(
     encoding='utf-8',
 )
 assets = []
+if args.media_file:
+    # 测试素材通过测试 APK 读取，不需要修改正式包或放开应用存储权限。
+    import shutil
+    folder = out / 'assets'
+    folder.mkdir(exist_ok=True)
+    shutil.copyfile(args.media_file, folder / 'fixture.mp4')
+    assets = ['-A', folder]
 if probe_name == 'MobilePlayerProbe':
     # Deterministic local media: this verifies seeking/layout, not video codecs.
     folder = out / 'assets'

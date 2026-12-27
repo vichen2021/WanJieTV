@@ -300,12 +300,18 @@ public final class SystemPlayer extends MoviePlayer {
                 });
     }
 
+    /** 新系统精确恢复断点，避免默认关键帧寻址使全屏返回倒退数秒 */
     @Override
     public void seekTo(int position) {
         onMain(
                 () -> {
                     check();
-                    if (prepared) nativePlayer.seekTo(Math.max(0, position));
+                    if (prepared) {
+                        // API 26 前保留系统兼容路径；新系统定位到目标帧而非上一个关键帧。
+                        if (Build.VERSION.SDK_INT >= 26)
+                            nativePlayer.seekTo((long) Math.max(0, position), MediaPlayer.SEEK_CLOSEST);
+                        else nativePlayer.seekTo(Math.max(0, position));
+                    }
                     caption("");
                     return null;
                 });

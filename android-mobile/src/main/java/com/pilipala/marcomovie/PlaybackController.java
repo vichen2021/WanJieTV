@@ -195,6 +195,7 @@ final class PlaybackController {
     }
 
     static void failInPlaceSwitch(MainActivity a, String message) {
+        if (a.cmsOriginSupplied) message = "暂时无法播放，请重试或切换线路";
         if (a.playerChrome != null) a.playerChrome.setLoading(false);
         if (a.current != null && a.current.player) {
             if (a.playStatus != null) a.playStatus.setText(message);
@@ -241,7 +242,8 @@ final class PlaybackController {
                 || ep == null) {
             return null;
         }
-        if (CmsLibraryScreen.enabled(a)) return CmsLibraryScreen.resume(a, s, v, line, ep);
+        // 会员只读取同一账号的服务端进度；游客可读取本机进度，实际续播仍需片源可用。
+        if (CmsLibraryScreen.accountLibrary(a)) return CmsLibraryScreen.resume(a, s, v, line, ep);
         int epIdx = line != null ? line.episodes.indexOf(ep) : -1;
         for (WatchHistory.Entry entry : a.watchHistory()) {
             if (s.key.equals(entry.site) && v.id.equals(entry.id)) {
@@ -408,6 +410,7 @@ final class PlaybackController {
                 });
     }
 
+    /** 解析当前选中的播放线路，直链与解析线路均保持该次选择 */
     private static void resolveSelectedEpisode(
             MainActivity a, Cms.Site s, Cms.Video v, Cms.Line line, Cms.Episode ep) {
         if (a.miniMode) {
@@ -443,22 +446,7 @@ final class PlaybackController {
                 openPlayer(a, s, v, ep);
                 return;
             }
-            if (!declaredParser
-                    && !BiliPlayback.matches(s, line, ep)
-                    && v != null
-                    && v.lines != null) {
-                for (Cms.Line sibling : v.lines) {
-                    if (sibling == line) continue;
-                    Cms.Episode match = findMatchingEpisode(sibling, line, ep);
-                    if (match != null && Cms.isDirectStreamUrl(LocalProxy.rewrite(match.url))) {
-                        a.activeLine = sibling;
-                        a.activeEpisode = match;
-                        rememberEpisodeOnBackStack(a, sibling, match);
-                        openPlayer(a, s, v, match);
-                        return;
-                    }
-                }
-            }
+            // 所选线路需要解析时仍沿用该线路，不能因其他线路有直链而覆盖用户选择
             resolveCmsWithParser(a, s, v, ep, s.playUrl);
             return;
         }
@@ -1342,7 +1330,10 @@ final class PlaybackController {
         }
     }
 
+    /** 全屏切集或切线时撤销旧解析并释放旧播放状态 */
     static void prepareInPlaceSwitch(MainActivity a, Cms.Line line, Cms.Episode episode) {
+        // 连续切线必须先使旧请求失效，否则旧结果可能覆盖新选择
+        a.clearPlaybackLoading();
         a.fullscreenPlaybackSession++;
         String incomingLeaseId =
                 episode != null && episode.media != null
@@ -1536,6 +1527,8 @@ final class PlaybackController {
         final boolean hdrVideo;
         final boolean compatibleOutput;
         final String cloudLeaseId;
+        /** 切换至全屏前的片库归属，切换窗口不重新认领进度 */
+        final String cmsOwner;
         final VideoOutput.RetainedSurface retainedSurface;
 
         LivePlayerHandoff(
@@ -1566,7 +1559,7 @@ final class PlaybackController {
                     hdrVideo,
                     compatibleOutput,
                     cloudLeaseId,
-                    null);
+                    null, "");
         }
 
         LivePlayerHandoff(
@@ -1583,7 +1576,8 @@ final class PlaybackController {
                 boolean hdrVideo,
                 boolean compatibleOutput,
                 String cloudLeaseId,
-                VideoOutput.RetainedSurface retainedSurface) {
+                VideoOutput.RetainedSurface retainedSurface, String cmsOwner) {
+            this.cmsOwner = cmsOwner;
             this.player = player;
             this.site = site;
             this.video = video;
@@ -1614,9 +1608,11 @@ final class PlaybackController {
         return videoOutputPref == 1 || softwareVideoActive || mpvSelectedOrFallback;
     }
 
+    /** 系统内核切换画面采用已有断点重开，其余已就绪内核可直接交接 */
     static boolean canHandoffLivePlayer(MoviePlayer mp, boolean prepared) {
         if (mp == null || !prepared) return false;
-        if (mp instanceof SystemPlayer && android.os.Build.VERSION.SDK_INT < 26) {
+        // Android 11 实测移交 Surface 会提前触发结束并跳集，不能只排除旧系统版本。
+        if (mp instanceof SystemPlayer) {
             return false;
         }
         return true;
@@ -1669,6 +1665,7 @@ final class PlaybackController {
         return null;
     }
 
+    /** 返回竖屏详情并交接当前线路与播放器，避免详情自动播放重新选择历史线路 */
     static boolean returnToPortraitInline(MainActivity a) {
         InlineReturn session = a.fullscreenInlineReturn;
         Cms.Line line = a.activeLine;
@@ -1758,7 +1755,8 @@ final class PlaybackController {
                         new MainActivity.Screen(
                                 () -> a.detail(session.site, session.video, session.video));
             }
-            a.detail(session.site, session.video, session.video);
+            // 返回详情由下方接管正在播放的实例，禁止详情初始化再启动旧集或旧线路
+            MobileDetailScreen.show(a, session.site, session.video, session.video, false);
             a.restore(a.current);
             MobileInlinePlayer inline = MobileDetailScreen.obtainInlinePlayer(a);
             if (inline == null) return true;
@@ -1965,7 +1963,10 @@ final class PlaybackController {
             final WatchHistory.Entry snapshot = cloneBookmark(a.playingBookmark);
             if (CmsLibraryScreen.enabled(a)) {
                 a.playingCmsItem = CmsLibraryScreen.item(a, s, bookmarkId);
-                a.playingCmsOwner = CmsAccountScreen.session(a).verifiedMemberId();
+                // 交接沿用发起播放时的身份，绝不写入途中切换的新账号。
+                a.playingCmsOwner = liveHandoff == null ? CmsLibraryScreen.playbackOwner(a) : liveHandoff.cmsOwner;
+                if ("guest".equals(a.playingCmsOwner))
+                    CmsLibraryScreen.record(a, snapshot, a.playingCmsOwner, a.playingCmsItem);
             } else if (a.prefs != null && snapshot != null) {
                 WatchHistory.enqueueUpsert(a.historyPersistence(), snapshot);
             }
@@ -3455,13 +3456,18 @@ final class PlaybackController {
         }
     }
 
+    /** 游客在准备完成时保存进度；会员等实际播放后再上报 */
     static void savePlaybackHistoryOnPrepared(MainActivity a) {
-        if (CmsLibraryScreen.enabled(a)) return;
+        if (CmsLibraryScreen.enabled(a) && !"guest".equals(a.playingCmsOwner)) return;
         if (a.privateMode) return;
         if (a.player == null || !a.prepared || a.playingBookmark == null) return;
         updateInMemoryBookmark(a);
         a.lastBookmarkSave = a.playingBookmark.updated;
         final WatchHistory.Entry snapshot = cloneBookmark(a.playingBookmark);
+        if (CmsLibraryScreen.enabled(a)) {
+            CmsLibraryScreen.record(a, snapshot, a.playingCmsOwner, a.playingCmsItem);
+            return;
+        }
         if (a.prefs != null && snapshot != null) {
             WatchHistory.enqueueUpsert(a.historyPersistence(), snapshot);
         }

@@ -117,7 +117,6 @@ final class MobileInlinePlayer {
     private final FrameLayout playPauseBtn;
     private final MobileIcons.IconView playPauseIcon;
     private final FrameLayout nextEpBtn;
-    private final MobileIcons.IconView volumeIcon;
     private final TextView elapsedLabel;
     private final TextView totalLabel;
     private final SeekBar seekBar;
@@ -192,6 +191,7 @@ final class MobileInlinePlayer {
                 }
             };
 
+    /** 创建详情页顶部播放器，沿用现有解码、全屏交接及播放控制 */
     MobileInlinePlayer(MainActivity activity, FrameLayout hostSlot, Runnable onClosed) {
         INSTANCE_CREATION_COUNT.incrementAndGet();
         this.a = activity;
@@ -253,7 +253,7 @@ final class MobileInlinePlayer {
         videoArea.addView(
                 bottomScrim, new FrameLayout.LayoutParams(-1, activity.dp(68), Gravity.BOTTOM));
 
-        // Top bar: [IC_CHEVRON_DOWN] Title [IC_CAST] [IC_VOLUME] [IC_CLOSE]
+        // 传统播放页顶部保留返回、标题、投屏和更多，次要操作收进弹层。
         LinearLayout topBar = activity.row();
         topBar.setGravity(Gravity.CENTER_VERTICAL);
         topBar.setPadding(activity.dp(10), activity.dp(8), activity.dp(10), activity.dp(6));
@@ -261,16 +261,17 @@ final class MobileInlinePlayer {
         FrameLayout collapseBtn =
                 buildInlineIconButton(
                         activity,
-                        MobileIcons.IC_CHEVRON_DOWN,
+                        MobileIcons.IC_BACK,
                         17f,
-                        "收起小窗",
+                        "返回",
                         0x33000000,
                         () -> {
                             detach();
                             if (this.onClosed != null) this.onClosed.run();
+                            a.onBackPressed();
                         });
         topBar.addView(
-                collapseBtn, new LinearLayout.LayoutParams(activity.dp(32), activity.dp(32)));
+                collapseBtn, new LinearLayout.LayoutParams(activity.dp(48), activity.dp(48)));
 
         titleLabel = activity.text("", 13f, Color.WHITE);
         titleLabel.setTypeface(Typeface.create("sans-serif-medium", Typeface.BOLD));
@@ -279,23 +280,6 @@ final class MobileInlinePlayer {
         titleLabel.setShadowLayer(activity.dp(3), 0, activity.dp(1), 0xAA000000);
         titleLabel.setPadding(activity.dp(8), 0, activity.dp(8), 0);
         topBar.addView(titleLabel, new LinearLayout.LayoutParams(0, -2, 1f));
-
-        FrameLayout extBtn =
-                buildInlineIconButton(
-                        activity,
-                        MobileIcons.IC_EXTERNAL,
-                        15f,
-                        "外部播放",
-                        0x33000000,
-                        () -> {
-                            Cms.Episode target =
-                                    resolvedEpisode != null ? resolvedEpisode : rawEpisode;
-                            PlaybackController.launchExternalPlayer(a, video, target);
-                        });
-        LinearLayout.LayoutParams extLp =
-                new LinearLayout.LayoutParams(activity.dp(32), activity.dp(32));
-        extLp.rightMargin = activity.dp(6);
-        topBar.addView(extBtn, extLp);
 
         FrameLayout castBtn =
                 buildInlineIconButton(
@@ -307,40 +291,22 @@ final class MobileInlinePlayer {
                         this::castActiveEpisode);
         castBtn.setTag("inline-cast");
         LinearLayout.LayoutParams castLp =
-                new LinearLayout.LayoutParams(activity.dp(32), activity.dp(32));
+                new LinearLayout.LayoutParams(activity.dp(48), activity.dp(48));
         castLp.rightMargin = activity.dp(6);
         if (activity.privateMode || activity.isCast()) {
             castBtn.setVisibility(View.GONE);
         }
         topBar.addView(castBtn, castLp);
 
-        FrameLayout volBtn = new FrameLayout(activity);
-        volBtn.setContentDescription("切换静音");
-        volBtn.setBackground(activity.bg(0x33000000, 999));
-        volumeIcon = MobileIcons.create(activity, MobileIcons.IC_VOLUME, 16f, Color.WHITE);
-        volumeIcon.setStrokeWidthUnits(2.0f);
-        volBtn.addView(
-                volumeIcon,
-                new FrameLayout.LayoutParams(activity.dp(16), activity.dp(16), Gravity.CENTER));
-        MobileMotion.bindPress(volBtn, 0.92f);
-        volBtn.setOnClickListener(v -> toggleInlineMute());
-        LinearLayout.LayoutParams volLp =
-                new LinearLayout.LayoutParams(activity.dp(32), activity.dp(32));
-        volLp.rightMargin = activity.dp(6);
-        topBar.addView(volBtn, volLp);
-
         FrameLayout closeBtn =
                 buildInlineIconButton(
                         activity,
-                        MobileIcons.IC_CLOSE,
+                        MobileIcons.IC_MORE,
                         15f,
-                        "关闭小窗",
+                        "更多",
                         0x33000000,
-                        () -> {
-                            detach();
-                            if (this.onClosed != null) this.onClosed.run();
-                        });
-        topBar.addView(closeBtn, new LinearLayout.LayoutParams(activity.dp(32), activity.dp(32)));
+                        this::showMoreOptions);
+        topBar.addView(closeBtn, new LinearLayout.LayoutParams(activity.dp(48), activity.dp(48)));
 
         videoArea.addView(topBar, new FrameLayout.LayoutParams(-1, -2, Gravity.TOP));
 
@@ -567,8 +533,32 @@ final class MobileInlinePlayer {
             shield.addView(unlock, new FrameLayout.LayoutParams(lockParams));
         }
 
-        // Tap video center to toggle play/pause
-        videoArea.setOnClickListener(v -> togglePlayPause());
+        // 画面单击只切换控制栏；双击由系统手势识别器区分，避免第一次点击先暂停
+        videoArea.setOnClickListener(v -> {
+            int visibility = topBar.getVisibility() == View.VISIBLE ? View.INVISIBLE : View.VISIBLE;
+            topBar.setVisibility(visibility);
+            bottomBar.setVisibility(visibility);
+        });
+        android.view.GestureDetector taps = new android.view.GestureDetector(activity,
+                new android.view.GestureDetector.SimpleOnGestureListener() {
+                    @Override
+                    public boolean onDown(android.view.MotionEvent event) { return true; }
+
+                    @Override
+                    public boolean onSingleTapConfirmed(android.view.MotionEvent event) {
+                        videoArea.performClick();
+                        return true;
+                    }
+
+                    @Override
+                    public boolean onDoubleTap(android.view.MotionEvent event) {
+                        togglePlayPause();
+                        topBar.setVisibility(View.VISIBLE);
+                        bottomBar.setVisibility(View.VISIBLE);
+                        return true;
+                    }
+                });
+        videoArea.setOnTouchListener((view, event) -> taps.onTouchEvent(event));
 
         bindSurfaceListener(surfaceView);
     }
@@ -805,7 +795,7 @@ final class MobileInlinePlayer {
             startResolvedStream();
         } else if (site != null && video != null && activeLine != null && rawEpisode != null) {
             a.clearPlaybackLoading();
-            showInlineLoading("正在重新解析…");
+            showInlineLoading(a.cmsOriginSupplied ? "正在重试…" : "正在重新解析…");
             a.resolvePlayer(site, video, activeLine, rawEpisode);
         }
     }
@@ -890,6 +880,7 @@ final class MobileInlinePlayer {
         setLoadingCardVisible(false);
     }
 
+    /** 按用户操作切换当前系统媒体流的静音状态 */
     private void toggleInlineMute() {
         try {
             AudioManager am = (AudioManager) a.getSystemService(Context.AUDIO_SERVICE);
@@ -897,9 +888,6 @@ final class MobileInlinePlayer {
                 am.adjustStreamVolume(
                         AudioManager.STREAM_MUSIC, AudioManager.ADJUST_TOGGLE_MUTE, 0);
                 inlineMuted = am.isStreamMute(AudioManager.STREAM_MUSIC);
-                if (volumeIcon != null) {
-                    volumeIcon.setTint(inlineMuted ? 0x70FFFFFF : Color.WHITE);
-                }
                 a.toast(inlineMuted ? "已静音" : "已恢复声音");
             }
         } catch (Throwable ignored) {
@@ -954,6 +942,27 @@ final class MobileInlinePlayer {
 
     boolean isClosed() {
         return closed;
+    }
+
+    /** 通过统一底部弹层提供当前播放可用的操作 */
+    void showMoreOptions() {
+        MobileBottomSheet.showPicker(a, "更多", null,
+                new String[]{"全屏播放", "投屏", "倍速", "切换静音", "外部播放"}, -1,
+                index -> {
+                    // 复用播放器现有入口，不创建第二套播放状态。
+                    if (index == 0) expandToFullscreen();
+                    else if (index == 1) castActiveEpisode();
+                    else if (index == 2) {
+                        MobileBottomSheet.showPicker(a, "播放速度", null,
+                                new String[]{"0.75×", "1.0×", "1.25×", "1.5×", "2.0×"}, -1,
+                                speedIndex -> {
+                                    float[] speeds = {0.75f, 1f, 1.25f, 1.5f, 2f};
+                                    if (player != null && prepared) player.setSpeed(speeds[speedIndex]);
+                                });
+                    } else if (index == 3) toggleInlineMute();
+                    else PlaybackController.launchExternalPlayer(a, video,
+                            resolvedEpisode != null ? resolvedEpisode : rawEpisode);
+                });
     }
 
     /**
@@ -1013,7 +1022,7 @@ final class MobileInlinePlayer {
                         : "";
         String rawUrl = rawEpisode != null && rawEpisode.url != null ? rawEpisode.url.trim() : "";
         if (resUrl.isEmpty() && !Cms.isHttp(rawUrl) && !LanCastMediaRelay.isLocalFileUrl(rawUrl)) {
-            a.toast("正在解析播放地址，请稍候再投屏");
+            a.toast(a.cmsOriginSupplied ? "正在准备播放，请稍后再投屏" : "正在解析播放地址，请稍候再投屏");
             return;
         }
         Map<String, String> mediaHeaders =
@@ -1043,7 +1052,7 @@ final class MobileInlinePlayer {
         String displayTitle =
                 video != null && video.title != null && !video.title.trim().isEmpty()
                         ? video.title.trim()
-                        : "Marco Movie";
+                        : a.getString(R.string.mm_app_name);
         if (rawEpisode != null && rawEpisode.name != null && !rawEpisode.name.trim().isEmpty()) {
             EpisodeNameCleaner.CleanedEpisode cleaned =
                     EpisodeNameCleaner.clean(rawEpisode.name, displayTitle, epNum);
@@ -1096,7 +1105,7 @@ final class MobileInlinePlayer {
         this.site = s;
         if (CmsLibraryScreen.enabled(a)) {
             cmsItem = CmsLibraryScreen.item(a, s, v.id);
-            cmsOwner = CmsAccountScreen.session(a).verifiedMemberId();
+            cmsOwner = CmsLibraryScreen.playbackOwner(a);
         }
         this.video = v;
         this.activeLine = line;
@@ -1148,7 +1157,7 @@ final class MobileInlinePlayer {
         setNextEpVisible(hasNextEpisode());
         updateInlineTimeLabels(0, 0);
         if (resolved == null) {
-            showInlineLoading("正在解析播放地址…");
+            showInlineLoading(a.cmsOriginSupplied ? "正在准备播放…" : "正在解析播放地址…");
         } else {
             hideInlineStatus();
         }
@@ -1233,6 +1242,9 @@ final class MobileInlinePlayer {
         a.stopWeb();
         releaseInternalPlayer();
 
+        // 全屏退回详情时沿用原进度归属，不认领为当前登录者。
+        cmsOwner = a.playingCmsOwner;
+        cmsItem = a.playingCmsItem;
         this.site = s;
         this.video = v;
         this.activeLine = line;
@@ -1394,7 +1406,8 @@ final class MobileInlinePlayer {
         pendingExpandFullscreen = false;
         pendingExpandShortDrama = false;
         String text = message == null || message.trim().isEmpty() ? "解析失败，请切换线路或片源" : message;
-        if (!text.startsWith("解析失败")) text = "解析失败：" + text;
+        if (a.cmsOriginSupplied) text = "暂时无法播放，请重试或切换线路";
+        else if (!text.startsWith("解析失败")) text = "解析失败：" + text;
         showInlineFailure(text);
     }
 
@@ -1620,7 +1633,7 @@ final class MobileInlinePlayer {
                                         renewedDriveStream);
                         if (recovery == NETDISK_RECOVERY_RENEW) {
                             renewedDriveStream = true;
-                            showInlineLoading("正在重新获取网盘播放地址…");
+                            showInlineLoading(a.cmsOriginSupplied ? "正在重试…" : "正在重新获取网盘播放地址…");
                             a.resolvePlayer(site, video, activeLine, rawEpisode);
                         } else if (recovery == NETDISK_RECOVERY_RETRY_STREAM) {
                             startResolvedStream();
@@ -1711,6 +1724,7 @@ final class MobileInlinePlayer {
         return false;
     }
 
+    /** 切换播放状态，供双击画面和显式播放按钮复用 */
     private void togglePlayPause() {
         if (player == null || !prepared) return;
         if (player.isPlaying()) {
@@ -1830,7 +1844,7 @@ final class MobileInlinePlayer {
                 hdr,
                 compatibleOutput,
                 leaseId,
-                retained);
+                retained, cmsOwner);
     }
 
     private void expandToFullscreenInternal(boolean shortDrama) {
@@ -1877,7 +1891,7 @@ final class MobileInlinePlayer {
         if (s != null && v != null && l != null && raw != null) {
             pendingExpandFullscreen = true;
             pendingExpandShortDrama = shortDrama;
-            showInlineLoading("正在解析并进入全屏…");
+            showInlineLoading(a.cmsOriginSupplied ? "正在准备播放…" : "正在解析并进入全屏…");
             if (a.playbackLoading == null) {
             a.resolvePlayer(s, v, l, raw);
         }
