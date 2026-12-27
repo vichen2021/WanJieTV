@@ -96,7 +96,7 @@ final class MiniDetails {
         topBar.addView(topSpacer, new LinearLayout.LayoutParams(0, 1, 1f));
 
         boolean initialFav =
-                Favorites.contains(a.prefs.getString(Prefs.FAVORITES, "[]"), site.key, video.id);
+                Favorites.contains(CmsLibraryScreen.localFavorites(a), site.key, video.id);
         Button favorite =
                 DetailScreen.glassNavButton(
                         a, initialFav ? "♥ 已收藏" : "♡ 加入收藏", "mini-favorite", initialFav, () -> {});

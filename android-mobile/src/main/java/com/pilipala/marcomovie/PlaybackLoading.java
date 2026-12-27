@@ -59,7 +59,8 @@ final class PlaybackLoading extends FrameLayout {
                 inPlayer && a.activeEpisode != null && a.activeEpisode.name != null
                         ? a.activeEpisode.name
                         : "";
-        String headline = inPlayer ? "正在加载播放…" : "正在解析播放地址…";
+        String headline = a.cmsOriginSupplied ? "正在准备播放…"
+                : (inPlayer ? "正在加载播放…" : "正在解析播放地址…");
         String sub =
                 inPlayer
                         ? PlayerChrome.formatLoadingSubtitle(videoTitle, epName)

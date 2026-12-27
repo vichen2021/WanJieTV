@@ -104,6 +104,7 @@ final class StartupIntro extends FrameLayout {
     final class BrandView extends View {
         final Paint paint = new Paint(Paint.ANTI_ALIAS_FLAG | Paint.SUBPIXEL_TEXT_FLAG);
         final Bitmap logo = BitmapFactory.decodeResource(getResources(), R.drawable.logo_mark);
+        final String appName = getResources().getString(R.string.mm_app_name);
         final RectF logoBounds = new RectF(-86, -86, 86, 86);
         final Shader light =
                 new LinearGradient(
@@ -169,7 +170,7 @@ final class StartupIntro extends FrameLayout {
             paint.setAlpha(Math.round(255 * type));
             paint.setTextAlign(Paint.Align.CENTER);
             paint.setTextSize(33);
-            c.drawText("Marco Movie", 0, 87 + 5 * (1 - type), paint);
+            c.drawText(appName, 0, 87 + 5 * (1 - type), paint);
             paint.setColor(0xff9298a1);
             paint.setAlpha(Math.round(255 * type));
             paint.setTextSize(9);

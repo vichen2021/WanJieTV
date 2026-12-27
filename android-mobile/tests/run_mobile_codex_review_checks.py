@@ -373,7 +373,8 @@ def verify_apk_dex_no_put_if_absent(apk: Path):
                 dex_path = tmp_dir / dex_name
                 dex_path.write_bytes(z.read(dex_name))
                 dump = subprocess.check_output(
-                    [str(dexdump), '-d', str(dex_path)], text=True, errors='replace'
+                    # Windows 版 dexdump 读不到工单的中文绝对路径；从解包目录传入 DEX 相对路径。
+                    [str(dexdump), '-d', dex_name], cwd=tmp_dir, text=True, errors='replace'
                 )
                 marker = "Class descriptor  : 'Lcom/pilipala/marcomovie/Cms;'"
                 idx = dump.find(marker)

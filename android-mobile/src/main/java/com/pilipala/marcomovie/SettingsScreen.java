@@ -18,7 +18,14 @@ final class SettingsScreen {
     }
 
     void page(String title, String note) {
+        page(title, note, null);
+    }
+
+    /** 在现有设置页外壳中按需使用手机主题，供产品账号及片库页面复用 */
+    void page(String title, String note, MobileTheme.Palette palette) {
         a.renderPage("", "");
+        // 产品表单沿用手机画布，覆盖旧外壳的深色氛围层而不改变旧设置页。
+        if (palette != null) a.scroll.setBackgroundColor(palette.bgCanvas);
         if (a.isTvDevice() && a.scroll instanceof TvScrollView)
             ((TvScrollView) a.scroll).readingMode = true;
         if (a.isTvDevice()) {
@@ -29,16 +36,18 @@ final class SettingsScreen {
             LinearLayout topNav = a.row();
             topNav.setGravity(Gravity.CENTER_VERTICAL);
             topNav.setPadding(0, 0, 0, a.dp(14));
-            TextView backBtn = a.text("‹", 22, MainActivity.WHITE);
+            TextView backBtn = a.text("‹", 22, palette == null ? MainActivity.WHITE : palette.textPrimary);
             backBtn.setGravity(Gravity.CENTER);
             backBtn.setBackground(
-                    MobileShell.glassBg(0xb034343a, 0xc01e1e22, a.dp(999), a.dp(0.8f), 0x38ffffff));
+                    palette == null
+                            ? MobileShell.glassBg(0xb034343a, 0xc01e1e22, a.dp(999), a.dp(0.8f), 0x38ffffff)
+                            : MobileTheme.pillBg(a, false, 999));
             MobileDetailScreen.bindTouchFeedback(backBtn);
             backBtn.setOnClickListener(v -> a.onBackPressed());
             LinearLayout.LayoutParams backLp = new LinearLayout.LayoutParams(a.dp(38), a.dp(38));
             backLp.rightMargin = a.dp(10);
             topNav.addView(backBtn, backLp);
-            TextView heading = a.text(title, 22, MainActivity.WHITE);
+            TextView heading = a.text(title, 22, palette == null ? MainActivity.WHITE : palette.textPrimary);
             heading.setTypeface(null, Typeface.BOLD);
             topNav.addView(heading, new LinearLayout.LayoutParams(0, -2, 1));
             a.body.addView(topNav, new LinearLayout.LayoutParams(-1, -2));
@@ -164,7 +173,7 @@ final class SettingsScreen {
         brandFoot.setPadding(a.dp(16), a.dp(14), a.dp(16), a.dp(14));
         brandFoot.setBackground(TvV17Surface.rounded(0x4d141822, a.dp(16), 0x1cffffff, a.dp(1)));
         TextView brandTitle =
-                a.text("Marco Movie  " + UpdateManager.installedVersion(a), 13, 0xd8f5f5f7);
+                a.text(a.getString(R.string.mm_app_name) + "  " + UpdateManager.installedVersion(a), 13, 0xd8f5f5f7);
         brandTitle.setTypeface(null, Typeface.BOLD);
         brandFoot.addView(brandTitle);
         TextView hint = a.text("↑↓ 即时切换 · → 进入右侧 · 返回退出", 11.5f, 0x99ebebf5);
@@ -502,6 +511,14 @@ final class SettingsScreen {
     }
 
     private void tvUpdateInlineRows() {
+        if (a.cmsOriginSupplied) {
+            link(
+                    "产品版本",
+                    "仅检查当前手机渠道",
+                    "settings-update-action",
+                    () -> open(() -> CmsAccountScreen.showPublic(a, false)));
+            return;
+        }
         final UpdateManager updates = UpdateManager.get(a);
         String installed = UpdateManager.installedVersion(a);
         UpdateManager.Release rel = updates.available;
@@ -2720,7 +2737,7 @@ final class SettingsScreen {
                 () -> pick(45, "application/json", true));
         link(
                 "还原配置与偏好",
-                "从 Marco Movie 备份文件还原",
+                "从 " + a.getString(R.string.mm_app_name) + " 备份文件还原",
                 "settings-restore",
                 () -> pick(46, "application/json", false));
         link("观看历史", "查看、继续播放或删除本机观看记录", "settings-history", () -> open(a::historyPage));
@@ -2812,7 +2829,7 @@ final class SettingsScreen {
                                     a.recreate();
                                 }));
         a.paragraph(
-                "Marco Movie "
+                a.getString(R.string.mm_app_name) + " "
                         + UpdateManager.installedVersion(a)
                         + " · 作者 Pilipala · github.com/Pilipala9919/MarcoMovie。本产品仅为工具，不含任何影视资源；内容与配置请自行合法获取。播放能力取决于服务授权和设备支持。");
     }
@@ -3144,7 +3161,8 @@ final class SettingsScreen {
                                         Prefs.FAVORITES,
                                         Prefs.GLOBAL_SEARCH_HISTORY
                                     }) {
-                                if (a.prefs.contains(dataKey)) {
+                                if (BackupManager.includeUserData(a, dataKey)
+                                        && a.prefs.contains(dataKey)) {
                                     String clean =
                                             Prefs.sanitizeUserData(
                                                     dataKey, a.prefs.getString(dataKey, ""));
@@ -3232,7 +3250,8 @@ final class SettingsScreen {
                                             Prefs.FAVORITES,
                                             Prefs.GLOBAL_SEARCH_HISTORY
                                         }) {
-                                    if (!settings.has(key)) continue;
+                                    if (!BackupManager.includeUserData(a, key)
+                                            || !settings.has(key)) continue;
                                     org.json.JSONArray rows =
                                             new org.json.JSONArray(
                                                     String.valueOf(settings.get(key)));
@@ -3342,6 +3361,7 @@ final class SettingsScreen {
                 });
     }
 
+    /** 恢复当前发行端允许导入的偏好，不将旧库记录认领给当前账号或游客 */
     static void restoreSettings(MainActivity a, org.json.JSONObject settings) {
         if (settings == null) return;
         android.content.SharedPreferences.Editor edit = a.prefs.edit();
@@ -3363,7 +3383,7 @@ final class SettingsScreen {
                     Prefs.FAVORITES,
                     Prefs.GLOBAL_SEARCH_HISTORY
                 }) {
-            if (settings.has(dataKey)) {
+            if (BackupManager.includeUserData(a, dataKey) && settings.has(dataKey)) {
                 String cleanData = Prefs.sanitizeUserData(dataKey, settings.opt(dataKey));
                 if (cleanData != null) {
                     edit.putString(dataKey, cleanData);
@@ -3371,7 +3391,9 @@ final class SettingsScreen {
             }
         }
         edit.apply();
-        if (settings.has(Prefs.WATCH_HISTORY) && !settings.isNull(Prefs.WATCH_HISTORY)) {
+        // 通用版的恢复走历史写队列；产品版不得把无归属备份写进当前游客空间。
+        if (BackupManager.includeUserData(a, Prefs.WATCH_HISTORY)
+                && !settings.isNull(Prefs.WATCH_HISTORY)) {
             Object rawHistory = settings.opt(Prefs.WATCH_HISTORY);
             final boolean validCandidate = WatchHistory.validateBackupJson(rawHistory) != null;
             if (!validCandidate) {

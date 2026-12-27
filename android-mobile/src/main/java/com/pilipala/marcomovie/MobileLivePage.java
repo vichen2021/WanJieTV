@@ -476,6 +476,7 @@ final class MobileLivePage {
         }
     }
 
+    /** 展示直播内容，产品版不提供外部来源导入 */
     static void render(final MobileRootShell shell, final FrameLayout container) {
         final MainActivity a = shell.a;
         final MobileTheme.Palette p = MobileTheme.of(a);
@@ -495,13 +496,13 @@ final class MobileLivePage {
             page.addView(badge, new LinearLayout.LayoutParams(a.dp(54), a.dp(54)));
             a.gap(page, 16);
 
-            TextView titleEmpty = a.text("尚未导入电视直播源", 18, p.textPrimary);
+            TextView titleEmpty = a.text(a.cmsOriginSupplied ? "暂无直播节目" : "尚未导入电视直播源", 18, p.textPrimary);
             titleEmpty.setTypeface(null, Typeface.BOLD);
             titleEmpty.setGravity(Gravity.CENTER);
             page.addView(titleEmpty);
             a.gap(page, 8);
 
-            TextView hint = a.text("支持常见电视直播频道列表与网络直播流", 13.5f, p.textSecondary);
+            TextView hint = a.text(a.cmsOriginSupplied ? "稍后再来看看" : "支持常见电视直播频道列表与网络直播流", 13.5f, p.textSecondary);
             hint.setGravity(Gravity.CENTER);
             page.addView(hint);
             a.gap(page, 22);
@@ -523,7 +524,8 @@ final class MobileLivePage {
 
             MobileMotion.bindPress(importBtn, 0.96f);
             importBtn.setOnClickListener(v -> SourceController.showLiveImportDialog(a));
-            page.addView(importBtn, new LinearLayout.LayoutParams(-1, -2));
+            // 产品版只提供内置内容，不开放外部直播源导入
+            if (!a.cmsOriginSupplied) page.addView(importBtn, new LinearLayout.LayoutParams(-1, -2));
             return;
         }
 
@@ -556,7 +558,7 @@ final class MobileLivePage {
         importTopBtn.setOnClickListener(v -> SourceController.showLiveImportDialog(a));
         LinearLayout.LayoutParams impLp = new LinearLayout.LayoutParams(-2, a.dp(34));
         impLp.rightMargin = a.dp(8);
-        topRow.addView(importTopBtn, impLp);
+        if (!a.cmsOriginSupplied) topRow.addView(importTopBtn, impLp);
 
         FrameLayout refreshBtn = new FrameLayout(a);
         refreshBtn.setBackground(MobileTheme.subtleBg(a, 999));
@@ -706,7 +708,7 @@ final class MobileLivePage {
                     final LiveCatalog.Stream st = curStream[0];
                     if (ch == null || st == null || readySurface[0] == null) return;
                     liveDot.setBackground(a.bg(p.warning, 999));
-                    liveNowLabel.setText("正在连接：" + ch.name + " …");
+                    liveNowLabel.setText(a.cmsOriginSupplied ? "正在加载…" : "正在连接：" + ch.name + " …");
                     MobileMotion.crossfadeVisibility(
                             bufferingPill, true, 0f, 0.94f, MotionTokens.DURATION_FAST_MS, true);
                     fsBtn.setVisibility(View.VISIBLE);
@@ -760,7 +762,7 @@ final class MobileLivePage {
                                                         0.94f,
                                                         MotionTokens.DURATION_FAST_MS,
                                                         true);
-                                                liveNowLabel.setText(ch.name + " 预览失败，可点全屏切换内核");
+                                                liveNowLabel.setText(a.cmsOriginSupplied ? "暂时无法播放，请稍后重试" : ch.name + " 预览失败，可点全屏切换内核");
                                             });
                                 }
                             });

@@ -288,6 +288,14 @@ final class MobileSearchPage {
             return status;
         }
 
+        /** 内置片库只显示搜索进度和结果数量，保留暂停及停止状态 */
+        synchronized String status(boolean builtIn) {
+            if (!builtIn) return status;
+            if (paused) return "搜索已暂停 · 已找到 " + hits.size() + " 条结果";
+            if (stopped) return "搜索已停止 · 已找到 " + hits.size() + " 条结果";
+            return isComplete() ? "搜索完成 · 共找到 " + hits.size() + " 条结果" : "正在搜索…";
+        }
+
         synchronized String selectedSiteFilter() {
             return selectedSiteFilter;
         }
@@ -806,6 +814,7 @@ final class MobileSearchPage {
         }
     }
 
+    /** 渲染搜索页，产品版固定使用内置片库 */
     static void render(final MobileRootShell shell, final FrameLayout container) {
         final MainActivity a = shell.a;
         final MobileTheme.Palette p = MobileTheme.of(a);
@@ -875,7 +884,7 @@ final class MobileSearchPage {
         modeRow.setGravity(Gravity.CENTER_VERTICAL);
         modeRow.setPadding(0, a.dp(10), 0, a.dp(2));
 
-        final TextView fuzzyPill = a.text("模糊聚合", 12.5f, p.textPrimary);
+        final TextView fuzzyPill = a.text(a.cmsOriginSupplied ? "模糊匹配" : "模糊聚合", 12.5f, p.textPrimary);
         fuzzyPill.setSingleLine(true);
         fuzzyPill.setPadding(a.dp(13), a.dp(6), a.dp(13), a.dp(6));
         MobileMotion.bindPress(fuzzyPill, 0.94f);
@@ -948,7 +957,8 @@ final class MobileSearchPage {
         scopeSummaryTv.setSingleLine(true);
         scopeSummaryTv.setEllipsize(TextUtils.TruncateAt.END);
         scopeRow.addView(scopeSummaryTv, new LinearLayout.LayoutParams(0, -2, 1f));
-        if (a.config != null && (!a.config.sites.isEmpty() || hasMultiDepots)) {
+        // 产品版搜索固定使用内置片库，不展示多仓和选源控件
+        if (!a.cmsOriginSupplied && a.config != null && (!a.config.sites.isEmpty() || hasMultiDepots)) {
             page.addView(scopeRow, new LinearLayout.LayoutParams(-1, -2));
         }
 
@@ -995,7 +1005,7 @@ final class MobileSearchPage {
                     exactPill.setTextColor(exact ? p.accent : p.textSecondary);
                     exactPill.setTypeface(null, exact ? Typeface.BOLD : Typeface.NORMAL);
                     exactPill.setBackground(MobileTheme.pillBg(a, exact, 999));
-                    modeHint.setText(exact ? "仅保留原始完整片名完全一致的结果" : "精确命中优先 · 跨源聚合");
+                    modeHint.setText(exact ? "仅保留原始完整片名完全一致的结果" : a.cmsOriginSupplied ? "精确命中优先" : "精确命中优先 · 跨源聚合");
                 };
         updateModePills.run();
 
@@ -1092,7 +1102,7 @@ final class MobileSearchPage {
                     } else {
                         s.pause();
                     }
-                    statusText.setText(s.status());
+                    statusText.setText(s.status(a.cmsOriginSupplied));
                     syncSearchControls.run();
                 });
 
@@ -1120,7 +1130,7 @@ final class MobileSearchPage {
                             resultsStage.removeAllViews();
                             return;
                         }
-                        statusText.setText(session.status());
+                        statusText.setText(session.status(a.cmsOriginSupplied));
                         // Append-only snapshot: preserve arrival order so already-displayed cards
                         // and scroll positions NEVER jump back to the top when new sources finish!
                         List<Hit> snapshot = session.snapshotHits();
@@ -1158,7 +1168,7 @@ final class MobileSearchPage {
                         }
 
                         boolean useSidebar =
-                                a.mobilePrefs()
+                                !a.cmsOriginSupplied && a.mobilePrefs()
                                         .getBoolean(
                                                 Prefs.SEARCH_PLATFORM_SIDEBAR,
                                                 DEFAULT_SEARCH_SIDEBAR);
@@ -1318,6 +1328,8 @@ final class MobileSearchPage {
                                                 run();
                                             });
                             for (Map.Entry<String, Integer> e : siteCounts.entrySet()) {
+                                // 内置片库只有一个来源，不添加来源筛选标签
+                                if (a.cmsOriginSupplied) break;
                                 final String sKey = e.getKey();
                                 TextView chip =
                                         addPlatformFilterItem(
@@ -1379,6 +1391,8 @@ final class MobileSearchPage {
                                                 run();
                                             });
                             for (Map.Entry<String, Integer> e : siteCounts.entrySet()) {
+                                // 内置片库只有一个来源，不添加来源筛选标签
+                                if (a.cmsOriginSupplied) break;
                                 final String sKey = e.getKey();
                                 TextView chip =
                                         addPlatformFilterItem(
@@ -1436,7 +1450,7 @@ final class MobileSearchPage {
                     SearchSession s = displayedSession[0];
                     if (s == null || !s.isActive()) return;
                     s.stop();
-                    statusText.setText(s.status());
+                    statusText.setText(s.status(a.cmsOriginSupplied));
                     syncSearchControls.run();
                     if (s.snapshotHits().isEmpty()) {
                         rebuildResults.run();
@@ -1530,7 +1544,7 @@ final class MobileSearchPage {
                     if (searchable.isEmpty()) {
                         invalidateSession();
                         displayedSession[0] = null;
-                        statusText.setText("当前勾选的仓库/片源中没有可搜索的线路");
+                        statusText.setText(a.cmsOriginSupplied ? "暂时无法搜索，请稍后重试" : "当前勾选的仓库/片源中没有可搜索的线路");
                         syncSearchControls.run();
                         renderZeroHitsEmpty(shell, resultsStage, q);
                         return;
@@ -1548,7 +1562,7 @@ final class MobileSearchPage {
                                     exactMode[0]);
                     pageTokenHolder[0] = session.pageToken;
                     displayedSession[0] = session;
-                    statusText.setText(session.status());
+                    statusText.setText(session.status(a.cmsOriginSupplied));
                     syncSearchControls.run();
 
                     final boolean lowHeap = SourceController.isConstrainedHeap(a);
@@ -1594,7 +1608,7 @@ final class MobileSearchPage {
                                     return;
                                 }
                                 lastUiRefreshMs[0] = android.os.SystemClock.uptimeMillis();
-                                statusText.setText(session.status());
+                                statusText.setText(session.status(a.cmsOriginSupplied));
                                 rebuildResults.run();
                             };
 
@@ -1690,7 +1704,7 @@ final class MobileSearchPage {
                                                         return;
                                                     }
                                                     displayedSession[0] = session;
-                                                    statusText.setText(session.status());
+                                                    statusText.setText(session.status(a.cmsOriginSupplied));
                                                     syncSearchControls.run();
                                                     if (searchable.size() < 40
                                                             || session.isComplete()) {
@@ -1762,10 +1776,10 @@ final class MobileSearchPage {
                     resultsStage.removeAllViews();
 
                     final Cms.Config activeConfig = a.config;
-                    if (!SELECTED_DEPOT_URLS.isEmpty() && activeConfig.depots != null) {
+                    if (!a.cmsOriginSupplied && !SELECTED_DEPOT_URLS.isEmpty() && activeConfig.depots != null) {
                         statusText.setText("正在同步加载勾选的 " + SELECTED_DEPOT_URLS.size() + " 个子仓库…");
                     } else {
-                        statusText.setText("正在准备片源列表…");
+                        statusText.setText(a.cmsOriginSupplied ? "正在搜索…" : "正在准备片源列表…");
                     }
                     resolveSearchTargetsAsync(
                             a, activeConfig, sites -> runWithSites.start(q, activeConfig, sites));
@@ -1885,7 +1899,7 @@ final class MobileSearchPage {
                     SearchSession cur = displayedSession[0];
                     if (cur != null
                             && cur.canRenderResults(a.privateMode, a.config, a.engineEpoch)) {
-                        statusText.setText(cur.status());
+                        statusText.setText(cur.status(a.cmsOriginSupplied));
                     }
                 };
 
@@ -1900,7 +1914,7 @@ final class MobileSearchPage {
             if (cached != null && !cached.keyword.isEmpty() && cached.exactMode == exactMode[0]) {
                 displayedSession[0] = cached;
                 input.setText(cached.keyword);
-                statusText.setText(cached.status());
+                statusText.setText(cached.status(a.cmsOriginSupplied));
                 rebuildResults.run();
             } else {
                 // Fresh empty Search tab: auto-focus input so user can start typing immediately
@@ -1915,6 +1929,7 @@ final class MobileSearchPage {
         }
     }
 
+    /** 显示无结果提示，内置片库不提供切源操作 */
     private static void renderZeroHitsEmpty(
             MobileRootShell shell, FrameLayout stage, String keyword) {
         MainActivity a = shell.a;
@@ -1937,7 +1952,7 @@ final class MobileSearchPage {
         box.addView(head);
         a.gap(box, 6);
 
-        TextView hint = a.text("可尝试缩短关键词，或切换其他片源后再试", 13f, p.textSecondary);
+        TextView hint = a.text(a.cmsOriginSupplied ? "可尝试缩短关键词后再试" : "可尝试缩短关键词，或切换其他片源后再试", 13f, p.textSecondary);
         hint.setGravity(Gravity.CENTER);
         box.addView(hint);
         a.gap(box, 18);
@@ -1949,7 +1964,7 @@ final class MobileSearchPage {
         switchBtn.setBackground(MobileTheme.accentPillBg(a, 999));
         MobileMotion.bindPress(switchBtn, 0.94f);
         switchBtn.setOnClickListener(v -> shell.showQuickSourceAndModeSheet());
-        box.addView(switchBtn, new LinearLayout.LayoutParams(-2, -2));
+        if (!a.cmsOriginSupplied) box.addView(switchBtn, new LinearLayout.LayoutParams(-2, -2));
 
         stage.addView(box, new FrameLayout.LayoutParams(-1, -2, Gravity.TOP));
     }
@@ -1997,6 +2012,7 @@ final class MobileSearchPage {
         return count;
     }
 
+    /** 更新结果数量，产品版不创建来源筛选标签 */
     private static void updateFilterChipsInPlace(
             MainActivity a,
             TextView allChip,
@@ -2013,7 +2029,7 @@ final class MobileSearchPage {
             allChip.setText("全部 (" + totalSnapshotSize + ")");
             stylePlatformFilterChip(a, allChip, curFilter.isEmpty(), useSidebar);
         }
-        if (filterContainer == null) return;
+        if (filterContainer == null || a.cmsOriginSupplied) return;
         for (Map.Entry<String, Integer> e : siteCounts.entrySet()) {
             final String sKey = e.getKey();
             String label =
@@ -2218,6 +2234,7 @@ final class MobileSearchPage {
         return appended;
     }
 
+    /** 构建搜索结果卡片，内置片库省去重复来源角标 */
     private static LinearLayout buildCompactHitCard(
             final MainActivity a, MobileTheme.Palette p, final Hit h, boolean cleanTitle) {
         LinearLayout card = a.vertical();
@@ -2256,7 +2273,8 @@ final class MobileSearchPage {
         FrameLayout.LayoutParams stLp =
                 new FrameLayout.LayoutParams(-2, -2, Gravity.TOP | Gravity.LEFT);
         stLp.setMargins(a.dp(5), a.dp(5), a.dp(5), 0);
-        posterWrap.addView(siteTag, stLp);
+        // 单一内置片库不在每张搜索卡片重复显示来源
+        if (!a.cmsOriginSupplied) posterWrap.addView(siteTag, stLp);
 
         if (h.video.remarks != null && !h.video.remarks.trim().isEmpty()) {
             TextView rem = a.text(h.video.remarks.trim(), 9.5f, 0xFFF3F5F9);
@@ -2569,8 +2587,13 @@ final class MobileSearchPage {
         return card;
     }
 
+    /** 产品版直接搜索内置片库，通用版按用户勾选的来源解析 */
     private static void resolveSearchTargetsAsync(
             final MainActivity a, final Cms.Config activeConfig, final SiteListCallback cb) {
+        if (a.cmsOriginSupplied) {
+            cb.onReady(activeConfig == null ? new ArrayList<>() : new ArrayList<>(activeConfig.sites));
+            return;
+        }
         final List<Cms.Site> baseSites = new ArrayList<>();
         if (activeConfig != null) {
             for (Cms.Site s : activeConfig.sites) {

@@ -21,8 +21,12 @@ final class MobileProfile {
     };
     private static final Random RANDOM = new Random();
 
+    /** 产品版展示账号资料，通用版和隐私空间保留本机昵称与头像 */
     static void addHeader(MainActivity a, LinearLayout page) {
         MobileTheme.Palette p = MobileTheme.of(a);
+        final com.pilipala.wjcms.CmsAccountSession account = CmsLibraryScreen.enabled(a)
+                && !a.privateMode ? CmsAccountScreen.session(a) : null;
+        boolean signed = account != null && account.hasSession();
         LinearLayout row = a.row();
         row.setGravity(Gravity.CENTER_VERTICAL);
         row.setPadding(a.dp(14), a.dp(10), a.dp(14), a.dp(10));
@@ -30,12 +34,12 @@ final class MobileProfile {
         SharedPreferences prefs = a.mobilePrefs();
         ImageView avatar = new ImageView(a);
         avatar.setTag("my-profile-avatar");
-        avatar.setContentDescription("更换头像");
+        avatar.setContentDescription(account != null ? "查看账号" : "更换头像");
         avatar.setScaleType(ImageView.ScaleType.CENTER_CROP);
         avatar.setBackground(MobileTheme.subtleBg(a, 999));
         avatar.setClipToOutline(true);
         avatar.setImageResource(R.mipmap.mm_launcher);
-        String encoded = prefs.getString(AVATAR, "");
+        String encoded = account != null ? "" : prefs.getString(AVATAR, "");
         if (!encoded.isEmpty()) {
             try {
                 byte[] bytes = Base64.decode(encoded, Base64.DEFAULT);
@@ -60,13 +64,17 @@ final class MobileProfile {
         row.addView(avatar, new LinearLayout.LayoutParams(a.dp(48), a.dp(48)));
         LinearLayout info = a.vertical();
         info.setPadding(a.dp(12), 0, 0, 0);
-        TextView name = a.text(prefs.getString(NAME, "影友"), 17, p.textPrimary);
+        String displayName = account != null ? account.offlineDisplayName() : prefs.getString(NAME, "影友");
+        TextView name = a.text(displayName.isEmpty() ? "星汇账号" : displayName, 17, p.textPrimary);
         name.setSingleLine(true);
         name.setEllipsize(android.text.TextUtils.TruncateAt.END);
         info.addView(name);
-        info.addView(a.text(GREETINGS[RANDOM.nextInt(GREETINGS.length)], 13, p.textSecondary));
+        String description = account == null ? GREETINGS[RANDOM.nextInt(GREETINGS.length)]
+                : !account.verifiedMemberId().isEmpty() ? "已登录"
+                : signed ? "登录状态待确认" : "点击查看账号";
+        info.addView(a.text(description, 13, p.textSecondary));
         row.addView(info, new LinearLayout.LayoutParams(0, -2, 1));
-        row.addView(a.text("改昵称", 13, p.accent));
+        row.addView(a.text(account != null ? "账号" : "改昵称", 13, p.accent));
         row.setOnClickListener(
                 v -> {
                     EditText input = new EditText(a);
@@ -91,6 +99,11 @@ final class MobileProfile {
                                     })
                             .show();
                 });
+        // 产品身份统一在账号页管理，不能再编辑一个与会员无关的本机昵称。
+        if (account != null) {
+            row.setOnClickListener(v -> CmsAccountScreen.open(a));
+            avatar.setOnClickListener(v -> CmsAccountScreen.open(a));
+        }
         page.addView(row);
         a.gap(page, 10);
     }

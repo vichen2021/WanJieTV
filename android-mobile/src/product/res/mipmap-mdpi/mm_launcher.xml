@@ -1,0 +1,8 @@
+<?xml version="1.0" encoding="utf-8"?>
+<layer-list xmlns:android="http://schemas.android.com/apk/res/android">
+    <item android:drawable="@color/mm_tv_background" />
+    <!-- Use transparent artwork so legacy launchers also receive the white background. -->
+    <item android:left="-12dp" android:right="-9dp"
+        android:top="-10.5dp" android:bottom="-10.5dp"
+        android:drawable="@drawable/mm_tv_foreground" />
+</layer-list>

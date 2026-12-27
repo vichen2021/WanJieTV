@@ -11,6 +11,13 @@ import javax.net.ssl.*;
 
 /** A bounded, non-executing adapter for standard TVBox type-1 JSON CMS sites. */
 public final class Cms {
+    private static volatile String productVod = "";
+
+    /** 根据安装包内已校验的产品网关限定官方片库请求 */
+    static void setProductGateway(String origin) {
+        productVod = origin.isEmpty() ? ""
+                : origin.replaceFirst("/$", "") + "/api/public/products/wjys/cinema/tvbox/vod";
+    }
     public static final int MAX_JSON = 16 * 1024 * 1024;
     public static final String USER_AGENT = "okhttp/3.15";
     public static final String SAFARI_USER_AGENT =
@@ -2983,6 +2990,10 @@ public final class Cms {
             for (Map.Entry<String, String> e : forwarded.entrySet()) {
                 c.setRequestProperty(e.getKey(), e.getValue());
             }
+            // 官方片库需要产品客户端标识；逐跳精确匹配，避免转发给第三方片源。
+            if (productVod.equals(next.getProtocol() + "://" + next.getAuthority() + next.getPath())) {
+                c.setRequestProperty("X-CMS-Client", "wjys-app");
+            }
             if (forceUaOverride && effectiveUa != null) {
                 c.setRequestProperty("User-Agent", effectiveUa);
             }
@@ -3648,6 +3659,7 @@ public final class Cms {
         return v.title == null ? "" : v.title.trim();
     }
 
+    /** 解析分集列表，兼容线路播放器标识并保留地址中的美元符号 */
     private static void parsePlayLines(Video v, String[] from, String[] urls) {
         for (int i = 0; i < urls.length; i++) {
             if (urls[i] == null || urls[i].trim().isEmpty()) continue;
@@ -3662,6 +3674,13 @@ public final class Cms {
                 Episode e = new Episode();
                 e.name = at >= 0 ? part.substring(0, at) : "播放";
                 e.url = at >= 0 ? part.substring(at + 1) : part;
+                // 仅剥离与当前线路同名的第三字段，不能截断查询参数内的美元符号。
+                int playerAt = e.url.lastIndexOf('$');
+                if (at >= 0 && playerAt > 0
+                        && e.url.substring(playerAt + 1).equals(l.name)
+                        && isHttp(e.url.substring(0, playerAt))) {
+                    e.url = e.url.substring(0, playerAt);
+                }
                 l.episodes.add(e);
             }
             if (!l.episodes.isEmpty()) v.lines.add(l);

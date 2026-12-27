@@ -24,12 +24,21 @@ final class NoticeScreen {
         settings = new SettingsScreen(a);
     }
 
-    static boolean isConfigured(MainActivity activity) {
-        return CmsNoticeConfig.client(activity).isConfigured();
+    /** 识别 HTTPS 产品地址、包名与手机发行标记，不以包名作为广告或会员授权 */
+    static boolean isConfigured(MainActivity activity, String origin) {
+        if (!new CmsNoticeClient(origin).isConfigured()) return false;
+        try {
+            android.content.pm.ApplicationInfo app = activity.getPackageManager().getApplicationInfo(
+                    activity.getPackageName(), android.content.pm.PackageManager.GET_META_DATA);
+            return "com.pilipala.marcomovie".equals(app.packageName) && app.metaData != null
+                    && "mobile".equals(app.metaData.getString("com.pilipala.marcomovie.EDITION"));
+        } catch (android.content.pm.PackageManager.NameNotFoundException unavailable) {
+            return false;
+        }
     }
 
     void open() {
-        if (client.isConfigured()) a.open(new MainActivity.Screen(this::show), true);
+        if (a.cmsConfigured && !a.privateMode) a.open(new MainActivity.Screen(this::show), true);
     }
 
     void show() {

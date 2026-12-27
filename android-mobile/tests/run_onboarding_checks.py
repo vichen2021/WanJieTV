@@ -36,6 +36,7 @@ def find_android_jar() -> Path:
 
 
 def main() -> int:
+    """独立编译引导状态机，资源标识仅作为宿主测试的编译夹具"""
     android_jar = find_android_jar()
     out = ROOT / "android-mobile" / "build" / "onboarding-check"
     out.mkdir(parents=True, exist_ok=True)
@@ -50,6 +51,14 @@ def main() -> int:
         ROOT / "android-mobile/src/main/java/com/pilipala/marcomovie/FirstPlayGestureHint.java",
         ROOT / "android-mobile/tests/OnboardingStateChecks.java",
     ]
+    # 引导页使用发行品牌资源；状态机测试不创建界面，仅补充编译期资源标识。
+    resource_stub = out / "R.java"
+    resource_stub.write_text(
+        "package com.pilipala.marcomovie;\n"
+        "final class R { static final class string { static final int mm_app_name = 1; } }\n",
+        encoding="utf-8",
+    )
+    app_sources.append(resource_stub)
 
     # Compile aosp-json first so JVM runtime uses real org.json instead of android.jar stubs.
     subprocess.run(

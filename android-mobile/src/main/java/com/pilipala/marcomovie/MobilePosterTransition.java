@@ -514,7 +514,7 @@ final class MobilePosterTransition {
         final boolean prevDark = MobileTheme.isDark(a);
         final int prevAccent = a.mobileAccentColor();
         final boolean prevForceLight = a.lastMobileForceLightStatusIcons;
-        final String favSnapshot = a.prefs != null ? a.prefs.getString(Prefs.FAVORITES, "[]") : "";
+        final String favSnapshot = CmsLibraryScreen.localFavorites(a);
         final int histCount = a.watchHistory().size();
 
         // Standard MainActivity navigation bookkeeping + build real MobileDetailScreen into a.root
@@ -1069,7 +1069,7 @@ final class MobilePosterTransition {
         ImageLoader.resumeMissingPosters(a, prevRoot);
         if (entry.prevScreen.mobileHome != null) {
             if (MobileRootShell.activeTab == MobileRootShell.TAB_LIBRARY) {
-                String favNow = a.prefs != null ? a.prefs.getString(Prefs.FAVORITES, "[]") : "";
+                String favNow = CmsLibraryScreen.localFavorites(a);
                 int histNow = a.watchHistory().size();
                 if (!favNow.equals(entry.favSnapshotBefore)
                         || histNow != entry.historyCountBefore) {

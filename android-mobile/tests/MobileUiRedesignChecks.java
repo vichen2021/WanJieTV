@@ -1187,7 +1187,8 @@ public final class MobileUiRedesignChecks {
                         && homeSrc.contains("R.drawable.brand_horizontal_for_dark")
                         && homeSrc.contains("R.drawable.brand_horizontal_for_light")
                         && homeSrc.contains("\"home-brand\"")
-                        && homeSrc.contains("\"Marco Movie\"")
+                        && homeSrc.contains("a.getString(R.string.mm_app_name)")
+                        && homeSrc.contains("brand.setContentDescription(appName)")
                         && homeSrc.contains("buildImmersiveHeroBillboard("),
                 "MobileHomePage uses the brand kit lockup on both backgrounds and keeps the immersive hero and cached categories");
         for (String background : new String[] {"dark", "light"}) {

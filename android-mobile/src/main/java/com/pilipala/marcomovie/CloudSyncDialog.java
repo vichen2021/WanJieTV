@@ -215,19 +215,22 @@ final class CloudSyncDialog {
         return true;
     }
 
+    /** 按当前片库归属处理本机变更，旧版保留原有同步行为 */
     static void removeHistoryWithTombstone(
             final MainActivity a, final String itemKey, final Runnable onUiComplete) {
         if (a == null || a.prefs == null || itemKey == null || itemKey.isEmpty()) {
             if (onUiComplete != null) mainHandler().post(onUiComplete);
             return;
         }
-        final SharedPreferences prefs = a.prefs;
-        final boolean isPrivate = a.privateMode;
+        // 产品游客仅写独立本机库，不生成云同步删除标记；账号和待验证状态没有本机写入口。
+        final SharedPreferences prefs = CmsLibraryScreen.localPrefs(a);
+        if (prefs == null) { a.toast("请在账号片库中管理记录"); return; }
+        final boolean localOnly = a.privateMode || CmsLibraryScreen.enabled(a);
         final long deletedAt = System.currentTimeMillis();
         WatchHistory.STORAGE_EXECUTOR.execute(
                 () -> {
                     try {
-                        removeHistoryWithTombstoneSync(prefs, isPrivate, itemKey, deletedAt);
+                        removeHistoryWithTombstoneSync(prefs, localOnly, itemKey, deletedAt);
                     } catch (Exception e) {
                         AppLog.w("CloudSync", "Atomic history remove with tombstone failed", e);
                     }
@@ -235,11 +238,12 @@ final class CloudSyncDialog {
                             .post(
                                     () -> {
                                         if (onUiComplete != null
+                                                && (!a.cmsOriginSupplied || CmsLibraryScreen.guest(a))
                                                 && !a.isFinishing()
                                                 && !a.isDestroyed()) {
                                             onUiComplete.run();
                                         }
-                                        if (!isPrivate) {
+                                        if (!localOnly) {
                                             scheduleAutoPush(a, true);
                                         }
                                     });
@@ -270,27 +274,31 @@ final class CloudSyncDialog {
         return previous.size();
     }
 
+    /** 按当前片库归属处理本机变更，旧版保留原有同步行为 */
     static void clearHistoryWithTombstone(final MainActivity a, final Runnable onUiComplete) {
         if (a == null || a.prefs == null) {
             if (onUiComplete != null) mainHandler().post(onUiComplete);
             return;
         }
-        final SharedPreferences prefs = a.prefs;
-        final boolean isPrivate = a.privateMode;
+        // 产品游客仅写独立本机库，不生成云同步删除标记；账号和待验证状态没有本机写入口。
+        final SharedPreferences prefs = CmsLibraryScreen.localPrefs(a);
+        if (prefs == null) { a.toast("请在账号片库中管理记录"); return; }
+        final boolean localOnly = a.privateMode || CmsLibraryScreen.enabled(a);
         final long clearedAt = System.currentTimeMillis();
         WatchHistory.STORAGE_EXECUTOR.execute(
                 () -> {
                     int clearedCount = 0;
                     try {
-                        clearedCount = clearHistoryWithTombstoneSync(prefs, isPrivate, clearedAt);
+                        clearedCount = clearHistoryWithTombstoneSync(prefs, localOnly, clearedAt);
                     } catch (Exception e) {
                         AppLog.w("CloudSync", "Atomic history clear with tombstones failed", e);
                     }
-                    final boolean shouldPush = !isPrivate && clearedCount > 0;
+                    final boolean shouldPush = !localOnly && clearedCount > 0;
                     mainHandler()
                             .post(
                                     () -> {
                                         if (onUiComplete != null
+                                                && (!a.cmsOriginSupplied || CmsLibraryScreen.guest(a))
                                                 && !a.isFinishing()
                                                 && !a.isDestroyed()) {
                                             onUiComplete.run();
@@ -369,6 +377,7 @@ final class CloudSyncDialog {
         return false;
     }
 
+    /** 按当前片库归属处理本机变更，旧版保留原有同步行为 */
     static void removeFavoriteWithTombstone(
             final MainActivity a,
             final String siteKey,
@@ -383,13 +392,15 @@ final class CloudSyncDialog {
             if (onUiComplete != null) mainHandler().post(onUiComplete);
             return;
         }
-        final SharedPreferences prefs = a.prefs;
-        final boolean isPrivate = a.privateMode;
+        // 产品游客仅写独立本机库，不生成云同步删除标记；账号和待验证状态没有本机写入口。
+        final SharedPreferences prefs = CmsLibraryScreen.localPrefs(a);
+        if (prefs == null) { a.toast("请在账号片库中管理记录"); return; }
+        final boolean localOnly = a.privateMode || CmsLibraryScreen.enabled(a);
         final long now = System.currentTimeMillis();
         WatchHistory.STORAGE_EXECUTOR.execute(
                 () -> {
                     try {
-                        removeFavoriteWithTombstoneSync(prefs, isPrivate, siteKey, videoId, now);
+                        removeFavoriteWithTombstoneSync(prefs, localOnly, siteKey, videoId, now);
                     } catch (Exception e) {
                         AppLog.w("CloudSync", "Atomic favorite remove with tombstone failed", e);
                     }
@@ -397,17 +408,19 @@ final class CloudSyncDialog {
                             .post(
                                     () -> {
                                         if (onUiComplete != null
+                                                && (!a.cmsOriginSupplied || CmsLibraryScreen.guest(a))
                                                 && !a.isFinishing()
                                                 && !a.isDestroyed()) {
                                             onUiComplete.run();
                                         }
-                                        if (!isPrivate) {
+                                        if (!localOnly) {
                                             scheduleAutoPush(a, true);
                                         }
                                     });
                 });
     }
 
+    /** 按当前片库归属处理本机变更，旧版保留原有同步行为 */
     static void toggleFavoriteWithTombstone(
             final MainActivity a,
             final String siteKey,
@@ -422,8 +435,10 @@ final class CloudSyncDialog {
                 || video.id.isEmpty()) {
             return;
         }
-        final SharedPreferences prefs = a.prefs;
-        final boolean isPrivate = a.privateMode;
+        // 产品游客仅写独立本机库，不生成云同步删除标记；账号和待验证状态没有本机写入口。
+        final SharedPreferences prefs = CmsLibraryScreen.localPrefs(a);
+        if (prefs == null) { a.toast("请在账号片库中管理记录"); return; }
+        final boolean localOnly = a.privateMode || CmsLibraryScreen.enabled(a);
         final long now = System.currentTimeMillis();
         WatchHistory.STORAGE_EXECUTOR.execute(
                 () -> {
@@ -431,7 +446,7 @@ final class CloudSyncDialog {
                     try {
                         faved =
                                 toggleFavoriteWithTombstoneSync(
-                                        prefs, isPrivate, siteKey, video, now);
+                                        prefs, localOnly, siteKey, video, now);
                     } catch (Exception e) {
                         AppLog.w("CloudSync", "Atomic favorite toggle with tombstone failed", e);
                     }
@@ -440,11 +455,12 @@ final class CloudSyncDialog {
                             .post(
                                     () -> {
                                         if (onUiComplete != null
+                                                && (!a.cmsOriginSupplied || CmsLibraryScreen.guest(a))
                                                 && !a.isFinishing()
                                                 && !a.isDestroyed()) {
                                             onUiComplete.onResult(finalFaved);
                                         }
-                                        if (!isPrivate) {
+                                        if (!localOnly) {
                                             scheduleAutoPush(a, true);
                                         }
                                     });
@@ -612,7 +628,8 @@ final class CloudSyncDialog {
      * Activity ({@code isFinishing} / {@code onDestroy}).
      */
     static synchronized void pushOnExit(MainActivity a) {
-        if (a == null || a.privateMode || a.switchingPrivacy || a.prefs == null) return;
+        // 退出产品包时也不能上传旧版库或游客进度。
+        if (a == null || CmsLibraryScreen.enabled(a) || a.privateMode || a.switchingPrivacy || a.prefs == null) return;
         if (lastExitPushActivityRef != null && lastExitPushActivityRef.get() == a) {
             return;
         }

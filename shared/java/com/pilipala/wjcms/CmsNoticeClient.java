@@ -17,8 +17,10 @@ import org.json.JSONException;
 import org.json.JSONObject;
 import org.json.JSONTokener;
 
-/** The public WanJie CMS notice endpoint, shared by the standard and Lite Android apps. */
+/** 手机标准版与 Lite 共用的星汇产品公告接口 */
 public final class CmsNoticeClient {
+    static final String ROOT = "/api/public/products/wjys/";
+    static final String CLIENT = "wjys-app";
     private static final int MAX_NOTICES = 10;
     private static final int MAX_RESPONSE_BYTES = 256 * 1024;
     private static final int TIMEOUT_MILLIS = 5000;
@@ -39,6 +41,10 @@ public final class CmsNoticeClient {
         public final String intro;
         public final String content;
         public final boolean isTop;
+
+        /** 运营要求用户确认的公告 */
+        public final boolean isForce;
+
         public final String date;
 
         Notice(JSONObject item) {
@@ -47,6 +53,7 @@ public final class CmsNoticeClient {
             intro = text(item, "intro");
             content = text(item, "content");
             isTop = Boolean.TRUE.equals(item.opt("isTop"));
+            isForce = Boolean.TRUE.equals(item.opt("isForce"));
             String time = text(item, "creationTime");
             date = DATE.matcher(time).matches() ? time.substring(0, 10) : "";
         }
@@ -83,7 +90,7 @@ public final class CmsNoticeClient {
     }
 
     private static URL endpoint(String origin) {
-        return endpoint(origin, "/api/app/notice/list?maxResultCount=" + MAX_NOTICES);
+        return endpoint(origin, ROOT + "app/notice/list?maxResultCount=" + MAX_NOTICES);
     }
 
     static URL endpoint(String origin, String resource) {
@@ -123,6 +130,7 @@ public final class CmsNoticeClient {
             connection.setUseCaches(false);
             connection.setRequestMethod("GET");
             connection.setRequestProperty("Accept", "application/json");
+            connection.setRequestProperty("X-CMS-Client", CLIENT);
             if (connection.getResponseCode() != 200)
                 throw new IOException("Unexpected CMS HTTP status");
             if (connection.getContentLength() > MAX_RESPONSE_BYTES)
@@ -152,18 +160,21 @@ public final class CmsNoticeClient {
             if (Thread.currentThread().isInterrupted()
                     || System.nanoTime() - start > BODY_TIMEOUT_NANOS)
                 throw new IOException("CMS response read interrupted");
-            if (count > maxBytes - body.size())
-                throw new IOException("CMS response is too large");
+            if (count > maxBytes - body.size()) throw new IOException("CMS response is too large");
             body.write(buffer, 0, count);
         }
         return body.toString("UTF-8");
     }
 
+    /** 公告接口直接返回数组，沿用有界 JSON 解析及去重校验 */
     static List<Notice> parse(String json) throws IOException, JSONException {
-        JSONObject envelope = parseObject(json);
-        JSONArray data = envelope.optJSONArray("data");
-        if (!succeeded(envelope) || data == null || data.length() > MAX_NOTICES)
+        checkDepth(json);
+        JSONTokener tokens = new JSONTokener(json);
+        Object value = tokens.nextValue();
+        if (!(value instanceof JSONArray) || tokens.nextClean() != 0)
             throw new IOException("Invalid CMS notice list");
+        JSONArray data = (JSONArray) value;
+        if (data.length() > MAX_NOTICES) throw new IOException("Invalid CMS notice list");
         List<Notice> notices = new ArrayList<>(data.length());
         Set<String> ids = new HashSet<>();
         for (int i = 0; i < data.length(); i++) {
@@ -183,14 +194,6 @@ public final class CmsNoticeClient {
         if (!(root instanceof JSONObject) || tokens.nextClean() != 0)
             throw new IOException("Invalid CMS response");
         return (JSONObject) root;
-    }
-
-    static boolean succeeded(JSONObject envelope) {
-        Object status = envelope.opt("statusCode");
-        return status instanceof Number
-                && ((Number) status).doubleValue() == 200
-                && Boolean.TRUE.equals(envelope.opt("succeeded"))
-                && envelope.isNull("errors");
     }
 
     private static void checkDepth(String json) throws IOException {

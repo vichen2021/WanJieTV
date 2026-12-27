@@ -85,7 +85,7 @@ final class MobileLibraryPage {
         ciLp.rightMargin = a.dp(6);
         syncPill.addView(cloudIcon, ciLp);
 
-        TextView syncLbl = a.text(CmsLibraryScreen.enabled(a) ? "玩界账号" : "云同步", 12.5f, p.accent);
+        TextView syncLbl = a.text(CmsLibraryScreen.enabled(a) ? "星汇账号" : "云同步", 12.5f, p.accent);
         syncLbl.setTypeface(null, Typeface.BOLD);
         syncPill.addView(syncLbl);
 
@@ -220,10 +220,11 @@ final class MobileLibraryPage {
         parent.addView(box, new LinearLayout.LayoutParams(-1, -2));
     }
 
-    private static void renderHistoryList(
+    static void renderHistoryList(
             final MainActivity a, LinearLayout parent, final Runnable reload) {
         MobileTheme.Palette p = MobileTheme.of(a);
-        if (CmsLibraryScreen.enabled(a)) { CmsLibraryScreen.add(a, parent, true); return; }
+        if (CmsLibraryScreen.accountLibrary(a)) { CmsLibraryScreen.add(a, parent, true); return; }
+        if (CmsLibraryScreen.guest(a)) parent.addView(a.text("本机游客记录 · 仅保存在此设备", 13, p.textSecondary));
         List<WatchHistory.Entry> items = a.watchHistory();
         if (items.isEmpty()) {
             renderEmptyState(
@@ -287,7 +288,11 @@ final class MobileLibraryPage {
                                     () ->
                                             CloudSyncDialog.removeHistoryWithTombstone(
                                                     a, e.key(), reload));
-            row.setOnClickListener(v -> a.resumeHistory(e));
+            row.setOnClickListener(v -> {
+                if (CmsLibraryScreen.accountLibrary(a)) { reload.run(); return; }
+                if (a.cmsOriginSupplied && a.config == null) a.toast("暂时无法继续播放，请稍后重试");
+                else a.resumeHistory(e);
+            });
             row.setOnLongClickListener(
                     v -> {
                         confirmRemoveHistory.run();
@@ -335,11 +340,12 @@ final class MobileLibraryPage {
         parent.addView(groupCard, new LinearLayout.LayoutParams(-1, -2));
     }
 
-    private static void renderFavoritesList(
+    static void renderFavoritesList(
             final MainActivity a, LinearLayout parent, final Runnable reload) {
         MobileTheme.Palette p = MobileTheme.of(a);
-        if (CmsLibraryScreen.enabled(a)) { CmsLibraryScreen.add(a, parent, false); return; }
-        List<Favorites.Entry> favs = Favorites.read(a.prefs.getString(Prefs.FAVORITES, "[]"));
+        if (CmsLibraryScreen.accountLibrary(a)) { CmsLibraryScreen.add(a, parent, false); return; }
+        if (CmsLibraryScreen.guest(a)) parent.addView(a.text("本机游客记录 · 仅保存在此设备", 13, p.textSecondary));
+        List<Favorites.Entry> favs = Favorites.read(CmsLibraryScreen.localFavorites(a));
         if (favs.isEmpty()) {
             renderEmptyState(
                     a,
@@ -381,6 +387,7 @@ final class MobileLibraryPage {
 
             row.setOnClickListener(
                     v -> {
+                        if (CmsLibraryScreen.accountLibrary(a)) { reload.run(); return; }
                         if (PersonalNetdiskBrowser.tryOpenPersonalCloudEntry(a, f.site, f.id)) {
                             return;
                         }
@@ -394,7 +401,8 @@ final class MobileLibraryPage {
                             }
                         }
                         if (targetSite == null) {
-                            MobileRootShell.openSearch(a, f.title);
+                            if (a.cmsOriginSupplied) a.toast("影片暂时无法播放，收藏已保留");
+                            else MobileRootShell.openSearch(a, f.title);
                             return;
                         }
                         final Cms.Site resolvedSite = targetSite;
@@ -627,7 +635,7 @@ final class MobileLibraryPage {
         title.setSingleLine(true);
         title.setHint("输入剧名或选择收藏");
         java.util.List<String> favorites = new java.util.ArrayList<>();
-        for (Favorites.Entry entry : Favorites.read(a.prefs.getString(Prefs.FAVORITES, "[]")))
+        for (Favorites.Entry entry : Favorites.read(CmsLibraryScreen.localFavorites(a)))
             favorites.add(entry.title);
         title.setAdapter(
                 new android.widget.ArrayAdapter<>(

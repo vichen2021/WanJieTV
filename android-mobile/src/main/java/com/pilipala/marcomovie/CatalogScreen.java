@@ -421,8 +421,10 @@ final class CatalogScreen {
         return ep.isEmpty() ? prog : ep + " · " + prog;
     }
 
+    /** 仅通用版在历史片源失效时按片名查找其它片源；产品记录始终保留原归属 */
     static List<Cms.Site> collectAlternativeHistorySites(MainActivity a, String failedSiteKey) {
-        if (a == null || a.config == null || a.config.sites == null) {
+        // 播放中断也会到达此入口；不能拿产品历史的标题到其它订阅自动搜索。
+        if (a == null || a.cmsOriginSupplied || a.config == null || a.config.sites == null) {
             return java.util.Collections.emptyList();
         }
         List<Cms.Site> pool = new ArrayList<>();
@@ -442,7 +444,12 @@ final class CatalogScreen {
 
     static void resumeHistory(MainActivity a, WatchHistory.Entry e) {
         if (a == null || e == null) return;
-        if (PersonalNetdiskBrowser.tryOpenPersonalCloudEntry(a, e.site, e.id)) {
+        if (!CmsLibraryScreen.accountLibrary(a)
+                && PersonalNetdiskBrowser.tryOpenPersonalCloudEntry(a, e.site, e.id)) {
+            return;
+        }
+        if (a.cmsOriginSupplied && a.config == null) {
+            a.toast("片库暂不可用，联网后可续播，记录保留");
             return;
         }
         if (a.config == null) {
@@ -460,6 +467,11 @@ final class CatalogScreen {
                 site = s;
                 break;
             }
+        }
+        // 产品片库不跨来源猜片；原来源不可用时保留记录供稍后重试。
+        if (a.cmsOriginSupplied && (site == null || !a.available(site))) {
+            a.toast("原片源暂不可用，记录保留");
+            return;
         }
         if ((site == null || !a.available(site)) && e.site != null && !e.site.trim().isEmpty()) {
             Cms.Site fallbackSite = null;

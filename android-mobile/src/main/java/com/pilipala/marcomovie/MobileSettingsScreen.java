@@ -131,6 +131,7 @@ final class MobileSettingsScreen {
         shell.switchTab(MobileRootShell.TAB_SETTINGS);
     }
 
+    /** 按页面填充手机设置，产品版使用内置片库标题 */
     private static void populate(
             final MobileRootShell shell, final LinearLayout body, final ScrollView sv) {
         final MainActivity a = shell.a;
@@ -173,6 +174,7 @@ final class MobileSettingsScreen {
                 sub >= 0 && sub < subTitles.length
                         ? subTitles[sub]
                         : subTitles[subTitles.length - 1];
+        if (a.cmsOriginSupplied && sub == MobileSettingsIndex.SUB_SOURCES) subTitle = "内容与推荐";
         TextView title = a.text(subTitle, 22f, p.textPrimary);
         title.setTypeface(null, Typeface.BOLD);
         title.setSingleLine(true);
@@ -234,6 +236,7 @@ final class MobileSettingsScreen {
     // =========================================================================
     // ROOT OVERVIEW: 3 CLUSTERS · 7 ENTRIES + INSTANT GROUPED SEARCH
     // =========================================================================
+    /** 渲染设置首页，产品版只提供内置片库操作 */
     private static void renderRootOverview(
             final MobileRootShell shell, final LinearLayout body, final ScrollView sv) {
         final MainActivity a = shell.a;
@@ -295,6 +298,12 @@ final class MobileSettingsScreen {
                                         q,
                                         AiBetaGate.isUnlocked(a),
                                         MobileRootShell.isTabletOrFoldable(a));
+                        // 产品版不索引通用订阅和多源设置，刷新入口保留在内置片库页
+                        if (a.cmsOriginSupplied) {
+                            for (int i = hits.size() - 1; i >= 0; i--) {
+                                if (hits.get(i).subPage == MobileSettingsIndex.SUB_SOURCES) hits.remove(i);
+                            }
+                        }
                         if (!inSearchMode[0]) {
                             inSearchMode[0] = true;
                             groupsBox.setVisibility(View.GONE);
@@ -343,15 +352,15 @@ final class MobileSettingsScreen {
                     }
                 });
 
-        if (CmsLibraryScreen.enabled(a)) {
-            addSection(a, groupsBox, "玩界影视", null, Arrays.<View>asList(
-                    MobileSectionGroup.navRow(a, MobileIcons.IC_LIBRARY, p.accent, "玩界账号", null,
+        if (a.cmsConfigured && !a.privateMode) {
+            addSection(a, groupsBox, a.getString(R.string.mm_app_name), null, Arrays.<View>asList(
+                    MobileSectionGroup.navRow(a, MobileIcons.IC_LIBRARY, p.accent, "星汇账号", null,
                             () -> CmsAccountScreen.open(a)),
                     MobileSectionGroup.navRow(a, MobileIcons.IC_MENU, p.accent, "服务导航", null,
                             () -> a.open(new MainActivity.Screen(() -> CmsAccountScreen.showPublic(a, true)), true)),
                     MobileSectionGroup.navRow(a, MobileIcons.IC_MORE, p.accent, "公告", null,
                             () -> new NoticeScreen(a).open()),
-                    MobileSectionGroup.navRow(a, MobileIcons.IC_REFRESH, p.accent, "刷新官方片源", null,
+                    MobileSectionGroup.navRow(a, MobileIcons.IC_REFRESH, p.accent, "刷新内容", null,
                             a::reloadOfficialContent)));
         }
 
@@ -378,7 +387,7 @@ final class MobileSettingsScreen {
                                 "ms-grp-2")));
 
         // Cluster 2 — 内容与观影
-        String siteVal = a.config == null ? "未导入" : (a.config.sites.size() + " 个片源");
+        String siteVal = a.cmsOriginSupplied ? "" : a.config == null ? "未导入" : (a.config.sites.size() + " 个片源");
         String engineVal = shortEngineName(a.prefs.getInt(Prefs.PLAYER_ENGINE, 0));
         boolean aiUnlocked = AiBetaGate.isUnlocked(a);
         boolean bilingualOn = a.mobilePrefs().getBoolean(Prefs.SUBTITLE_BILINGUAL, true);
@@ -396,7 +405,7 @@ final class MobileSettingsScreen {
                                         a,
                                         MobileIcons.IC_SWITCH_SOURCE,
                                         TINT_GREEN,
-                                        "片源与直播",
+                                        a.cmsOriginSupplied ? "内容与推荐" : "片源与直播",
                                         siteVal,
                                         () ->
                                                 openSubPage(
@@ -446,7 +455,7 @@ final class MobileSettingsScreen {
                         tmdbPersonalApiRow(shell, sv)));
 
         // Cluster 3 — 互联与系统
-        String syncVal = CloudSyncDialog.compactSettingsBadge(a);
+        String syncVal = a.cmsOriginSupplied ? "账号与本机记录分开" : CloudSyncDialog.compactSettingsBadge(a);
         String verVal = "v" + UpdateManager.installedVersion(a);
         addSection(
                 a,
@@ -459,7 +468,7 @@ final class MobileSettingsScreen {
                                         a,
                                         MobileIcons.IC_CLOUD_SYNC,
                                         TINT_TEAL,
-                                        "云同步与隐私互联",
+                                        a.cmsOriginSupplied ? "片库账号与隐私互联" : "云同步与隐私互联",
                                         syncVal,
                                         () -> openSubPage(shell, MobileSettingsIndex.SUB_SYNC, "")),
                                 "ms-grp-6"),
@@ -481,9 +490,12 @@ final class MobileSettingsScreen {
                                         a,
                                         MobileIcons.IC_SPARKLE,
                                         TINT_BLUE,
-                                        "联系与反馈作者",
-                                        MobileAuthorNotice.AUTHOR_SOCIAL_NAME,
-                                        () -> MobileAuthorNotice.showContactSheet(a)),
+                                        a.cmsOriginSupplied ? "意见反馈" : "联系与反馈作者",
+                                        a.cmsOriginSupplied ? null : MobileAuthorNotice.AUTHOR_SOCIAL_NAME,
+                                        () -> {
+                                            if (a.cmsOriginSupplied) CmsAccountScreen.openFeedback(a);
+                                            else MobileAuthorNotice.showContactSheet(a);
+                                        }),
                                 "ms-grp-contact")));
     }
 
@@ -839,6 +851,7 @@ final class MobileSettingsScreen {
     // =========================================================================
     // SUB 1: 片源与直播 (Cluster 2 — 内容与观影)
     // =========================================================================
+    /** 产品版提供内置片库刷新，通用版提供订阅及直播来源管理 */
     private static void renderSubSourcesAndLive(
             MobileRootShell shell,
             LinearLayout body,
@@ -846,6 +859,13 @@ final class MobileSettingsScreen {
             String activeHighlightKey) {
         final MainActivity a = shell.a;
         final MobileTheme.Palette p = MobileTheme.of(a);
+
+        if (a.cmsOriginSupplied) {
+            addSection(a, body, "内容与推荐", null, Arrays.<View>asList(
+                    MobileSectionGroup.navRow(a, MobileIcons.IC_REFRESH, p.accent,
+                            "刷新内容", null, a::reloadOfficialContent)));
+            return;
+        }
 
         // Section ①: 订阅与默认片源
         boolean hasMultiDepots =
@@ -2229,49 +2249,56 @@ final class MobileSettingsScreen {
         final MainActivity a = shell.a;
 
         // Section ①: 多端数据同步
-        String syncStatus = CloudSyncDialog.compactSettingsBadge(a);
-        addSection(
-                a,
-                body,
-                "多端数据同步",
-                null,
-                Arrays.<View>asList(
-                        tagged(
-                                MobileSectionGroup.navRow(
-                                        a,
-                                        MobileIcons.IC_CLOUD_SYNC,
-                                        TINT_TEAL,
-                                        "WebDAV 云同步",
-                                        syncStatus,
-                                        () ->
-                                                CloudSyncDialog.show(
-                                                        a,
-                                                        () -> reloadPreservingScroll(shell, sv))),
-                                "ms-cloud-sync"),
-                        tagged(
-                                MobileSectionGroup.navRow(
-                                        a,
-                                        MobileIcons.IC_SWITCH_SOURCE,
-                                        TINT_BLUE,
-                                        "局域网互传同步",
-                                        "免云盘直传",
-                                        () ->
-                                                CloudSyncDialog.showLanConnectDialog(
-                                                        a,
-                                                        () -> reloadPreservingScroll(shell, sv))),
-                                "ms-lan-sync"),
-                        tagged(
-                                MobileSectionGroup.navRow(
-                                        a,
-                                        MobileIcons.IC_TV_LINK,
-                                        TINT_TEAL,
-                                        "扫码绑定 WebDAV",
-                                        "一扫互通",
-                                        () ->
-                                                CloudSyncDialog.startScanToBindPeer(
-                                                        a,
-                                                        () -> reloadPreservingScroll(shell, sv))),
-                                "ms-lan-scan-bind")));
+        if (CmsLibraryScreen.enabled(a)) {
+            // 产品账号由网关同步，游客记录不参与旧 WebDAV 或局域网同步。
+            addSection(a, body, "片库与账号", null, Arrays.<View>asList(
+                    MobileSectionGroup.navRow(a, MobileIcons.IC_CLOUD_SYNC, TINT_TEAL,
+                            "星汇账号", "管理账号与个人资料", () -> CmsAccountScreen.open(a))));
+        } else {
+            String syncStatus = CloudSyncDialog.compactSettingsBadge(a);
+            addSection(
+                    a,
+                    body,
+                    "多端数据同步",
+                    null,
+                    Arrays.<View>asList(
+                            tagged(
+                                    MobileSectionGroup.navRow(
+                                            a,
+                                            MobileIcons.IC_CLOUD_SYNC,
+                                            TINT_TEAL,
+                                            "WebDAV 云同步",
+                                            syncStatus,
+                                            () ->
+                                                    CloudSyncDialog.show(
+                                                            a,
+                                                            () -> reloadPreservingScroll(shell, sv))),
+                                    "ms-cloud-sync"),
+                            tagged(
+                                    MobileSectionGroup.navRow(
+                                            a,
+                                            MobileIcons.IC_SWITCH_SOURCE,
+                                            TINT_BLUE,
+                                            "局域网互传同步",
+                                            "免云盘直传",
+                                            () ->
+                                                    CloudSyncDialog.showLanConnectDialog(
+                                                            a,
+                                                            () -> reloadPreservingScroll(shell, sv))),
+                                    "ms-lan-sync"),
+                            tagged(
+                                    MobileSectionGroup.navRow(
+                                            a,
+                                            MobileIcons.IC_TV_LINK,
+                                            TINT_TEAL,
+                                            "扫码绑定 WebDAV",
+                                            "一扫互通",
+                                            () ->
+                                                    CloudSyncDialog.startScanToBindPeer(
+                                                            a,
+                                                            () -> reloadPreservingScroll(shell, sv))),
+                                    "ms-lan-scan-bind")));
+        }
 
         // Section ②: 投屏与安全隔离
         addSection(
@@ -2365,7 +2392,7 @@ final class MobileSettingsScreen {
                                         MobileIcons.IC_DOWNLOAD,
                                         TINT_BLUE,
                                         "导出配置备份",
-                                        "JSON",
+                                        a.cmsOriginSupplied ? "不含收藏和历史" : "JSON",
                                         () ->
                                                 BackupManager.pickDocument(
                                                         a, 45, "application/json", true)),
@@ -2376,7 +2403,7 @@ final class MobileSettingsScreen {
                                         MobileIcons.IC_REFRESH,
                                         TINT_GREEN,
                                         "从备份恢复配置",
-                                        "导入还原",
+                                        a.cmsOriginSupplied ? "不还原收藏和历史" : "导入还原",
                                         () ->
                                                 BackupManager.pickDocument(
                                                         a, 46, "application/json", false)),
@@ -2393,7 +2420,7 @@ final class MobileSettingsScreen {
                                                 MobileBottomSheet.showConfirm(
                                                         a,
                                                         "恢复手机默认设置？",
-                                                        "将恢复手机端外观与播放偏好为默认，不会删除收藏、历史与片源",
+                                                        a.cmsOriginSupplied ? "将恢复外观与播放偏好，不会删除收藏和观看历史" : "将恢复手机端外观与播放偏好为默认，不会删除收藏、历史与片源",
                                                         "恢复默认",
                                                         true,
                                                         () -> {
@@ -2444,13 +2471,15 @@ final class MobileSettingsScreen {
                                                         shell, sv, tmdbKb, aiKb, mediaMb)),
                                 "ms-clear-caches")));
 
-        // Section ③: 联系与官方渠道 (compact 2x2 pill grid)
-        TextView contactHeader = a.text("联系与官方渠道", 12.5f, p.textSecondary);
-        contactHeader.setTypeface(null, Typeface.BOLD);
-        contactHeader.setLetterSpacing(0.03f);
-        contactHeader.setPadding(a.dp(16), 0, a.dp(16), a.dp(9));
-        body.addView(contactHeader, new LinearLayout.LayoutParams(-1, -2));
-        body.addView(buildCompactContactGridCard(a), sectionLayoutParams(a));
+        // 通用版原下载、捐赠渠道不是产品发布入口；开源许可仍始终可查。
+        if (!a.cmsOriginSupplied) {
+            TextView contactHeader = a.text("联系与官方渠道", 12.5f, p.textSecondary);
+            contactHeader.setTypeface(null, Typeface.BOLD);
+            contactHeader.setLetterSpacing(0.03f);
+            contactHeader.setPadding(a.dp(16), 0, a.dp(16), a.dp(9));
+            body.addView(contactHeader, new LinearLayout.LayoutParams(-1, -2));
+            body.addView(buildCompactContactGridCard(a), sectionLayoutParams(a));
+        }
 
         // Section ④: 诊断与关于
         int crashCount = CrashReportStore.loadReports(a.getFilesDir()).size();
@@ -2642,7 +2671,7 @@ final class MobileSettingsScreen {
 
         LinearLayout titleRow = a.row();
         titleRow.setGravity(Gravity.CENTER_VERTICAL);
-        TextView name = a.text("Marco Movie", 19f, Color.WHITE);
+        TextView name = a.text(a.getString(R.string.mm_app_name), 19f, Color.WHITE);
         name.setTypeface(null, Typeface.BOLD);
         titleRow.addView(name, new LinearLayout.LayoutParams(-2, -2));
 
@@ -2778,15 +2807,20 @@ final class MobileSettingsScreen {
                         a,
                         MobileIcons.IC_HISTORY,
                         TINT_ROSE,
-                        "清空观看历史",
+                        CmsLibraryScreen.accountLibrary(a) ? "管理会员观看历史" : "清空观看历史",
                         null,
                         p.danger,
                         () -> {
                             if (handleRef[0] != null) handleRef[0].dismiss();
+                            if (CmsLibraryScreen.accountLibrary(a)) {
+                                a.open(new MainActivity.Screen(a::historyPage), true);
+                                return;
+                            }
                             MobileBottomSheet.showConfirm(
                                     a,
                                     "清空全部观看历史？",
-                                    "将清空全部观看进度并同步记录云端删除标记，不会影响你的收藏夹与片源。",
+                                    CmsLibraryScreen.guest(a) ? "只清空这台设备的游客观看进度，不影响任何会员记录。"
+                                            : "将清空全部观看进度并同步记录云端删除标记，不会影响你的收藏夹与片源。",
                                     "清空观看历史",
                                     true,
                                     () ->
@@ -2901,7 +2935,7 @@ final class MobileSettingsScreen {
 
         TextView ver =
                 a.text(
-                        "Marco Movie Mobile v" + UpdateManager.installedVersion(a),
+                        a.getString(R.string.mm_app_name) + " Mobile v" + UpdateManager.installedVersion(a),
                         15f,
                         p.textPrimary);
         ver.setTypeface(null, Typeface.BOLD);
@@ -3717,7 +3751,7 @@ final class MobileSettingsScreen {
             final MobileRootShell shell, final ScrollView sv) {
         final MainActivity a = shell.a;
         LinearLayout content =
-                PlaybackControls.buildArtisticWatermarkConfigContent(a, false, "MARCO 影院", null);
+                PlaybackControls.buildArtisticWatermarkConfigContent(a, false, a.getString(R.string.mm_app_name), null);
         MobileBottomSheet.SheetHandle handle =
                 MobileBottomSheet.showHandle(
                         a, "播放页透明艺术字", "自定义常显 / 渐隐 / 不显、角落位置与线性大小", null, null, content, true);

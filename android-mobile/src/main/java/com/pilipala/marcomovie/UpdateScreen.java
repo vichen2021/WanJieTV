@@ -57,7 +57,7 @@ final class UpdateScreen {
 
     UpdateScreen(MainActivity host) {
         a = host;
-        updates = UpdateManager.get(a);
+        updates = a.cmsOriginSupplied ? null : UpdateManager.get(a);
     }
 
     private GradientDrawable cardSurface(
@@ -73,6 +73,10 @@ final class UpdateScreen {
     }
 
     void show() {
+        if (a.cmsOriginSupplied) {
+            CmsAccountScreen.showPublic(a, false);
+            return;
+        }
         final boolean tv = a.isTvDevice();
         final MobileTheme.Palette p = tv ? null : MobileTheme.of(a);
         if (tv) {
@@ -1274,6 +1278,7 @@ final class UpdateScreen {
     }
 
     static void result(MainActivity a) {
+        if (a.cmsOriginSupplied) return;
         UpdateManager updates = UpdateManager.get(a);
         updates.prefs.edit().remove("pending_code").apply();
         if (a.isTvDevice()

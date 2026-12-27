@@ -1169,12 +1169,13 @@ final class PersonalNetdiskBrowser {
                         infoCol.addView(subTv);
                         row.addView(infoCol, new LinearLayout.LayoutParams(0, -2, 1f));
 
-                        if (!item.directory) {
+                        // 网盘文件不是正式 VOD；会员不显示收藏入口，游客只操作本机片库。
+                        if (!item.directory && !CmsLibraryScreen.accountLibrary(a)) {
                             String siteKey =
                                     PersonalNetdiskLibrary.siteKeyFor(provider, item.accountId);
                             final boolean isFav =
                                     Favorites.contains(
-                                            a.prefs.getString(Prefs.FAVORITES, "[]"),
+                                            CmsLibraryScreen.localFavorites(a),
                                             siteKey,
                                             item.canonicalPlayId());
                             FrameLayout favBtn = new FrameLayout(a);
@@ -1192,6 +1193,14 @@ final class PersonalNetdiskBrowser {
                             MobileMotion.bindPress(favBtn, 0.90f);
                             favBtn.setOnClickListener(
                                     v -> {
+                                        if (a.cmsOriginSupplied) {
+                                            CloudSyncDialog.toggleFavoriteWithTombstone(
+                                                    a,
+                                                    siteKey,
+                                                    item.toVideo(),
+                                                    checked -> renderList[0].run());
+                                            return;
+                                        }
                                         String next =
                                                 Favorites.toggle(
                                                         a.prefs.getString(Prefs.FAVORITES, "[]"),

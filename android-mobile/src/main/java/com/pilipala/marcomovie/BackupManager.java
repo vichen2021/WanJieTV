@@ -22,6 +22,12 @@ import org.json.JSONObject;
 final class BackupManager {
     private BackupManager() {}
 
+    /** 配置备份不携带产品片库，也不从旧备份恢复无归属的收藏和历史 */
+    static boolean includeUserData(MainActivity a, String key) {
+        return !a.cmsOriginSupplied
+                || (!Prefs.WATCH_HISTORY.equals(key) && !Prefs.FAVORITES.equals(key));
+    }
+
     static void accountAction(MainActivity a, String action) {
         if (a.config != null) {
             Cms.Site fallback = null;
@@ -154,7 +160,7 @@ final class BackupManager {
                     Prefs.FAVORITES,
                     Prefs.GLOBAL_SEARCH_HISTORY
                 }) {
-            if (a.prefs.contains(dataKey)) {
+            if (includeUserData(a, dataKey) && a.prefs.contains(dataKey)) {
                 String clean = sanitizeBackupUserData(dataKey, a.prefs.getString(dataKey, ""));
                 if (clean != null) settings.put(dataKey, clean);
             }
@@ -225,7 +231,7 @@ final class BackupManager {
                                             Prefs.FAVORITES,
                                             Prefs.GLOBAL_SEARCH_HISTORY
                                         }) {
-                                    if (!settings.has(key)) continue;
+                                    if (!includeUserData(a, key) || !settings.has(key)) continue;
                                     JSONArray rows =
                                             new JSONArray(String.valueOf(settings.get(key)));
                                     for (int i = 0; i < rows.length(); i++) {
@@ -244,9 +250,11 @@ final class BackupManager {
                             final boolean sameScope =
                                     Prefs.shouldRestoreDeviceSettings(backupScope, a.isTvDevice());
                             final String scopeHint =
-                                    sameScope
-                                            ? "将恢复片源、直播、历史收藏及当前设备端的界面与播放偏好（本地 API 密钥与网盘授权保持不变）。"
-                                            : "检测到跨形态备份文件：仅恢复片源、直播源、收藏与观看历史，不会覆盖本端的界面布局与解码器设置。";
+                                    a.cmsOriginSupplied
+                                            ? "将恢复配置，不会覆盖游客或会员的收藏和历史。"
+                                            : sameScope
+                                                    ? "将恢复片源、直播、历史收藏及当前设备端的界面与播放偏好（本地 API 密钥与网盘授权保持不变）。"
+                                                    : "检测到跨形态备份文件：仅恢复片源、直播源、收藏与观看历史，不会覆盖本端的界面布局与解码器设置。";
                             final Runnable doRestore =
                                     () -> {
                                         try {
@@ -352,7 +360,7 @@ final class BackupManager {
                         Prefs.FAVORITES,
                         Prefs.GLOBAL_SEARCH_HISTORY
                     }) {
-                if (settings.has(dataKey)) {
+                if (includeUserData(a, dataKey) && settings.has(dataKey)) {
                     String cleanData = sanitizeBackupUserData(dataKey, settings.opt(dataKey));
                     if (cleanData != null) edit.putString(dataKey, cleanData);
                 }

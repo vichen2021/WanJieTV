@@ -1060,6 +1060,7 @@ final class MobileFavoritePostcard {
     /** Top elastic Dynamic-Island / Punch-Hole confirmation capsule ({@code Marco Movie · 已收藏}). */
     private static final class IslandPillView extends View {
         private final MainActivity a;
+        private final String appName;
         private final String feedbackLine;
         private final float islandW;
         private final float islandH;
@@ -1081,6 +1082,7 @@ final class MobileFavoritePostcard {
                 float islandTop) {
             super(a);
             this.a = a;
+            this.appName = a.getString(R.string.mm_app_name);
             this.feedbackLine = title.isEmpty() ? "已收藏影片" : ("已收藏 " + title);
             this.posterBitmap = posterBitmap;
             this.islandW = islandW;
@@ -1223,7 +1225,7 @@ final class MobileFavoritePostcard {
             textPaint.setTypeface(Typeface.DEFAULT_BOLD);
             textPaint.setTextSize(a.dp(10f));
             textPaint.setColor(MobileTheme.withAlpha(Color.WHITE, Math.round(140 * contentAlpha)));
-            canvas.drawText("Marco Movie", textL, contentCenterY - a.dp(3), textPaint);
+            canvas.drawText(appName, textL, contentCenterY - a.dp(3), textPaint);
 
             textPaint.setTextSize(a.dp(13f));
             textPaint.setColor(MobileTheme.withAlpha(Color.WHITE, a255));

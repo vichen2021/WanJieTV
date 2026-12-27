@@ -568,6 +568,7 @@ final class MobileRootShell {
     private TextView collapsedPillLabel;
     private MobileIcons.IconView searchBubbleIcon;
     private MobileIcons.IconView collapsedSearchIcon;
+    private String renderedLibraryOwner;
     private int renderedHomeSectionsRev = -1;
 
     MobileRootShell(MainActivity activity) {
@@ -735,6 +736,8 @@ final class MobileRootShell {
                 || a.mobilePrefs().getInt(Prefs.TABLET_DOCK_POSITION, DOCK_POS_AUTO)
                         != renderedDockPref
                 || currentEffectiveDockPosition(a) != activeDockPosition
+                || (a.cmsOriginSupplied
+                        && !CmsLibraryScreen.playbackOwner(a).equals(renderedLibraryOwner))
                 || a.isFinishing()) {
             return false;
         }
@@ -756,6 +759,11 @@ final class MobileRootShell {
         if (activeTab == TAB_HOME && renderedHomeSectionsRev != MobileHomeSections.revision()) {
             renderedHomeSectionsRev = MobileHomeSections.revision();
             switchTab(TAB_HOME);
+            return true;
+        }
+        // 返回列表或首页时重新读取收藏和进度，不沿用详情页修改前的卡片。
+        if (a.cmsOriginSupplied && (activeTab == TAB_LIBRARY || activeTab == TAB_HOME)) {
+            switchTab(activeTab);
             return true;
         }
         ImageLoader.resumeMissingPosters(a, shellRoot);
@@ -1037,6 +1045,7 @@ final class MobileRootShell {
     }
 
     void render() {
+        if (a.cmsOriginSupplied) renderedLibraryOwner = CmsLibraryScreen.playbackOwner(a);
         if (activeTab == TAB_SETTINGS && a.pendingSettingsScrollY < 0 && contentContainer != null) {
             int curScroll = findFirstScrollY(contentContainer);
             if (curScroll > 0) {
@@ -1797,11 +1806,21 @@ final class MobileRootShell {
         }
     }
 
+    /** 展示当前页快捷操作，产品版移除外部片源和导入入口 */
     private QuickMenuSession showDockQuickMenu(View anchor, int tabIdx) {
         dismissQuickMenu(false);
         if (shellRoot == null) return null;
         final MobileTheme.Palette p = MobileTheme.of(a);
         final List<DockQuickAction> actions = quickActionsForTab(tabIdx);
+        if (a.cmsOriginSupplied) {
+            // 保留回到顶部、刷新和搜索，不暴露通用版的多源管理
+            for (int i = actions.size() - 1; i >= 0; i--) {
+                String id = actions.get(i).id;
+                if ("switch_source".equals(id) || "import_source".equals(id)
+                        || "manage_sources".equals(id) || "import_live".equals(id)
+                        || "clipboard_import".equals(id)) actions.remove(i);
+            }
+        }
         if (actions.isEmpty()) return null;
 
         final FrameLayout overlay = new FrameLayout(a);
@@ -2074,7 +2093,9 @@ final class MobileRootShell {
         return null;
     }
 
+    /** 通用版选择片源，产品版固定使用内置片库 */
     void showQuickSourceAndModeSheet() {
+        if (a.cmsOriginSupplied) return;
         final MobileTheme.Palette p = MobileTheme.of(a);
         final MobileBottomSheet.SheetHandle[] handleRef = new MobileBottomSheet.SheetHandle[1];
         LinearLayout content = a.vertical();

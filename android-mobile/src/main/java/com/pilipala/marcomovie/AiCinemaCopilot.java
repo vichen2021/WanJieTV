@@ -162,8 +162,9 @@ final class AiCinemaCopilot {
         return out;
     }
 
+    /** 通用版可整理本机偏好；产品片库不作为外部助手的输入 */
     static String collectLocalTasteSummary(MainActivity a) {
-        if (a == null || a.privateMode || a.prefs == null) return "";
+        if (a == null || a.privateMode || a.cmsOriginSupplied || a.prefs == null) return "";
         Set<String> titles = new LinkedHashSet<>();
         try {
             List<WatchHistory.Entry> hist =

@@ -476,6 +476,7 @@ final class MobileHomePage {
         return cand;
     }
 
+    /** 首页等待数据时保留海报与栏目的结构，失败后提供简洁的重试入口 */
     static void render(final MobileRootShell shell, final FrameLayout container) {
         final MainActivity a = shell.a;
         if (sQaFixtureSite != null && sQaFixtureVideos != null && !sQaFixtureVideos.isEmpty()) {
@@ -483,6 +484,27 @@ final class MobileHomePage {
             return;
         }
         if (a.config == null || shell.activeSite == null) {
+            if (a.cmsOriginSupplied && !a.privateMode) {
+                // 启动重试仍属于加载过程，不向用户暴露来源、连接阶段或配置状态。
+                if (a.cmsConfigured && a.cmsStartup.loading) {
+                    renderLoadingHome(shell, container);
+                    return;
+                }
+                MobileTheme.Palette p = MobileTheme.of(a);
+                LinearLayout box = a.vertical();
+                box.setGravity(Gravity.CENTER);
+                box.setPadding(a.dp(24), a.dp(32), a.dp(24), a.dp(72));
+                box.addView(a.text("暂时无法加载", 20, p.textPrimary));
+                a.gap(box, 10);
+                if (a.cmsConfigured) {
+                    box.addView(a.text("请稍后重试", 14, p.textSecondary));
+                    a.gap(box, 18);
+                    addPillAction(a, box, MobileIcons.IC_REFRESH, "重试", p.accent, p.accentOnFill,
+                            a::reloadOfficialContent);
+                }
+                container.addView(box, new FrameLayout.LayoutParams(-1, -1));
+                return;
+            }
             String skipped =
                     a.prefs != null ? a.prefs.getString(Prefs.RECOVERED_SKIP_SITE, "") : "";
             if (a.config != null && skipped != null && !skipped.trim().isEmpty()) {
@@ -493,6 +515,86 @@ final class MobileHomePage {
             return;
         }
         renderSourceHome(shell, container, shell.activeSite);
+    }
+
+    /** 复用首页首推高度、品牌字标与主题圆角，供启动及首屏影片请求共用 */
+    static void renderLoadingHome(MobileRootShell shell, FrameLayout container) {
+        MainActivity a = shell.a;
+        MobileTheme.Palette p = MobileTheme.of(a);
+        ScrollView scroll = new ScrollView(a);
+        scroll.setTag("home-loading-skeleton");
+        scroll.setContentDescription("正在加载");
+        scroll.setImportantForAccessibility(View.IMPORTANT_FOR_ACCESSIBILITY_YES);
+        scroll.setVerticalScrollBarEnabled(false);
+        scroll.setBackgroundColor(p.bgCanvas);
+        LinearLayout body = a.vertical();
+        body.setImportantForAccessibility(View.IMPORTANT_FOR_ACCESSIBILITY_NO_HIDE_DESCENDANTS);
+        body.setPadding(0, 0, 0, a.navigationBarHeight() + a.dp(108));
+        scroll.addView(body, new ScrollView.LayoutParams(-1, -2));
+        container.addView(scroll, new FrameLayout.LayoutParams(-1, -1));
+
+        // 与真实首推共享自适应高度，避免配置到达后首屏突然收缩成一行加载文字。
+        MobilePostureLayout.Spec spec = computeHomePostureSpec(shell);
+        int heroHeight = spec == null
+                ? computeImmersiveHeroHeightPx(a.windowHeight(), a.dp(420), a.dp(540))
+                : resolveHeroBillboardHeightPx(a, spec);
+        FrameLayout hero = new FrameLayout(a);
+        hero.setBackgroundColor(p.bgSubtle);
+        body.addView(hero, new LinearLayout.LayoutParams(-1, heroHeight));
+        View brand = buildBrandWordmark(a, p.isDark, null);
+        FrameLayout.LayoutParams brandLp = new FrameLayout.LayoutParams(a.dp(124), a.dp(36));
+        brandLp.leftMargin = a.dp(16);
+        brandLp.topMargin = a.statusBarHeight() + a.dp(6);
+        hero.addView(brand, brandLp);
+        LinearLayout caption = a.vertical();
+        caption.setGravity(Gravity.CENTER_HORIZONTAL);
+        int titleWidth = Math.min(a.windowWidth() - a.dp(64), a.dp(280));
+        caption.addView(loadingBlock(a, a.dp(72), a.dp(14), 7));
+        a.gap(caption, 18);
+        caption.addView(loadingBlock(a, titleWidth, a.dp(30), 8));
+        a.gap(caption, 12);
+        caption.addView(loadingBlock(a, titleWidth * 2 / 3, a.dp(14), 7));
+        a.gap(caption, 24);
+        caption.addView(loadingBlock(a, a.dp(154), a.dp(46), 23));
+        a.gap(caption, 18);
+        caption.addView(loadingBlock(a, a.dp(64), a.dp(5), 3));
+        FrameLayout.LayoutParams captionLp = new FrameLayout.LayoutParams(-1, -2, Gravity.BOTTOM);
+        captionLp.bottomMargin = a.dp(24);
+        hero.addView(caption, captionLp);
+
+        // 占位只表达栏目和海报尺寸，不放假片名、假海报或可点击的空操作。
+        for (int shelf = 0; shelf < 2; shelf++) {
+            LinearLayout section = a.vertical();
+            section.setPadding(a.dp(16), a.dp(24), a.dp(16), 0);
+            section.addView(loadingBlock(a, a.dp(126), a.dp(20), 6));
+            a.gap(section, 16);
+            LinearLayout row = a.row();
+            int columns = Math.max(3, a.windowWidth() / a.dp(140));
+            int posterWidth = (a.windowWidth() - a.dp(32) - a.dp(12) * (columns - 1)) / columns;
+            for (int column = 0; column < columns; column++) {
+                LinearLayout card = a.vertical();
+                card.addView(loadingBlock(a, posterWidth, posterWidth * 3 / 2, 12));
+                a.gap(card, 10);
+                card.addView(loadingBlock(a, posterWidth * 4 / 5, a.dp(12), 6));
+                a.gap(card, 7);
+                card.addView(loadingBlock(a, posterWidth / 2, a.dp(10), 5));
+                LinearLayout.LayoutParams lp = new LinearLayout.LayoutParams(posterWidth, -2);
+                if (column > 0) lp.leftMargin = a.dp(12);
+                row.addView(card, lp);
+            }
+            section.addView(row);
+            body.addView(section);
+        }
+        a.applyMobileSystemBars(false, false);
+    }
+
+    /** 首推、栏目标题和海报共用无动画占位，遵循当前深浅主题 */
+    private static View loadingBlock(MainActivity a, int width, int height, int radiusDp) {
+        MobileTheme.Palette p = MobileTheme.of(a);
+        View block = new View(a);
+        block.setBackground(a.bg(MobileTheme.blend(p.bgCanvas, p.textPrimary, p.isDark ? 0.13f : 0.09f), radiusDp));
+        block.setLayoutParams(new LinearLayout.LayoutParams(width, height));
+        return block;
     }
 
     private static String detectClipboardCandidate(MainActivity a) {
@@ -680,7 +782,7 @@ final class MobileHomePage {
             box.addView(banner, banLp);
         }
 
-        ImageView welcomeBrand = buildBrandWordmark(a, p.isDark, null);
+        View welcomeBrand = buildBrandWordmark(a, p.isDark, null);
         box.addView(welcomeBrand, new LinearLayout.LayoutParams(a.dp(160), a.dp(40)));
         a.gap(box, 14);
 
@@ -909,19 +1011,40 @@ final class MobileHomePage {
         return Math.max(0, Math.min(pageCount - 1, target));
     }
 
-    private static int brandArtwork(boolean darkBackground) {
-        return darkBackground
-                ? R.drawable.brand_horizontal_for_dark
-                : R.drawable.brand_horizontal_for_light;
+    /** 按海报背景切换产品标题的字色或通用字标的图稿 */
+    private static void setBrandContrast(View brand, boolean darkBackground) {
+        if (brand instanceof TextView) {
+            ((TextView) brand).setTextColor(darkBackground ? Color.WHITE : 0xFF191B20);
+        } else {
+            ((ImageView) brand).setImageResource(darkBackground
+                    ? R.drawable.brand_horizontal_for_dark : R.drawable.brand_horizontal_for_light);
+        }
     }
 
-    private static ImageView buildBrandWordmark(
-            MainActivity a, boolean darkBackground, Runnable onTap) {
-        ImageView brand = new ImageView(a);
+    /** 首页两种布局共用桌面应用名，通用版保留原有图形字标 */
+    private static View buildBrandWordmark(MainActivity a, boolean darkBackground, Runnable onTap) {
+        String appName = a.getString(R.string.mm_app_name);
+        final View brand;
+        // 是否注入网关取决于安装包，不让断网或退出账号改变品牌。
+        if (a.cmsOriginSupplied) {
+            TextView title = a.text(appName, 21, Color.WHITE);
+            title.setTypeface(null, Typeface.BOLD);
+            title.setGravity(Gravity.START | Gravity.CENTER_VERTICAL);
+            title.setSingleLine(true);
+            // 桌面、启动页和首页共用产品图标，避免只改标题仍残留旧品牌。
+            android.graphics.drawable.Drawable mark = a.getDrawable(R.drawable.logo_mark).mutate();
+            mark.setBounds(0, 0, a.dp(24), a.dp(24));
+            title.setCompoundDrawables(mark, null, null, null);
+            title.setCompoundDrawablePadding(a.dp(6));
+            brand = title;
+        } else {
+            ImageView artwork = new ImageView(a);
+            artwork.setScaleType(ImageView.ScaleType.FIT_CENTER);
+            brand = artwork;
+        }
         brand.setTag("home-brand");
-        brand.setContentDescription("Marco Movie");
-        brand.setScaleType(ImageView.ScaleType.FIT_CENTER);
-        brand.setImageResource(brandArtwork(darkBackground));
+        brand.setContentDescription(appName);
+        setBrandContrast(brand, darkBackground);
         if (onTap != null) {
             MobileMotion.bindPress(brand, 0.94f);
             brand.setOnClickListener(
@@ -933,6 +1056,7 @@ final class MobileHomePage {
         return brand;
     }
 
+    /** 渲染首页及分类片单，产品版省去来源标识和选择入口 */
     private static void renderSourceHome(
             final MobileRootShell shell, final FrameLayout container, final Cms.Site site) {
         final MainActivity a = shell.a;
@@ -957,6 +1081,8 @@ final class MobileHomePage {
         // underneath the transparent status bar & floating iOS-style brand header.
         FrameLayout page = new FrameLayout(a);
         container.addView(page, new FrameLayout.LayoutParams(-1, -1));
+        final FrameLayout loadingHome = new FrameLayout(a);
+        loadingHome.setVisibility(View.GONE);
 
         // 1. Scrollable full-bleed content area (bottom layer)
         // Wrap HeroAtmosphereView BEHIND body inside scrollContentHost so the continuous Rex aura
@@ -1002,7 +1128,7 @@ final class MobileHomePage {
         final LinearLayout sourceCatalogHeader = a.row();
         sourceCatalogHeader.setGravity(Gravity.CENTER_VERTICAL);
         sourceCatalogHeader.setPadding(a.dp(16), a.dp(18), a.dp(16), a.dp(6));
-        TextView scTitle = a.text("片源片单", 18f, p.textPrimary);
+        TextView scTitle = a.text(a.cmsOriginSupplied ? "片库" : "片源片单", 18f, p.textPrimary);
         scTitle.setTypeface(null, Typeface.BOLD);
         sourceCatalogHeader.addView(scTitle);
         TextView scSiteBadge = a.text(site.name, 11f, p.textSecondary);
@@ -1013,7 +1139,8 @@ final class MobileHomePage {
         scSiteBadge.setBackground(MobileTheme.subtleBg(a, 999));
         LinearLayout.LayoutParams scbLp = new LinearLayout.LayoutParams(-2, -2);
         scbLp.leftMargin = a.dp(8);
-        sourceCatalogHeader.addView(scSiteBadge, scbLp);
+        // 产品版只有内置片库，不展示来源标识
+        if (!a.cmsOriginSupplied) sourceCatalogHeader.addView(scSiteBadge, scbLp);
         body.addView(sourceCatalogHeader, new LinearLayout.LayoutParams(-1, -2));
 
         // Inline Category Chips + Vector Filter Button (tight spacing above poster grid)
@@ -1070,7 +1197,7 @@ final class MobileHomePage {
         LinearLayout topRow = a.row();
         topRow.setGravity(Gravity.CENTER_VERTICAL);
 
-        ImageView brandLockup =
+        View brandLockup =
                 buildBrandWordmark(
                         a,
                         p.isDark,
@@ -1091,7 +1218,7 @@ final class MobileHomePage {
         final LinearLayout depotPill;
         final MobileIcons.IconView depotIcon;
         final TextView depotLbl;
-        if (a.config != null && a.config.depots != null && a.config.depots.length() > 1) {
+        if (!a.cmsOriginSupplied && a.config != null && a.config.depots != null && a.config.depots.length() > 1) {
             depotPill = a.row();
             depotPill.setGravity(Gravity.CENTER_VERTICAL);
             depotPill.setPadding(a.dp(10), 0, a.dp(10), 0);
@@ -1155,7 +1282,9 @@ final class MobileHomePage {
 
         MobileMotion.bindPress(srcPill, 0.94f);
         srcPill.setOnClickListener(v -> shell.showQuickSourceAndModeSheet());
-        topRow.addView(srcPill, new LinearLayout.LayoutParams(-2, a.dp(34)));
+        // 内置片库沿用首页布局，省去来源选择入口
+        if (!a.cmsOriginSupplied)
+            topRow.addView(srcPill, new LinearLayout.LayoutParams(-2, a.dp(34)));
         topRow.addOnLayoutChangeListener(
                 (v, left, top, right, bottom, ol, ot, or, ob) -> {
                     int rowW = right - left;
@@ -1213,7 +1342,7 @@ final class MobileHomePage {
                     }
                     lastOverHeroState[0] = overHero;
                     floatingTopBar.setBackground(null);
-                    brandLockup.setImageResource(brandArtwork(overHero || p.isDark));
+                    setBrandContrast(brandLockup, overHero || p.isDark);
                     if (overHero) {
                         a.applyMobileSystemBars(false, true);
                         GradientDrawable glassPill = a.bg(0x450E121C, 999);
@@ -1288,7 +1417,7 @@ final class MobileHomePage {
             }
         };
 
-        final TextView statusView = a.text("正在连接片源…", 13, p.textSecondary);
+        final TextView statusView = a.text(a.cmsOriginSupplied ? "" : "正在连接片源…", 13, p.textSecondary);
         statusView.setGravity(Gravity.CENTER);
         statusView.setPadding(a.dp(16), a.dp(28), a.dp(16), a.dp(12));
         body.addView(statusView, new LinearLayout.LayoutParams(-1, -2));
@@ -1323,9 +1452,10 @@ final class MobileHomePage {
         shell.onSourceRejected =
                 reason -> {
                     statusView.setVisibility(View.VISIBLE);
-                    statusView.setText(reason);
+                    statusView.setText(a.cmsOriginSupplied ? "暂时无法加载，请稍后重试" : reason);
                     clearFilterBtn.setVisibility(View.GONE);
-                    recoverSwitchBtn.setVisibility(View.VISIBLE);
+                    recoverSwitchBtn.setVisibility(a.cmsOriginSupplied ? View.GONE : View.VISIBLE);
+                    loadingHome.setVisibility(View.GONE);
                 };
 
         final LinearLayout gridWrap = a.vertical();
@@ -1493,6 +1623,7 @@ final class MobileHomePage {
         fetchListing[0] =
                 () -> {
                     final int myReq = ++reqId[0];
+                    final boolean[] presentedInitialListing = {false};
                     final int pageToLoad = curPage[0];
                     final String catId = selectedCategoryId;
                     boolean heroAllowed =
@@ -1532,6 +1663,7 @@ final class MobileHomePage {
                         clearFilterBtn.setVisibility(View.GONE);
                         recoverSwitchBtn.setVisibility(View.GONE);
                         if (!heroAllowed) {
+                            loadingHome.setVisibility(View.GONE);
                             ImageLoader.detachImageViews(heroHolder);
                             heroHolder.removeAllViews();
                             applyHeroLayoutMode[0].run();
@@ -1545,6 +1677,7 @@ final class MobileHomePage {
                         if (cached != null
                                 && !cached.videos.isEmpty()
                                 && hasAnyPoster(cached.videos)) {
+                            loadingHome.setVisibility(View.GONE);
                             ImageLoader.detachImageViews(gridWrap);
                             gridWrap.removeAllViews();
                             ImageLoader.detachImageViews(heroHolder);
@@ -1593,6 +1726,7 @@ final class MobileHomePage {
                                     : java.util.Collections.emptyList();
 
                     if (displayedColdCache) {
+                        loadingHome.setVisibility(View.GONE);
                         ImageLoader.detachImageViews(gridWrap);
                         gridWrap.removeAllViews();
                         ImageLoader.detachImageViews(heroHolder);
@@ -1632,8 +1766,10 @@ final class MobileHomePage {
                         clearFilterBtn.setVisibility(View.GONE);
                         recoverSwitchBtn.setVisibility(View.GONE);
                         statusView.setOnClickListener(null);
-                        statusView.setVisibility(View.VISIBLE);
+                        statusView.setVisibility(a.cmsOriginSupplied ? View.GONE : View.VISIBLE);
                         statusView.setText("正在加载片单…");
+                        // 仅首页首次取数覆盖整页；分类切换保留当前导航和筛选入口。
+                        loadingHome.setVisibility(a.cmsOriginSupplied && catId.isEmpty() ? View.VISIBLE : View.GONE);
                     } else {
                         moreBtn.setText("正在加载第 " + pageToLoad + " 页…");
                     }
@@ -1657,6 +1793,26 @@ final class MobileHomePage {
                                     if (catId.isEmpty() && pageToLoad == 1) {
                                         homeRaw = eng.home();
                                         parsedCats = Cms.categories(homeRaw);
+                                        // 首批标题已经可用时先显示，海报补全请求不再阻塞整页。
+                                        final Cms.Listing initialListing = HomeScreen.parseHomeListing(homeRaw);
+                                        a.ui.post(() -> {
+                                            if (a.isFinishing() || ticket != a.generation || myReq != reqId[0]) return;
+                                            categories.clear();
+                                            categories.addAll(parsedCats);
+                                            filterSchemaHolder[0] = homeRaw;
+                                            rebuildChips.run();
+                                            if (currentVideos.isEmpty() && !initialListing.videos.isEmpty()) {
+                                                List<Cms.Video> first = VideoFilters.apply(
+                                                        initialListing.videos, defsSnapshot, selectedFilters);
+                                                presentedInitialListing[0] = true;
+                                                currentVideos.addAll(first);
+                                                loadingHome.setVisibility(View.GONE);
+                                                presentVideos(shell, site, first, heroHolder,
+                                                        heroAtmosphereView, historyWrap, curatedWrap,
+                                                        gridWrap, true, heroHeightRef[0], applyHeroLayoutMode[0]);
+                                                applyHeroLayoutMode[0].run();
+                                            }
+                                        });
                                         listing = resolveHomeListing(eng, homeRaw, parsedCats);
                                     } else {
                                         homeRaw = null;
@@ -1692,7 +1848,9 @@ final class MobileHomePage {
                                                 && !displayList.isEmpty()
                                                 && (site.api == null
                                                         || !site.api.contains("fixture.test"))) {
-                                            HomeScreen.writeDiskSnapshot(a, site.key, preparedSnap);
+                                            // 缓存落盘与页面展示独立，磁盘速度不再延长首屏等待。
+                                            final HomeScreen.Snapshot diskSnapshot = preparedSnap;
+                                            a.worker.execute(() -> HomeScreen.writeDiskSnapshot(a, site.key, diskSnapshot));
                                         }
                                     }
                                     final HomeScreen.Snapshot freshSnap = preparedSnap;
@@ -1701,6 +1859,7 @@ final class MobileHomePage {
                                                 if (a.isFinishing()
                                                         || ticket != a.generation
                                                         || myReq != reqId[0]) return;
+                                                loadingHome.setVisibility(View.GONE);
                                                 if (catId.isEmpty()
                                                         && pageToLoad == 1
                                                         && freshSnap != null) {
@@ -1729,10 +1888,10 @@ final class MobileHomePage {
                                                 }
                                                 if (pageToLoad == 1) {
                                                     currentVideos.clear();
-                                                    if (displayedColdCache) {
+                                                    if (displayedColdCache || presentedInitialListing[0]) {
                                                         ImageLoader.detachImageViews(gridWrap);
                                                         gridWrap.removeAllViews();
-                                                        if (!hasSameHeroLead(
+                                                        if (presentedInitialListing[0] || !hasSameHeroLead(
                                                                 coldSnapshotVideos, displayList)) {
                                                             ImageLoader.detachImageViews(
                                                                     heroHolder);
@@ -1819,17 +1978,18 @@ final class MobileHomePage {
                                                         || ticket != a.generation
                                                         || myReq != reqId[0]) return;
                                                 if (displayedColdCache) {
-                                                    a.toast("已展示上次缓存片单，后台刷新失败");
+                                                    if (!a.cmsOriginSupplied) a.toast("已展示上次缓存片单，后台刷新失败");
                                                     return;
                                                 }
+                                                loadingHome.setVisibility(View.GONE);
                                                 clearFilterBtn.setVisibility(View.GONE);
                                                 statusView.setVisibility(View.VISIBLE);
                                                 statusView.setText(
-                                                        SourceController.stageMessage("列表读取失败", e)
-                                                                + "（点击重试）");
+                                                        a.cmsOriginSupplied ? "暂时无法加载，点击重试"
+                                                                : SourceController.stageMessage("列表读取失败", e) + "（点击重试）");
                                                 statusView.setOnClickListener(
                                                         v -> fetchListing[0].run());
-                                                recoverSwitchBtn.setVisibility(View.VISIBLE);
+                                                recoverSwitchBtn.setVisibility(a.cmsOriginSupplied ? View.GONE : View.VISIBLE);
                                             });
                                 } finally {
                                     LOADING_GUARD.releaseIfOwner(
@@ -1844,6 +2004,10 @@ final class MobileHomePage {
                     fetchListing[0].run();
                 });
 
+        if (a.cmsOriginSupplied) {
+            renderLoadingHome(shell, loadingHome);
+            page.addView(loadingHome, new FrameLayout.LayoutParams(-1, -1));
+        }
         HomeScreen.Snapshot initialSnap = a.homeData.get(site.key);
         if (initialSnap == null
                 && !a.privateMode
@@ -1899,7 +2063,7 @@ final class MobileHomePage {
             parent.setVisibility(View.GONE);
             return;
         }
-        if (CmsLibraryScreen.enabled(a)) {
+        if (CmsLibraryScreen.accountLibrary(a)) {
             parent.setVisibility(View.GONE);
             CmsLibraryScreen.loadHomeHistory(a, parent, (entries, owner) -> {
                 renderContinueWatchingEntries(a, parent, entries, owner);
@@ -1960,7 +2124,8 @@ final class MobileHomePage {
             if (!p.isDark) UiCompat.setElevation(card, a.dp(2f));
             MobileMotion.bindPress(card, 0.97f);
             card.setOnClickListener(v -> {
-                if (owner.isEmpty() || owner.equals(CmsAccountScreen.session(a).verifiedMemberId()))
+                if (owner.isEmpty() ? !CmsLibraryScreen.accountLibrary(a)
+                        : ("member:" + owner).equals(CmsLibraryScreen.playbackOwner(a)))
                     a.resumeHistory(e);
             });
             if (owner.isEmpty()) card.setOnLongClickListener(
@@ -2598,6 +2763,7 @@ final class MobileHomePage {
      * phone / foldable / tabletop / tablet postures via {@link MobilePostureLayout.Spec}, extracts
      * real lower-band Rex atmospheric colors, and dissolves with ZERO seam even mid-swipe.
      */
+    /** 构建首页推荐区，产品版仅显示推荐文案 */
     private static void buildImmersiveHeroBillboard(
             final MobileRootShell shell,
             final Cms.Site site,
@@ -2621,6 +2787,7 @@ final class MobileHomePage {
                 null);
     }
 
+    /** 构建首页推荐区，产品版仅显示推荐文案 */
     private static void buildImmersiveHeroBillboard(
             final MobileRootShell shell,
             final Cms.Site site,
@@ -2876,7 +3043,7 @@ final class MobileHomePage {
             spLp.rightMargin = a.dp(4);
             eyebrow.addView(sp, spLp);
 
-            final TextView eyeText = a.text("今日首推 · " + site.name, 11f, Color.WHITE);
+            final TextView eyeText = a.text(a.cmsOriginSupplied ? "今日首推" : "今日首推 · " + site.name, 11f, Color.WHITE);
             eyeText.setTypeface(null, Typeface.BOLD);
             eyeText.setSingleLine(true);
             eyeText.setEllipsize(TextUtils.TruncateAt.END);
@@ -2966,7 +3133,7 @@ final class MobileHomePage {
                 boolean initFav =
                         a.prefs != null
                                 && Favorites.contains(
-                                        a.prefs.getString(Prefs.FAVORITES, "[]"),
+                                        CmsLibraryScreen.localFavorites(a),
                                         site.key,
                                         featured.id);
                 favIc =
@@ -2985,7 +3152,9 @@ final class MobileHomePage {
                 favLbl.setTypeface(null, Typeface.BOLD);
                 favCta.addView(favLbl);
                 MobileMotion.bindPress(favCta, 0.94f);
-                favCta.setOnClickListener(
+                if (CmsLibraryScreen.accountLibrary(a))
+                    CmsLibraryScreen.bindFavorite(a, site, featured, favCta, favIc, favLbl);
+                else favCta.setOnClickListener(
                         v ->
                                 CloudSyncDialog.toggleFavoriteWithTombstone(
                                         a,
@@ -3295,10 +3464,10 @@ final class MobileHomePage {
                             boolean faved =
                                     a.prefs != null
                                             && Favorites.contains(
-                                                    a.prefs.getString(Prefs.FAVORITES, "[]"),
+                                                    CmsLibraryScreen.localFavorites(a),
                                                     site.key,
                                                     featured.id);
-                            favIc.setTint(faved ? 0xFFFF453A : primaryInk);
+                            if (!CmsLibraryScreen.accountLibrary(a)) favIc.setTint(faved ? 0xFFFF453A : primaryInk);
                         }
                     };
             slideInkUpdaters[idx].run();
@@ -3517,6 +3686,7 @@ final class MobileHomePage {
                 null);
     }
 
+    /** 首屏优先生成前两行卡片，其余行逐帧补齐并在页面切换时终止 */
     private static void presentVideos(
             MobileRootShell shell,
             final Cms.Site site,
@@ -3571,42 +3741,49 @@ final class MobileHomePage {
         int cardW = availW / cols;
         int posterH = Math.round(cardW * 1.5f);
 
-        LinearLayout row = null;
-        int countInRow = 0;
-        for (int i = 0; i < videos.size(); i++) {
-            final Cms.Video v = videos.get(i);
-            if (row == null || countInRow == cols) {
-                row = a.row();
-                row.setGravity(Gravity.TOP);
-                row.setBaselineAligned(false);
-                LinearLayout.LayoutParams rLp = new LinearLayout.LayoutParams(-1, -2);
-                rLp.bottomMargin = a.dp(14);
-                gridWrap.addView(row, rLp);
-                countInRow = 0;
-            }
-            LinearLayout card = buildPosterCard(a, cardW, posterH, v.title, v.remarks, v.poster);
-            final View posterAnchor = card.findViewWithTag("poster-card-box");
-            card.setOnClickListener(
-                    view ->
-                            MobilePosterTransition.openDetailFromCard(
-                                    a,
-                                    site,
-                                    v,
-                                    posterAnchor != null ? posterAnchor : card,
-                                    12f,
-                                    false));
-            LinearLayout.LayoutParams cLp = new LinearLayout.LayoutParams(0, -2, 1f);
-            if (countInRow < cols - 1) cLp.rightMargin = gapPx;
-            row.addView(card, cLp);
-            countInRow++;
+        // 先占位维持页面高度，再按行分帧创建图片卡片；首屏两行优先出现。
+        final List<Cms.Video> batch = new ArrayList<>(videos);
+        final List<LinearLayout> rows = new ArrayList<>();
+        final int generation = a.generation;
+        for (int offset = 0; offset < batch.size(); offset += cols) {
+            LinearLayout row = a.row();
+            row.setGravity(Gravity.TOP);
+            row.setBaselineAligned(false);
+            row.setMinimumHeight(posterH + a.dp(48));
+            LinearLayout.LayoutParams rowLp = new LinearLayout.LayoutParams(-1, -2);
+            rowLp.bottomMargin = a.dp(14);
+            gridWrap.addView(row, rowLp);
+            rows.add(row);
         }
-        if (row != null && countInRow > 0 && countInRow < cols) {
-            for (int pad = countInRow; pad < cols; pad++) {
-                LinearLayout.LayoutParams pLp = new LinearLayout.LayoutParams(0, 1, 1f);
-                if (pad < cols - 1) pLp.rightMargin = gapPx;
-                row.addView(new View(a), pLp);
+        Runnable fillRows = new Runnable() {
+            int nextRow;
+            @Override public void run() {
+                if (a.isFinishing() || generation != a.generation || rows.isEmpty()
+                        || rows.get(0).getParent() != gridWrap) return;
+                int endRow = Math.min(rows.size(), nextRow + (nextRow == 0 ? 2 : 1));
+                // 后续帧只填一行，让手势、导航与海报异步回调有机会先处理。
+                while (nextRow < endRow) {
+                    LinearLayout row = rows.get(nextRow);
+                    for (int col = 0; col < cols; col++) {
+                        int index = nextRow * cols + col;
+                        LinearLayout.LayoutParams lp = new LinearLayout.LayoutParams(0, -2, 1f);
+                        if (col < cols - 1) lp.rightMargin = gapPx;
+                        if (index < batch.size()) {
+                            Cms.Video video = batch.get(index);
+                            LinearLayout card = buildPosterCard(a, cardW, posterH,
+                                    video.title, video.remarks, video.poster);
+                            View anchor = card.findViewWithTag("poster-card-box");
+                            card.setOnClickListener(view -> MobilePosterTransition.openDetailFromCard(
+                                    a, site, video, anchor != null ? anchor : card, 12f, false));
+                            row.addView(card, lp);
+                        } else row.addView(new View(a), lp);
+                    }
+                    nextRow++;
+                }
+                if (nextRow < rows.size()) gridWrap.postOnAnimation(this);
             }
-        }
+        };
+        fillRows.run();
     }
 
     static LinearLayout buildPosterCard(
@@ -3770,7 +3947,7 @@ final class MobileHomePage {
         LinearLayout topRow = a.row();
         topRow.setGravity(Gravity.CENTER_VERTICAL);
 
-        ImageView brandLockup =
+        View brandLockup =
                 buildBrandWordmark(
                         a,
                         showHero || p.isDark,
@@ -3844,7 +4021,7 @@ final class MobileHomePage {
                     boolean overHero = scrollY < Math.round(curHeroH * 0.44f);
                     if (lastOverHeroState[0] != null && lastOverHeroState[0] == overHero) return;
                     lastOverHeroState[0] = overHero;
-                    brandLockup.setImageResource(brandArtwork(overHero || p.isDark));
+                    setBrandContrast(brandLockup, overHero || p.isDark);
                     a.applyMobileSystemBars(false, overHero);
                 };
         syncPolarity.run();

@@ -298,6 +298,22 @@ def verify_mobile_delivery_bundle(
     return signature, signer_sha256, mobile_digest
 
 
+def run_mobile_aapt2(*args):
+    """相对仓库根目录传递资源与输出路径，使 Windows 中文工作树也能编打手机包"""
+    # 资源工具从 run 的仓库根目录启动；外置 SDK 等不在仓库内的参数保持原样。
+    run(exe(SDK, 'aapt2'), *(a.relative_to(ROOT) if isinstance(a, Path) and a.is_relative_to(ROOT) else a for a in args))
+
+
+def mobile_brand_overlay(cms_assets):
+    """使用与本包网关相同的构建配置选择品牌；通用包不链接产品覆盖资源"""
+    # 使用共享构建入口刚刚校验、写出的网关，不读设备状态或缓存的产品资源包。
+    if not (cms_assets / 'wj_cms_origin.txt').stat().st_size:
+        return []
+    archive = BUILD / 'mobile-product-brand.zip'
+    run_mobile_aapt2('compile', '--dir', MODULE / 'src/product/res', '-o', archive)
+    return ['-R', archive]
+
+
 def main():
     from prepare_python_html import verify as verify_python_html
     verify_python_html()
@@ -405,11 +421,11 @@ def main():
     mobile_xml = re.sub(r'android:versionName="[^"]+"', f'android:versionName="{mobile_version}"', mobile_xml)
     mobile_manifest.write_text(mobile_xml, encoding='utf-8')
 
-    run(exe(SDK, 'aapt2'), 'compile', '--dir', SRC / 'res', '-o', BUILD / 'resources.zip')
+    run_mobile_aapt2('compile', '--dir', SRC / 'res', '-o', BUILD / 'resources.zip')
     overlays = []
     for i, folder in enumerate(resource_dirs):
         resource = BUILD / f'dep-res-{i}.zip'
-        run(exe(SDK, 'aapt2'), 'compile', '--dir', folder, '-o', resource)
+        run_mobile_aapt2('compile', '--dir', folder, '-o', resource)
         overlays += ['-R', resource]
 
     generated = BUILD / 'generated'
@@ -418,13 +434,15 @@ def main():
         old.unlink()
     extra = ['--extra-packages', ':'.join(sorted(set(packages)))] if packages else []
 
-    run(
-        exe(SDK, 'aapt2'), 'link',
+    cms_assets = cms_config_assets(BUILD)
+    brand_overlay = mobile_brand_overlay(cms_assets)
+    run_mobile_aapt2(
+        'link',
         '-o', BUILD / 'resources-mobile.apk',
         '--manifest', mobile_manifest,
         '-I', ANDROID,
         '-A', SRC / 'assets',
-        '-A', cms_config_assets(BUILD),
+        '-A', cms_assets,
         '-A', catpaw_mobile_assets,
         '-A', python_mobile_assets,
         *ui_spec_asset_args,
@@ -433,18 +451,22 @@ def main():
         *extra,
         *overlays,
         '-R', BUILD / 'resources.zip',
+        *brand_overlay,  # 产品资源最后链接，桌面名称与端内标题引用同一个字符串。
     )
 
-    sources = sorted((SRC / 'java').rglob('*.java')) + sorted((ROOT / 'shared/java').rglob('*.java')) + sorted((ROOT / 'shared/android-standard').rglob('*.java')) + sorted(generated.rglob('*.java'))
+    sources = sorted((SRC / 'java').rglob('*.java')) + sorted((ROOT / 'shared/java').rglob('*.java')) + sorted(generated.rglob('*.java'))
     argfile = BUILD / 'javac-sources.txt'
-    argfile.write_text('\n'.join('"' + str(p).replace('\\', '/') + '"' for p in sources) + '\n', encoding='utf-8')
+    argfile.write_text('\n'.join('"' + p.relative_to(ROOT).as_posix() + '"' for p in sources) + '\n', encoding='utf-8')
+    javac_classpath = os.pathsep.join(str(p) for p in [ANDROID, *dependencies])
     run(
         exe(JDK / 'bin', 'javac'),
         '-encoding', 'UTF-8', '-source', '8', '-target', '8', '-Xlint:-options',
-        '-classpath', os.pathsep.join(str(p) for p in [ANDROID, *dependencies]),
+        '-classpath', javac_classpath,
         '-d', BUILD / 'classes',
-        '@' + str(argfile),
+        '@' + str(argfile.relative_to(ROOT)),
     )
+    # 联调和 CI 复用本次成功编译的实际类路径；仅写到 build，不进入 assets 或 APK。
+    (BUILD / 'javac-classpath.txt').write_text(javac_classpath, encoding='utf-8')
 
     with zipfile.ZipFile(BUILD / 'classes.jar', 'w', zipfile.ZIP_DEFLATED) as z:
         for p in (BUILD / 'classes').rglob('*.class'):
@@ -482,7 +504,11 @@ def main():
     ).strip().lower()
 
     verify_mobile_python_apk(mobile_apk)
-    badging = run(exe(SDK, 'aapt'), 'dump', 'badging', mobile_apk, capture=True)
+    # 旧 aapt 在 Windows 无法读取带中文的绝对路径；run 的工作目录已是仓库根。
+    badging = run(exe(SDK, 'aapt'), 'dump', 'badging', mobile_apk.relative_to(ROOT), capture=True)
+    application_label = '星汇影视' if os.environ.get('WJ_CMS_ORIGIN') else 'Marco Movie'
+    if f"application-label:'{application_label}'" not in badging.splitlines():
+        raise RuntimeError('Packaged Android Mobile application label does not match its build configuration')
     mobile_digest = hashlib.sha256(mobile_apk.read_bytes()).hexdigest()
 
     git_commit = ''
@@ -509,6 +535,7 @@ def main():
     result = {
         'edition': 'mobile',
         'module': 'android-mobile',
+        'application_label': application_label,
         'mobile_apk': mobile_apk.name,
         'mobile_sha256': mobile_digest,
         'mobile_bytes': mobile_apk.stat().st_size,

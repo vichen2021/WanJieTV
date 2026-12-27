@@ -77,7 +77,8 @@ public final class MainActivity extends Activity {
     int biliGuestGeneration = -1;
     java.lang.ref.WeakReference<Cms.Line> biliGuestLine = new java.lang.ref.WeakReference<>(null);
     int resumeAt;
-    boolean cmsConfigured;
+    boolean cmsOriginSupplied, cmsConfigured;
+    final MobileCmsStartup cmsStartup = new MobileCmsStartup();
     Cms.Config officialConfig;
     com.pilipala.wjcms.CmsLibrary.Row cmsResume;
     String cmsResumeOwner = "";
@@ -465,7 +466,7 @@ public final class MainActivity extends Activity {
                 if (android.provider.Settings.ACTION_APPLICATION_DETAILS_SETTINGS.equals(action)) {
                     toast("请在「权限 → 文件和媒体 / 存储」中选择「始终允许」，完成后按返回键");
                 } else {
-                    toast("请开启 Marco Movie 的「允许管理所有文件」开关，完成后按返回键");
+                    toast("请开启 " + getString(R.string.mm_app_name) + " 的「允许管理所有文件」开关，完成后按返回键");
                 }
                 return true;
             } catch (Throwable ignored) {
@@ -1360,18 +1361,30 @@ public final class MainActivity extends Activity {
                     .putBoolean("tv_top_nav_default_v1", true)
                     .apply();
         }
-        if (privateMode) {
+        // 只有明确未配置的通用版才保留原更新通道，产品包配置不匹配时不降级。
+        String cmsOrigin = com.pilipala.wjcms.CmsNoticeConfig.origin(this);
+        cmsOriginSupplied = !cmsOrigin.trim().isEmpty();
+        cmsConfigured = cmsOriginSupplied && NoticeScreen.isConfigured(this, cmsOrigin);
+        // 影片目录和详情沿用产品网关，第三方请求不携带产品标识。
+        Cms.setProductGateway(cmsConfigured ? cmsOrigin : "");
+        cmsStartup.noticesRead = b != null && b.getBoolean("cms_startup_notices_read");
+        SharedPreferences library = CmsLibraryScreen.localPrefs(this);
+        if (privateMode || library == null) {
             WatchHistory.historyCorrupted = false;
         } else {
-            WatchHistory.historyCorrupted = prefs.getBoolean(WatchHistory.CORRUPTED_PREF, false);
+            WatchHistory.historyCorrupted = library.getBoolean(WatchHistory.CORRUPTED_PREF, false);
             if (WatchHistory.historyCorrupted) {
                 ui.post(() -> toast("检测到观看历史数据损坏，已自动备份至本地。为保护数据，已暂停历史更新与云端覆盖。"));
             }
         }
         reduced = prefs.getBoolean(Prefs.REDUCED, false);
-        cmsConfigured = NoticeScreen.isConfigured(this);
         if (cmsConfigured && !privateMode) {
-            CmsAccountScreen.session(this).start(false);
+            CmsAccountScreen.start(this);
+            // 活动重建后复用进程内已确认的策略，离线时不会因旋转而丢掉已知强更。
+            if (b != null) {
+                com.pilipala.wjcms.CmsAppServices.Init previous = CmsAccountScreen.services(this).cachedInit();
+                if (previous != null) cmsStartup.received(this, previous);
+            }
             reloadOfficialContent();
         }
         configOrigin = prefs.getString("origin", "");
@@ -1406,7 +1419,7 @@ public final class MainActivity extends Activity {
                             : null;
             ConfigStore.RecoveredState recovered =
                     configStore.loadRecoveredState(prefOrigin, prefSelected, prefSubId);
-            if ((!cmsConfigured || privateMode) && recovered != null && recovered.raw != null && !recovered.raw.isEmpty()) {
+            if ((!cmsOriginSupplied || privateMode) && recovered != null && recovered.raw != null && !recovered.raw.isEmpty()) {
                 configOrigin = recovered.origin == null ? "" : recovered.origin;
                 // Keep crash-recovery decisions intact across snapshot healing: once a confirmed
                 // faulty site has been cleared on boot, never let config-state.json re-select that
@@ -1569,6 +1582,7 @@ public final class MainActivity extends Activity {
                                     }
                                     open(new Screen(() -> home()), false);
                                     layoutReady = true;
+                                    ui.post(() -> cmsStartup.showIfReady(MainActivity.this));
                                     final Intent qaPending = pendingQaIntent;
                                     pendingQaIntent = null;
                                     if (qaPending != null) {
@@ -1577,9 +1591,9 @@ public final class MainActivity extends Activity {
                                     ui.postDelayed(
                                             () -> clearStartupBootGuard(getCacheDir()), 3500);
                                     if (!privateMode && qaPending == null) {
-                                        CloudSyncDialog.pullOnStartup(MainActivity.this);
+                                        if (!cmsOriginSupplied) CloudSyncDialog.pullOnStartup(MainActivity.this);
                                         CrashReportDialog.maybePromptOnStartup(MainActivity.this);
-                                        if (priorBootCrashes < 2) {
+                                        if (!cmsOriginSupplied && priorBootCrashes < 2) {
                                             ui.postDelayed(
                                                     () ->
                                                             SourceController
@@ -1598,7 +1612,8 @@ public final class MainActivity extends Activity {
                                         toast("检测到连续异常退出，已自动清理临时缓存");
                                     } else if (priorBootCrashes == 1) {
                                         toast("检测到上次异常退出，已自动清理临时缓存");
-                                    } else if (!privateMode
+                                    // 产品版启动公告来自网关，不提示通用版的下载和捐赠渠道。
+                                    } else if (!cmsOriginSupplied && !privateMode
                                             && MobileAuthorNotice.shouldShowFirstLaunch(
                                                     MainActivity.this)) {
                                         MobileAuthorNotice.maybeShowFirstLaunch(
@@ -1612,7 +1627,7 @@ public final class MainActivity extends Activity {
                                                         StartupIntro.show(MainActivity.this);
                                                     }
                                                 });
-                                    } else if (!privateMode
+                                    } else if (!cmsOriginSupplied && !privateMode
                                             && OnboardingScreen.shouldShow(MainActivity.this)) {
                                         showOnboarding(false);
                                     } else if (layoutIntro && isTvDevice()) {
@@ -1758,6 +1773,7 @@ public final class MainActivity extends Activity {
 
     @Override
     protected void onSaveInstanceState(Bundle out) {
+        out.putBoolean("cms_startup_notices_read", cmsStartup.noticesRead);
         out.putBoolean("layout_initial_launch", !layoutReady && layoutIntro);
         super.onSaveInstanceState(out);
     }
@@ -2038,7 +2054,7 @@ public final class MainActivity extends Activity {
                 LinearLayout.LayoutParams brandSize = new LinearLayout.LayoutParams(dp(30), dp(30));
                 brandSize.rightMargin = dp(10);
                 brandRow.addView(brandMark, brandSize);
-                TextView brand = text("MARCO MOVIE", 14, WHITE);
+                TextView brand = text(getString(R.string.mm_app_name).toUpperCase(Locale.ROOT), 14, WHITE);
                 brand.setIncludeFontPadding(false);
                 brand.setSingleLine(true);
                 brand.setLetterSpacing(.10f);
@@ -2571,6 +2587,7 @@ public final class MainActivity extends Activity {
             onboardingAurora.setActive(false);
             onboardingAurora = null;
         }
+        if (screen != null) ui.post(() -> cmsStartup.showIfReady(this));
         if (screen != null && screen.getParent() instanceof ViewGroup) {
             ((ViewGroup) screen.getParent()).removeView(screen);
         }
@@ -2733,7 +2750,7 @@ public final class MainActivity extends Activity {
         AppDialog dialog =
                 new AppDialog.Builder(this)
                         .setTitle("退出应用")
-                        .setMessage("确定要退出 Marco Movie 吗？")
+                        .setMessage("确定要退出 " + getString(R.string.mm_app_name) + " 吗？")
                         .setNegativeButton("取消", null)
                         .setPositiveButton(
                                 "退出应用",
@@ -3084,19 +3101,9 @@ public final class MainActivity extends Activity {
     static final String FIRST_RUN_DECLARATION =
             "本产品仅为播放工具，不内置、不提供、不托管任何影视资源或配置地址。请自行合法获取内容与配置，并确保拥有相应使用权。";
 
+    /** 独立接收启动策略与已发布片源；片源失败时仍能显示强更和公告 */
     void reloadOfficialContent() {
-        CmsAccountScreen.services(this).initializeInBackground((origin, raw) -> {
-            try {
-                Cms.Config catalog = Cms.parseConfig(raw, origin);
-                ui.post(() -> {
-                    if (isFinishing() || isDestroyed() || privateMode || switchingPrivacy) return;
-                    officialConfig = catalog;
-                    config = catalog;
-                    configOrigin = origin;
-                    if (current != null && current.home) refresh();
-                });
-            } catch (Exception e) { AppLog.w("CmsAccount", "invalid published catalog", e); }
-        });
+        cmsStartup.load(this, true);
     }
 
     void home() {
@@ -3753,6 +3760,7 @@ public final class MainActivity extends Activity {
         return true;
     }
 
+    /** 快照捕获当前可写的本机库，后台队列不会跟随之后的账号切换 */
     WatchHistory.Persistence historyPersistence() {
         if (privateMode) {
             return new WatchHistory.Persistence() {
@@ -3772,7 +3780,7 @@ public final class MainActivity extends Activity {
                 }
             };
         }
-        final SharedPreferences targetPrefs = prefs;
+        final SharedPreferences targetPrefs = CmsLibraryScreen.localPrefs(this);
         return new WatchHistory.Persistence() {
             @Override
             public String readRaw() {
@@ -3799,9 +3807,10 @@ public final class MainActivity extends Activity {
         };
     }
 
+    /** 只读当前空间可见的本机记录 */
     java.util.List<WatchHistory.Entry> watchHistory() {
-        if (cmsConfigured) return java.util.Collections.emptyList();
-        if (privateMode) return java.util.Collections.emptyList();
+        SharedPreferences prefs = CmsLibraryScreen.localPrefs(this);
+        if (privateMode || prefs == null) return java.util.Collections.emptyList();
         if (prefs.getBoolean(WatchHistory.CORRUPTED_PREF, false)) {
             WatchHistory.setCorrupted(true);
         }
@@ -3852,6 +3861,7 @@ public final class MainActivity extends Activity {
     }
 
     boolean overwriteWatchHistory(String validJson) {
+        if (cmsOriginSupplied) return false; // 不把导入/同步备份写进产品游客片库。
         String validated = WatchHistory.validateBackupJson(validJson);
         if (validated == null) return false;
         WatchHistory.enqueueBackupRestore(historyPersistence(), validated, null);
@@ -3875,7 +3885,7 @@ public final class MainActivity extends Activity {
     }
 
     void historyPage() {
-        if (cmsConfigured) { CmsLibraryScreen.show(this, true); return; }
+        if (cmsOriginSupplied) { CmsLibraryScreen.show(this, true); return; }
         CatalogScreen.historyPage(this);
     }
 
@@ -3986,6 +3996,7 @@ public final class MainActivity extends Activity {
             finishSeek(false);
             PluginDialogStyler.watch(this);
         }
+        if (focus) cmsStartup.showIfReady(this);
         SourceController.onActivityFocusChanged(this, focus);
     }
 
@@ -4018,7 +4029,7 @@ public final class MainActivity extends Activity {
         CspEngine.syncAllPluginActivities(this);
         syncCastService();
         syncSpiderGateway();
-        UpdateManager.get(this)
+        if (!cmsOriginSupplied) UpdateManager.get(this)
                 .listen(
                         () -> {
                             if (updateScreen != null) updateScreen.refresh();
@@ -4030,7 +4041,7 @@ public final class MainActivity extends Activity {
                                 toast("发现新版，可在设置 → 软件更新查看");
                         });
         ui.removeCallbacks(automaticUpdate);
-        ui.postDelayed(automaticUpdate, 4000);
+        if (!cmsOriginSupplied) ui.postDelayed(automaticUpdate, 4000);
     }
 
     @Override
@@ -4106,7 +4117,7 @@ public final class MainActivity extends Activity {
             cancelPageRequests();
             stopWeb();
         }
-        UpdateManager.get(this).listen(null);
+        if (!cmsOriginSupplied) UpdateManager.get(this).listen(null);
         ui.removeCallbacks(automaticUpdate);
         if (phoneConfig != null) {
             PhoneConfigDialog session = phoneConfig;
@@ -4155,6 +4166,7 @@ public final class MainActivity extends Activity {
 
     @Override
     protected void onDestroy() {
+        cmsStartup.close(this);
         if (windowTracker != null) {
             windowTracker.removeListener(windowTrackerListener);
             windowTracker.destroy();

@@ -56,6 +56,7 @@ public final class BrandLogoLoaderView extends View {
     private boolean showSprockets;
 
     private final MainActivity hostActivity;
+    private final android.graphics.drawable.Drawable productLogo;
     private Boolean reducedMotionOverride;
     private boolean active = true;
     private boolean loopRunning;
@@ -63,6 +64,7 @@ public final class BrandLogoLoaderView extends View {
 
     private final MotionLoop.Step frameStep = this::advanceFrame;
 
+    /** 产品播放加载沿用启动图标，通用版保留原胶片标识及动画 */
     public BrandLogoLoaderView(Context context) {
         super(context);
         setTag("brand-logo-loader");
@@ -70,6 +72,8 @@ public final class BrandLogoLoaderView extends View {
         setContentDescription("正在加载");
 
         this.hostActivity = (context instanceof MainActivity) ? (MainActivity) context : null;
+        productLogo = hostActivity != null && hostActivity.cmsOriginSupplied
+                ? context.getDrawable(R.drawable.logo_mark).mutate() : null;
 
         guidePaint.setStyle(Paint.Style.STROKE);
         guidePaint.setStrokeCap(Paint.Cap.ROUND);
@@ -275,11 +279,27 @@ public final class BrandLogoLoaderView extends View {
         }
     }
 
+    /** 产品标识复用既有动画时钟和减弱动态效果策略，不再绘制通用版字母图形 */
     @Override
     protected void onDraw(Canvas canvas) {
         int w = getWidth();
         int h = getHeight();
-        if (w <= 0 || h <= 0 || pathLength <= 0f) return;
+        if (w <= 0 || h <= 0) return;
+
+        if (productLogo != null) {
+            boolean reduced = isReducedMotionEffective();
+            int side = Math.min(w, h);
+            int left = (w - side) / 2, top = (h - side) / 2;
+            productLogo.setBounds(left, top, left + side, top + side);
+            productLogo.setAlpha(Math.round(255 * computeRibbonAlpha(phase, reduced)));
+            int save = canvas.save();
+            float scale = 0.92f + 0.08f * computeStrokeFraction(phase, reduced);
+            canvas.scale(scale, scale, w / 2f, h / 2f);
+            productLogo.draw(canvas);
+            canvas.restoreToCount(save);
+            return;
+        }
+        if (pathLength <= 0f) return;
 
         boolean reducedNow = isReducedMotionEffective();
         float strokeFraction = computeStrokeFraction(phase, reducedNow);

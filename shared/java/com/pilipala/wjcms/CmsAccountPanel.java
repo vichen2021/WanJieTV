@@ -80,6 +80,7 @@ public final class CmsAccountPanel extends LinearLayout {
         super.onDetachedFromWindow();
     }
 
+    /** 恢复会话或完成已启用的首次注册，临时失败提供原账号重试 */
     private void restore() {
         final int request = busy("正在加载账号…");
         CmsAccountSession.enqueue(
@@ -87,7 +88,7 @@ public final class CmsAccountPanel extends LinearLayout {
                     @Override
                     public void run() {
                         try {
-                            final CmsAccountClient.Profile profile = session.loadProfile();
+                            final CmsAccountClient.Profile profile = session.restoreOrRegister();
                             final boolean canRetry = session.hasSession();
                             update(
                                     request,
@@ -100,12 +101,15 @@ public final class CmsAccountPanel extends LinearLayout {
                                         }
                                     });
                         } catch (IOException failure) {
+                            final boolean expired = failure instanceof CmsAccountClient.Failure
+                                    && ((CmsAccountClient.Failure) failure).expired;
                             update(
                                     request,
                                     new Runnable() {
                                         @Override
                                         public void run() {
-                                            showForm(false, "", "会话已失效，请重新登录");
+                                            if (expired) showForm(false, "", "请重新登录");
+                                            else showRetry();
                                         }
                                     });
                         }
@@ -113,14 +117,15 @@ public final class CmsAccountPanel extends LinearLayout {
                 });
     }
 
+    /** 注册、登录按本产品的用户名和密码长度校验 */
     private void showForm(final boolean register, final String username, String message) {
         removeAllViews();
         if (!message.isEmpty()) text(message, 15, secondaryColor);
         final EditText name = field("用户名", false, register ? 12 : 256);
         name.setText(username);
-        final EditText password = field("密码", true, register ? 18 : 256);
+        final EditText password = field("密码", true, 64);
         final EditText nickname = register ? field("昵称（选填）", false, 30) : null;
-        if (register) text("用户名 5–12 位，支持汉字、字母、数字和下划线。密码 6–18 位，支持字母、数字和下划线。", 14, secondaryColor);
+        if (register) text("用户名 5–12 位，支持汉字、字母、数字和下划线。密码 8–64 位。", 14, secondaryColor);
         TextView submit =
                 action(
                         register ? "注册" : "登录",
@@ -146,7 +151,7 @@ public final class CmsAccountPanel extends LinearLayout {
                                     name.requestFocus();
                                     return;
                                 }
-                                if (register && !enteredPassword.matches("[a-zA-Z0-9_]{6,18}")) {
+                                if (register && enteredPassword.length() < 8) {
                                     password.setError("密码格式不符合要求");
                                     password.requestFocus();
                                     return;
@@ -226,7 +231,7 @@ public final class CmsAccountPanel extends LinearLayout {
     private void showArrival(CmsAccountClient.Profile profile) {
         if (openFeedback) {
             openFeedback = false;
-            showFeedback(profile, "", "", "", "");
+            showFeedback(profile, "", "", "");
         } else showProfile(profile);
     }
 
@@ -239,229 +244,341 @@ public final class CmsAccountPanel extends LinearLayout {
         String name = profile.nickName.isEmpty() ? profile.memberName : profile.nickName;
         TextView heading = text(name, 24, primaryColor);
         heading.setTypeface(null, Typeface.BOLD);
-        if (!name.equals(profile.memberName)) text(profile.memberName, 16, secondaryColor);
+        if (!session.accountName().isEmpty()) text("账号：" + session.accountName(), 16, secondaryColor);
+        else if (!name.equals(profile.memberName)) text(profile.memberName, 16, secondaryColor);
         if (!profile.groupName.isEmpty()) text(profile.groupName, 16, secondaryColor);
         if (!profile.email.isEmpty()) text(profile.email, 16, secondaryColor);
         if (!message.isEmpty()) text(message, 15, secondaryColor);
         if (profileExtra != null) {
             if (!profile.endTime.isEmpty())
                 text("会员到期时间 " + profile.endTime.replace('T', ' '), 16, secondaryColor);
-            addView(profileExtra.create(profile, new Runnable() {
-                @Override public void run() { restore(); }
-            }));
+            addView(
+                    profileExtra.create(
+                            profile,
+                            new Runnable() {
+                                @Override
+                                public void run() {
+                                    restore();
+                                }
+                            }));
         }
-        TextView edit = action("编辑资料", new Runnable() {
-            @Override public void run() { loadProfileEditor(profile); }
-        });
-        action("修改密码", new Runnable() {
-            @Override public void run() { showPassword(profile, ""); }
-        });
-        action("意见反馈", new Runnable() {
-            @Override public void run() { showFeedback(profile, "", "", "", ""); }
-        });
-        action("退出全部设备", new Runnable() {
-            @Override public void run() { confirmLogoutAll(profile); }
-        });
-        action(
-                        "退出登录",
+        TextView edit =
+                action(
+                        "编辑资料",
                         new Runnable() {
                             @Override
                             public void run() {
-                                confirmLogout();
+                                loadProfileEditor(profile);
                             }
                         });
+        action(
+                session.hasGeneratedCredentials() ? "设置密码" : "修改密码",
+                new Runnable() {
+                    @Override
+                    public void run() {
+                        showPassword(profile, "");
+                    }
+                });
+        action(
+                "意见反馈",
+                new Runnable() {
+                    @Override
+                    public void run() {
+                        showFeedback(profile, "", "", "");
+                    }
+                });
+        action(
+                "退出全部设备",
+                new Runnable() {
+                    @Override
+                    public void run() {
+                        confirmLogoutAll(profile);
+                    }
+                });
+        action(
+                "退出登录",
+                new Runnable() {
+                    @Override
+                    public void run() {
+                        confirmLogout();
+                    }
+                });
         if (remote) edit.requestFocus();
     }
 
-    private interface Work<T> { T run() throws IOException; }
-    private interface Result<T> { void show(T result, String error); }
+    private interface Work<T> {
+        T run() throws IOException;
+    }
+
+    private interface Result<T> {
+        void show(T result, String error);
+    }
 
     private <T> void submit(final Work<T> work, final Result<T> result) {
         InputMethodManager keyboard =
                 (InputMethodManager) getContext().getSystemService(Context.INPUT_METHOD_SERVICE);
         if (keyboard != null) keyboard.hideSoftInputFromWindow(getWindowToken(), 0);
         final int request = busy("处理中…");
-        CmsAccountSession.enqueue(new Runnable() {
-            @Override public void run() {
-                try {
-                    final T value = work.run();
-                    update(request, new Runnable() {
-                        @Override public void run() { result.show(value, ""); }
-                    });
-                } catch (final IOException failure) {
-                    update(request, new Runnable() {
-                        @Override public void run() {
-                            if (failure instanceof CmsAccountClient.Failure
-                                    && ((CmsAccountClient.Failure) failure).expired) {
-                                showForm(false, "", "会话已失效，请重新登录");
-                                return;
-                            }
-                            boolean rejected = failure instanceof CmsAccountClient.Failure
-                                    && ((CmsAccountClient.Failure) failure).rejected;
-                            result.show(null, rejected ? "请检查输入后重试" : "暂时无法连接账号服务，请重试");
+        CmsAccountSession.enqueue(
+                new Runnable() {
+                    @Override
+                    public void run() {
+                        try {
+                            final T value = work.run();
+                            update(
+                                    request,
+                                    new Runnable() {
+                                        @Override
+                                        public void run() {
+                                            result.show(value, "");
+                                        }
+                                    });
+                        } catch (final IOException failure) {
+                            update(
+                                    request,
+                                    new Runnable() {
+                                        @Override
+                                        public void run() {
+                                            if (failure instanceof CmsAccountClient.Failure
+                                                    && ((CmsAccountClient.Failure) failure)
+                                                            .expired) {
+                                                showForm(false, "", "会话已失效，请重新登录");
+                                                return;
+                                            }
+                                            boolean rejected =
+                                                    failure instanceof CmsAccountClient.Failure
+                                                            && ((CmsAccountClient.Failure) failure)
+                                                                    .rejected;
+                                            result.show(
+                                                    null, rejected ? "请检查输入后重试" : "暂时无法连接账号服务，请重试");
+                                        }
+                                    });
                         }
-                    });
-                }
-            }
-        });
+                    }
+                });
     }
 
     private void loadProfileEditor(final CmsAccountClient.Profile previous) {
-        submit(new Work<CmsAccountClient.Profile>() {
-            @Override public CmsAccountClient.Profile run() throws IOException {
-                return session.loadMemberProfile();
-            }
-        }, new Result<CmsAccountClient.Profile>() {
-            @Override public void show(CmsAccountClient.Profile profile, String error) {
-                if (profile == null) showProfile(previous, error);
-                else showProfileEditor(profile, profile.nickName, profile.portrait, profile.email, "");
-            }
-        });
+        submit(
+                new Work<CmsAccountClient.Profile>() {
+                    @Override
+                    public CmsAccountClient.Profile run() throws IOException {
+                        return session.loadMemberProfile();
+                    }
+                },
+                new Result<CmsAccountClient.Profile>() {
+                    @Override
+                    public void show(CmsAccountClient.Profile profile, String error) {
+                        if (profile == null) showProfile(previous, error);
+                        else
+                            showProfileEditor(
+                                    profile, profile.nickName, profile.portrait, profile.email, "");
+                    }
+                });
     }
 
+    /** 资料表单保留服务端返回的完整资料 */
     private void showProfileEditor(
-            final CmsAccountClient.Profile profile, String nickname, String portrait, String email, String error) {
+            final CmsAccountClient.Profile profile,
+            String nickname,
+            String portrait,
+            String email,
+            String error) {
         removeAllViews();
         text("编辑资料", 22, primaryColor);
         if (!error.isEmpty()) text(error, 15, secondaryColor);
         final EditText name = field("昵称", false, 30);
-        final EditText avatar = field("头像地址", false, 500);
-        final EditText mail = field("邮箱", false, 254);
+        final EditText avatar = field("头像地址", false, 512);
+        final EditText mail = field("邮箱", false, 128);
         name.setText(nickname);
         avatar.setText(portrait);
         mail.setText(email);
-        TextView save = action("保存资料", new Runnable() {
-            @Override public void run() {
-                final String newName = name.getText().toString().trim();
-                final String newPortrait = avatar.getText().toString().trim();
-                final String newEmail = mail.getText().toString().trim();
-                if (!newEmail.equals(profile.email) && !android.util.Patterns.EMAIL_ADDRESS.matcher(newEmail).matches()) {
-                    mail.setError("请输入有效邮箱");
-                    mail.requestFocus();
-                    return;
-                }
-                submit(new Work<Void>() {
-                    @Override public Void run() throws IOException {
-                        session.updateProfile(newName.equals(profile.nickName) ? null : newName,
-                                newPortrait.equals(profile.portrait) ? null : newPortrait,
-                                newEmail.equals(profile.email) ? null : newEmail);
-                        return null;
-                    }
-                }, new Result<Void>() {
-                    @Override public void show(Void ignored, String error) {
-                        if (!error.isEmpty()) showProfileEditor(profile, newName, newPortrait, newEmail, error);
-                        else refreshSavedProfile(profile);
-                    }
-                });
-            }
-        });
+        TextView save =
+                action(
+                        "保存资料",
+                        new Runnable() {
+                            @Override
+                            public void run() {
+                                final String newName = name.getText().toString().trim();
+                                final String newPortrait = avatar.getText().toString().trim();
+                                final String newEmail = mail.getText().toString().trim();
+                                if (newName.isEmpty()) {
+                                    name.setError("请输入昵称");
+                                    return;
+                                }
+                                if (!newEmail.isEmpty()
+                                        && !android.util.Patterns.EMAIL_ADDRESS
+                                                .matcher(newEmail)
+                                                .matches()) {
+                                    mail.setError("请输入有效邮箱");
+                                    mail.requestFocus();
+                                    return;
+                                }
+                                submit(
+                                        new Work<Void>() {
+                                            @Override
+                                            public Void run() throws IOException {
+                                                session.updateProfile(
+                                                        newName, newPortrait, newEmail);
+                                                return null;
+                                            }
+                                        },
+                                        new Result<Void>() {
+                                            @Override
+                                            public void show(Void ignored, String error) {
+                                                if (!error.isEmpty())
+                                                    showProfileEditor(
+                                                            profile,
+                                                            newName,
+                                                            newPortrait,
+                                                            newEmail,
+                                                            error);
+                                                else refreshSavedProfile(profile);
+                                            }
+                                        });
+                            }
+                        });
         backToProfile(profile);
         if (remote) save.requestFocus();
     }
 
     private void refreshSavedProfile(final CmsAccountClient.Profile previous) {
-        submit(new Work<CmsAccountClient.Profile>() {
-            @Override public CmsAccountClient.Profile run() throws IOException {
-                return session.loadMemberProfile();
-            }
-        }, new Result<CmsAccountClient.Profile>() {
-            @Override public void show(CmsAccountClient.Profile current, String error) {
-                if (current == null) showProfile(previous, "已保存资料，暂无法重新读取");
-                else showProfile(current, "资料已保存");
-            }
-        });
-    }
-
-    private void showPassword(final CmsAccountClient.Profile profile, String error) {
-        removeAllViews();
-        text("修改密码", 22, primaryColor);
-        if (!error.isEmpty()) text(error, 15, secondaryColor);
-        final EditText old = field("原密码", true, 256);
-        final EditText changed = field("新密码", true, 18);
-        final EditText confirm = field("确认新密码", true, 18);
-        text("新密码 6–18 位，支持字母、数字和下划线。", 14, secondaryColor);
-        TextView save = action("保存密码", new Runnable() {
-            @Override public void run() {
-                final String oldValue = old.getText().toString();
-                final String changedValue = changed.getText().toString();
-                final String confirmValue = confirm.getText().toString();
-                if (oldValue.isEmpty()) { old.setError("请输入原密码"); old.requestFocus(); return; }
-                if (!changedValue.matches("[a-zA-Z0-9_]{6,18}")) {
-                    changed.setError("新密码格式不符合要求");
-                    changed.requestFocus();
-                    return;
-                }
-                if (!changedValue.equals(confirmValue)) {
-                    confirm.setError("两次输入的密码不一致");
-                    confirm.requestFocus();
-                    return;
-                }
-                old.setText("");
-                changed.setText("");
-                confirm.setText("");
-                submit(new Work<Void>() {
-                    @Override public Void run() throws IOException {
-                        session.changePassword(oldValue, changedValue, confirmValue);
-                        return null;
+        submit(
+                new Work<CmsAccountClient.Profile>() {
+                    @Override
+                    public CmsAccountClient.Profile run() throws IOException {
+                        return session.loadMemberProfile();
                     }
-                }, new Result<Void>() {
-                    @Override public void show(Void ignored, String error) {
-                        if (error.isEmpty()) showProfile(profile, "密码已更新");
-                        else showPassword(profile, error);
+                },
+                new Result<CmsAccountClient.Profile>() {
+                    @Override
+                    public void show(CmsAccountClient.Profile current, String error) {
+                        if (current == null) showProfile(previous, "已保存资料，暂无法重新读取");
+                        else showProfile(current, "资料已保存");
                     }
                 });
-            }
-        });
+    }
+
+    /** 确认两次输入一致后向服务端提交新密码 */
+    private void showPassword(final CmsAccountClient.Profile profile, String error) {
+        final String username = session.accountName();
+        removeAllViews();
+        text(session.hasGeneratedCredentials() ? "设置密码" : "修改密码", 22, primaryColor);
+        if (!error.isEmpty()) text(error, 15, secondaryColor);
+        final EditText old = field("原密码", true, 64);
+        // 自动账号的原密码由加密会话保管，用户只需要设置自己的新密码。
+        if (session.hasGeneratedCredentials()) old.setVisibility(GONE);
+        final EditText changed = field("新密码", true, 64);
+        final EditText confirm = field("确认新密码", true, 64);
+        text("新密码 8–64 位。", 14, secondaryColor);
+        TextView save =
+                action(
+                        "保存密码",
+                        new Runnable() {
+                            @Override
+                            public void run() {
+                                final String oldValue = old.getText().toString();
+                                final String changedValue = changed.getText().toString();
+                                final String confirmValue = confirm.getText().toString();
+                                if (!session.hasGeneratedCredentials() && oldValue.isEmpty()) {
+                                    old.setError("请输入原密码");
+                                    old.requestFocus();
+                                    return;
+                                }
+                                if (changedValue.length() < 8) {
+                                    changed.setError("新密码格式不符合要求");
+                                    changed.requestFocus();
+                                    return;
+                                }
+                                if (!changedValue.equals(confirmValue)) {
+                                    confirm.setError("两次输入的密码不一致");
+                                    confirm.requestFocus();
+                                    return;
+                                }
+                                old.setText("");
+                                changed.setText("");
+                                confirm.setText("");
+                                submit(
+                                        new Work<Void>() {
+                                            @Override
+                                            public Void run() throws IOException {
+                                                session.changePassword(oldValue, changedValue);
+                                                return null;
+                                            }
+                                        },
+                                        new Result<Void>() {
+                                            @Override
+                                            public void show(Void ignored, String error) {
+                                                if (error.isEmpty())
+                                                    showForm(false, username, "密码已更新，请使用新密码登录");
+                                                else showPassword(profile, error);
+                                            }
+                                        });
+                            }
+                        });
         backToProfile(profile);
         if (remote) save.requestFocus();
     }
 
+    /** 仅展示产品反馈接口支持的字段 */
     private void showFeedback(
-            final CmsAccountClient.Profile profile, String typeValue, String contentValue, String contactValue,
+            final CmsAccountClient.Profile profile,
+            String typeValue,
+            String contentValue,
             String error) {
         removeAllViews();
         text("意见反馈", 22, primaryColor);
         if (!error.isEmpty()) text(error, 15, secondaryColor);
-        final EditText type = field("类型（选填）", false, 40);
+        final EditText type = field("反馈标题（选填）", false, 40);
         final EditText content = field("反馈内容（10–1000 字符）", false, 1000);
-        final EditText contact = field("联系方式（选填）", false, 100);
         content.setSingleLine(false);
         content.setInputType(InputType.TYPE_CLASS_TEXT | InputType.TYPE_TEXT_FLAG_MULTI_LINE);
         content.setMinLines(3);
         type.setText(typeValue);
         content.setText(contentValue);
-        contact.setText(contactValue);
-        TextView send = action("提交反馈", new Runnable() {
-            @Override public void run() {
-                final String kind = type.getText().toString().trim();
-                final String detail = content.getText().toString().trim();
-                final String address = contact.getText().toString().trim();
-                if (detail.length() < 10) {
-                    content.setError("请输入至少 10 个字符");
-                    content.requestFocus();
-                    return;
-                }
-                submit(new Work<Void>() {
-                    @Override public Void run() throws IOException {
-                        session.feedback(kind, detail, address);
-                        return null;
-                    }
-                }, new Result<Void>() {
-                    @Override public void show(Void ignored, String error) {
-                        if (error.isEmpty()) showProfile(profile, "反馈已提交");
-                        else showFeedback(profile, kind, detail, address, error);
-                    }
-                });
-            }
-        });
+        TextView send =
+                action(
+                        "提交反馈",
+                        new Runnable() {
+                            @Override
+                            public void run() {
+                                final String kind = type.getText().toString().trim();
+                                final String detail = content.getText().toString().trim();
+                                if (detail.length() < 10) {
+                                    content.setError("请输入至少 10 个字符");
+                                    content.requestFocus();
+                                    return;
+                                }
+                                submit(
+                                        new Work<Void>() {
+                                            @Override
+                                            public Void run() throws IOException {
+                                                session.feedback(kind, detail);
+                                                return null;
+                                            }
+                                        },
+                                        new Result<Void>() {
+                                            @Override
+                                            public void show(Void ignored, String error) {
+                                                if (error.isEmpty()) showProfile(profile, "反馈已提交");
+                                                else showFeedback(profile, kind, detail, error);
+                                            }
+                                        });
+                            }
+                        });
         backToProfile(profile);
         if (remote) send.requestFocus();
     }
 
     private void backToProfile(final CmsAccountClient.Profile profile) {
-        action("返回账号", new Runnable() {
-            @Override public void run() { showProfile(profile); }
-        });
+        action(
+                "返回账号",
+                new Runnable() {
+                    @Override
+                    public void run() {
+                        showProfile(profile);
+                    }
+                });
     }
 
     private void confirmLogoutAll(final CmsAccountClient.Profile profile) {
@@ -469,23 +586,36 @@ public final class CmsAccountPanel extends LinearLayout {
                 .setTitle("退出全部设备？")
                 .setMessage("此账号当前登录的所有设备都需要重新登录。")
                 .setNegativeButton("取消", null)
-                .setPositiveButton("全部退出", new DialogInterface.OnClickListener() {
-                    @Override public void onClick(DialogInterface dialog, int which) {
-                        submit(new Work<Boolean>() {
-                            @Override public Boolean run() throws IOException { return session.logoutAll(); }
-                        }, new Result<Boolean>() {
-                            @Override public void show(Boolean erased, String error) {
-                                if (erased == null) showProfile(profile, error);
-                                else showLogoutResult(erased, true);
+                .setPositiveButton(
+                        "全部退出",
+                        new DialogInterface.OnClickListener() {
+                            @Override
+                            public void onClick(DialogInterface dialog, int which) {
+                                submit(
+                                        new Work<Boolean>() {
+                                            @Override
+                                            public Boolean run() throws IOException {
+                                                return session.logoutAll();
+                                            }
+                                        },
+                                        new Result<Boolean>() {
+                                            @Override
+                                            public void show(Boolean erased, String error) {
+                                                if (erased == null) showProfile(profile, error);
+                                                else showLogoutResult(erased, true);
+                                            }
+                                        });
                             }
-                        });
-                    }
-                }).show();
+                        })
+                .show();
     }
 
+    /** 网络失败保留重试；尚未登录时也可主动使用已有账号 */
     private void showRetry() {
         removeAllViews();
-        text("暂时无法连接账号服务", 16, secondaryColor);
+        String previous = session.offlineDisplayName();
+        if (!previous.isEmpty()) text("上次登录：" + previous, 18, primaryColor);
+        text("暂时无法加载，请稍后重试", 16, secondaryColor);
         TextView retry =
                 action(
                         "重试",
@@ -496,11 +626,12 @@ public final class CmsAccountPanel extends LinearLayout {
                             }
                         });
         action(
-                "退出登录",
+                session.hasSession() ? "退出登录" : "使用已有账号",
                 new Runnable() {
                     @Override
                     public void run() {
-                        confirmLogout();
+                        if (session.hasSession()) confirmLogout();
+                        else showForm(false, "", "");
                     }
                 });
         if (remote) retry.requestFocus();
