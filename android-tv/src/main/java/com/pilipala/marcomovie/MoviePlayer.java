@@ -1262,6 +1262,7 @@ public class MoviePlayer {
         prepareAsync();
     }
 
+    /** 根据播放地址和媒体类型选择加载方式，仅对未知格式探测文件头 */
     public void prepareAsync() {
         onMain(
                 () -> {
@@ -1323,7 +1324,10 @@ public class MoviePlayer {
                                             || fullLower.contains(".m3u8")
                                             || fullLower.contains("type=m3u8")
                                             || fullLower.contains("format=m3u8")
-                                            || fullLower.contains("/hls/"));
+                                            || fullLower.contains("/hls/")
+                                            // 内置代理的清单没有扩展名，按普通视频试播会重复请求清单。
+                                            || ("/hls".equals(address.getPath())
+                                                    && ProxyAddress.isInProcessMediaProxy(address.toString())));
                     boolean knownContainer =
                             !hintedHls
                                     && !explicitDash

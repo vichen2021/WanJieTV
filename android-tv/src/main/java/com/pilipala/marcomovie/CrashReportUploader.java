@@ -72,6 +72,10 @@ final class CrashReportUploader {
                     + " · " + report.deviceModel;
             if (CrashReportStore.KIND_PLAYBACK.equals(report.kind) && report.stackTrace.startsWith("phase=live-")) {
                 title = "【TV 直播失败】" + report.appVersion + " · " + report.deviceModel + " · " + report.summary;
+            } else if (CrashReportStore.KIND_PLAYBACK.equals(report.kind)
+                    && report.stackTrace.startsWith("phase=auto-line;")) {
+                // 后台可按标题区分自动换线与最终无法起播。
+                title = "【TV 自动换线】" + report.appVersion + " · " + report.summary;
             }
             try {
                 // CMS 标题上限 100 字符，详情保留完整设备信息及脱敏异常堆栈。

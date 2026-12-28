@@ -65,6 +65,7 @@ def still_fallback_series(base):
 
 
 def main():
+    """按指定场景启动 TV 详情和播放测试片库"""
     parser = argparse.ArgumentParser(description=__doc__)
     parser.add_argument("--media", type=Path, default=Path(__file__).resolve().parent / "media")
     parser.add_argument("--bind", default="127.0.0.1")
@@ -73,9 +74,14 @@ def main():
     modes.add_argument("--showcase", action="store_true", help="Include three additional films for the four-column TV catalog.")
     modes.add_argument("--still-fallback", action="store_true", help="Separate still, first-frame and direct-MP4 fallback catalog.")
     modes.add_argument("--plain-hls", action="store_true", help="Episode 2 has only a public HLS VOD, without a still, clip or WebVTT track.")
+    modes.add_argument("--mixed-lines", action="store_true", help="用 harbor.mp4 直放和 night.mp4 解析验证同集切线。")
     args = parser.parse_args()
     films = EPISODES + SHOWCASE_EPISODES if args.showcase else EPISODES
-    files = HLS_FILES | {key + suffix for _, _, key, _ in films for suffix in (".mp4", ".jpg", "-clip.mp4")}
+    # 切线用例只需两份可区分的媒体，不依赖预览图和 HLS 分片。
+    if args.mixed_lines:
+        files = {"harbor.mp4", "night.mp4"}
+    else:
+        files = HLS_FILES | {key + suffix for _, _, key, _ in films for suffix in (".mp4", ".jpg", "-clip.mp4")}
     if not all((args.media / f).is_file() for f in files):
         parser.error("Missing demo media for the selected catalog.")
 
@@ -87,6 +93,7 @@ def main():
             self.respond(True)
 
         def respond(self, body):
+            """按配置、详情、解析或媒体请求返回本地测试数据"""
             endpoint = urlsplit(self.path)
             name = endpoint.path.lstrip("/")
             host = self.headers.get("Host", "")
@@ -96,7 +103,30 @@ def main():
             base = "http://" + host
             if name in ("config.json", "api"):
                 query = parse_qs(endpoint.query)
-                if name == "config.json":
+                # 同一集分别走直链和资源编号，解析器只接受所选分集的原始编号。
+                if args.mixed_lines and name == "config.json":
+                    payload = {
+                        "sites": [dict(key="detail-fixture", name="线路测试", type=1, api=base + "/api")],
+                        "parses": [dict(name="测试解析", type=1, url=base + "/api?ac=play&url=")],
+                    }
+                elif args.mixed_lines and query.get("ac") == ["play"]:
+                    if query.get("url") != ["CO4K_03%2BTest"]:
+                        self.send_error(400)
+                        return
+                    payload = dict(parse=0, url=base + "/night.mp4")
+                elif args.mixed_lines:
+                    # 模拟正式片单的线路顺序与显示名。保留编号里的百分号，兼测解析参数编码。
+                    direct = "#".join(f"第{i:02}集${base}/harbor.mp4?ep={i}" for i in range(1, 4))
+                    parsed = "#".join(f"第{i:02}集$CO4K_{i:02}%2BTest" for i in range(1, 4))
+                    payload = {"list": [{
+                        "vod_id": "mixed", "vod_name": "海岸观测手记",
+                        "vod_play_from": "fast$$$CO4K", "vod_play_url": direct + "$$$" + parsed,
+                        "vod_play_list": [
+                            {"player_info": {"from": "fast", "show": "极速"}},
+                            {"player_info": {"from": "CO4K", "show": "咖啡4K"}},
+                        ],
+                    }]}
+                elif name == "config.json":
                     payload = {"sites": [dict(key="tv-preview-sample", name="海岸观测站", type=4,
                                               api=base+"/api", searchable=1, quickSearch=0, filterable=0)]}
                 elif "play" in query:

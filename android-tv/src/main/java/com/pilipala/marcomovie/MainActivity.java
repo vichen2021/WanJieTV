@@ -123,6 +123,8 @@ public final class MainActivity extends Activity {
     TvMarkerHost markerHost;
     Cms.Line activeLine;
     Cms.Episode activeEpisode;
+    // 同次点播连续换线时，只提示最初选择和最终起播的线路。
+    String pendingLineSwitchFrom;
     int resumeAt;
     WatchHistory.Entry playingBookmark;
     com.pilipala.wjcms.CmsLibrary.Item playingCmsItem;

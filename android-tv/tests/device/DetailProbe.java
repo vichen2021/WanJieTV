@@ -547,6 +547,85 @@ public final class DetailProbe extends Instrumentation {
         return insideScreen && above && coversThumb && aligned;
     }
 
+    /** 在同一片单切换直链和解析线路，对照实播地址、续播标记及返回面板 */
+    private void mixedLinePlayback(Cms.Config config, Cms.Site site) throws Exception {
+        boolean fallback = "no-parser".equals(args.getString("lineCase"));
+        if (fallback) config.parses.clear();
+        Cms.Video show = Cms.listing(Cms.fetch(site.api, java.util.Collections.emptyMap())).videos.get(0);
+        runOnMainSync(() -> {
+            if (a.startupIntro != null) a.startupIntro.cancel();
+            // 每次测试都使用全新偏好，关闭首次启动公告以恢复遥控器焦点。
+            if (a.appDialog != null && a.appDialog.getWindow().getDecorView()
+                    .findViewWithTag("tv-first-launch-notice-body") != null) a.appDialog.dismiss();
+            // 测试反馈只写隔离目录，由下面的接收器核对，避免污染真实后台。
+            a.cmsConfigured = false;
+            a.config = config;
+            a.open(new MainActivity.Screen(() -> a.detail(site, show, show)), true);
+        });
+        previewWait("直链第03集", () -> tag("episode:fast:2") != null);
+        runOnMainSync(() -> tag("episode:fast:2").performClick());
+
+        // 从极速切到咖啡4K，再切回极速，确认上一次选择不会污染新的播放和选集焦点。
+        for (int step = 0; step < 3; step++) {
+            int index = fallback ? 0 : step % 2;
+            Cms.Line line = show.lines.get(index);
+            String label = index == 1 ? "咖啡4K" : "极速";
+            String media = index == 1 ? "/night.mp4" : "/harbor.mp4?ep=3";
+            previewWait(label + " 起播", () -> a.prepared && a.playing
+                    && a.player != null && a.player.getCurrentPosition() > 300);
+            // 首次从全屏返回，之后通过面板选集，起播后应自动回到面板。
+            if (step == 0) {
+                runOnMainSync(() -> {
+                    a.showControls(false);
+                    a.onBackPressed();
+                });
+            }
+            previewWait("返回全屏播放", () -> tag("mini-expand") != null && tag("mini-expand").hasFocus());
+            if (fallback && step == 1) {
+                check("fallback_notice", ui(() -> tag("app-toast") instanceof android.widget.TextView
+                        && "咖啡4K 暂不可用，已切至极速".contentEquals(
+                                ((android.widget.TextView) tag("app-toast")).getText())));
+            }
+            previewCapture("mixed-" + step);
+            check("mixed_media_" + step, ui(() -> a.playbackControls.resolved.url.endsWith(media)));
+            check("mixed_identity_" + step, ui(() -> a.activeLine == line
+                    && a.activeEpisode == line.episodes.get(2)
+                    && line.name.equals(a.playingBookmark.line) && a.playingBookmark.index == 2));
+            check("mixed_caption_" + step, ui(() -> {
+                java.util.ArrayList<View> captions = new java.util.ArrayList<>();
+                a.root.findViewsWithText(captions, "当前播放：" + label + "  ·  第03集", View.FIND_VIEWS_WITH_TEXT);
+                return captions.size() == 1 && captions.get(0).isShown();
+            }));
+            if (step == 2 || (fallback && step == 1)) break;
+            runOnMainSync(() -> tag(MiniDetails.TAG_EPISODES_TRIGGER).performClick());
+            previewWait("当前集焦点", () -> a.appDialog != null && a.appDialog.getCurrentFocus() != null
+                    && ("episode:" + line.name + ":2").equals(a.appDialog.getCurrentFocus().getTag()));
+            // 从真实线路按钮进入同一集，避免直接给播放器赋值掩盖选择错误。
+            runOnMainSync(() -> {
+                View picker = a.appDialog.getWindow().getDecorView();
+                picker.findViewWithTag("detail-line:" + (1 - index)).performClick();
+                picker.findViewWithTag("episode:" + show.lines.get(1 - index).name + ":2").performClick();
+            });
+        }
+        // 等待会员队列落盘，手动切线不应产生反馈，自动切线仅记录原线路一次。
+        CountDownLatch saved = new CountDownLatch(1);
+        com.pilipala.wjcms.CmsAccountSession.enqueue(saved::countDown);
+        check("feedback_queue", saved.await(5, TimeUnit.SECONDS));
+        java.io.File files = a.getFilesDir();
+        java.util.List<CrashReportStore.CrashReport> pending = CrashReportStore.loadUnsubmittedReports(files);
+        check("feedback_count", pending.size() == (fallback ? 1 : 0));
+        if (fallback) {
+            check("fallback_feedback", CrashReportUploader.submit(files, pending, (title, content) -> {
+                if (!title.startsWith("【TV 自动换线】") || !title.contains("咖啡4K → 极速")
+                        || !content.contains("line=CO4K, episode=第03集")
+                        || !content.contains("reason=no_parser; to_line=fast")
+                        || content.contains("CO4K_03%2BTest")) throw new java.io.IOException("反馈内容不符");
+            }));
+            check("feedback_delivered_once", CrashReportStore.loadUnsubmittedReports(files).isEmpty());
+        }
+    }
+
+    /** 用指定的本地片单验证详情选集及播放状态 */
     private void episodePreviews(String base) throws Exception {
         if (!android.os.Build.FINGERPRINT.contains("generic")
                 && !android.os.Build.MODEL.startsWith("sdk"))
@@ -563,6 +642,12 @@ public final class DetailProbe extends Instrumentation {
                         Cms.fetch(base + "/config.json", java.util.Collections.emptyMap()),
                         base + "/config.json");
         Cms.Site site = config.sites.get(0);
+        // 混合线路需要走 CMS 的真实解析分支，其余预览场景使用 T4。
+        if ("mixed-lines".equals(args.getString("previewCase"))) {
+            mixedLinePlayback(config, site);
+            report.put("passed", true);
+            return;
+        }
         HttpT4Engine engine = new HttpT4Engine(site);
         Cms.Video show = Cms.listing(engine.detail("field-notes-1")).videos.get(0);
         check(

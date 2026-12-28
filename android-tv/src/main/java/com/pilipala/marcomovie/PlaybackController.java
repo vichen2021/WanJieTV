@@ -1389,6 +1389,19 @@ final class PlaybackController {
         return ctx;
     }
 
+    /** 切换前记录失败线路，沿用播放反馈的脱敏、隐私和补交规则 */
+    private static void reportAutoLineSwitch(MainActivity a, Cms.Site site, Cms.Video video,
+            Cms.Line target, int code, String reason) {
+        Cms.Line from = a.activeLine;
+        // 刷新详情可能重建同一线路对象。直播有独立的换线反馈。
+        if (from == null || java.util.Objects.equals(from.name, target.name) || "live".equals(site.key)) return;
+        if (a.pendingLineSwitchFrom == null) a.pendingLineSwitchFrom = from.getDisplayName();
+        CrashReportUploader.onPlaybackFailure(a, code,
+                from.getDisplayName() + " → " + target.getDisplayName(),
+                "phase=auto-line; reason=" + reason + "; to_line=" + target.name, site, video);
+    }
+
+    /** 新播放请求清除上一轮换线提示和重试记录 */
     static void resolvePlayer(
             MainActivity a, Cms.Site s, Cms.Video v, Cms.Line line, Cms.Episode ep) {
         if (a.playbackLoading != null && !s.supported()) return;
@@ -1396,11 +1409,13 @@ final class PlaybackController {
         if (a.rewardGate == null) a.rewardGate = new TvRewardGate(a);
         a.rewardGate.before(s, v, ep, () -> {
             a.playbackResolveSerial++;
+            a.pendingLineSwitchFrom = null;
             MediaOptions.copyRecoveryState(null, ep);
             resolveWithinPlayRequest(a, s, v, line, ep);
         });
     }
 
+    /** 在同一次播放请求中解析所选线路和分集，处理直放与故障恢复 */
     private static void resolveWithinPlayRequest(
             MainActivity a, Cms.Site s, Cms.Video v, Cms.Line line, Cms.Episode ep) {
         clearMismatchedHistoryMigration(a, s, v);
@@ -1441,7 +1456,9 @@ final class PlaybackController {
                 openPlayer(a, s, v, ep);
                 return;
             }
-            if (v != null && v.lines != null) {
+            // 站点或全局解析器可处理所选分集时，不能提前用其他线路的同集直链替换它。
+            boolean hasParser = (a.config != null && !a.config.parses.isEmpty()) || Cms.isHttp(s.playUrl);
+            if (!hasParser && v != null && v.lines != null) {
                 java.util.Set<String> triedLines = readTriedLineNames(ep, line);
                 for (Cms.Line sibling : v.lines) {
                     if (sibling == null
@@ -1452,6 +1469,7 @@ final class PlaybackController {
                     if (match != null && Cms.isDirectStreamUrl(LocalProxy.rewrite(match.url))) {
                         MediaOptions.copyRecoveryState(ep, match);
                         recordTriedLineNames(match, triedLines);
+                        reportAutoLineSwitch(a, s, v, sibling, 0, "no_parser");
                         a.activeLine = sibling;
                         a.activeEpisode = match;
                         beginDanmuContext(a, s, v, sibling, match, true);
@@ -2002,9 +2020,9 @@ final class PlaybackController {
                                                 recordTriedLineNames(finalEp, triedSibs);
                                                 MediaOptions.copyRecoveryState(finalEp, resolved);
                                                 if (switchedLine) {
+                                                    reportAutoLineSwitch(a, s, v, finalLine, 0, "resolve_failed");
                                                     a.activeLine = finalLine;
                                                     a.activeEpisode = finalEp;
-                                                    a.toast("当前线路响应异常，已自动切换至 " + finalLine.name);
                                                 }
                                                 String url =
                                                         resolved.url == null
@@ -3564,6 +3582,12 @@ final class PlaybackController {
                                                                                     + v.title);
                                                                 } else scheduleHide(a);
                                                             }
+                                                            // 新线路起播后再提示，避免被页面重建或续播时间提示覆盖。
+                                                            if (a.pendingLineSwitchFrom != null && a.activeLine != null) {
+                                                                a.toast(a.pendingLineSwitchFrom + " 暂不可用，已切至"
+                                                                        + a.activeLine.getDisplayName());
+                                                                a.pendingLineSwitchFrom = null;
+                                                            }
                                                         });
                                                 ready.setOnVideoSizeChangedListener(
                                                         (mp, w, h) -> {
@@ -4055,7 +4079,7 @@ final class PlaybackController {
                                                                     a.resumeAt = preservedResumePos;
                                                                         a.playStatus.setText(
                                                                                 "当前线路异常，正在切换至 "
-                                                                                    + next.line.name
+                                                                                    + next.line.getDisplayName()
                                                                                         + "…");
                                                                         a.ui.post(
                                                                                 () -> {
@@ -4063,6 +4087,9 @@ final class PlaybackController {
                                                                                                 == a.generation
                                                                                         && sessionId
                                                                                                 == a.playbackSessionId) {
+                                                                                        reportAutoLineSwitch(a, s, v, next.line,
+                                                                                                what, "playback_error; decoder="
+                                                                                                        + mp.decoderDiagnostics());
                                                                                         rememberEpisodeOnBackStack(
                                                                                                 a,
                                                                                             next.line,
