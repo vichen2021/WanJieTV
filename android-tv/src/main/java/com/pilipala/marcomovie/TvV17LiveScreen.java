@@ -263,6 +263,16 @@ final class TvV17LiveScreen {
         stage.setOnClickListener(v -> enterFullscreen());
         stage.addView(banner, new FrameLayout.LayoutParams(-1, -2, Gravity.BOTTOM));
         addChannelButton();
+        TextView hint = a.text("按确定键全屏 · 按菜单键选台", 15, Color.WHITE);
+        hint.setFocusable(false);
+        hint.setClickable(false);
+        hint.setBackground(TvV17Surface.rounded(0xc0101521, a.dp(20), 0, 0));
+        hint.setPadding(a.dp(18), a.dp(8), a.dp(18), a.dp(8));
+        FrameLayout.LayoutParams position = new FrameLayout.LayoutParams(
+                -2, -2, Gravity.TOP | Gravity.CENTER_HORIZONTAL);
+        position.topMargin = a.dp(16);
+        stage.addView(hint, position);
+        hint.postDelayed(() -> stage.removeView(hint), 3000);
         String lastUrl = a.prefs != null ? a.prefs.getString(Prefs.LIVE_LAST_SOURCE_URL, "") : "";
         activeSourceIdx = LivePreferences.resolveInitialSourceIndex(sources, lastUrl);
         loadActiveSource(false);
@@ -388,7 +398,7 @@ final class TvV17LiveScreen {
             program.setEllipsize(TextUtils.TruncateAt.END);
             details.addView(program);
             row.addView(details, new LinearLayout.LayoutParams(0, -2, 1f));
-            row.addView(a.text(fullscreen ? "上下换台   ·   确认选台" : "确认全屏   ·   菜单选台", 13, 0xffe3e9f2));
+            if (fullscreen) row.addView(a.text("上下换台   ·   确认选台", 13, 0xffe3e9f2));
             addView(row);
         }
 
