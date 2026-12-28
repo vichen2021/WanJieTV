@@ -14,7 +14,6 @@ import org.json.JSONObject;
 public final class TvAdSlot {
     public enum Format { Reward, Splash, Interstitial, Feed, Banner }
     private static final int[] TYPES = {4, 5, 3, 2, 1};
-    private static final String REWARDS = CmsAccountClient.ROOT + "member/rewarded-video/apex/";
     public final Format format;
     public final String placementId, appId, slotId;
     public final String requestId = UUID.randomUUID().toString();
@@ -47,20 +46,13 @@ public final class TvAdSlot {
         return null;
     }
 
-    /** 仅 CMS 收到登录凭证，SDK 使用服务端一次性会话号。 */
-    public String begin(CmsAccountClient client, CmsAccountSession session) throws IOException {
+    /** 创建会话和异步验奖共用账号请求入口，SDK 只接收一次性会话号 */
+    public String begin(CmsAccountSession session) throws IOException {
         JSONObject body = CmsAccountClient.fields("requestId", requestId, "slotId", slotId, "placementId", placementId);
-        JSONObject result = session.authorized(token -> client.request("POST", REWARDS + "sessions", token, body, false));
+        JSONObject result = session.rewardRequest("POST", "apex/sessions", body);
         String userId = result.optString("userId");
         if (!"pending".equals(result.optString("status")) || !userId.matches("[a-fA-F0-9]{32}")) throw new IOException();
         return userId;
-    }
-
-    /** 只有服务端完成两端交易校验并提交权益后才返回到账分钟数。 */
-    public int confirm(CmsAccountClient client, CmsAccountSession session, String transId) throws IOException {
-        JSONObject body = CmsAccountClient.fields("requestId", requestId, "transId", transId);
-        JSONObject result = session.authorized(token -> client.request("POST", REWARDS + "confirm", token, body, false));
-        return "completed".equals(result.optString("status")) ? result.optInt("rewardMinutes") : 0;
     }
 
     private static final Executor REPORTS = Executors.newSingleThreadExecutor();

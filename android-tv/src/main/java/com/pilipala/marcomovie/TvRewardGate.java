@@ -1,5 +1,6 @@
 package com.pilipala.marcomovie;
 
+import android.content.ActivityNotFoundException;
 import android.content.Intent;
 import android.graphics.BitmapFactory;
 import android.util.Base64;
@@ -19,83 +20,142 @@ final class TvRewardGate {
     private String pendingMember;
     private String requestId;
     private int generation;
-    private boolean checking;
     private boolean canScan, canDirect;
+    private String directItems;
+    private boolean dailyFull;
     private volatile boolean sessionReady, skipAfterCreate;
     private AppDialog dialog;
     private CmsAccountSession account;
 
     TvRewardGate(MainActivity activity) { this.activity = activity; }
 
-    /** 每个新分集从服务端读取当前会员与广告策略，续播复用本集通过结果。 */
+    /** 在账号队列恢复登录，再按当前账号的广告策略和权益决定是否播放 */
     void before(Cms.Site site, Cms.Video video, Cms.Episode episode, Runnable play) {
-        account = CmsAccountScreen.session(activity);
-        String owner = account != null && account.displayProfile() != null ? account.displayProfile().id : "";
-        String key = owner + "\n" + site.key + "\n" + video.id + "\n" + episode.name;
-        if (key.equals(admittedEpisode)) { play.run(); return; }
+        CmsAccountSession session = CmsAccountScreen.session(activity);
+        if (session == null || activity.privateMode) { play.run(); return; }
+        String owner = session.displayProfile() == null ? "" : session.displayProfile().id;
+        String episodeKey = "\n" + site.key + "\n" + video.id + "\n" + episode.name;
+        if ((owner + episodeKey).equals(admittedEpisode)) { play.run(); return; }
         if (continuation != null && !current()) cancel();
-        if (checking || continuation != null) return;
-        account = CmsAccountScreen.session(activity);
-        if (account == null || activity.privateMode) { play.run(); return; }
-        pendingEpisode = key;
+        if (continuation != null) return;
+        account = session;
         pendingMember = owner;
+        pendingEpisode = null;
         continuation = play;
         generation = activity.generation;
-        checking = true;
+        // 网络慢时告诉用户本次点击已生效，快速通过或已经离开详情页时不显示。
+        activity.ui.postDelayed(() -> {
+            if (continuation == play && pendingEpisode == null && generation == activity.generation && !activity.isDestroyed())
+                activity.toast("正在确认会员状态，请稍候");
+        }, 2000);
         CmsAccountSession.enqueue(() -> {
             try {
-                JSONObject ads = account.adConfig();
-                JSONObject types = ads.optJSONObject("typeEnabled");
-                if (!ads.optBoolean("adsEnabled", true) || types == null || !types.optBoolean("reward")) {
-                    activity.ui.post(this::admit); return;
+                // 与启动任务串行，首次注册回包丢失时用原账号补登录，不等定时重试。
+                boolean loginUnavailable = false;
+                if (!session.hasSession()) {
+                    try { session.restoreOrRegister(); }
+                    catch (IOException unavailable) { loginUnavailable = true; }
                 }
-                canScan = false;
-                canDirect = false;
-                org.json.JSONArray items = ads.optJSONArray("items");
+                // 登录恢复后再获取广告位，避免套用游客策略。关闭激励时沿用原放行规则。
+                JSONObject ads = session.adConfig();
+                JSONObject types = ads.optJSONObject("typeEnabled");
+                boolean enabled = ads.optBoolean("adsEnabled", true) && types != null && types.optBoolean("reward");
+                org.json.JSONArray items = enabled ? ads.optJSONArray("items") : null;
+                boolean scan = false, direct = false;
+                org.json.JSONArray candidates = new org.json.JSONArray();
                 for (int i = 0; items != null && i < items.length(); i++) {
                     JSONObject item = items.optJSONObject(i);
                     if (item == null || item.optInt("adType") != 4) continue;
-                    canScan |= "wechat".equalsIgnoreCase(item.optString("provider"));
-                    canDirect |= "apexadx".equalsIgnoreCase(item.optString("provider"));
+                    scan |= "wechat".equalsIgnoreCase(item.optString("provider"));
+                    if ("apexadx".equalsIgnoreCase(item.optString("provider"))) {
+                        direct = true;
+                        candidates.put(item);
+                    }
                 }
-                if (!canScan && !canDirect) { activity.ui.post(this::admit); return; }
-                // 后台广告位控制渠道；扫码版不包含 SDK，不能显示无法启动的直看按钮。
-                canDirect &= android.os.Build.VERSION.SDK_INT >= 26 && new Intent().setClassName(activity,
-                        "com.pilipala.marcomovie.TvAdPreview").resolveActivity(activity.getPackageManager()) != null;
-                if (!account.hasSession()) {
-                    activity.ui.post(() -> { cancel(); CmsAccountScreen.open(activity); }); return;
-                }
-                JSONObject quota = account.rewardRequest("GET", "quota", null);
+                final boolean scanEnabled = scan, directEnabled = direct;
+                final boolean retryLogin = loginUnavailable;
+                JSONObject quota = (scan || direct) && session.hasSession()
+                        ? session.rewardRequest("GET", "quota", null) : null;
+                String resolved = session.displayProfile() == null ? "" : session.displayProfile().id;
                 activity.ui.post(() -> {
-                    checking = false;
+                    if (continuation != play) return;
+                    // 点击早于启动登录时补齐账号和续播键。已有账号发生切换仍由 current 拦截。
+                    if (owner.isEmpty()) pendingMember = resolved;
                     if (!current()) { cancel(); return; }
+                    pendingEpisode = pendingMember + episodeKey;
+                    canScan = scanEnabled;
+                    canDirect = directEnabled;
+                    if (!canScan && !canDirect) { admit(); return; }
+                    if (quota == null) {
+                        // 网络故障保留原账号，主动退出者自行选择是否重新登录。
+                        if (retryLogin) { fail("自动登录暂时失败，请重新播放"); return; }
+                        dialog = new AppDialog.Builder(activity).setTitle("登录后继续播放")
+                                .setMessage("当前账号已退出，请登录星汇账号")
+                                .setPositiveButton("前往登录", (d, w) -> { cancel(); CmsAccountScreen.open(activity); })
+                                .setNegativeButton("退出播放", (d, w) -> cancel())
+                                .setOnCancelListener(d -> cancel()).show();
+                        return;
+                    }
                     if (quota.optBoolean("isMember")) { admit(); return; }
                     if (!quota.optBoolean("configured")) { fail("激励领取规则尚未配置，请稍后重试"); return; }
+                    // 同一次播放只读一次配置和额度，广告页仍由服务端校验广告位和发奖资格。
+                    directItems = candidates.toString();
+                    dailyFull = quota.optInt("dailyRemaining", -1) == 0;
                     chooseChannel();
                 });
             } catch (IOException unavailable) {
-                activity.ui.post(() -> fail("暂时无法确认会员状态，请重试"));
+                activity.ui.post(() -> {
+                    if (continuation != play) return;
+                    if (generation != activity.generation || activity.isDestroyed()) { cancel(); return; }
+                    if (unavailable instanceof java.net.SocketTimeoutException) {
+                        fail("播放前检查超时，请重试");
+                        return;
+                    }
+                    fail("暂时无法确认会员状态，请重试");
+                });
             }
         });
     }
 
-    /** 复用电视端统一弹窗，由用户选择自有小程序或直接观看。 */
+    /** 支持直看的设备优先启动 TV 激励，其他设备保留扫码提示 */
     private void chooseChannel() {
         if (!current()) { cancel(); return; }
-        // 扫码既服务旧设备也是直看失败的兜底，缺少后台扫码位时不可直接放行。
-        if (!canScan) { fail("扫码广告尚未配置，请联系管理员"); return; }
-        AppDialog.Builder builder = new AppDialog.Builder(activity).setTitle("观看广告领取会员时长")
-                .setMessage("会员时长已结束，领取后继续播放");
-        if (canScan) builder.setPositiveButton("星汇助手扫码", (d, w) -> openCode());
-        if (canDirect) builder.setNeutralButton("TV 观看激励广告", (d, w) -> {
-                    Intent intent = new Intent().setClassName(activity, "com.pilipala.marcomovie.TvAdPreview")
-                            .putExtra("slot", 0).putExtra("playbackReward", true);
-                    if (intent.resolveActivity(activity.getPackageManager()) == null) {
-                        openCode(); return;
-                    }
+        // 两个广告位独立配置，启动直看不依赖微信渠道。
+        if (canDirect && android.os.Build.VERSION.SDK_INT >= 26) {
+            Intent intent = new Intent().setClassName(activity, "com.pilipala.marcomovie.TvAdPreview")
+                    .putExtra("slot", 0).putExtra("playbackReward", true)
+                    .putExtra("rewardItems", directItems).putExtra("dailyFull", dailyFull)
+                    .putExtra("rewardOwner", pendingMember);
+            // 新系统也能安装扫码包，显式 Intent 需向包管理器核实直看页是否实际存在。
+            if (activity.getPackageManager().resolveActivity(intent, 0) != null) {
+                try {
                     activity.startActivityForResult(intent, DIRECT_REQUEST);
-                });
-        dialog = builder.setNegativeButton("退出播放", (d, w) -> cancel())
+                } catch (ActivityNotFoundException | SecurityException unavailable) {
+                    fallbackToScan();
+                }
+                return;
+            }
+        }
+        if (!canScan) { fail("扫码广告尚未配置，请联系管理员"); return; }
+        dialog = new AppDialog.Builder(activity).setTitle("观看广告领取会员时长")
+                .setMessage("会员时长已结束，领取后继续播放")
+                .setPositiveButton("星汇助手扫码", (d, w) -> openCode())
+                .setNegativeButton("退出播放", (d, w) -> cancel())
+                .setOnCancelListener(d -> cancel()).show();
+    }
+
+    /** 直看失败时有扫码位才转扫码，缺少兜底渠道时等待用户选择 */
+    private void fallbackToScan() {
+        if (canScan) {
+            activity.toast("TV 广告暂不可用，已转为星汇助手扫码");
+            openCode();
+            return;
+        }
+        // 未展示广告不等于用户主动跳过，不能自动扣次或放行。
+        dialog = new AppDialog.Builder(activity).setTitle("TV 广告暂不可用")
+                .setMessage("暂时无法扫码观看，请重试 TV 广告或退出播放")
+                .setPositiveButton("重试直看", (d, w) -> chooseChannel())
+                .setNegativeButton("退出播放", (d, w) -> cancel())
                 .setOnCancelListener(d -> cancel()).show();
     }
 
@@ -177,18 +237,26 @@ final class TvRewardGate {
         });
     }
 
-    /** 返回提醒只展示额度，点击确认成功后才扣次并恢复播放。 */
+    /** 返回提醒只展示额度，点击确认成功后才扣次并恢复播放 */
     private void confirmSkip() {
         CmsAccountSession.enqueue(() -> {
             try {
-                int remaining = account.rewardRequest("GET", "quota", null).optInt("monthlyRemaining");
+                JSONObject quota = account.rewardRequest("GET", "quota", null);
+                int remaining = quota.optInt("monthlyRemaining");
                 activity.ui.post(() -> {
                     if (!current()) { cancel(); return; }
+                    // 日领取已满时继续直看会再次回到本提示，仅保留可用的月跳过与退出。
+                    dailyFull = quota.optInt("dailyRemaining", -1) == 0;
                     AppDialog.Builder builder = new AppDialog.Builder(activity).setTitle("当前是否不方便观看广告？")
-                            .setMessage(remaining > 0 ? "确认后消耗 1 次跳过机会，本月剩余 " + remaining + " 次" : "本月跳过次数已用完")
+                            .setMessage((dailyFull ? "今日领取次数已用完。" : "") +
+                                    (remaining > 0 ? "确认后消耗 1 次跳过机会，本月剩余 " + remaining + " 次" : "本月跳过次数已用完"))
                             .setNegativeButton("退出播放", (d, w) -> cancel())
-                            .setNeutralButton("继续观看", (d, w) -> { requestId = null; chooseChannel(); })
                             .setOnCancelListener(d -> cancel());
+                    if (!dailyFull) builder.setNeutralButton("继续观看", (d, w) -> {
+                        // 兜底扫码后继续使用原会话，避免重新进入刚刚失败的直看。
+                        if (sessionReady) openCode();
+                        else { requestId = null; chooseChannel(); }
+                    });
                     if (remaining > 0) builder.setPositiveButton("确认跳过", (d, w) -> skip());
                     dialog = builder.show();
                 });
@@ -208,17 +276,18 @@ final class TvRewardGate {
         });
     }
 
-    /** 直看页面仅在服务端确认到账后返回通过标记。 */
+    /** 直看成功只放行原账号的当前分集，扫码和主动跳过仍按服务端回执处理 */
     void onResult(int result, Intent data) {
         if (!current()) { cancel(); return; }
-        if (result == android.app.Activity.RESULT_OK && data != null && data.getBooleanExtra("rewardGranted", false)) admit();
-        else if (result == android.app.Activity.RESULT_OK && data != null && data.getBooleanExtra("scanFallback", false)) {
+        if (result != android.app.Activity.RESULT_OK || data == null) { cancel(); return; }
+        // 兼容旧广告页返回的到账结果，SDK 观看成功本身不授予会员权益。
+        if (data.getBooleanExtra("rewardWatched", false) || data.getBooleanExtra("rewardGranted", false)) {
+            admit();
+        } else if (data.getBooleanExtra("scanFallback", false)) {
             // 失败不属于主动跳过；保留原请求号，由服务端复用奖励记录，不扣月次数。
             requestId = data.getStringExtra("rewardRequestId");
-            activity.toast("TV 广告暂不可用，已转为星汇助手扫码");
-            openCode();
-        }
-        else if (result == android.app.Activity.RESULT_OK && data != null && data.hasExtra("skipRequestId")) {
+            fallbackToScan();
+        } else if (data.hasExtra("skipRequestId")) {
             requestId = data.getStringExtra("skipRequestId");
             confirmSkip();
         } else cancel();
@@ -241,11 +310,12 @@ final class TvRewardGate {
 
     private void fail(String message) { cancel(); activity.toast(message); }
 
-    /** 退出不发奖、不扣次，并停止可见页面的轮询。 */
+    /** 退出时清理渠道状态并停止可见页面的轮询 */
     private void cancel() {
         continuation = null;
+        directItems = null;
         requestId = null;
-        checking = false;
+        sessionReady = false;
         if (dialog != null) dialog.dismiss();
         dialog = null;
     }

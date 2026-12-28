@@ -9,6 +9,7 @@ import com.pilipala.wjcms.CmsNoticeConfig;
 import com.pilipala.wjcms.TvAdSlot;
 import java.io.IOException;
 import org.json.JSONException;
+import org.json.JSONObject;
 import android.view.Gravity;
 import android.view.View;
 import android.widget.FrameLayout;
@@ -32,10 +33,10 @@ public final class TvAdPreview extends Activity {
     private ApexAdxBanner banner;
     private ApexAdxNativeAd feed;
     private ApexAdxNativeData material;
-    private CmsAccountClient client;
     private CmsAccountSession session;
     private String userId;
-    private boolean confirming, closed;
+    private boolean watched, closed;
+    private long rewardExpiresAt;
     private String confirmation;
     private TvAdSlot slot;
     private boolean displayed, ended;
@@ -61,12 +62,21 @@ public final class TvAdPreview extends Activity {
         if (index < 0 || index >= TvAdSlot.Format.values().length) { unavailable("未知广告位"); return; }
         String origin = CmsNoticeConfig.origin(this);
         if (origin.isEmpty()) { unavailable("未配置 CMS 网关"); return; }
-        client = new CmsAccountClient(origin, null, null);
         session = CmsAccountScreen.session(this);
         status.setText("正在获取 CMS 广告位");
         CmsAccountSession.enqueue(() -> {
             try {
-                slot = TvAdSlot.fetch(session, index, true);
+                if (getIntent().getBooleanExtra("playbackReward", false)) {
+                    if (session == null || session.displayProfile() == null
+                            || !session.displayProfile().id.equals(getIntent().getStringExtra("rewardOwner"))) {
+                        runOnUiThread(this::finish);
+                        return;
+                    }
+                    org.json.JSONArray items = new org.json.JSONArray(getIntent().getStringExtra("rewardItems"));
+                    slot = TvAdSlot.select(new JSONObject().put("items", items), index);
+                } else {
+                    slot = TvAdSlot.fetch(session, index, true);
+                }
                 if (slot == null) { runOnUiThread(() -> unavailable("CMS 未启用此广告位或配置不完整")); return; }
                 slot.startTracking(session, getIntent().getBooleanExtra("playbackReward", false) ? "PlaybackReward" : "Preview");
                 if (slot.format == TvAdSlot.Format.Reward) {
@@ -75,9 +85,10 @@ public final class TvAdPreview extends Activity {
                         slot.report("Session", "SessionFailed", null);
                         runOnUiThread(() -> complete("请先进入电视首页登录会员账号")); return;
                     }
-                    userId = slot.begin(client, session);
-                    if (getIntent().getBooleanExtra("playbackReward", false)
-                            && session.rewardRequest("GET", "quota", null).optInt("dailyRemaining", -1) == 0) {
+                    // 与服务端创建的 15 分钟会话一致，重试不延长有效期。
+                    rewardExpiresAt = System.currentTimeMillis() + 15 * 60_000L;
+                    userId = slot.begin(session);
+                    if (getIntent().getBooleanExtra("dailyFull", false)) {
                         runOnUiThread(this::askSkip);
                         return;
                     }
@@ -132,19 +143,20 @@ public final class TvAdPreview extends Activity {
         }
     }
 
-    /** 结束广告页面，将实际领取结果交回调用方 */
+    /** 正式播放返回本次观看结果，联调预览单独展示服务端到账结果 */
     private void complete(String message) {
         if (isFinishing() || isDestroyed()) return;
         recordClose();
         status.removeCallbacks(timeout);
         setResult(RESULT_OK, new Intent().putExtra("result", message).putExtra("rewardGranted", granted)
+                .putExtra("rewardWatched", watched && getIntent().getBooleanExtra("playbackReward", false))
                 .putExtra("scanFallback", scanFallback).putExtra("rewardRequestId", slot == null ? null : slot.requestId));
         finish();
     }
 
-    /** 业务直看失败交回扫码入口；联调页仍展示原错误，不消耗主动跳过次数。 */
+    /** 业务直看失败交给播放入口决定是否转扫码，主动取消和联调预览不触发兜底 */
     private void unavailable(String message) {
-        scanFallback = getIntent().getBooleanExtra("playbackReward", false) && !granted;
+        scanFallback = getIntent().getBooleanExtra("playbackReward", false) && !granted && !returnRequested;
         complete(message);
     }
 
@@ -182,7 +194,7 @@ public final class TvAdPreview extends Activity {
         status.setText("");
     }
 
-    /** 预览激励视频，只有校验回调能改变本次结果 */
+    /** SDK 确认观看成功后立即恢复正片，会员领取交给账号队列 */
     private void loadReward() {
         ApexAdxRewardRequest request = new ApexAdxRewardRequest(slot.placementId, userId, null);
         reward = new ApexAdxReward(this, request, new ApexAdxRewardListener() {
@@ -199,22 +211,33 @@ public final class TvAdPreview extends Activity {
             @Override public void onVideoAdPlayEnd() { if (!ended) slot.event("PlayEnd"); }
             /** 点击由广告 SDK 处理 */
             @Override public void onVideoAdClicked() { if (!ended) slot.event("Click"); }
-            /** 在视频关闭前即可提交交易号，避免退出页面丢失确认。 */
+            /** 只接受一次有效激励，播放结束和关闭事件本身不放行 */
             @Override public void onVideoRewarded(String id, AdRewardVerify result) {
                 if (isFinishing() || isDestroyed() || ended) return;
-                if (result == null || !result.isReward() || id == null || id.isEmpty() || confirming) return;
+                if (result == null || !result.isReward() || id == null || id.trim().isEmpty() || watched) return;
+                watched = true;
                 slot.event("Reward");
-                confirming = true;
-                confirmReward(id, 0);
+                // 正式播放只等待 SDK 的有效观看通知，广告页退出后仍由原账号异步验奖。
+                if (getIntent().getBooleanExtra("playbackReward", false)) {
+                    session.confirmPlaybackReward(getIntent().getStringExtra("rewardOwner"), slot.requestId, id, rewardExpiresAt);
+                    complete("已完成观看");
+                    return;
+                }
+                confirmPreviewReward(id, 0);
             }
-            /** 关闭后汇报实际激励结果 */
+            /** 成功回调已交回播放任务，后到的关闭事件不能再触发跳过 */
             @Override public void onVideoAdClosed() {
+                if (ended || isFinishing() || isDestroyed()) return;
+                // 没有开始播放就被 SDK 关闭时，不能误提示用户消耗月跳过次数。
+                if (!displayed && !watched && !returnRequested) {
+                    fail("Show", "EmptyMaterial", null, "暂无可播放的广告");
+                    return;
+                }
                 recordClose();
                 closed = true;
-                if (!confirming && getIntent().getBooleanExtra("playbackReward", false)) askSkip();
-                else if (!confirming) complete("已关闭，未收到有效激励");
+                if (!watched && getIntent().getBooleanExtra("playbackReward", false)) askSkip();
+                else if (!watched) complete("已关闭，未收到有效激励");
                 else if (confirmation != null) complete(confirmation);
-                else status.setText("等待服务端确认奖励");
             }
             /** 处理加载失败 */
             @Override public void onVideoAdLoadError(ApexAdxError e, String pid) { failed("Load", e); }
@@ -224,21 +247,19 @@ public final class TvAdPreview extends Activity {
         reward.loadRewardAd();
     }
 
-    /** 厂商通知可能晚于客户端，重试同一交易，不阻塞账号工作线程。 */
-    private void confirmReward(String id, int attempt) {
+    /** 仅联调预览需要等到服务端响应后显示实际到账分钟数 */
+    private void confirmPreviewReward(String id, int attempt) {
         CmsAccountSession.enqueue(() -> {
             int minutes;
-            try { minutes = slot.confirm(client, session, id); }
+            try { minutes = session.confirmApex(slot.requestId, id); }
             catch (IOException unavailable) { minutes = -1; }
-            if (minutes > 0) {
-                session.clearPageAds();
-                session.rewardGranted();
-            }
+            if (minutes > 0) session.rewardGranted();
             final int value = minutes;
             runOnUiThread(() -> {
                 if (isFinishing() || isDestroyed()) return;
+                // 厂商回调可能晚到，联调页最多补查两次。
                 if (value <= 0 && attempt < 2) {
-                    status.postDelayed(() -> confirmReward(id, attempt + 1), 1200);
+                    status.postDelayed(() -> confirmPreviewReward(id, attempt + 1), 1200);
                     return;
                 }
                 granted = value > 0;
@@ -251,7 +272,8 @@ public final class TvAdPreview extends Activity {
 
     /** 正式播放入口按返回先询问，联调页维持原关闭行为。 */
     @Override public void onBackPressed() {
-        if (getIntent().getBooleanExtra("playbackReward", false) && !granted) {
+        if (isFinishing() || isDestroyed()) return;
+        if (getIntent().getBooleanExtra("playbackReward", false)) {
             returnRequested = true;
             if (userId != null) askSkip();
             else status.setText("正在准备领取记录，请稍候");

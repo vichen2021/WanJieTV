@@ -2,13 +2,14 @@ package com.pilipala.wjcms;
 
 import java.io.IOException;
 import java.security.SecureRandom;
-import java.util.concurrent.ExecutorService;
 import java.util.concurrent.Executors;
+import java.util.concurrent.ScheduledExecutorService;
+import java.util.concurrent.TimeUnit;
 import org.json.JSONObject;
 
 /** All operations for one origin run serially on the account worker. */
 public final class CmsAccountSession {
-    private static final ExecutorService WORKER = Executors.newSingleThreadExecutor();
+    private static final ScheduledExecutorService WORKER = Executors.newSingleThreadScheduledExecutor();
     public interface Store {
         String read(String name);
 
@@ -59,6 +60,7 @@ public final class CmsAccountSession {
 
     // 账号工作队列读写，启动只读本地，登录恢复后再刷新。Store 已按 CMS 地址隔离并加密。
     private static final String AD_CACHE = "tv_page_ads";
+    private static final String PENDING_REWARD = "tv_pending_reward";
     private int adVersion = -1;
     private volatile JSONObject pageAds;
     private volatile long adExpiresAt;
@@ -107,6 +109,59 @@ public final class CmsAccountSession {
         return authorized(token -> client.request(method, CmsAccountClient.ROOT + "member/rewarded-video/" + action, token, body, false));
     }
 
+    /** 正式直看与联调预览共用验奖接口，只有服务端到账才返回奖励分钟数 */
+    public int confirmApex(String requestId, String transaction) throws IOException {
+        JSONObject body = CmsAccountClient.fields("requestId", requestId, "transId", transaction);
+        JSONObject result = rewardRequest("POST", "apex/confirm", body);
+        return "completed".equals(result.optString("status")) ? result.optInt("rewardMinutes") : 0;
+    }
+
+    /** 在账号队列异步确认原交易，广告页销毁不影响验奖和资料刷新 */
+    public void confirmPlaybackReward(String owner, String requestId, String transaction, long expiresAt) {
+        enqueue(new Runnable() {
+            private int retries;
+
+            /** 延迟重试时重新核对账号，避免切换账号后提交上一位用户的交易 */
+            @Override public void run() {
+                if (display == null || !display.id.equals(owner) || System.currentTimeMillis() >= expiresAt) return;
+                try {
+                    // 首次提交前加密记录交易，进程中断后可在原有效期内补交。
+                    if (retries == 0) {
+                        store.write(PENDING_REWARD, CmsAccountClient.fields("owner", owner, "requestId", requestId,
+                                "transId", transaction, "expiresAt", Long.toString(expiresAt)).toString());
+                    }
+                    if (confirmApex(requestId, transaction) > 0) {
+                        // 前一笔的延迟回执不能清掉后续分集的新交易。
+                        JSONObject saved = pendingReward();
+                        if (saved != null && requestId.equals(saved.optString("requestId"))) store.write(PENDING_REWARD, "");
+                        rewardGranted();
+                        return;
+                    }
+                } catch (IOException unavailable) {
+                    // 网络中断与厂商通知晚到都沿用原交易补查，不再触发播放或扣次。
+                }
+                if (retries++ < 2) WORKER.schedule(this, 1200, TimeUnit.MILLISECONDS);
+            }
+        });
+    }
+
+    /** 仅允许原账号在会话有效期内继续验奖，跨进程重启仍可恢复。 */
+    private JSONObject pendingReward() {
+        if (display == null) return null;
+        String saved = store.read(PENDING_REWARD);
+        if (saved == null || saved.isEmpty()) return null;
+        try {
+            JSONObject record = new JSONObject(saved);
+            if (record.optLong("expiresAt") > System.currentTimeMillis()) {
+                return display.id.equals(record.optString("owner")) ? record : null;
+            }
+        } catch (org.json.JSONException invalid) {
+            // 旧记录损坏时按正常播放流程重新检查账号权益。
+        }
+        store.write(PENDING_REWARD, "");
+        return null;
+    }
+
     /** 到账后立即重读会员资料并清除旧广告权益。 */
     public void rewardGranted() {
         clearPageAds();
@@ -145,6 +200,12 @@ public final class CmsAccountSession {
             @Override public void run() {
                 try {
                     restoreOrRegister();
+                    // 重启后仅恢复未完成的会员验奖，不恢复上个进程的播放任务。
+                    JSONObject pending = pendingReward();
+                    if (pending != null) {
+                        confirmPlaybackReward(pending.optString("owner"), pending.optString("requestId"),
+                                pending.optString("transId"), pending.optLong("expiresAt"));
+                    }
                     if (adVersion >= 0) refreshPageAds();
                 } catch (IOException unavailable) {
                     // Interactive account actions remain available for retry.

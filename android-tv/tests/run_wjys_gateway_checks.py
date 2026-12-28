@@ -14,8 +14,18 @@ CLASSES = ('CmsNoticeClient', 'CmsAccountClient', 'CmsAccountSession', 'CmsAppSe
 JSON = ensure_json_jar()
 SOURCE = TESTS.parents[1] / 'shared/java/com/pilipala/source'
 with tempfile.TemporaryDirectory() as classes:
+    # 保留真实的账号队列和广告上报，只替换 JVM 测试进程没有的 Android 设备接口。
+    stubs = {
+        'Build': 'package android.os; public class Build { public static String MANUFACTURER="Android", MODEL="TV"; }',
+        'SystemClock': 'package android.os; public class SystemClock { public static long elapsedRealtime(){ return System.nanoTime()/1000000; } }',
+        'Log': 'package android.util; public class Log { public static int w(String k, String v){ throw new AssertionError(v); } }',
+        'Context': 'package android.content; public class Context { public Context getApplicationContext(){ return this; } }',
+        'TvBoxUse': 'package com.pilipala.wjcms; class TvBoxUse { static void onShow(android.content.Context a, String s){ throw new AssertionError(); } }',
+    }
+    for name, code in stubs.items():
+        (Path(classes) / (name + '.java')).write_text(code, encoding='utf-8')
     subprocess.run([JDK / 'bin' / ('javac' + EXE), '-encoding', 'UTF-8', '-d', classes,
-                    '-cp', JSON, SOURCE / 'Json.java', SOURCE / 'Warehouse.java',
+                    '-cp', JSON, *Path(classes).glob('*.java'), SOURCE / 'Json.java', SOURCE / 'Warehouse.java',
                     TV.parent / 'marcomovie/Cms.java', TV.parent / 'marcomovie/RequestScope.java',
                     *(TV / (name + '.java') for name in CLASSES), TESTS.parent / 'ads/java/com/pilipala/wjcms/TvAdSlot.java', TESTS / 'WjysGatewayChecks.java'], check=True)
     subprocess.run([JDK / 'bin' / ('java' + EXE), '-cp', os.pathsep.join((classes, str(JSON))), 'com.pilipala.wjcms.WjysGatewayChecks',
