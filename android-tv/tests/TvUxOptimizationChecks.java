@@ -1406,6 +1406,26 @@ public final class TvUxOptimizationChecks {
             });
             check(CrashReportStore.loadUnsubmittedReports(filesDir).isEmpty(),
                     "acknowledged playback feedback is not submitted again");
+            for (String phase : Arrays.asList("live-preview", "live-fullscreen", "live-catalog")) {
+                CrashReportStore.CrashReport live = new CrashReportStore.CrashReport();
+                live.kind = CrashReportStore.KIND_PLAYBACK;
+                live.id = phase;
+                live.timestampMs = System.currentTimeMillis();
+                live.summary = "直播测试台 · 线路 2";
+                live.stackTrace = "phase=" + phase + ", line=2, http_status=403 " + dirty;
+                CrashReportStore.saveReport(filesDir, live);
+                check(!CrashReportUploader.submit(filesDir, Arrays.asList(live), (title, content) -> {
+                    throw new java.io.IOException("offline");
+                }), "offline live feedback must remain pending");
+                List<CrashReportStore.CrashReport> retry = CrashReportStore.loadUnsubmittedReports(filesDir);
+                check(retry.size() == 1, "retry only the failed live feedback");
+                CrashReportUploader.submit(filesDir, retry, (title, content) ->
+                        check(title.startsWith("【TV 直播失败】") && title.contains("直播测试台")
+                                && content.contains(phase) && content.contains("line=2")
+                                && content.contains("http_status=403") && !content.contains("supersecret123")
+                                && !content.contains("pan.quark.example"), "sanitized live feedback " + phase));
+                check(CrashReportStore.loadUnsubmittedReports(filesDir).isEmpty(), "live feedback acknowledged");
+            }
         } finally {
             CrashReportStore.clearAll(tempDir.toFile());
             java.io.File sub = CrashReportStore.reportDir(tempDir.toFile());

@@ -4099,8 +4099,12 @@ final class PlaybackController {
                                                                             + what
                                                                                 + "）";
                                                                 // 自动换线和解码恢复均已耗尽，记录最终失败及真实 HTTP 状态。
+                                                            if ("live".equals(s.key)) {
+                                                                LiveController.reportLineFailure(a, s, v, ep, what, failMsg, mp);
+                                                            } else {
                                                                 CrashReportUploader.onPlaybackFailure(
                                                                         a, what, failMsg, mp.decoderDiagnostics().toString());
+                                                            }
                                                                 if (a.playerChrome != null) {
                                                                     a.playerChrome.setTerminalError(
                                                                             failMsg);
@@ -5003,7 +5007,11 @@ final class PlaybackController {
         JSONObject nextQ = qualities.optJSONObject(qIdx + 1);
         String nextUrl = nextQ != null ? nextQ.optString("url", "") : "";
         if (nextUrl.isEmpty()) return false;
+        if ("live".equals(s.key)) {
+            LiveController.reportLineFailure(a, s, v, ep, 0, "当前线路失败，自动换线", a.player);
+        }
         try {
+            if (nextQ.has("liveLine")) ep.media.put("liveLine", nextQ.optInt("liveLine"));
             ep.media.put("_qualityIdx", qIdx + 1);
             ep.media.remove("_softwareFallback");
             ep.media.remove("_systemFallback");

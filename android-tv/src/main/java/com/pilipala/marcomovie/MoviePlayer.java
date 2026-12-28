@@ -259,6 +259,7 @@ public class MoviePlayer {
     private volatile RequestScope probeScope;
     private long prepareStarted, firstFrameMs = -1;
     private String lastError = "";
+    private String lastErrorCause = "";
     private String videoDecoder = "", audioDecoder = "";
     private final VideoDecoderInitFailure videoInitFailure = new VideoDecoderInitFailure();
     private final DecoderStartupStall decoderStartupStall = new DecoderStartupStall();
@@ -967,7 +968,8 @@ public class MoviePlayer {
                                     lastTlsError = PlaybackFailure.isTlsError(error);
                                     for (Throwable cause = error;
                                             cause != null;
-                                            cause = cause.getCause())
+                                            cause = cause.getCause()) {
+                                        lastErrorCause = cause.getClass().getSimpleName();
                                         if (cause
                                                 instanceof
                                                 androidx.media3.datasource.HttpDataSource
@@ -979,6 +981,7 @@ public class MoviePlayer {
                                                             .responseCode;
                                             break;
                                         }
+                                    }
                                     if (errorListener != null)
                                         errorListener.onError(MoviePlayer.this, error.errorCode, 0);
                                 }
@@ -2070,6 +2073,7 @@ public class MoviePlayer {
                                     // 保留 HTTP 状态，避免仅凭播放器错误码将源站拒绝误判为解码失败。
                                     .put("http_status", lastHttpStatus)
                                     .put("error_name", lastError)
+                                    .put("error_cause", lastErrorCause)
                                     .put("tls_error", lastTlsError);
                     if (!videoInitFailure.name.isEmpty()) {
                         info.put("video_init_failed_decoder", videoInitFailure.name)

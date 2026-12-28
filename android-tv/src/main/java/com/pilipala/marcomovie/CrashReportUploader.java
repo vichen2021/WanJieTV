@@ -70,6 +70,9 @@ final class CrashReportUploader {
             if (CrashReportStore.KIND_PLAYBACK.equals(report.kind)) category = "播放失败";
             String title = "【TV " + category + "】" + report.appVersion + " · " + report.kindLabel()
                     + " · " + report.deviceModel;
+            if (CrashReportStore.KIND_PLAYBACK.equals(report.kind) && report.stackTrace.startsWith("phase=live-")) {
+                title = "【TV 直播失败】" + report.appVersion + " · " + report.deviceModel + " · " + report.summary;
+            }
             try {
                 // CMS 标题上限 100 字符，详情保留完整设备信息及脱敏异常堆栈。
                 feedback.send(title.substring(0, Math.min(title.length(), 100)), CrashReportStore.formatReport(report));

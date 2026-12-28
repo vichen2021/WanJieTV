@@ -695,6 +695,7 @@ final class LiveController {
         ep.headers.putAll(chosen.headers);
         try {
             ep.media.put("live", true);
+            ep.media.put("liveLine", channel.streams.indexOf(chosen) + 1);
             ep.media.put("livePreferHighQuality", preferHq);
             int playerType = resolveLivePlayerType(source, channel, chosen);
             if (playerType > 0) {
@@ -717,6 +718,7 @@ final class LiveController {
                     if (!isDirectExoLiveUrl(candUrl)) continue;
                     if (cand == chosen) activeQualityIdx = qualities.length();
                     org.json.JSONObject qObj = new org.json.JSONObject();
+                    qObj.put("liveLine", i + 1);
                     qObj.put("name", i < displayLabels.length ? displayLabels[i] : "线路 " + (i + 1));
                     qObj.put(
                             "url",
@@ -751,6 +753,16 @@ final class LiveController {
             return;
         }
         openLivePlayerScreen(a, site, video, ep);
+    }
+
+    static void reportLineFailure(MainActivity a, Cms.Site site, Cms.Video video, Cms.Episode ep,
+            int code, String reason, MoviePlayer player) {
+        if (a.privateMode) return;
+        int line = ep.media.optInt("liveLine", ep.media.optInt("_qualityIdx", 0) + 1);
+        CrashReportUploader.onPlaybackFailure(a, code,
+                "直播全屏 · " + video.title + " · 线路 " + line + " · " + reason,
+                "phase=live-fullscreen, channel=" + video.title + ", line=" + line
+                        + (player == null ? "" : "\n" + player.decoderDiagnostics()), site, video);
     }
 
     private static void openLivePlayerScreen(
@@ -841,6 +853,8 @@ final class LiveController {
                                             || resolveSerial != a.playbackResolveSerial) return;
                                     if (!PlaybackController.tryAdvanceQualityOrLiveStream(
                                             a, ticket, site, video, ep)) {
+                                        reportLineFailure(a, site, video, ep, 0,
+                                                "Emby 直播打开失败 " + ex.getClass().getSimpleName(), null);
                                         a.toast("Emby 直播打开失败：" + a.message(ex));
                                     }
                                 });

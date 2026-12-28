@@ -643,6 +643,20 @@ public final class R6NavLiveChecks {
                 "LiveController.liveKey uses OK for channel drawer and LEFT/RIGHT for lines");
 
         String liveScreenSrc = readSrc("TvV17LiveScreen.java");
+        check(liveScreenSrc.contains("phase=live-catalog") && liveCtrlSrc.contains("phase=live-fullscreen")
+                        && readSrc("CrashReportUploader.java").contains("【TV 直播失败】"),
+                "Live catalog and fullscreen failures have dedicated feedback titles");
+        String playbackSrc = readSrc("PlaybackController.java");
+        check(playbackSrc.contains("LiveController.reportLineFailure(a, s, v, ep, what")
+                        && playbackSrc.indexOf("当前线路失败，自动换线") >= 0
+                        && playbackSrc.indexOf("当前线路失败，自动换线") < playbackSrc.indexOf("nextQ.has(\"liveLine\")"),
+                "Report the original fullscreen line before advancing");
+        check(liveScreenSrc.contains("if (!host.privateMode)")
+                        && liveScreenSrc.contains("phase=live-preview")
+                        && liveScreenSrc.contains("player.decoderDiagnostics()")
+                        && liveScreenSrc.contains("failLine(what, p.getFailureMessage(what))")
+                        && liveScreenSrc.contains("failLine(0, \"首帧超时 15s\")"),
+                "Live preview reports line errors and first-frame timeouts with decoder diagnostics");
         int focusListenerStart = drawerSrc.indexOf("pill.setOnFocusChangeListener(");
         int focusListenerEnd = drawerSrc.indexOf("pill.setOnKeyListener(", focusListenerStart);
         String focusListenerBody =

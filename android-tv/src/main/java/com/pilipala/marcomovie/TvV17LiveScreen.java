@@ -573,6 +573,8 @@ final class TvV17LiveScreen {
             } catch (Exception error) {
                 a.ui.post(() -> {
                     if (serial != loadSerial || ticket != a.generation || a.isFinishing()) return;
+                    CrashReportUploader.onPlaybackFailure(a, 0, "读取直播源失败",
+                            "phase=live-catalog, source=" + source.name + ", error=" + error.getClass().getSimpleName());
                     if (inspectedChannel == null) preview.status.setText("读取直播源失败，按确认键刷新或切换直播源");
                     a.toast("读取直播源失败：" + a.message(error));
                 });
@@ -610,7 +612,7 @@ final class TvV17LiveScreen {
         private MoviePlayer player;
         private android.view.Surface surface;
         private final Runnable tune = this::startLine;
-        private final Runnable timeout = this::nextLine;
+        private final Runnable timeout = () -> failLine(0, "首帧超时 15s");
 
         LivePreview(MainActivity host, TextView status, TextView quality) {
             super(host);
@@ -657,7 +659,7 @@ final class TvV17LiveScreen {
             String url = LiveQualityPolicy.rewriteMulticastUrl(stream.url,
                     host.prefs.getString(Prefs.LIVE_UDPXY_URL, ""));
             if (LiveQualityPolicy.isMulticastUrl(url) || !LiveController.isDirectExoLiveUrl(url)) {
-                nextLine();
+                failLine(0, "预览不支持此线路");
                 return;
             }
             status.setText("正在连接直播…");
@@ -682,18 +684,30 @@ final class TvV17LiveScreen {
                     setTransform(fit);
                 });
                 player.setOnErrorListener((p, what, extra) -> {
-                    if (player == p) post(timeout);
+                    post(() -> {
+                        if (player == p) failLine(what, p.getFailureMessage(what));
+                    });
                     return true;
                 });
-                player.setOnCompletionListener(p -> { if (player == p) post(timeout); });
+                player.setOnCompletionListener(p -> post(() -> {
+                    if (player == p) failLine(0, "直播流结束");
+                }));
                 postDelayed(timeout, 15000);
                 player.prepareAsync();
             } catch (Exception failure) {
-                nextLine();
+                failLine(0, "初始化失败 " + failure.getClass().getSimpleName());
             }
         }
 
-        private void nextLine() {
+        private void failLine(int code, String reason) {
+            if (!host.privateMode) {
+                CrashReportUploader.onPlaybackFailure(host, code, "直播预览 · " + channel.name
+                                + " · 线路 " + (line + 1) + " · " + reason,
+                        "phase=live-preview, channel=" + channel.name
+                                + ", source=" + (host.liveSession == null ? "" : host.liveSession.source.name)
+                                + ", line=" + (line + 1) + "/" + channel.streams.size()
+                                + (player == null ? "" : "\n" + player.decoderDiagnostics()));
+            }
             stop();
             line++;
             post(tune);
