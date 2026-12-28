@@ -148,6 +148,7 @@ public final class LiveCatalog {
         }
     }
 
+    /** 从 TVBox 文档提取可选择的订阅、内嵌频道及旧版目录 */
     public static List<Source> sources(String configJson, String origin) throws Exception {
         if (configJson == null || configJson.length() > MAX_BYTES)
             throw new IOException("直播配置为空或超过大小限制");
@@ -159,6 +160,7 @@ public final class LiveCatalog {
         JSONArray list =
                 value instanceof JSONArray ? (JSONArray) value : new JSONArray().put(value);
         List<Source> out = new ArrayList<>();
+        // 按下发顺序保留各来源及其独立的请求参数。
         for (int i = 0; i < list.length(); i++) {
             Object item = list.opt(i);
             Source s = new Source();
@@ -168,7 +170,9 @@ public final class LiveCatalog {
                 s.url = resolve(origin, (String) item);
             } else if (item instanceof JSONObject) {
                 JSONObject j = (JSONObject) item;
-                s.name = j.optString("name", "直播 " + (i + 1));
+                // 兼容手动导入的草稿及使用 group 命名的旧 TVBox 频道组。
+                if (!j.optBoolean("enabled", true)) continue;
+                s.name = j.optString("name", j.optString("group", "直播 " + (i + 1)));
                 s.origin = j.optString("_mmLiveBase", s.origin);
                 s.owner = j.optString("_mmLiveOwner", s.owner);
                 if (s.owner.trim().isEmpty()) s.owner = "当前订阅";
@@ -179,6 +183,7 @@ public final class LiveCatalog {
                 s.options.putAll(attributes(j));
                 s.options.remove("_mmLiveOwner");
                 s.options.remove("_mmLiveBase");
+                // 沿用来源自带的请求头，直播目录和播放线路共用这组默认值。
                 copyHeaders(s.headers, j.opt("headers"));
                 copyHeaders(s.headers, j.opt("header"));
                 header(s.headers, "User-Agent", j.optString("ua", ""));
@@ -188,7 +193,7 @@ public final class LiveCatalog {
                 s.timeoutMs = Math.max(1000, Math.min(30000, seconds * 1000));
                 s.url = resolve(s.origin, j.optString("url", ""));
                 if (!j.optString("api", "").trim().isEmpty()) {
-                    // liveContent owns this argument; it may be an opaque ID, not a URL.
+                    // 旧版插件的 liveContent 参数也可能是标识，不能强行解析成地址。
                     s.url = j.optString("url", "");
                     JSONObject definition = new JSONObject(j.toString());
                     String identity = s.origin + "\n" + i + "\n" + j.toString();
@@ -203,6 +208,7 @@ public final class LiveCatalog {
                                 root instanceof JSONObject
                                         ? ((JSONObject) root).optString("spider", "")
                                         : "");
+                    // 复用站点解析以继承插件声明，并按订阅源解析相对扩展路径。
                     s.plugin =
                             Cms.parseConfig(
                                             new JSONObject()
@@ -217,9 +223,10 @@ public final class LiveCatalog {
                             s.plugin.ext = Cms.resolve(s.origin, ext);
                     }
                 }
-                if (j.has("groups") || j.has("channels")) {
+                // 部分 OK 影视目录使用单数 channel，含义与 channels 一致。
+                if (j.has("groups") || j.has("channels") || j.has("channel")) {
                     JSONArray groups = j.optJSONArray("groups"),
-                            channels = j.optJSONArray("channels");
+                            channels = j.optJSONArray(j.has("channels") ? "channels" : "channel");
                     if (s.plugin == null
                             || (groups != null && groups.length() > 0)
                             || (channels != null && channels.length() > 0)) s.inline = j;
@@ -247,14 +254,29 @@ public final class LiveCatalog {
         return load(source, null);
     }
 
+    /** 加载单个来源，并将 TVBox 声明的 XMLTV 地址交给现有节目单流程 */
     public static Catalog load(Source source, PluginLoader loader) throws Exception {
-        if (source.inline != null)
-            return parse(source.inline.toString(), source.origin, source.headers);
-        if (source.plugin != null) {
+        Catalog catalog;
+        // 各类来源共用相同的节目单优先级，避免远程订阅丢失外层 epg。
+        if (source.inline != null) {
+            catalog = parse(source.inline.toString(), source.origin, source.headers);
+        } else if (source.plugin != null) {
             if (loader == null) throw new IOException("此直播目录需要来源扩展引擎");
-            return parse(loader.load(source.plugin, source.url), source.origin, source.headers);
+            catalog = parse(loader.load(source.plugin, source.url), source.origin, source.headers);
+        } else {
+            catalog = loadDirectory(source);
         }
+        // 用户手填值仍由 LiveEpgService 优先使用，按频道查询的模板不能作为 XMLTV 下载。
+        String epg = source.options.get("epg");
+        if (epg != null && !epg.contains("{") && Cms.isHttp(epg.trim()))
+            catalog.options.put("x-tvg-url", epg.trim());
+        return catalog;
+    }
+
+    /** 读取本地或 HTTP(S) 直播目录，沿用单个来源的超时和跨域请求头规则 */
+    private static Catalog loadDirectory(Source source) throws Exception {
         String sourceUrl = liveDirectoryUrl(source.url, source.origin);
+        // 本地导入保持使用文件位置解析相对地址。
         if (sourceUrl != null && sourceUrl.startsWith("file://")) {
             File localFile = new File(URI.create(sourceUrl));
             try (InputStream in = new FileInputStream(localFile)) {
@@ -266,6 +288,7 @@ public final class LiveCatalog {
         long deadline = System.nanoTime() + source.timeoutMs * 1000000L;
         Map<String, String> requestHeaders = new LinkedHashMap<>(source.headers);
         boolean forceDirect = false;
+        // 重定向和代理重试共同使用原始时间预算。
         for (int hop = 0; hop < 6; hop++) {
             long remaining = (deadline - System.nanoTime()) / 1000000L;
             if (remaining <= 0) throw new SocketTimeoutException("直播列表请求超时");
@@ -296,6 +319,7 @@ public final class LiveCatalog {
                     hop--;
                     continue;
                 }
+                // 跨域跳转时不向新主机转发认证信息。
                 if (status == 301
                         || status == 302
                         || status == 303
@@ -322,6 +346,7 @@ public final class LiveCatalog {
                 if ("gzip".equalsIgnoreCase(connection.getContentEncoding()))
                     input = new GZIPInputStream(input);
                 byte[] bytes;
+                // 解压后再限制目录大小，防止超大清单占满电视内存。
                 try (InputStream in = input;
                         ByteArrayOutputStream out = new ByteArrayOutputStream()) {
                     byte[] buffer = new byte[8192];
@@ -500,9 +525,11 @@ public final class LiveCatalog {
         return out;
     }
 
+    /** 按 TVBox 或 OK 影视分组解析频道、节目单标识和备选线路 */
     private static void parseJson(
             Object item, String group, Catalog out, Map<String, String> inherited, int depth)
             throws Exception {
+        // 同一递归入口兼容分组数组和嵌套频道对象。
         if (depth > 8) throw new IOException("直播分组层级过深");
         if (item instanceof JSONArray) {
             JSONArray a = (JSONArray) item;
@@ -519,6 +546,7 @@ public final class LiveCatalog {
         header(headers, "User-Agent", j.optString("ua", ""));
         header(headers, "Referer", j.optString("referer", ""));
         header(headers, "Origin", j.optString("origin", ""));
+        // 目录级参数向下继承，频道级参数可以覆盖。
         if (j.has("lives")) {
             parseJson(j.opt("lives"), group, out, headers, depth + 1);
             return;
@@ -527,9 +555,9 @@ public final class LiveCatalog {
             parseJson(j.opt("groups"), group, out, headers, depth + 1);
             return;
         }
-        if (j.has("channels")) {
+        if (j.has("channels") || j.has("channel")) {
             parseJson(
-                    j.opt("channels"),
+                    j.opt(j.has("channels") ? "channels" : "channel"),
                     j.optString("name", j.optString("group", group)),
                     out,
                     headers,
@@ -539,10 +567,14 @@ public final class LiveCatalog {
         Channel channel = new Channel();
         channel.name = j.optString("name", j.optString("title", "未命名频道"));
         channel.logo = resolve(out.origin, j.optString("logo", j.optString("tvg-logo", "")));
-        channel.id = j.optString("id", j.optString("tvg-id", ""));
+        // 将 JSON 驼峰字段映射到 M3U 使用的 XMLTV 匹配键。
+        channel.id = j.optString("id", j.optString("tvg-id", j.optString("tvgId", "")));
         channel.options.putAll(attributes(j));
+        if (!channel.options.containsKey("tvg-name") && j.has("tvgName"))
+            channel.options.put("tvg-name", j.optString("tvgName"));
         Object urls = j.has("urls") ? j.opt("urls") : j.opt("url");
         JSONArray a = urls instanceof JSONArray ? (JSONArray) urls : new JSONArray().put(urls);
+        // 多线路对象可单独指定标签和请求头。
         for (int i = 0; i < a.length(); i++) {
             Object u = a.opt(i);
             if (u == null || u == JSONObject.NULL) continue;
@@ -836,10 +868,11 @@ public final class LiveCatalog {
         throw new IOException("直播目录 ext 必须指向 HTTP(S) 或本地包内的列表");
     }
 
-    /** Split directory placeholders from ordinary inline channels without discarding either. */
+    /** 将旧版目录占位符和普通内嵌频道分离，两类内容均予保留 */
     private static Object separateDirectories(
             Object item, Source parent, List<Source> directories, int depth) throws Exception {
         if (depth > 8) throw new IOException("直播分组层级过深");
+        // 保留频道原顺序，已独立提取的目录不再作为播放地址。
         if (item instanceof JSONArray) {
             JSONArray remaining = new JSONArray();
             JSONArray items = (JSONArray) item;
@@ -852,6 +885,7 @@ public final class LiveCatalog {
         if (!(item instanceof JSONObject)) return item;
         JSONObject object = new JSONObject(item.toString());
         Source scoped = new Source();
+        // 分组可覆盖上层来源的节目单、请求头及超时，未声明的参数继续继承。
         scoped.name = object.optString("name", object.optString("group", parent.name));
         scoped.origin = parent.origin;
         scoped.owner = parent.owner;
@@ -868,8 +902,9 @@ public final class LiveCatalog {
         header(scoped.headers, "User-Agent", object.optString("ua", ""));
         header(scoped.headers, "Referer", object.optString("referer", ""));
         header(scoped.headers, "Origin", object.optString("origin", ""));
-        String children =
-                object.has("groups") ? "groups" : object.has("channels") ? "channels" : "";
+        // 单数 channel 也可能包含目录占位符，与实际播放解析使用相同的分组规则。
+        String children = object.has("groups") ? "groups"
+                : object.has("channels") ? "channels" : object.has("channel") ? "channel" : "";
         if (!children.isEmpty()) {
             Object remaining =
                     separateDirectories(object.opt(children), scoped, directories, depth + 1);
@@ -882,6 +917,7 @@ public final class LiveCatalog {
                 urls instanceof JSONArray ? (JSONArray) urls : new JSONArray().put(urls);
         JSONArray remaining = new JSONArray();
         boolean extracted = false;
+        // 混合线路只抽取符合直播目录协议的地址。
         for (int i = 0; i < entries.length(); i++) {
             Object entry = entries.opt(i);
             String url =

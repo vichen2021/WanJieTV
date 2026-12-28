@@ -139,22 +139,26 @@ public final class CmsAppServices {
     }
 
     public void initializeInBackground(final PublishedConfiguration receiver) {
-        initializeInBackground(null, receiver);
+        initializeInBackground(null, receiver, null);
     }
 
-    /** 启动策略先交给界面，片源请求失败或延迟不影响强更和公告。 */
+    /** 先交付启动策略，主动刷新失败时通知界面继续使用已有内容 */
     public void initializeInBackground(final java.util.function.Consumer<Init> onInit,
-            final PublishedConfiguration receiver) {
-        if (client.originKey().isEmpty()) return;
+            final PublishedConfiguration receiver, final Runnable onUnavailable) {
+        if (client.originKey().isEmpty()) {
+            if (onUnavailable != null) onUnavailable.run();
+            return;
+        }
         STARTUP.execute(new Runnable() {
             @Override public void run() {
                 try {
+                    // 片源请求失败或延迟不影响强更和公告。
                     Init info = initialization();
                     if (onInit != null) onInit.accept(info);
                     if (receiver != null && !info.officialConfig.isEmpty())
                         receiver.received(info.officialConfig, client.fetchPublishedConfig(info.officialConfig));
                 } catch (IOException unavailable) {
-                    // Explicit navigation and version actions can still retry independently.
+                    if (onUnavailable != null) onUnavailable.run();
                 }
             }
         });

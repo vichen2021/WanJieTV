@@ -338,7 +338,7 @@ final class TvV17LiveScreen {
                             "分组管理", "v17-live-manage-groups", this::showGroupManagerDialog));
             addHeaderPill(
                     header,
-                    headerActionPill("刷新", "v17-live-refresh", () -> loadActiveSource(true)));
+                    headerActionPill("刷新", "v17-live-refresh", this::refreshSources));
             addHeaderPill(
                     header,
                     headerActionPill(
@@ -389,6 +389,7 @@ final class TvV17LiveScreen {
         return pill;
     }
 
+    /** 从空状态也可以直接拉取后台刚发布的频道，无须重启或手动导入 */
     private void buildEmptyState(LinearLayout shell) {
         FrameLayout centerHost = new FrameLayout(a);
         LinearLayout card = a.vertical();
@@ -406,9 +407,13 @@ final class TvV17LiveScreen {
         card.addView(heading);
         a.gap(card, 8);
 
+        // 隐私空间和未配置官方服务的安装仍只提供本地导入。
+        boolean official = !a.privateMode && CmsLibraryScreen.enabled(a);
         TextView sub =
                 a.text(
-                        "支持导入多份 M3U、TXT (#genre#) 与 JSON 直播源，自动聚合同名频道、支持 IPv6 优选、udpxy 组播转单播与 XMLTV 实时节目单。",
+                        official
+                                ? "刷新以获取最新的电视直播源，也可以自行导入 M3U、TXT（#genre#）或 JSON 频道列表。"
+                                : "支持导入多份 M3U、TXT (#genre#) 与 JSON 直播源，自动聚合同名频道、支持 IPv6 优选、udpxy 组播转单播与 XMLTV 实时节目单。",
                         14,
                         TvV17Theme.MUTED);
         sub.setGravity(Gravity.CENTER);
@@ -416,17 +421,43 @@ final class TvV17LiveScreen {
         card.addView(sub);
         a.gap(card, 22);
 
+        // 两个动作并排，保留原导入按钮的遥控器标识。
+        LinearLayout actions = a.row();
         Button importBtn =
                 a.navButton(
                         "＋ 导入电视直播源",
                         "v17-live-empty-import",
                         () -> SourceController.showLiveImportDialog(a));
         importBtn.setPadding(a.dp(28), a.dp(12), a.dp(28), a.dp(12));
-        card.addView(importBtn, new LinearLayout.LayoutParams(-2, -2));
+        if (official) {
+            Button refreshBtn = a.navButton("刷新直播源", "v17-live-refresh", this::refreshSources);
+            refreshBtn.setPadding(a.dp(28), a.dp(12), a.dp(28), a.dp(12));
+            LinearLayout.LayoutParams lp = new LinearLayout.LayoutParams(-2, -2);
+            lp.rightMargin = a.dp(12);
+            actions.addView(refreshBtn, lp);
+        }
+        actions.addView(importBtn, new LinearLayout.LayoutParams(-2, -2));
+        card.addView(actions, new LinearLayout.LayoutParams(-2, -2));
 
         centerHost.addView(card, new FrameLayout.LayoutParams(a.dp(560), -2, Gravity.CENTER));
         shell.addView(centerHost, new LinearLayout.LayoutParams(-1, 0, 1f));
-        a.ui.post(importBtn::requestFocus);
+        a.ui.post(actions.getChildAt(0)::requestFocus);
+    }
+
+    /** 刷新时先更新官方目录，再沿用已有的频道聚合和加载流程 */
+    private void refreshSources() {
+        if (a.privateMode || !CmsLibraryScreen.enabled(a)) {
+            loadActiveSource(true);
+            return;
+        }
+        // 成功后由官方配置回调重绘当前页，避免对同一份远程目录请求两次。
+        int ticket = a.generation;
+        a.toast("正在刷新直播源…");
+        a.reloadOfficialContent(() -> {
+            if (ticket != a.generation || a.isFinishing() || a.isDestroyed()) return;
+            a.toast("未能更新官方直播源，已保留原有配置");
+            loadActiveSource(true);
+        });
     }
 
     private void buildSplitBody(LinearLayout shell) {

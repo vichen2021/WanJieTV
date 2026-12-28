@@ -96,12 +96,16 @@ final class LiveController {
                 .toString();
     }
 
+    /** 汇集当前空间的电视直播、手动导入和 Emby 来源，保留本机的停用偏好 */
     static List<LiveCatalog.Source> rawSourcesFor(MainActivity a) {
         if (a == null) return java.util.Collections.emptyList();
-        String raw = a.config != null ? a.config.raw : "";
+        // 用户可能在官方配置返回前已从首页切到直播页，此时首页尚未更新 a.config。
+        Cms.Config config = !a.privateMode && a.officialConfig != null && CmsLibraryScreen.enabled(a)
+                ? a.officialConfig : a.config;
+        String raw = config != null ? config.raw : "";
         String origin =
-                a.config != null && a.config.origin != null && !a.config.origin.isEmpty()
-                        ? a.config.origin
+                config != null && config.origin != null && !config.origin.isEmpty()
+                        ? config.origin
                         : a.configOrigin;
         String customJson = a.prefs != null ? a.prefs.getString(Prefs.LIVE_SOURCES_JSON, "") : "";
         String customUrl = a.prefs != null ? a.prefs.getString(Prefs.LIVE_URL, "") : "";
@@ -109,6 +113,7 @@ final class LiveController {
         List<LiveCatalog.Source> out =
                 new java.util.ArrayList<>(
                         LiveCatalog.sourcesFor(raw, origin, customJson, customUrl, customName));
+        // 服务端新增来源不应重新打开用户手动停用的订阅。
         if (a.prefs != null && a.prefs.contains(Prefs.TV_DISABLED_LIVE_FEEDS)) {
             java.util.Set<String> disabled =
                     a.prefs.getStringSet(
@@ -117,6 +122,7 @@ final class LiveController {
                 if (disabled.contains(liveFeedId(it.next()))) it.remove();
             }
         }
+        // Emby 按本机已配置的账号去重，保持独立于官方直播订阅的登录上下文。
         if (a.config != null && a.config.sites != null) {
             java.util.Set<String> seenEmby = new java.util.HashSet<>();
             int insertPos = 0;

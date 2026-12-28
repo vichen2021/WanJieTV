@@ -1098,10 +1098,13 @@ public final class Cms {
         return parseConfig(text, origin, null);
     }
 
-    // A merge consumes both the typed config and its decoded source object. Return that same
-    // object for this one call without retaining multi-megabyte arbitrary fields in Cms.Config.
+    /**
+     * 解析点播与直播配置，合并订阅时通过 sourceObject 返回本次解码的原始对象，
+     * 避免在 Cms.Config 长期持有大体积扩展字段
+     */
     static Config parseConfig(String text, String origin, JSONObject[] sourceObject)
             throws Exception {
+        // 先限制配置体积，非标准封装沿用既有的识别顺序。
         if (configExceedsLimit(text)) {
             throw new IOException("配置超过 16 MB 限制");
         }
@@ -1122,6 +1125,7 @@ public final class Cms {
                 } catch (Exception ignored) {
                 }
             }
+            // 兼容旧订阅的十六进制封装，识别失败仍按原始内容继续解析。
             String compactHex = trimmed.replaceAll("\\s+", "");
             if (compactHex.startsWith("2423")
                     && compactHex.length() > 36
@@ -1139,6 +1143,7 @@ public final class Cms {
         if (isHtml(trimmed)) {
             throw new IOException("地址返回的是网页而不是配置（可能需要登录或被拦截）");
         }
+        // 直接导入的远程 M3U 或 TXT 只记录目录地址，交由直播页读取频道。
         if (!trimmed.startsWith("{") && !trimmed.startsWith("[")) {
             if (origin != null
                     && isHttp(origin)
@@ -1161,6 +1166,7 @@ public final class Cms {
                 trimmed = synthetic.toString();
                 text = trimmed;
             } else if (looksLikeDrpyRule(trimmed) && (origin == null || origin.isEmpty())) {
+                // 非直播的本地规则沿用原来的单站点导入方式。
                 JSONObject rule =
                         new JSONObject()
                                 .put("key", "drpy_" + Math.abs(trimmed.hashCode()))
@@ -1187,6 +1193,7 @@ public final class Cms {
                 JSONObject synth = new JSONObject().put("sites", new JSONArray().put(siteObj));
                 return parseConfig(synth.toString(), origin, sourceObject);
             } else if (looksLikePySpider(trimmed, origin)) {
+                // 保留远程脚本的来源，粘贴的文本则作为本地扩展传入。
                 String title = extractScriptTitle(trimmed, origin, "PY");
                 JSONObject siteObj = new JSONObject();
                 siteObj.put(
@@ -1209,6 +1216,7 @@ public final class Cms {
                 return parseConfig(synth.toString(), origin, sourceObject);
             }
         }
+        // 先区分独立站点数组和完整配置，避免把频道数组当作点播站点。
         String json = withoutComments(trimmed);
         JSONObject root;
         boolean arrayInput = json.trim().startsWith("[");
@@ -1231,6 +1239,7 @@ public final class Cms {
                 && !optSafeString(root, "api", "").trim().isEmpty()) {
             sites = new JSONArray().put(root);
         }
+        // 仓库中的订阅可能指向仅直播配置，需要按叶子文档判断站点类型。
         if (Warehouse.isCatalog(root)) {
             String resolved =
                     Warehouse.resolve(
@@ -1241,9 +1250,11 @@ public final class Cms {
                             (raw, base) -> parseConfig(raw, base));
             return parseConfig(resolved, origin, sourceObject);
         }
-        if ((sites == null || sites.length() == 0)
-                && root.optJSONArray("lives") != null
-                && root.optJSONArray("lives").length() > 0) {
+        // 仅直播环境撤下最后一个源后，官方空目录仍是有效发布，允许电视回到可刷新的空页。
+        JSONArray liveSources = root.optJSONArray("lives");
+        if ((sites == null || sites.length() == 0) && liveSources != null
+                && (liveSources.length() > 0
+                        || (origin != null && origin.endsWith("/cinema/tvbox/official/android-tv/config")))) {
             sites = new JSONArray();
             sites.put(
                     new JSONObject()

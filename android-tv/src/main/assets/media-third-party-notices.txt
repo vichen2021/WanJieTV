@@ -1,10 +1,10 @@
 Marco Movie - Media playback dependency licenses and notices
 
-Pinned Media3 runtime dependencies, updated 2026-12-06.
+Pinned Media3 runtime dependencies, updated 2026-12-28.
 These libraries are distributed unmodified; the Marco Movie adapter is independent.
 
 Video decoder JNI adapters (TV, armeabi-v7a)
-- libmarco_vpx_media3.so and libmarco_gav1_media3.so are built from the Apache-2.0 AndroidX Media3 1.5.1 VP9 and AV1 JNI sources. Marco Movie changes the decoderPrivate field descriptor and JNI accessors from int to long for the Media3 1.10.0 output buffer.
+- libmarco_vpx_media3.so and libmarco_gav1_media3.so are built from the Apache-2.0 AndroidX Media3 1.5.1 VP9 and AV1 JNI sources. Marco Movie changes the decoderPrivate field descriptor and JNI accessors from int to long for the Media3 1.10.1 output buffer.
 - The adapters link to the pinned libvpx 1.15.2 and libgav1 0.19.0 decoding engines. The FFmpeg 6.1.6 audio engine and its TrueHD patch are retained. Source revisions, library licenses and original engine hashes are in assets/decoder-licenses.
 - Corresponding native sources: https://github.com/Pilipala9919/MarcoMovie/releases/download/decoders-1.5.1-armv7-v1/marco-decoder-sources.tar.xz
   SHA-256: b77e7958fa98a930a324517c9a93fdff04a328ebaedb1c288972f3e468d17dca
@@ -64,41 +64,41 @@ Pinned artifact inventory:
 - androidx.media:media:1.7.0
   Artifact: https://dl.google.com/dl/android/maven2/androidx/media/media/1.7.0/media-1.7.0.aar
   SHA-256: 81a199ee87c6d3d59fb35f7dbec71b3f1d507128611099b6ac3a4b1c5a0bf1f9
-- androidx.media3:media3-common:1.10.0
-  Artifact: https://dl.google.com/dl/android/maven2/androidx/media3/media3-common/1.10.0/media3-common-1.10.0.aar
-  SHA-256: 4a1c52f23aaffe3c9c4ea6c81863732d6c3826dce20019ebf20ba637d0cc62fc
-- androidx.media3:media3-container:1.10.0
-  Artifact: https://dl.google.com/dl/android/maven2/androidx/media3/media3-container/1.10.0/media3-container-1.10.0.aar
+- androidx.media3:media3-common:1.10.1
+  Artifact: https://dl.google.com/dl/android/maven2/androidx/media3/media3-common/1.10.1/media3-common-1.10.1.aar
+  SHA-256: 39686f54ff6baf8cbc841199afd55619533eaef2ab6cd0efc32b8a3c55dd88c3
+- androidx.media3:media3-container:1.10.1
+  Artifact: https://dl.google.com/dl/android/maven2/androidx/media3/media3-container/1.10.1/media3-container-1.10.1.aar
   SHA-256: a198b62c577fa434941282fbfa31eb66ff0ff308a6573edf0b5dd01f4e38445d
-- androidx.media3:media3-database:1.10.0
-  Artifact: https://dl.google.com/dl/android/maven2/androidx/media3/media3-database/1.10.0/media3-database-1.10.0.aar
+- androidx.media3:media3-database:1.10.1
+  Artifact: https://dl.google.com/dl/android/maven2/androidx/media3/media3-database/1.10.1/media3-database-1.10.1.aar
   SHA-256: 520e6f814e42a7d428db187ac073b453c0fcba0f4f5f4edd1cf33fafd2cfb740
-- androidx.media3:media3-datasource:1.10.0
-  Artifact: https://dl.google.com/dl/android/maven2/androidx/media3/media3-datasource/1.10.0/media3-datasource-1.10.0.aar
+- androidx.media3:media3-datasource:1.10.1
+  Artifact: https://dl.google.com/dl/android/maven2/androidx/media3/media3-datasource/1.10.1/media3-datasource-1.10.1.aar
   SHA-256: e22f9f779047ce951152c793af094593e7cbb52475a82d56fa4f869fd319e700
-- androidx.media3:media3-datasource-okhttp:1.10.0
-  Artifact: https://dl.google.com/dl/android/maven2/androidx/media3/media3-datasource-okhttp/1.10.0/media3-datasource-okhttp-1.10.0.aar
+- androidx.media3:media3-datasource-okhttp:1.10.1
+  Artifact: https://dl.google.com/dl/android/maven2/androidx/media3/media3-datasource-okhttp/1.10.1/media3-datasource-okhttp-1.10.1.aar
   SHA-256: 7c33a4c5d6aee58d32462fa21720788c0f2e26dec10996964081fc23531a28e5
-- androidx.media3:media3-decoder:1.10.0
-  Artifact: https://dl.google.com/dl/android/maven2/androidx/media3/media3-decoder/1.10.0/media3-decoder-1.10.0.aar
+- androidx.media3:media3-decoder:1.10.1
+  Artifact: https://dl.google.com/dl/android/maven2/androidx/media3/media3-decoder/1.10.1/media3-decoder-1.10.1.aar
   SHA-256: a9fb2b8fa1d54b4a8d6bda98a1c655b04d59c74b3ace7e2503e9e39830f13aee
-- androidx.media3:media3-exoplayer:1.10.0
-  Artifact: https://dl.google.com/dl/android/maven2/androidx/media3/media3-exoplayer/1.10.0/media3-exoplayer-1.10.0.aar
-  SHA-256: 82063b9fc2bcfc7fbdc2bc62c35a9126cb4b6764ebbb4326df9f838c1f788bc3
-- androidx.media3:media3-exoplayer-dash:1.10.0
-  Artifact: https://dl.google.com/dl/android/maven2/androidx/media3/media3-exoplayer-dash/1.10.0/media3-exoplayer-dash-1.10.0.aar
+- androidx.media3:media3-exoplayer:1.10.1
+  Artifact: https://dl.google.com/dl/android/maven2/androidx/media3/media3-exoplayer/1.10.1/media3-exoplayer-1.10.1.aar
+  SHA-256: 19090f829afbbb595d67618f59c212f72b433ac01dc72b47594cf42552c8ed61
+- androidx.media3:media3-exoplayer-dash:1.10.1
+  Artifact: https://dl.google.com/dl/android/maven2/androidx/media3/media3-exoplayer-dash/1.10.1/media3-exoplayer-dash-1.10.1.aar
   SHA-256: 03cc493dd75c7bf6ab920b1963688b950807e127d7f69d4dc3052765de4d6cfb
-- androidx.media3:media3-exoplayer-hls:1.10.0
-  Artifact: https://dl.google.com/dl/android/maven2/androidx/media3/media3-exoplayer-hls/1.10.0/media3-exoplayer-hls-1.10.0.aar
-  SHA-256: 62c60526697168ebeb892c8b03742169e2a605860fe1d65acb1ab83094443fc5
-- androidx.media3:media3-exoplayer-rtsp:1.10.0
-  Artifact: https://dl.google.com/dl/android/maven2/androidx/media3/media3-exoplayer-rtsp/1.10.0/media3-exoplayer-rtsp-1.10.0.aar
-  SHA-256: 6fcf9f64ce25419b1fb1cbb9e62ef20861377a076409eb6cb62a4cd27f4b4a25
-- androidx.media3:media3-extractor:1.10.0
-  Artifact: https://dl.google.com/dl/android/maven2/androidx/media3/media3-extractor/1.10.0/media3-extractor-1.10.0.aar
-  SHA-256: 000ff1d1d3e03b140fb44beb6a2f19e7fda7108a303d338d74a68f49aa8021bd
-- androidx.media3:media3-ui:1.10.0
-  Artifact: https://dl.google.com/dl/android/maven2/androidx/media3/media3-ui/1.10.0/media3-ui-1.10.0.aar
+- androidx.media3:media3-exoplayer-hls:1.10.1
+  Artifact: https://dl.google.com/dl/android/maven2/androidx/media3/media3-exoplayer-hls/1.10.1/media3-exoplayer-hls-1.10.1.aar
+  SHA-256: 01546472ff7a73004e4251fd6dcd2ca2ab5ffe55d294e845f7084f9743ae95b4
+- androidx.media3:media3-exoplayer-rtsp:1.10.1
+  Artifact: https://dl.google.com/dl/android/maven2/androidx/media3/media3-exoplayer-rtsp/1.10.1/media3-exoplayer-rtsp-1.10.1.aar
+  SHA-256: 4aad8a12453ea47db14c778dae3d4b0d8c60d6d89938585874fce0acaa3fd839
+- androidx.media3:media3-extractor:1.10.1
+  Artifact: https://dl.google.com/dl/android/maven2/androidx/media3/media3-extractor/1.10.1/media3-extractor-1.10.1.aar
+  SHA-256: 3c823279356b64f4215a8c6cb1e6bfa60c533351a651786ad6fa69ad001ef1b1
+- androidx.media3:media3-ui:1.10.1
+  Artifact: https://dl.google.com/dl/android/maven2/androidx/media3/media3-ui/1.10.1/media3-ui-1.10.1.aar
   SHA-256: ceb6df6e096df142865760d06439baa878aa0dead4eaa7b5fb5e4c30d1589392
 - androidx.recyclerview:recyclerview:1.3.0
   Artifact: https://dl.google.com/dl/android/maven2/androidx/recyclerview/recyclerview/1.3.0/recyclerview-1.3.0.aar
@@ -123,7 +123,7 @@ Pinned artifact inventory:
   SHA-256: fb169596659a518357c4b2c16f43dc75ab1c4980565ed4b4a317a050e5e39006
 
 Publisher license sources:
-https://raw.githubusercontent.com/androidx/media/1.10.0/LICENSE
+https://raw.githubusercontent.com/androidx/media/1.10.1/LICENSE
 https://raw.githubusercontent.com/google/guava/v33.3.1/LICENSE
 https://raw.githubusercontent.com/JetBrains/kotlin/v2.0.20/license/LICENSE.txt
 https://raw.githubusercontent.com/JetBrains/kotlin/v2.0.20/license/NOTICE.txt

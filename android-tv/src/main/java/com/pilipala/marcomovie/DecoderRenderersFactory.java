@@ -786,11 +786,17 @@ final class DecoderRenderersFactory extends DefaultRenderersFactory {
                         return mode == 2 ? decoders : prioritizeHardwareDecoders(decoders);
                     }
 
+                    /** 透传 Media3 的自适应码率切换标记，保留原有 HDR 解码器复用规则 */
                     @Override
                     protected DecoderReuseEvaluation canReuseCodec(
-                            MediaCodecInfo codecInfo, Format oldFormat, Format newFormat) {
+                            MediaCodecInfo codecInfo,
+                            Format oldFormat,
+                            Format newFormat,
+                            boolean isAdaptiveFormatChange) {
                         DecoderReuseEvaluation eval =
-                                super.canReuseCodec(codecInfo, oldFormat, newFormat);
+                                super.canReuseCodec(
+                                        codecInfo, oldFormat, newFormat, isAdaptiveFormatChange);
+                        // 只放宽色彩元数据变化，其他不满足复用条件的情况沿用播放器判断。
                         if (eval.result == DecoderReuseEvaluation.REUSE_RESULT_NO
                                 && (eval.discardReasons
                                                 & ~DecoderReuseEvaluation

@@ -3736,7 +3736,9 @@ public final class MainActivity extends Activity {
     }
     PageAds pageAds;
 
+    /** 根据当前空间的有效配置进入点播首页或仅直播频道列表 */
     void home() {
+        // 从其他页面返回首页时再切换官方方案，避免在播放中途替换站点引擎。
         if (!privateMode && officialConfig != null && config != officialConfig) {
             closeEngines();
             config = officialConfig;
@@ -3748,6 +3750,13 @@ public final class MainActivity extends Activity {
             return;
         }
         PlaybackControls.resetTvSessionSpeed();
+        // 仅发布直播时，解析器的占位站点不能加载点播首页，直接展示频道列表。
+        if (!privateMode && config != null && config == officialConfig && config.sites.size() == 1
+                && "live-only-placeholder".equals(config.sites.get(0).key)) {
+            liveSources();
+            if (current != null) current.home = true;
+            return;
+        }
         Cms.Site selected = null;
         String selectedKey = prefs.getString(Prefs.SELECTED_SITE, "");
         if (config != null)
@@ -3757,6 +3766,7 @@ public final class MainActivity extends Activity {
             contentHome(selected);
             return;
         }
+        // 未指定首选站点时使用第一个可用站点，官方配置尚未返回则保留启动界面。
         if (CmsLibraryScreen.enabled(this)) {
             if (config != null) for (Cms.Site site : config.sites) if (available(site)) {
                 contentHome(site);
@@ -3773,6 +3783,7 @@ public final class MainActivity extends Activity {
             TextView message = text("正在加载…", 16, MUTED);
             message.setGravity(Gravity.CENTER);
             body.addView(message);
+            // 配置已到达或用户离开后，旧页面的超时回调不能抢走焦点。
             ui.postDelayed(() -> {
                 if (root != loadingRoot || !loadingRoot.isAttachedToWindow()) return;
                 message.setText("加载超时");
@@ -3939,7 +3950,16 @@ public final class MainActivity extends Activity {
         dialog.show();
     }
 
+    /** 冷启动和普通重新加载沿用静默失败策略 */
     void reloadOfficialContent() {
+        reloadOfficialContent(null);
+    }
+
+    /** 复用官方配置请求，手动刷新失败时保留本机直播源 */
+    void reloadOfficialContent(Runnable onUnavailable) {
+        Runnable failed = () -> {
+            if (onUnavailable != null) ui.post(onUnavailable);
+        };
         CmsAccountScreen.services(this).initializeInBackground(info -> ui.post(() -> {
             startupInfo = info;
             if (info.version != null && info.version.required) requiredUpdate = info.version;
@@ -3948,15 +3968,20 @@ public final class MainActivity extends Activity {
             try {
                 Cms.Config official = Cms.parseConfig(raw, origin);
                 ui.post(() -> {
+                    // 仅在正常空间安装最新版本，旧聚合缓存不能让已撤下的直播源继续出现。
                     if (isFinishing() || isDestroyed() || privateMode) return;
                     officialConfig = official;
                     officialOrigin = origin;
-                    if (current != null && current.home) refresh();
+                    LiveController.invalidateFeedCache();
+                    // 直播页直接使用新配置，其他页面和正在播放的内容不被启动请求打断。
+                    if (current != null && (current.home
+                            || (root != null && root.findViewWithTag("v17-live-shell") != null))) refresh();
                 });
             } catch (Exception ignored) {
-                // A malformed remote catalog is never installed.
+                // 请求成功但官方文档无法解析时同样保留现有频道。
+                failed.run();
             }
-        });
+        }, failed);
     }
 
     void addressImportDialog() {

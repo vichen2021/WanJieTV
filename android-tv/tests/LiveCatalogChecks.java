@@ -23,6 +23,40 @@ public final class LiveCatalogChecks {
     }
 
     public static void main(String[] args) throws Exception {
+        // 使用启动时真实的 Cms.parseConfig 入口，确保新增直播不改变点播站点和本机导入。
+        String official = "{\"sites\":[{\"key\":\"main\",\"name\":\"片库\",\"type\":1,\"api\":\"https://vod.test/api\"}],"
+                + "\"lives\":[{\"name\":\"电视\",\"epg\":\"https://epg.test/live.xml.gz\",\"ua\":\"TestTV\","
+                + "\"groups\":[{\"name\":\"新闻\",\"channel\":[{\"name\":\"频道\",\"tvgId\":\"NewsHD\","
+                + "\"tvgName\":\"新闻台\",\"urls\":[\"https://media.test/a.m3u8\",\"https://media.test/b.m3u8\"]}]}]},"
+                + "{\"name\":\"停用\",\"enabled\":false,\"url\":\"https://list.test/off.txt\"}]}";
+        com.pilipala.marcomovie.Cms.Config config =
+                com.pilipala.marcomovie.Cms.parseConfig(official, "https://list.test/official/android-tv/config");
+        List<LiveCatalog.Source> combined =
+                LiveCatalog.sourcesFor(config.raw, config.origin, "https://local.test/list.m3u", "本机");
+        check(config.sites.size() == 1 && combined.size() == 2
+                        && combined.get(0).name.equals("本机") && combined.get(1).name.equals("电视"),
+                "官方点播、本机导入与启用直播源并存");
+        LiveCatalog.Catalog live = LiveCatalog.load(combined.get(1));
+        check(live.groups.get(0).name.equals("新闻") && live.streamCount() == 2
+                        && first(live).id.equals("NewsHD") && first(live).options.get("tvg-name").equals("新闻台")
+                        && first(live).streams.get(0).headers.get("User-Agent").equals("TestTV"),
+                "OK 影视 channel、节目单标识、请求头与多线路");
+        check(LiveEpgService.firstEpgUrl(live, "").equals("https://epg.test/live.xml.gz")
+                        && LiveEpgService.firstEpgUrl(live, "https://user.test/guide.xml").equals("https://user.test/guide.xml"),
+                "源级 XMLTV 正确传递且本地节目单优先");
+        // 远程列表仍由 LiveCatalog 下载，XMLTV 继承不依赖内嵌频道。
+        LiveCatalog.Source remoteFeed = new LiveCatalog.Source();
+        remoteFeed.url = args[1] + "lists/index.m3u";
+        remoteFeed.options.put("epg", "https://epg.test/remote.xml");
+        check(LiveEpgService.firstEpgUrl(LiveCatalog.load(remoteFeed), "").equals("https://epg.test/remote.xml"),
+                "远程 M3U 继承后台节目单");
+        // 没有点播方案时，空目录表示已撤下最后一个直播源。后续仍可通过官方入口刷新。
+        com.pilipala.marcomovie.Cms.Config emptyLive =
+                com.pilipala.marcomovie.Cms.parseConfig("{\"lives\":[]}",
+                        "https://list.test/cinema/tvbox/official/android-tv/config");
+        check(emptyLive.sites.size() == 1 && "live-only-placeholder".equals(emptyLive.sites.get(0).key)
+                        && LiveCatalog.sources(emptyLive.raw, emptyLive.origin).isEmpty(),
+                "官方空直播目录不会保留已撤下的频道");
         org.json.JSONArray feeds = new org.json.JSONArray();
         for (String owner : new String[] {"alpha", "beta"}) {
             org.json.JSONObject feed =
