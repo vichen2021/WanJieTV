@@ -2892,6 +2892,7 @@ final class PlayerChrome {
         }
     }
 
+    /** 根据播放状态和控制栏模式刷新播放器界面 */
     void update() {
         updateTvTouchBack();
         if (liveBanner != null && !liveSizeShown && a.prepared && a.player != null) {
@@ -2914,8 +2915,8 @@ final class PlayerChrome {
         if (startSpecBanner != null) {
             startSpecBanner.setMiniModeSuppressed(a.miniMode);
             if (!a.miniMode) {
-            startSpecBanner.onControlsVisibilityChanged(a.controlsVisible);
-        }
+                startSpecBanner.onControlsVisibilityChanged(a.controlsVisible);
+            }
         }
         int dur = a.player != null && a.prepared ? a.player.getDuration() : 0;
         syncSlimProgressVisibility(dur, isLiveStream);
@@ -2934,11 +2935,11 @@ final class PlayerChrome {
             brandLoader.setActive(showSpinner);
         }
         if (tvMinimalPauseBadge != null) {
+            // 展开和收起控制栏共用同一枚暂停图标，仅显示进度条时仍让出画面中央
             boolean showMinimalPause =
-                    a.isTvDevice()
-                            && a.prepared
+                    a.prepared
                             && !a.playing
-                            && !a.controlsVisible
+                            && !progressOnlyMode
                             && !showSpinner
                             && !terminalError
                             && !a.miniMode
@@ -3016,7 +3017,7 @@ final class PlayerChrome {
         state.invalidate();
     }
 
-    /** Subtle unobtrusive frosted pause circle shown when TV pauses without opening HUD. */
+    /** TV 播放层的暂停图标，独立于控制栏显示 */
     final class MinimalPauseBadge extends View {
         final Paint paint = new Paint(Paint.ANTI_ALIAS_FLAG);
         final RectF rect = new RectF();
@@ -3054,8 +3055,11 @@ final class PlayerChrome {
             super(a);
         }
 
+        /** 绘制准备提示和未使用 TV 暂停图标时的播放控件 */
         @Override
         protected void onDraw(Canvas canvas) {
+            // TV 暂停图标由播放层绘制，控制栏保留原点击区域和无障碍提示
+            if (tvMinimalPauseBadge != null && a.prepared) return;
             float cx = getWidth() / 2f, cy = getHeight() / 2f;
             paint.setColor(0x99303034);
             canvas.drawCircle(cx, cy, getWidth() / 2f, paint);
