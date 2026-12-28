@@ -488,18 +488,15 @@ public final class R6NavLiveChecks {
                         a, makeKeyEvent(KeyEvent.ACTION_UP, KeyEvent.KEYCODE_DPAD_CENTER)),
                 "LiveController.liveKey intercepts DPAD_CENTER when !terminalError && !controlsVisible");
 
-        boolean leftOpenedDrawer = false;
-        try {
-            LiveController.liveKey(
-                    a, makeKeyEvent(KeyEvent.ACTION_DOWN, KeyEvent.KEYCODE_DPAD_LEFT));
-        } catch (RuntimeException stubHit) {
-            leftOpenedDrawer =
-                    stackContains(stubHit, "LiveController", "chooseLiveChannel")
-                            && stackContains(stubHit, "TvLiveChannelDrawer", "show");
+        // With no current channel, line keys must not open the channel drawer or tune.
+        int previousIndex = a.liveSession.index;
+        a.liveSession.index = -1;
+        for (int key : new int[] {KeyEvent.KEYCODE_DPAD_LEFT, KeyEvent.KEYCODE_DPAD_RIGHT}) {
+            check(LiveController.liveKey(a, makeKeyEvent(KeyEvent.ACTION_DOWN, key))
+                            && a.liveSession.index == -1,
+                    "Line key is consumed without opening the drawer when no channel is selected: " + key);
         }
-        check(
-                leftOpenedDrawer,
-                "LiveController.liveKey DPAD_LEFT opens TvLiveChannelDrawer when !terminalError");
+        a.liveSession.index = previousIndex;
 
         boolean centerOpenedDrawer = false;
         try {
@@ -639,9 +636,11 @@ public final class R6NavLiveChecks {
                 liveCtrlSrc.contains("!a.controlsVisible")
                         && liveCtrlSrc.contains("digits.isEmpty()")
                         && liveCtrlSrc.contains("KEYCODE_DPAD_LEFT")
+                        && liveCtrlSrc.contains("KEYCODE_DPAD_RIGHT")
+                        && liveCtrlSrc.contains("tuneLive(a, index, line)")
                         && liveCtrlSrc.contains("KEYCODE_DPAD_CENTER")
                         && liveCtrlSrc.contains("TvLiveChannelDrawer.show(a)"),
-                "LiveController.liveKey intercepts OK/LEFT to open TvLiveChannelDrawer");
+                "LiveController.liveKey uses OK for channel drawer and LEFT/RIGHT for lines");
 
         String liveScreenSrc = readSrc("TvV17LiveScreen.java");
         int focusListenerStart = drawerSrc.indexOf("pill.setOnFocusChangeListener(");
@@ -668,15 +667,21 @@ public final class R6NavLiveChecks {
                         && !drawerSrc.contains("a.dp(150) * epgPct")
                         && drawerSrc.contains("remainWeight")
                         && drawerSrc.contains("syncReorderUi()")
-                        && liveScreenSrc.contains("updateHeaderStatus()"),
-                "TvLiveChannelDrawer uses weighted EPG fill, syncReorderUi, and TvV17LiveScreen syncs header status");
+                        && liveScreenSrc.contains("TvLiveChannelDrawer.show(a, this)")
+                        && !liveScreenSrc.contains("buildSplitBody")
+                        && drawerSrc.contains("previewPage.selectChannel(channel)")
+                        && drawerSrc.contains("drawer-search")
+                        && drawerSrc.contains("drawer-groups")
+                        && drawerSrc.contains("drawer-sources"),
+                "TvLiveChannelDrawer uses weighted EPG fill, syncReorderUi, and both TV playback modes share channel management");
 
         check(
                 drawerSrc.contains("auroraFocusRibbon(")
+                        && drawerSrc.contains("GradientDrawable.Orientation.TL_BR, backdrop")
                         && drawerSrc.contains("0x000a1222")
                         && drawerSrc.contains("panel.setBackground(null)")
                         && !drawerSrc.contains("TvV17Surface.focusPill("),
-                "TvLiveChannelDrawer uses frameless translucent fade scrim and redesigned luminous aurora focus");
+                "TvLiveChannelDrawer uses a top-left to transparent bottom-right gradient and redesigned luminous aurora focus");
         check(
                 drawerSrc.contains("private void renderChannelList(boolean moveFocus)")
                         && focusListenerBody.contains("renderChannelList(false);")

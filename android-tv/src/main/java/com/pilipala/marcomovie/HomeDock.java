@@ -1252,7 +1252,10 @@ final class HomeDock {
         if (view != null && tvLeft) view.setNextFocusLeftId(items[0].getId());
     }
 
+    TvV17LiveScreen livePage;
+
     boolean pageKey(KeyEvent event) {
+        if (livePage != null && livePage.pageKey(event, contains(a.getCurrentFocus()))) return true;
         if (pageContent == null) return false;
         int key = event.getKeyCode();
         if (key == KeyEvent.KEYCODE_MENU && topMode && a.searchScreen == null) {

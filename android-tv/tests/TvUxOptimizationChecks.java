@@ -2039,7 +2039,7 @@ public final class TvUxOptimizationChecks {
         String playbackControlsSrc = readJavaSource("PlaybackControls.java");
         String liveCtrlSrc = readJavaSource("LiveController.java");
         String sourceCtrlSrc = readJavaSource("SourceController.java");
-        String tvLiveSrc = readJavaSource("TvV17LiveScreen.java");
+        String tvLiveSrc = readJavaSource("TvLiveChannelDrawer.java");
         String mobileShellSrc = readJavaSource("MobileShell.java");
         String tvMineSrc = readJavaSource("TvV17MineScreen.java");
         check(

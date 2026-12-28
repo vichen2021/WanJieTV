@@ -557,7 +557,7 @@ final class LiveController {
         return Cms.isMedia(LocalProxy.rewrite(u));
     }
 
-    private static boolean isDirectExoLiveUrl(String rawUrl) {
+    static boolean isDirectExoLiveUrl(String rawUrl) {
         if (rawUrl == null || rawUrl.trim().isEmpty()) return false;
         if (LiveQualityPolicy.isEmbyLiveUrl(rawUrl)) return true;
         String rewritten = LocalProxy.rewrite(rawUrl.trim());
@@ -904,7 +904,10 @@ final class LiveController {
             if (a != null) a.toast("当前没有可查询节目单的直播频道");
             return;
         }
-        final LiveCatalog.Channel channel = a.liveSession.channels.get(a.liveSession.index);
+        showEpgAndCatchupDialog(a, a.liveSession.channels.get(a.liveSession.index));
+    }
+
+    static void showEpgAndCatchupDialog(MainActivity a, LiveCatalog.Channel channel) {
         final String userEpg = a.prefs != null ? a.prefs.getString(Prefs.LIVE_EPG_URL, "") : "";
         final String epgUrl = LiveEpgService.firstEpgUrl(a.liveSession.catalog, userEpg);
         if (a.liveSession.epgGuide != null) {
@@ -1101,7 +1104,22 @@ final class LiveController {
         if (!a.controlsVisible
                 && !terminalErr
                 && a.liveSession.digits.isEmpty()
-                && (key == KeyEvent.KEYCODE_DPAD_LEFT || confirm)) {
+                && (key == KeyEvent.KEYCODE_DPAD_LEFT || key == KeyEvent.KEYCODE_DPAD_RIGHT)) {
+            if (down && event.getRepeatCount() == 0 && a.liveSession.index >= 0) {
+                int index = a.liveSession.index;
+                int count = a.liveSession.channels.get(index).streams.size();
+                if (count < 2) a.toast("当前频道只有一条线路");
+                else {
+                    int current = a.playbackControls.resolved != null && a.playbackControls.resolved.media != null
+                            ? a.playbackControls.resolved.media.optInt("_qualityIdx", 0) : 0;
+                    int line = (current + count + (key == KeyEvent.KEYCODE_DPAD_LEFT ? -1 : 1)) % count;
+                    tuneLive(a, index, line);
+                    a.toast("线路 " + (line + 1) + " / " + count);
+                }
+            }
+            return true;
+        }
+        if (!a.controlsVisible && !terminalErr && confirm) {
             if (down && event.getRepeatCount() == 0) {
                 chooseLiveChannel(a);
             }

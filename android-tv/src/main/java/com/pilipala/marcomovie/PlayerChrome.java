@@ -25,6 +25,8 @@ final class PlayerChrome {
     final MainActivity a;
     final boolean modernTv;
     final boolean isLiveStream;
+    private TvV17LiveScreen.LiveBanner liveBanner;
+    private boolean liveSizeShown;
     final FrameLayout overlay;
     final View topShade, bottomShade;
     final LinearLayout dock, progress, heading;
@@ -1581,6 +1583,15 @@ final class PlayerChrome {
         firstPlayGestureHintSlot.setClickable(false);
         firstPlayGestureHintSlot.setVisibility(View.GONE);
         a.playbackLayer.addView(firstPlayGestureHintSlot, new FrameLayout.LayoutParams(-1, -1));
+        if (live && a.isTvDevice() && a.liveSession != null && a.liveSession.index >= 0
+                && a.liveSession.index < a.liveSession.channels.size()) {
+            liveBanner = new TvV17LiveScreen.LiveBanner(a, true);
+            liveBanner.bind(a, a.liveSession.channels.get(a.liveSession.index));
+            int liveLine = episode.media.optInt("_qualityIdx", 0) + 1;
+            liveBanner.quality.setText("   线路 " + liveLine);
+            a.playbackLayer.addView(liveBanner, new FrameLayout.LayoutParams(-1, -2, Gravity.BOTTOM));
+            liveBanner.reveal();
+        }
 
         heading.addOnLayoutChangeListener(
                 (view, l, t, r, b, ol, ot, or, ob) -> {
@@ -2883,6 +2894,14 @@ final class PlayerChrome {
 
     void update() {
         updateTvTouchBack();
+        if (liveBanner != null && !liveSizeShown && a.prepared && a.player != null) {
+            int height = a.player.getVideoHeight();
+            if (height > 0) {
+                liveSizeShown = true;
+                liveBanner.quality.append("   ·   " + height + "P");
+                liveBanner.reveal();
+            }
+        }
         if (a.prepared && !overlayState.waitingForFirstFrame) {
             overlayState.loading = false;
         }

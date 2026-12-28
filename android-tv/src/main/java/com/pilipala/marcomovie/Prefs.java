@@ -80,6 +80,7 @@ final class Prefs {
     static final String LIVE_STREAM_METRICS = "live_stream_metrics";
     static final String LIVE_FAVORITE_CHANNELS = "live_favorite_channels";
     static final String LIVE_BLOCKED_GROUPS = "live_blocked_groups";
+    static final String LIVE_LAST_CHANNEL = "live_last_channel";
     static final String LIVE_LAST_SOURCE_URL = "live_last_source_url";
     static final String SELECTED_SITE = "selected_site";
     static final String PREFERRED_SITE = "preferred_site_identity";
