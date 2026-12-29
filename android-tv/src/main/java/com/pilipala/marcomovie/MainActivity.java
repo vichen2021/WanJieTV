@@ -97,6 +97,8 @@ public final class MainActivity extends Activity {
     PlaybackLoading playbackLoading;
     View playbackLoadingFocus;
     int playbackResolveSerial;
+    // 当前分集通过准入的单调时间，首帧到达后清零。
+    long playbackAdmittedAtMs;
     DanmuOwnership.RequestContext activeDanmuContext;
     final TvSourceCheck tvSourceCheck = new TvSourceCheck();
     GlobalSearchScreen searchScreen;

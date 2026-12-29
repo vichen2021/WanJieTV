@@ -28,6 +28,87 @@ import java.util.concurrent.atomic.AtomicReference;
 public final class TvPlaybackMultiSourceChecks {
     private static int passed = 0;
 
+    /** 复现官方片库的资源编号、重复解析配置和网页回退，全部使用本地构造的订阅 */
+    private static void testOfficialPlaybackParsers() throws Exception {
+        String origin = "https://official.test";
+        String api = origin + "/api/public/products/wjys/cinema/tvbox/vod";
+        String parser = api + "?ac=play&url=";
+        String resource = "CO4K_a%2Fb%3D";
+        Cms.setProductGateway(origin);
+        Cms.Config config = Cms.parseConfig(
+                "{\"sites\":[{\"key\":\"cinema\",\"name\":\"影片\",\"type\":1,\"api\":\"" + api
+                        + "\",\"parse\":1}],\"parses\":[{\"type\":1,\"url\":\"" + parser
+                        + "\"},{\"type\":2,\"url\":\"" + parser + "\"}]}", origin + "/config");
+        Cms.Site site = config.sites.get(0);
+        PlaybackController.ParserPlan plan =
+                new PlaybackController.ParserPlan(site, config, site.playUrl, resource);
+        check(parser.equals(site.playUrl) && plan.candidates.size() == 1 && plan.webPrefix.isEmpty(),
+                "官方 JSON 解析器与站点前缀合并，失败后不将同一编号再交给网页嗅探");
+        Cms.Video video = new Cms.Video();
+        video.id = "12345678-90ab-4def-a123-456789012345";
+        Cms.Line line = new Cms.Line();
+        video.lines.add(line);
+        Cms.Episode episode = new Cms.Episode();
+        episode.url = resource;
+        line.episodes.add(episode);
+        Cms.Parse official = plan.candidates.get(0);
+        String original = parser + "CO4K_a%252Fb%253D";
+        check(plan.targetUrl(official, video, episode).equals(original + "&ids=" + video.id),
+                "官方解析附带当前影片主键，完整保留 4K 编号的百分号编码");
+        // 换源后只取实际持有该分集的影片 ID，即便两条分集的资源编号一致。
+        Cms.Episode switched = new Cms.Episode();
+        switched.url = resource;
+        check(plan.targetUrl(official, video, switched).equals(original)
+                        && plan.targetUrl(official, null, episode).equals(original),
+                "分集不属于当前详情或影片信息缺失时不附带 ID");
+        Cms.Video replacement = new Cms.Video();
+        replacement.id = "12345678-90ab-4def-a123-456789012346";
+        replacement.lines.add(new Cms.Line());
+        replacement.lines.get(0).episodes.add(switched);
+        check(plan.targetUrl(official, replacement, switched).equals(original + "&ids=" + replacement.id),
+                "换源改用新影片主键");
+        for (String invalid : new String[] {null, "", "123", "00000000-0000-0000-0000-000000000000"}) {
+            replacement.id = invalid;
+            check(plan.targetUrl(official, replacement, switched).equals(original), "忽略缺失或无效的影片 ID");
+        }
+        Cms.Parse other = new Cms.Parse();
+        other.url = "https://fallback.test/parse?url=";
+        other.type = 1;
+        check(plan.targetUrl(other, video, episode).equals(other.url + "CO4K_a%252Fb%253D"),
+                "第三方解析器不接收影片 ID");
+        Cms.Parse web = new Cms.Parse();
+        web.url = "https://fallback.test/watch?url=";
+        config.parses.add(0, other);
+        config.parses.add(web);
+        config.parses.get(2).headers.put("Referer", origin);
+        plan = new PlaybackController.ParserPlan(site, config, site.playUrl, resource);
+        check(plan.candidates.size() == 4 && plan.candidates.get(2).headers.containsKey("Referer")
+                        && web.url.equals(plan.webPrefix),
+                "不同请求头的候选和真实网页回退均保留");
+        // 官方已配置其他候选时，咖啡编号优先匹配本产品解析，第三方和普通网页顺序不变。
+        for (String code : new String[] {resource, "co_abc", "covip_abc"}) {
+            plan = new PlaybackController.ParserPlan(site, config, "", code);
+            check(plan.candidates.get(0).url.equals(parser) && plan.candidates.get(1) == other
+                            && config.parses.get(0) == other,
+                    "仅调整当前分集的解析顺序，不修改共享订阅");
+        }
+        plan = new PlaybackController.ParserPlan(site, config, "", "https://video.test/episode.html");
+        check(plan.candidates.get(0) == other && web.url.equals(plan.webPrefix),
+                "HTTP 分享页保持原有优先级和网页回退");
+        plan = new PlaybackController.ParserPlan(site, new Cms.Config(), "", resource);
+        check(plan.candidates.isEmpty() && plan.webPrefix.isEmpty(), "未发布官方解析入口时不新增请求");
+        Cms.Site thirdParty = new Cms.Site();
+        thirdParty.api = "https://other.test/vod";
+        plan = new PlaybackController.ParserPlan(thirdParty, config, "", resource);
+        check(plan.candidates.get(0) == other, "第三方同名分集编号不触发官方优先");
+        // 解析请求的超时和重试策略不能影响官方详情、第三方解析和其他配置。
+        check(Cms.isProductPlayRequest(new java.net.URL(parser + "CO4K_a%252Fb%253D"))
+                        && !Cms.isProductPlayRequest(new java.net.URL(api + "?ac=detail&ids=1"))
+                        && !Cms.isProductPlayRequest(new java.net.URL(thirdParty.api + "?ac=play&url=co_1")),
+                "仅官方分集解析请求使用单次等待窗口");
+        Cms.setProductGateway("");
+    }
+
     private static void testNetdiskSharePages() throws Exception {
         for (String address :
                 new String[] {
@@ -5251,7 +5332,9 @@ public final class TvPlaybackMultiSourceChecks {
                 "a corrupt cached detail must not suppress the next source detail lookup");
     }
 
+    /** 在隔离目录运行电视播放、换线与聚合订阅检查 */
     public static void main(String[] args) throws Exception {
+        testOfficialPlaybackParsers();
         testPendingSourceDetail();
         testPlaybackFallbackProbeLimit();
         testExpiredPlaybackRecovery();

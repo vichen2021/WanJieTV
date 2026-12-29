@@ -1401,13 +1401,14 @@ final class PlaybackController {
                 "phase=auto-line; reason=" + reason + "; to_line=" + target.name, site, video);
     }
 
-    /** 新播放请求清除上一轮换线提示和重试记录 */
+    /** 新分集在准入通过后开始计时并清除上一轮换线提示和重试记录 */
     static void resolvePlayer(
             MainActivity a, Cms.Site s, Cms.Video v, Cms.Line line, Cms.Episode ep) {
         if (a.playbackLoading != null && !s.supported()) return;
         // 新分集在解析前检查激励，内部重试和同集恢复不插入中途广告。
         if (a.rewardGate == null) a.rewardGate = new TvRewardGate(a);
         a.rewardGate.before(s, v, ep, () -> {
+            a.playbackAdmittedAtMs = SystemClock.elapsedRealtime();
             a.playbackResolveSerial++;
             a.pendingLineSwitchFrom = null;
             MediaOptions.copyRecoveryState(null, ep);
@@ -2201,7 +2202,76 @@ final class PlaybackController {
         return "";
     }
 
-    /** 依次尝试现有解析器，终态失败记录每个候选的HTTP状态且不采集接口地址 */
+    /** 按站点和分集选择已配置的解析器，网页回退与 JSON 请求分开处理 */
+    static final class ParserPlan {
+        final List<Cms.Parse> candidates = new ArrayList<>();
+        final String productParser;
+        String webPrefix;
+
+        /** 仅官方咖啡资源编号优先使用同产品的解析入口，保留其他候选的相对顺序 */
+        ParserPlan(Cms.Site site, Cms.Config config, String preferredPrefix, String resource) {
+            boolean coffee = Cms.isProductVod(site) && resource != null
+                    && (resource.startsWith("CO4K_") || resource.startsWith("co_")
+                            || resource.startsWith("covip_"));
+            productParser = coffee ? site.api + Cms.PRODUCT_PLAY_QUERY : "";
+            // 官方接口只返回 JSON，失败后将同一编号交给 WebView 无法得到视频。
+            webPrefix = preferredPrefix == null || productParser.equals(preferredPrefix)
+                    ? "" : preferredPrefix;
+            if (preferredPrefix != null && Cms.isHttp(preferredPrefix)) {
+                Cms.Parse direct = new Cms.Parse();
+                direct.name = site.name;
+                direct.url = preferredPrefix;
+                direct.type = 1;
+                direct.headers.putAll(site.headers);
+                candidates.add(direct);
+            }
+            // 订阅合并可能已将首个 JSON 解析器填到站点 playUrl。不同请求头仍可独立回退。
+            if (config == null) return;
+            nextParser:
+            for (Cms.Parse p : config.parses) {
+                if (p == null || !Cms.isHttp(p.url)) continue;
+                for (Cms.Parse previous : candidates) {
+                    // 1、2、3 都使用同一 GET 请求和 JSON 响应处理，0 类网页仍需独立保留。
+                    if (p.type >= 1 && p.type <= 3 && previous.type >= 1 && previous.type <= 3
+                            && previous.url.equals(p.url) && previous.headers.equals(p.headers)) {
+                        continue nextParser;
+                    }
+                }
+                if (candidates.size() < 4 && webPrefix.isEmpty() && p.type == 0
+                        && !productParser.equals(p.url)) {
+                    webPrefix = p.url;
+                }
+                candidates.add(p);
+            }
+            if (!coffee) return;
+            // 只提前已发布的官方候选，不自行拼接新请求或改变选中的分集、清晰度。
+            for (int i = 0; i < candidates.size(); i++) {
+                Cms.Parse p = candidates.get(i);
+                if (p.type >= 1 && p.type <= 3 && productParser.equals(p.url)) {
+                    if (i > 0) candidates.add(0, candidates.remove(i));
+                    break;
+                }
+            }
+        }
+
+        /** 官方解析按实际分集所属影片精确查找，第三方解析和来源不明的分集沿用原参数 */
+        String targetUrl(Cms.Parse parser, Cms.Video video, Cms.Episode episode)
+                throws java.io.UnsupportedEncodingException {
+            // 整段作为查询参数编码一次，保留 4K 编号内原有的百分号编码。
+            String target = parser.url + java.net.URLEncoder.encode(episode.url, "UTF-8");
+            if (!productParser.equals(parser.url) || video == null) return target;
+            com.pilipala.wjcms.CmsLibrary.Item item =
+                    com.pilipala.wjcms.CmsLibrary.Item.of("cinema", video.id);
+            if (item == null || "00000000-0000-0000-0000-000000000000".equals(item.id)) return target;
+            // 自动换源后必须是新详情内的实际分集，不能凭集名或相同资源编号沿用上一部影片的 ID。
+            for (Cms.Line line : video.lines) {
+                if (line.episodes.contains(episode)) return target + "&ids=" + item.id;
+            }
+            return target;
+        }
+    }
+
+    /** 依次尝试现有解析器，终态失败记录每个候选的 HTTP 状态且不采集接口地址 */
     static void resolveCmsWithParser(
             MainActivity a, Cms.Site s, Cms.Video v, Cms.Episode ep, String preferredPrefix) {
         if (a.playbackLoading != null) return;
@@ -2212,8 +2282,7 @@ final class PlaybackController {
                 RequestScope.submit(
                         PLAYER_RESOLVE,
                         () -> {
-                            // 0. If ep.url is an HTML share wrapper with an embedded .m3u8/.mp4,
-                            // extract it directly before falling back to external parsers.
+                            // 编号不是网页，直接走已发布的解析器。HTTP 分享页仍保留内嵌直链解析。
                             if (ep.url != null
                                     && Cms.isHttp(ep.url)
                                     && !Cms.isNetdiskSharePage(ep.url)) {
@@ -2240,38 +2309,20 @@ final class PlaybackController {
                                 } catch (Exception ignored) {
                                 }
                             }
-                            // 1. Try preferredPrefix or JSON parsers in config.parses
-                            List<Cms.Parse> candidates = new java.util.ArrayList<>();
-                            if (preferredPrefix != null && Cms.isHttp(preferredPrefix)) {
-                                Cms.Parse direct = new Cms.Parse();
-                                direct.name = s.name;
-                                direct.url = preferredPrefix;
-                                direct.type = 1;
-                                direct.headers.putAll(s.headers);
-                                candidates.add(direct);
-                            }
-                            if (a.config != null && a.config.parses != null) {
-                                for (Cms.Parse p : a.config.parses) {
-                                    if (p != null && Cms.isHttp(p.url)) candidates.add(p);
-                                }
-                            }
-                            String webFallbackPrefix =
-                                    preferredPrefix != null ? preferredPrefix : "";
+                            ParserPlan plan = new ParserPlan(s, a.config, preferredPrefix, ep.url);
+                            List<Cms.Parse> candidates = plan.candidates;
                             // 只保存序号、状态和异常类别，不保存含凭据的URL或响应正文。
                             StringBuilder diagnostics = new StringBuilder("phase=resolve; parser_count=")
                                     .append(candidates.size());
                             for (int i = 0; i < Math.min(4, candidates.size()); i++) {
                                 if (Thread.currentThread().isInterrupted()) return;
                                 Cms.Parse p = candidates.get(i);
-                                if (p.type == 0 && webFallbackPrefix.isEmpty()) {
-                                    webFallbackPrefix = p.url;
-                                }
                                 if (p.type == 1 || p.type == 2 || p.type == 3 || i == 0) {
                                     int[] httpStatus = {0};
                                     String outcome = "invalid_response";
+                                    // 仅解析已选分集，URL 和播放请求头都不进入诊断。
                                     try {
-                                        String targetUrl =
-                                                p.url + java.net.URLEncoder.encode(ep.url, "UTF-8");
+                                        String targetUrl = plan.targetUrl(p, v, ep);
                                         String resp = Cms.fetch(targetUrl, p.headers, null, Cms.USER_AGENT, httpStatus);
                                         if (resp != null && resp.trim().startsWith("{")) {
                                             JSONObject jo = new JSONObject(resp.trim());
@@ -2300,7 +2351,7 @@ final class PlaybackController {
                                             .append(", outcome=").append(outcome);
                                 }
                             }
-                            final String finalPrefix = webFallbackPrefix;
+                            final String finalPrefix = plan.webPrefix;
                             a.ui.post(
                                     () -> {
                                         if (serial != a.playbackResolveSerial
@@ -2687,9 +2738,11 @@ final class PlaybackController {
         playerPage(a, s, v, ep, true);
     }
 
-    /** 创建播放页并执行自动恢复，恢复耗尽后记录终态播放失败 */
+    /** 创建播放页并执行自动恢复，记录点播首帧耗时和恢复耗尽后的终态失败 */
     private static void playerPage(
             MainActivity a, Cms.Site s, Cms.Video v, Cms.Episode ep, boolean playWhenPrepared) {
+        final long admittedAtMs = a.playbackAdmittedAtMs;
+        final long playerPageAtMs = SystemClock.elapsedRealtime();
         ep.url = LocalProxy.rewrite(ep.url);
         final DanmuOwnership.RequestContext pageDanmuCtx =
                 ensureDanmuContext(
@@ -3291,6 +3344,7 @@ final class PlaybackController {
                                                                             liveSuccessRecorded);
                                                                 }
 
+                                                                /** 只汇总本次准入到首帧的时间，不记录影片、地址或账号 */
                                                                 @Override
                                                                 public void onFirstFrameRendered(
                                                                         MoviePlayer mp,
@@ -3302,6 +3356,16 @@ final class PlaybackController {
                                                                             || a.player != ready
                                                                             || a.isFinishing())
                                                                         return;
+                                                                    // 换线仍继承放行时间，切换画面输出或旧回调不重复计时。
+                                                                    if (admittedAtMs > 0 && admittedAtMs == a.playbackAdmittedAtMs
+                                                                            && !"live".equals(s.key)) {
+                                                                        a.playbackAdmittedAtMs = 0;
+                                                                        AppLog.i("PlaybackController", "vod_start admit_to_page_ms="
+                                                                                + (playerPageAtMs - admittedAtMs)
+                                                                                + " page_to_frame_ms=" + (SystemClock.elapsedRealtime() - playerPageAtMs)
+                                                                                + " prepare_to_frame_ms=" + firstFrameMs
+                                                                                + " line_hops=" + ep.media.optInt("_lineHopCount", 0));
+                                                                    }
                                                                     com.pilipala.wjcms.TvBoxUse.onPlayback(a);
                                                                     TvWatchedEpisodeStill
                                                                             .afterFirstFrame(

@@ -12,6 +12,7 @@ import javax.net.ssl.*;
 /** A bounded, non-executing adapter for standard TVBox type-1 JSON CMS sites. */
 public final class Cms {
     private static volatile String productVod = "";
+    static final String PRODUCT_PLAY_QUERY = "?ac=play&url=";
 
     static void setProductGateway(String origin) {
         productVod = origin.startsWith("https://")
@@ -20,6 +21,12 @@ public final class Cms {
     static boolean isProductVod(Site site) {
         String endpoint = productVod;
         return site != null && !endpoint.isEmpty() && endpoint.equals(site.api);
+    }
+
+    /** 限定为本产品已配置的分集解析请求，不改变片库查询或其他订阅地址的网络策略 */
+    static boolean isProductPlayRequest(URL address) {
+        String endpoint = productVod;
+        return !endpoint.isEmpty() && address.toString().startsWith(endpoint + PRODUCT_PLAY_QUERY);
     }
 
     public static final int MAX_JSON = 16 * 1024 * 1024;
@@ -2291,7 +2298,7 @@ public final class Cms {
         return fetch(address, headers, form, defaultUa, null);
     }
 
-    /** 解析诊断复用原有请求及重试，状态为0表示最后一次连接尚未收到HTTP响应 */
+    /** 请求片库或解析服务，官方分集解析避免重复发起，状态为 0 表示尚未收到 HTTP 响应 */
     static String fetch(String address, Map<String, String> headers, Map<String, String> form,
             String defaultUa, int[] httpStatus) throws Exception {
         if (!isHttp(address)) throw new IOException("只支持 HTTP(S) 地址");
@@ -2358,10 +2365,15 @@ public final class Cms {
             firstFailure = transportErr;
         }
 
+        // 官方分集由网关统一鉴权和解析，明确拒绝或解析超时后不再重复整段等待。
+        boolean productPlay = form == null && isProductPlayRequest(initialUrl);
+        if (productPlay && (firstFailure instanceof SocketTimeoutException
+                || firstFailure instanceof HttpStatusException)) throw firstFailure;
+
         // Phase A: UA fallback (okhttp/3.15 -> Mobile Chrome UA -> TVBox UA -> Safari UA) when
         // blocked (403) or reset after TCP handshake (skip if host failed DNS or refused TCP).
         boolean tryUaFallback =
-                !(firstFailure instanceof UnknownHostException)
+                !productPlay && !(firstFailure instanceof UnknownHostException)
                         && !(firstFailure instanceof ConnectException)
                         && !(firstFailure instanceof SocketTimeoutException);
         String[] fallbackUas = {MOBILE_USER_AGENT, TVBOX_USER_AGENT, SAFARI_USER_AGENT, USER_AGENT};
@@ -2384,11 +2396,11 @@ public final class Cms {
             }
         }
 
-        // Phase B: DoH resolution fallback against DNS pollution / blackhole / edge resets.
+        // 网络不可达时保留 DNS 回退，官方请求只用原请求头尝试一次，避免轮换 UA 重放。
         List<InetAddress> dohAddrs = resolveViaDoh(initialUrl.getHost());
         if (!dohAddrs.isEmpty()) {
             String[] dohUas =
-                    primaryUa.equals(MOBILE_USER_AGENT)
+                    productPlay ? new String[] {primaryUa} : primaryUa.equals(MOBILE_USER_AGENT)
                             ? new String[] {primaryUa, TVBOX_USER_AGENT, SAFARI_USER_AGENT}
                             : new String[] {
                                 primaryUa, MOBILE_USER_AGENT, TVBOX_USER_AGENT, SAFARI_USER_AGENT
@@ -2430,7 +2442,7 @@ public final class Cms {
         return fetchOnce(startUrl, initialHeaders, initialBody, effectiveUa, forceUaOverride, useDoh, null);
     }
 
-    /** 在每次实际连接处采集状态，避免把先前重试的响应误记为最终结果 */
+    /** 在每次实际连接处设置读取时限并采集状态，避免将重试前的响应误记为最终结果 */
     private static String fetchOnce(
             URL startUrl,
             Map<String, String> initialHeaders,
@@ -2456,7 +2468,8 @@ public final class Cms {
             if (httpStatus != null) httpStatus[0] = 0;
             HttpURLConnection c = openConnectionWithOverride(next, dohOverride, forceDirect);
             c.setConnectTimeout(6500);
-            c.setReadTimeout(11000);
+            // 官方分集解析的上游时限为 20 秒，给网关留出返回结果的时间。
+            c.setReadTimeout(body == null && isProductPlayRequest(next) ? 22000 : 11000);
             c.setInstanceFollowRedirects(false);
             c.setRequestProperty("User-Agent", effectiveUa != null ? effectiveUa : USER_AGENT);
             for (Map.Entry<String, String> e : forwarded.entrySet()) {
