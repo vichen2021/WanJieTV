@@ -1544,6 +1544,12 @@ final class SettingsScreen {
                 () -> TvNavCustomizeDialog.show(a, a::refresh));
     }
 
+    /** 外观和播放设置共用这两项显示开关 */
+    private void tvPlaybackInfoRows() {
+        toggle("播放中右上角显示进度与时间", Prefs.TV_PLAYER_TOP_RIGHT_HUD, false, null);
+        toggle("控制栏显示年份与音视频详情", Prefs.TV_PLAYER_MEDIA_DETAILS, false, null);
+    }
+
     /** 配置 TV 外观与遥控器，选集固定使用纯集数按钮 */
     private void tvAppearanceRemoteRows() {
         toggle("快进预览小窗", "移动进度时在节点上方预览画面，关闭后使用原版进度提示", Prefs.TV_SEEK_PREVIEW, true, null);
@@ -1681,7 +1687,7 @@ final class SettingsScreen {
                 () -> a.reduced = a.prefs.getBoolean(Prefs.REDUCED, false));
 
         tvSectionHeader("播放页界面与提示");
-        toggle("播放中右上角显示进度与时间", Prefs.TV_PLAYER_TOP_RIGHT_HUD, true, null);
+        tvPlaybackInfoRows();
         link(
                 "播放中底部细进度条",
                 PlayerHudPrefs.isSlimProgressEnabled(a) ? "开启" : "关闭",
@@ -1732,6 +1738,7 @@ final class SettingsScreen {
         }
     }
 
+    /** 构建数据与同步设置，恢复默认时同时清除本机播放信息开关 */
     private void tvDataSyncRows() {
         if (!cmsTv()) {
             link("观看历史", "查看、继续播放或删除本机观看记录", "settings-history", () -> open(a::historyPage));
@@ -1807,6 +1814,8 @@ final class SettingsScreen {
                                     android.content.SharedPreferences.Editor edit = a.prefs.edit();
                                     for (String key : KEYS) edit.remove(key);
                                     edit.remove(Prefs.TV_PLAYER_TOOLBAR_ORDER);
+                                    edit.remove(Prefs.TV_PLAYER_TOP_RIGHT_HUD);
+                                    edit.remove(Prefs.TV_PLAYER_MEDIA_DETAILS);
                                     edit.remove(Prefs.TV_SETTINGS_LAST_CATEGORY);
                                     edit.apply();
                                     resetTvNavigationMemory();
@@ -2990,6 +2999,7 @@ final class SettingsScreen {
         playbackRows();
     }
 
+    /** 构建播放设置，电视端沿用外观页的播放信息开关 */
     void playbackRows() {
         if (a.isTvDevice()) {
             ints(
@@ -3107,7 +3117,7 @@ final class SettingsScreen {
                 });
         toggle("自动播放下一集", Prefs.AUTO_NEXT, true, null);
         if (a.isTvDevice()) {
-            toggle("播放中右上角显示进度与时间", Prefs.TV_PLAYER_TOP_RIGHT_HUD, true, null);
+            tvPlaybackInfoRows();
         } else {
             toggle("播放页常显时间", Prefs.PLAYER_ALWAYS_SHOW_CLOCK, false, null);
         }
@@ -3957,7 +3967,7 @@ final class SettingsScreen {
                 () -> TvTmdbArtworkClient.showSettingsDialog(a, a::refresh));
     }
 
-    /** 备份及诊断区保留本机日志预览与补交入口。 */
+    /** 备份及诊断区保留本机日志预览与补交入口，恢复默认时同步重置播放信息开关 */
     void backupRows() {
         if (!a.privateMode && !CmsLibraryScreen.enabled(a)) {
             link(
@@ -4067,6 +4077,8 @@ final class SettingsScreen {
                                     android.content.SharedPreferences.Editor edit = a.prefs.edit();
                                     for (String key : KEYS) edit.remove(key);
                                     edit.remove(Prefs.TV_PLAYER_TOOLBAR_ORDER);
+                                    edit.remove(Prefs.TV_PLAYER_TOP_RIGHT_HUD);
+                                    edit.remove(Prefs.TV_PLAYER_MEDIA_DETAILS);
                                     edit.apply();
                                     TvNavConfig.reset(a);
                                     a.reduced = false;

@@ -24,6 +24,7 @@ final class PlayerChrome {
 
     final MainActivity a;
     final boolean modernTv;
+    private final boolean showMediaDetails;
     final boolean isLiveStream;
     private TvV17LiveScreen.LiveBanner liveBanner;
     private boolean liveSizeShown;
@@ -407,6 +408,7 @@ final class PlayerChrome {
         return sb.toString();
     }
 
+    /** 绑定播放标题，年份开关只影响显示，不影响片名图的匹配 */
     private void bindPlaybackArtisticTitle(Cms.Video video, Cms.Episode episode) {
         final int serial = ++hudLogoSerial;
         TvArtisticTitleView target =
@@ -427,7 +429,7 @@ final class PlayerChrome {
                 (!isLiveStream && !cleanTitle.isEmpty())
                         ? ImmersivePoster.peekResolvedLogoUrl(a, artworkSiteKey, video)
                         : "";
-        target.setTitleContent(displayTitle, "", cleanYear, cachedLogo);
+        target.setTitleContent(displayTitle, "", showMediaDetails ? cleanYear : "", cachedLogo);
         if (!isLiveStream && cachedLogo.isEmpty() && !cleanTitle.isEmpty()) {
             final int ticket = a.generation;
             final Cms.Video itemSnap = video;
@@ -485,13 +487,15 @@ final class PlayerChrome {
         return Math.max(0, safeTop);
     }
 
+    /** 合并播放规格，控制栏默认只显示分辨率，直播无规格时保留频道提示 */
     static java.util.List<String> buildHudBadgeLabels(
             java.util.List<String> trackBadges,
             int videoW,
             int videoH,
             String lineName,
             String epName,
-            boolean live) {
+            boolean live,
+            boolean showMediaDetails) {
         if (live && (trackBadges == null || trackBadges.isEmpty()) && videoW <= 0 && videoH <= 0) {
             return java.util.Collections.singletonList("直播频道");
         }
@@ -502,6 +506,7 @@ final class PlayerChrome {
         for (int i = 0; i < fused.size(); i++) {
             StartSpecBanner.Badge b = fused.get(i);
             if (b == null || b.label == null || b.label.isEmpty()) continue;
+            if (!showMediaDetails && !"resolution".equals(b.group)) continue;
             String label = b.label;
             if ("combo".equals(b.group)) {
                 hasAudioOrCombo = true;
@@ -512,7 +517,7 @@ final class PlayerChrome {
             }
             addUniqueBadgeLabel(out, label);
         }
-        if (trackBadges != null) {
+        if (showMediaDetails && trackBadges != null) {
             if (!hasAudioOrCombo) {
                 for (String raw : trackBadges) {
                     if (isExtraAudioBadge(raw)) {
@@ -602,8 +607,19 @@ final class PlayerChrome {
         return width + "×" + height + " · " + tier;
     }
 
-    private void renderBadgePills(java.util.List<String> badges) {
+    /** 两种控制栏在起播、切集和轨道刷新时使用同一套显示规则 */
+    private void renderBadgePills(
+            java.util.List<String> trackBadges, String lineName, String epName) {
         if (badgeRow == null) return;
+        java.util.List<String> badges =
+                buildHudBadgeLabels(
+                        trackBadges,
+                        lastVideoWidth,
+                        lastVideoHeight,
+                        lineName,
+                        epName,
+                        isLiveStream,
+                        showMediaDetails);
         float u = modernUnit(a);
         StringBuilder sig = new StringBuilder();
         sig.append(Math.round(u * 100)).append(':').append(modernTv ? '0' : '1').append(':');
@@ -638,6 +654,7 @@ final class PlayerChrome {
         artworkSiteKey = siteKey;
         isLiveStream = live;
         modernTv = a.isTvDevice() && a.prefs.getInt(Prefs.TV_PLAYER_STYLE, 0) == 0;
+        showMediaDetails = a.prefs.getBoolean(Prefs.TV_PLAYER_MEDIA_DETAILS, false);
         overlay = new FrameLayout(a);
         overlay.setTag("player-chrome");
         overlay.setMotionEventSplittingEnabled(false);
@@ -774,6 +791,7 @@ final class PlayerChrome {
             wallClock.setSingleLine();
             UiCompat.setShadowLayer(wallClock, u * 2.2f, 0, u * .8f, 0x88000000);
             wallClock.setText(styledWallTime(lastWallClock));
+            wallClock.setVisibility(View.GONE);
             titleRow.addView(wallClock, new LinearLayout.LayoutParams(-2, -2));
         } else {
             wallClock = null;
@@ -804,9 +822,7 @@ final class PlayerChrome {
             LinearLayout.LayoutParams headBadgeLp = new LinearLayout.LayoutParams(-1, -2);
             headBadgeLp.topMargin = vp(a, 6);
             heading.addView(badgeRow, headBadgeLp);
-            renderBadgePills(
-                    buildHudBadgeLabels(
-                            null, 0, 0, line, episode != null ? episode.name : "", live));
+            renderBadgePills(null, line, episode != null ? episode.name : "");
         } else {
             style1ResolutionSubline = null;
         }
@@ -894,9 +910,7 @@ final class PlayerChrome {
             LinearLayout.LayoutParams modernBadgeLp = new LinearLayout.LayoutParams(-2, -2);
             modernBadgeLp.bottomMargin = vp(a, 4);
             modernTitleTopRow.addView(badgeRow, modernBadgeLp);
-            renderBadgePills(
-                    buildHudBadgeLabels(
-                            null, 0, 0, line, episode != null ? episode.name : "", live));
+            renderBadgePills(null, line, episode != null ? episode.name : "");
 
             LinearLayout.LayoutParams titleTopLp = new LinearLayout.LayoutParams(-1, -2);
             titleTopLp.bottomMargin = vp(a, 8);
@@ -2457,14 +2471,7 @@ final class PlayerChrome {
             String epName =
                 a.activeEpisode != null && a.activeEpisode.name != null ? a.activeEpisode.name : "";
         if (a.isTvDevice() && badgeRow != null) {
-            renderBadgePills(
-                    buildHudBadgeLabels(
-                            trackBadges,
-                            lastVideoWidth,
-                            lastVideoHeight,
-                            lineName,
-                            epName,
-                            isLiveStream));
+            renderBadgePills(trackBadges, lineName, epName);
         }
         if (width > 0 && height > 0 && startSpecBanner != null) {
             startSpecBanner.setMiniModeSuppressed(a.miniMode);
@@ -2615,7 +2622,7 @@ final class PlayerChrome {
         }
         bindPlaybackArtisticTitle(chromeVideo, episode);
         if (a.isTvDevice() && badgeRow != null) {
-            renderBadgePills(buildHudBadgeLabels(null, 0, 0, lineName, epName, isLiveStream));
+            renderBadgePills(null, lineName, epName);
         }
         resolution.setText("分辨率读取中");
         String loadingSub =
@@ -2691,6 +2698,7 @@ final class PlayerChrome {
         return !hasDisplayedText || !current.equals(previous);
     }
 
+    /** 更新播放进度，按用户设置显示右上角信息 */
     void updatePlaybackHud(int displayPosMs, int durationMs, boolean live) {
         boolean suppressLiveHud =
                 shouldSuppressLiveHudRedraws(a.isTvDevice(), hdrSurfaceActive, a.controlsVisible);
@@ -2703,7 +2711,7 @@ final class PlayerChrome {
             }
         }
         boolean hudEnabled =
-                a.isTvDevice() && a.prefs.getBoolean(Prefs.TV_PLAYER_TOP_RIGHT_HUD, true);
+                a.isTvDevice() && a.prefs.getBoolean(Prefs.TV_PLAYER_TOP_RIGHT_HUD, false);
         if (tvTopRightHud == null
                 || hudProgressView == null
                 || !shouldShowTvTopRightHud(true, hudEnabled, a.miniMode, a.controlsVisible))
@@ -2786,6 +2794,7 @@ final class PlayerChrome {
         }
     }
 
+    /** 同步常驻进度和控制栏时钟，两处遵循同一显示开关 */
     void syncClockViews() {
         syncPersistentLogoVisibility();
         if (a.touchPlayerGesture != null) {
@@ -2797,7 +2806,7 @@ final class PlayerChrome {
             lastWallClock = now;
         }
         if (a.isTvDevice()) {
-            boolean hudEnabled = a.prefs.getBoolean(Prefs.TV_PLAYER_TOP_RIGHT_HUD, true);
+            boolean hudEnabled = a.prefs.getBoolean(Prefs.TV_PLAYER_TOP_RIGHT_HUD, false);
             boolean showHud =
                     shouldShowTvTopRightHud(true, hudEnabled, a.miniMode, a.controlsVisible);
             boolean suppressLiveHud =
@@ -2961,14 +2970,7 @@ final class PlayerChrome {
                         a.activeEpisode != null && a.activeEpisode.name != null
                                 ? a.activeEpisode.name
                                 : "";
-                renderBadgePills(
-                        buildHudBadgeLabels(
-                                a.player.mediaBadges(),
-                                lastVideoWidth,
-                                lastVideoHeight,
-                                lineName,
-                                epName,
-                                isLiveStream));
+                renderBadgePills(a.player.mediaBadges(), lineName, epName);
             }
         }
         if (a.isTvDevice() && !modernTv && titleView != null && a.activeEpisode != null) {
@@ -3020,12 +3022,13 @@ final class PlayerChrome {
     /** TV 播放层的暂停图标，独立于控制栏显示 */
     final class MinimalPauseBadge extends View {
         final Paint paint = new Paint(Paint.ANTI_ALIAS_FLAG);
-        final RectF rect = new RectF();
+        final Path path = new Path();
 
         MinimalPauseBadge() {
             super(a);
         }
 
+        /** 暂停时在原有圆形底板上显示继续播放标志 */
         @Override
         protected void onDraw(Canvas canvas) {
             float w = getWidth(), h = getHeight();
@@ -3038,13 +3041,8 @@ final class PlayerChrome {
             paint.setStrokeWidth(Math.max(1.2f, r * .045f));
             paint.setColor(0x38ffffff);
             canvas.drawCircle(cx, cy, r - paint.getStrokeWidth(), paint);
-            paint.setStyle(Paint.Style.FILL);
             paint.setColor(0xf2ffffff);
-            float bw = r * .17f, bh = r * .33f, gap = r * .12f, cr = r * .07f;
-            rect.set(cx - gap - bw, cy - bh, cx - gap, cy + bh);
-            canvas.drawRoundRect(rect, cr, cr, paint);
-            rect.set(cx + gap, cy - bh, cx + gap + bw, cy + bh);
-            canvas.drawRoundRect(rect, cr, cr, paint);
+            PlaybackControls.drawPlayGlyph(canvas, paint, path, cx, cy, r);
         }
     }
 

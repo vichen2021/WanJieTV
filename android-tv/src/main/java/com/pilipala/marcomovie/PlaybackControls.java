@@ -2474,6 +2474,19 @@ final class PlaybackControls {
         return b;
     }
 
+    /** 控制栏和画面中央共用原有播放图标 */
+    static void drawPlayGlyph(Canvas c, Paint p, Path path, float cx, float cy, float r) {
+        p.setStrokeJoin(Paint.Join.ROUND);
+        path.reset();
+        path.moveTo(cx - r * .17f, cy - r * .29f);
+        path.lineTo(cx + r * .29f, cy);
+        path.lineTo(cx - r * .17f, cy + r * .29f);
+        path.close();
+        p.setStrokeWidth(Math.max(1.5f, r * .075f));
+        p.setStyle(Paint.Style.FILL_AND_STROKE);
+        c.drawPath(path, p);
+    }
+
     final class ModernIconButton extends Button {
         final int kind;
         int iconPadLeft;
@@ -2490,6 +2503,7 @@ final class PlaybackControls {
             UiCompat.setDefaultFocusHighlightEnabled(this, false);
         }
 
+        /** 绘制控制栏图标，播放和暂停操作沿用同一个三角标志 */
         @Override
         protected void onDraw(Canvas c) {
             int w = getWidth(), h = getHeight();
@@ -2514,23 +2528,7 @@ final class PlaybackControls {
 
             switch (kind) {
                 case ICON_PLAY_PAUSE:
-                    p.setStyle(Paint.Style.FILL);
-                    if (a.playing) {
-                        float bw = r * .14f, bh = r * .29f, gap = r * .105f, cr = r * .065f;
-                        box.set(cx - gap - bw, cy - bh, cx - gap, cy + bh);
-                        c.drawRoundRect(box, cr, cr, p);
-                        box.set(cx + gap, cy - bh, cx + gap + bw, cy + bh);
-                        c.drawRoundRect(box, cr, cr, p);
-                    } else {
-                        path.reset();
-                        path.moveTo(cx - r * .17f, cy - r * .29f);
-                        path.lineTo(cx + r * .29f, cy);
-                        path.lineTo(cx - r * .17f, cy + r * .29f);
-                        path.close();
-                        p.setStrokeWidth(Math.max(1.5f, r * .075f));
-                        p.setStyle(Paint.Style.FILL_AND_STROKE);
-                        c.drawPath(path, p);
-                    }
+                    drawPlayGlyph(c, p, path, cx, cy, r);
                     break;
                 case ICON_NEXT:
                     p.setStyle(Paint.Style.FILL_AND_STROKE);
@@ -6427,11 +6425,12 @@ final class PlaybackControls {
         }
     }
 
+    /** 直播和点播的更多菜单共用右上角显示设置 */
     void more(int initialFocusActionIndex) {
+        final String clockKey =
+                a.isTvDevice() ? Prefs.TV_PLAYER_TOP_RIGHT_HUD : Prefs.PLAYER_ALWAYS_SHOW_CLOCK;
+        boolean alwaysClock = a.prefs.getBoolean(clockKey, false);
         if ("live".equals(site.key)) {
-            final String clockKey =
-                    a.isTvDevice() ? Prefs.TV_PLAYER_TOP_RIGHT_HUD : Prefs.PLAYER_ALWAYS_SHOW_CLOCK;
-            boolean alwaysClock = a.prefs.getBoolean(clockKey, a.isTvDevice());
             String sleepSummary =
                     SESSION_SLEEP_TIMER.summaryLabel(android.os.SystemClock.elapsedRealtime());
             boolean offerCast = !a.isTvDevice() && !a.privateMode && !a.isCast();
@@ -6503,9 +6502,6 @@ final class PlaybackControls {
                     });
             return;
         }
-        final String clockKey =
-                a.isTvDevice() ? Prefs.TV_PLAYER_TOP_RIGHT_HUD : Prefs.PLAYER_ALWAYS_SHOW_CLOCK;
-        boolean alwaysClock = a.prefs.getBoolean(clockKey, a.isTvDevice());
         boolean slimProgress = PlayerHudPrefs.isSlimProgressEnabled(a);
         boolean autoNext = a.prefs.getBoolean(Prefs.AUTO_NEXT, true);
         String sleepSummary =

@@ -405,6 +405,7 @@ final class TvRemoteConfigDialog {
             return v == null ? def : String.valueOf(v);
         }
 
+        /** 向遥控设置页返回与电视端一致的当前值和默认值 */
         private JSONObject buildSettingsJson() throws Exception {
             JSONObject s = new JSONObject();
             Map<String, ?> all =
@@ -482,7 +483,8 @@ final class TvRemoteConfigDialog {
             s.put("reduced_transparency", safeBool(all, Prefs.REDUCED_TRANSPARENCY, false));
             s.put("startup_animation", safeBool(all, Prefs.STARTUP_ANIMATION, true));
             s.put("reduced", safeBool(all, Prefs.REDUCED, false));
-            s.put("tv_player_top_right_hud", safeBool(all, Prefs.TV_PLAYER_TOP_RIGHT_HUD, true));
+            s.put("tv_player_top_right_hud", safeBool(all, Prefs.TV_PLAYER_TOP_RIGHT_HUD, false));
+            s.put("tv_player_media_details", safeBool(all, Prefs.TV_PLAYER_MEDIA_DETAILS, false));
             s.put("player_slim_progress", PlayerHudPrefs.isSlimProgressEnabled(a));
             s.put("player_start_spec_hud", PlayerHudPrefs.isStartSpecHudEnabled(a));
             // Cache Policy & Cloud Sync & Updates
@@ -830,6 +832,8 @@ final class TvRemoteConfigDialog {
                             SharedPreferences.Editor ed = a.prefs.edit();
                             for (String key : Prefs.KEYS) ed.remove(key);
                             ed.remove(Prefs.TV_PLAYER_TOOLBAR_ORDER);
+                            ed.remove(Prefs.TV_PLAYER_TOP_RIGHT_HUD);
+                            ed.remove(Prefs.TV_PLAYER_MEDIA_DETAILS);
                             ed.remove(Prefs.TV_SETTINGS_LAST_CATEGORY);
                             ed.apply();
                             SettingsScreen.resetTvNavigationMemory();
@@ -843,6 +847,7 @@ final class TvRemoteConfigDialog {
             throw new Exception("未知的清理操作：" + action);
         }
 
+        /** 只保存遥控设置页提交的设置项 */
         @Override
         public JSONObject handleSettingsSave(final JSONObject body) throws Exception {
             final int prevUiScale = a.prefs.getInt(Prefs.UI_SCALE_PERCENT, 100);
@@ -897,6 +902,8 @@ final class TvRemoteConfigDialog {
                         putBoolIfHas(body, ed, "reduced", Prefs.REDUCED);
                         putBoolIfHas(
                                 body, ed, "tv_player_top_right_hud", Prefs.TV_PLAYER_TOP_RIGHT_HUD);
+                        putBoolIfHas(
+                                body, ed, "tv_player_media_details", Prefs.TV_PLAYER_MEDIA_DETAILS);
                         putBoolIfHas(body, ed, "webdav_auto", Prefs.WEBDAV_AUTO);
                         putBoolIfHas(body, ed, "webdav_sync_subs", Prefs.WEBDAV_SYNC_SUBS);
 

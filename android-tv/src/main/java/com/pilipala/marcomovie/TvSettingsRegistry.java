@@ -43,8 +43,9 @@ import java.util.Map;
  *       setting-tv_player_toolbar_order} / {@code setting-ui_scale_percent} / {@code
  *       setting-nav_scale_percent} / {@code setting-home_columns} / {@code
  *       setting-reduced_transparency} / {@code setting-startup_animation} / {@code setting-reduced}
- *       / {@code setting-tv_player_top_right_hud} / {@code setting-player_slim_progress} / {@code
- *       setting-player_start_spec_hud} -> Global UI & remote -> {@code appearance_remote} (外观与遥控)
+ *       / {@code setting-tv_player_top_right_hud} / {@code setting-tv_player_media_details}
+ *       / {@code setting-player_slim_progress} / {@code setting-player_start_spec_hud}
+ *       -> Global UI & remote -> {@code appearance_remote} (外观与遥控)
  *       -> Parent row.
  *   <li>{@code settings-history} / {@code settings-cloud-sync} (non-private) / {@code
  *       settings-backup} / {@code settings-restore} / {@code settings-clear-images} / {@code
@@ -288,6 +289,7 @@ final class TvSettingsRegistry {
                     "setting-" + Prefs.STARTUP_ANIMATION,
                     "setting-" + Prefs.REDUCED,
                     "setting-" + Prefs.TV_PLAYER_TOP_RIGHT_HUD,
+                    "setting-" + Prefs.TV_PLAYER_MEDIA_DETAILS,
                     "setting-player_slim_progress",
                     "setting-player_start_spec_hud"
                 }) {

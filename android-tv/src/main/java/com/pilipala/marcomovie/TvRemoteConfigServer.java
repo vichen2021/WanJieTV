@@ -581,6 +581,7 @@ final class TvRemoteConfigServer implements Closeable {
         return h.toString();
     }
 
+    /** 构建遥控配置页脚本，播放信息开关与电视端保持一致 */
     private static String buildConsoleJs() {
         return ""
                 + "let ST=null,curTab='nav',siteGrp='全部',vFilter='all',vTimer=null,toastTm=null;\n"
@@ -736,6 +737,7 @@ final class TvRemoteConfigServer implements Closeable {
                 + "  {k:'startup_animation',l:'开屏动画',type:'bool'},\n"
                 + "  {k:'reduced',l:'减少动态效果',type:'bool'},\n"
                 + "  {k:'tv_player_top_right_hud',l:'播放中右上角显示进度与时间',type:'bool'},\n"
+                + "  {k:'tv_player_media_details',l:'控制栏显示年份与音视频详情',type:'bool'},\n"
                 + "  {k:'player_slim_progress',l:'播放中底部细进度条',type:'bool'},\n"
                 + "  {k:'player_start_spec_hud',l:'起播画质规格提示',type:'bool'}\n"
                 + "]},\n"

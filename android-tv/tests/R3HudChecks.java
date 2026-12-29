@@ -369,7 +369,22 @@ public final class R3HudChecks {
                 "Style 0 lifts artistic title above full-width multi-line route filename in modernHeaderRow");
     }
 
+    /** 检查默认精简、开启详情和真实分辨率优先规则 */
     private static void testHudBadgeFusionAndResolutionGate() {
+        List<String> tracks = Arrays.asList("4K", "AAC 2.0", "HEVC", "原生播放");
+        check(
+                PlayerChrome.buildHudBadgeLabels(tracks, 3840, 2160, "", "", false, false)
+                        .equals(Collections.singletonList("4K")),
+                "关闭详情后只保留 4K，不补回音轨、编码和解码器");
+        check(
+                PlayerChrome.buildHudBadgeLabels(tracks, 960, 540, "4K专线", "", false, false)
+                        .equals(Collections.singletonList("SD")),
+                "关闭详情后仍使用实际分辨率而非线路名称");
+        check(
+                PlayerChrome.buildHudBadgeLabels(tracks, 3840, 2160, "", "", false, true)
+                        .containsAll(tracks),
+                "开启详情后恢复音频声道、视频编码和播放引擎");
+
         List<String> dvAtmos =
                 PlayerChrome.buildHudBadgeLabels(
                         Arrays.asList("4K", "DOLBY VISION", "ATMOS", "HEVC", "MPV 播放"),
@@ -377,7 +392,8 @@ public final class R3HudChecks {
                         2160,
                         "4K REMUX 专线",
                         "S01E01.mkv",
-                        false);
+                        false,
+                        true);
         check(
                 dvAtmos.contains("4K")
                         && dvAtmos.contains("DV · ATMOS")
@@ -394,7 +410,8 @@ public final class R3HudChecks {
                         540,
                         "超清4K专线",
                         "第01集",
-                        false);
+                        false,
+                        true);
         check(
                 fake4k.contains("SD") && !fake4k.contains("4K") && fake4k.contains("原生播放"),
                 "buildHudBadgeLabels uses real video dimensions (SD) over misleading 4K line name");
@@ -406,7 +423,8 @@ public final class R3HudChecks {
                         1080,
                         "原盘直连",
                         "第03集",
-                        false);
+                        false,
+                        true);
         check(
                 hdr10Plus.contains("1080P")
                         && hdr10Plus.contains("HDR10+")
@@ -422,6 +440,7 @@ public final class R3HudChecks {
                         1080,
                         "",
                         "",
+                        true,
                         true);
         check(
                 hlgStream.contains("HLG")
@@ -433,7 +452,13 @@ public final class R3HudChecks {
 
         List<String> vp9DdStream =
                 PlayerChrome.buildHudBadgeLabels(
-                        Arrays.asList("4K", "VP9", "DD 5.1", "MPV 播放"), 3840, 2160, "", "", false);
+                        Arrays.asList("4K", "VP9", "DD 5.1", "MPV 播放"),
+                        3840,
+                        2160,
+                        "",
+                        "",
+                        false,
+                        true);
         check(
                 vp9DdStream.contains("4K")
                         && vp9DdStream.contains("VP9")
@@ -442,7 +467,7 @@ public final class R3HudChecks {
                 "buildHudBadgeLabels preserves VP9 codec and space-separated DD 5.1 audio badge");
 
         List<String> liveFallback =
-                PlayerChrome.buildHudBadgeLabels(Collections.emptyList(), 0, 0, "", "", true);
+                PlayerChrome.buildHudBadgeLabels(Collections.emptyList(), 0, 0, "", "", true, false);
         check(
                 liveFallback.equals(Collections.singletonList("直播频道")),
                 "buildHudBadgeLabels falls back to 直播频道 when live metadata is empty");
@@ -457,9 +482,10 @@ public final class R3HudChecks {
                 "shouldSuppressLiveHudRedraws suppresses TV HDR redraws only when controls are hidden");
         check(
                 PlayerChrome.shouldShowTvTopRightHud(true, true, false, false)
+                        && !PlayerChrome.shouldShowTvTopRightHud(true, false, false, false)
                         && !PlayerChrome.shouldShowTvTopRightHud(true, true, true, false)
                         && !PlayerChrome.shouldShowTvTopRightHud(true, true, false, true),
-                "shouldShowTvTopRightHud hides top-right HUD in miniMode and when controls are visible");
+                "关闭开关、进入小窗或展开控制栏时不常驻右上角信息");
         check(
                 PlayerChrome.shouldBringTopRightHudToFront(true, true, true, false)
                         && !PlayerChrome.shouldBringTopRightHudToFront(true, false, true, false)

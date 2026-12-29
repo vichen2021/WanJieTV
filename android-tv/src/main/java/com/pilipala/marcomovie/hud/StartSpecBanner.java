@@ -672,9 +672,11 @@ public final class StartSpecBanner extends LinearLayout {
         return Math.max(1, Math.round(v * d));
     }
 
+    /** TV 只显示规格标签自身的底色，切换透明度设置时也不加外框 */
     private void applySurface() {
+        if (isTv) return;
         GradientDrawable bg = new GradientDrawable();
-        bg.setCornerRadius(dp(isTv ? 10 : 9));
+        bg.setCornerRadius(dp(9));
         bg.setColor(reducedTransparency ? 0xf51e1e22 : 0xd916161a);
         bg.setStroke(Math.max(1, dp(1)), reducedTransparency ? 0x73ffffff : 0x2bffffff);
         setBackground(bg);
