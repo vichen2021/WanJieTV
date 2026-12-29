@@ -43,8 +43,9 @@ public final class CmsAppServices {
         public final long sizeBytes;
         public final String sha256;
         public final String downloadUrl;
+        public final String backupDownloadUrl;
 
-        /** 只向下载器提供同源、兼容且有完整校验信息的电视端安装包。 */
+        /** 只向下载器提供兼容且有完整校验信息的同一安装包的可信主备地址。 */
         Version(JSONObject data, int installed, String origin, int sdk) {
             supported = !Boolean.FALSE.equals(data.opt("isSupported"));
             code = data.optInt("versionCode", 0);
@@ -61,13 +62,19 @@ public final class CmsAppServices {
             sha256 = CmsNoticeClient.text(data, "sha256").toLowerCase(java.util.Locale.ROOT);
             sizeBytes = data.optLong("sizeBytes", 0L);
             // 无摘要的旧记录仅保留原浏览器入口。MB 显示值不能代替下载校验所用的精确字节数。
-            String apk = sameOriginDownload(origin, CmsNoticeClient.text(data, "downloadUrl"));
-            downloadUrl = updateAvailable && !name.isEmpty() && !variant.isEmpty()
+            boolean canVerify = updateAvailable && !name.isEmpty() && !variant.isEmpty()
                     && minSdk >= ("direct".equals(variant) ? 26 : 23)
-                    && sizeBytes > 0 && sizeBytes <= 128L * 1024 * 1024 && sha256.matches("[a-f0-9]{64}")
-                    ? apk : "";
-            String browser = sameOriginDownload(origin, CmsNoticeClient.text(data, "browserDownloadUrl"));
-            browserDownload = !updateAvailable ? "" : !browser.isEmpty() ? browser : apk;
+                    && sizeBytes > 0 && sizeBytes <= 128L * 1024 * 1024 && sha256.matches("[a-f0-9]{64}");
+            String apk = trustedDownload(origin, CmsNoticeClient.text(data, "downloadUrl"), canVerify);
+            String backup = canVerify
+                    ? trustedDownload(origin, CmsNoticeClient.text(data, "backupDownloadUrl"), true) : "";
+            // 主地址失效时可直接使用可信备用地址。两者共用上面的长度、摘要和版本信息。
+            downloadUrl = !canVerify ? "" : apk.isEmpty() ? backup : apk;
+            backupDownloadUrl = backup.equals(downloadUrl) ? "" : backup;
+            // 浏览器只能接收原 API 同源地址。旧记录没有校验信息时，apk 也仅通过同源检查。
+            String browser = trustedDownload(origin, CmsNoticeClient.text(data, "browserDownloadUrl"), false);
+            if (browser.isEmpty() && !canVerify) browser = apk;
+            browserDownload = updateAvailable ? browser : "";
         }
     }
 
@@ -93,7 +100,7 @@ public final class CmsAppServices {
     private final String versionQuery;
     private volatile Init cachedInit;
 
-    /** 版本请求只附加系统 API 级别和构建类型，不携带账号或设备标识。 */
+    /** 启动和手动检查同时声明 TV 支持独立下载域名，不携带账号或设备标识。 */
     public CmsAppServices(CmsAccountClient client, String platform, int installed, int sdk, boolean direct) {
         if (!platform.matches("android-(mobile|tv|lite)"))
             throw new IllegalArgumentException("Unknown Android distribution");
@@ -102,7 +109,8 @@ public final class CmsAppServices {
         this.installed = installed;
         this.sdk = sdk;
         versionQuery = "?platform=" + platform + "&versionCode=" + installed
-                + ("android-tv".equals(platform) ? "&tvSdk=" + sdk + "&tvVariant=" + (direct ? "direct" : "scan") : "");
+                + ("android-tv".equals(platform) ? "&tvSdk=" + sdk + "&tvVariant=" + (direct ? "direct" : "scan")
+                        + "&downloadProtocol=1" : "");
     }
 
     /** 启动阶段一次读取公告、导航、兼容版本和官方配置入口。 */
@@ -213,16 +221,24 @@ public final class CmsAppServices {
         return result;
     }
 
-    private static String sameOriginDownload(String origin, String candidate) {
+    /** 保留原同源规则，另允许校验信息齐全的 APK 通过固定的 HTTPS 下载域名获取。 */
+    private static String trustedDownload(String origin, String candidate, boolean allowApkHost) {
         try {
             URI base = new URI(origin);
             URI target = new URI(candidate);
             if (!"https".equalsIgnoreCase(target.getScheme()) || target.getHost() == null
-                    || !target.getHost().equalsIgnoreCase(base.getHost())
-                    || effectivePort(target) != effectivePort(base) || target.getUserInfo() != null
+                    || target.getUserInfo() != null
                     || target.getFragment() != null || target.getPath() == null
                     || target.getPath().isEmpty() || target.getPath().equals("/")) return "";
-            return target.toASCIIString();
+            if (target.getHost().equalsIgnoreCase(base.getHost()) && effectivePort(target) == effectivePort(base))
+                return target.toASCIIString();
+            // 独立下载域只承载静态 APK，不接受附带凭据的查询串或非标准端口。
+            if (allowApkHost && effectivePort(target) == 443 && target.getRawQuery() == null
+                    && target.getRawPath().endsWith(".apk")
+                    && ("download.wjys.top".equalsIgnoreCase(target.getHost())
+                            || "download-backup.wjys.top".equalsIgnoreCase(target.getHost())))
+                return target.toASCIIString();
+            return "";
         } catch (URISyntaxException invalid) {
             return "";
         }

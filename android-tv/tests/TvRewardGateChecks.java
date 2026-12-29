@@ -129,6 +129,41 @@ final class TvRewardGateChecks {
         assert "original".equals(retry.session.skipped) && retry.played == 1;
     }
 
+    /** 两个渠道都能随单返回链接，旧星汇取图回退也能接收 Rocom 链接 */
+    private static void checkQrLinks() {
+        for (String provider : new String[]{"wechat", "rocom"}) {
+            String url = "https://qr.example.com/" + provider + "/0123456789abcdef0123456789abcdef";
+            MainActivity tv = start(23, false, "wechat", "rocom");
+            tv.session.created.put("provider", provider).put("qrUrl", url);
+            tv.play();
+            tv.click("微信扫码");
+            assert tv.session.codes == 0 && tv.session.polls == 1;
+            assert url.equals(TvQrInputHelper.last);
+            checkCodeLayout(tv.dialog);
+        }
+        MainActivity fallback = start(23, false, "wechat", "rocom");
+        String url = "https://qr.example.com/rocom/abcdef0123456789abcdef0123456789";
+        fallback.session.code.put("provider", "rocom").put("qrUrl", url).remove("imageBase64");
+        fallback.play();
+        fallback.click("微信扫码");
+        assert fallback.session.codes == 1 && fallback.session.polls == 1;
+        assert url.equals(TvQrInputHelper.last);
+        checkCodeLayout(fallback.dialog);
+
+        MainActivity opened = start(23, false, "wechat", "rocom");
+        opened.session.code.put("scanned", true).put("status", "pending").remove("imageBase64");
+        opened.play();
+        opened.click("微信扫码");
+        assert opened.session.codes == 1 && opened.session.polls == 1;
+        checkScanned(opened.dialog, 0);
+
+        MainActivity invalid = start(23, false, "rocom");
+        invalid.session.created.put("qrUrl", "http://qr.example.com/invalid");
+        invalid.play();
+        invalid.click("微信扫码");
+        assert invalid.dialog.buttons.containsKey("重试") && invalid.session.polls == 0;
+    }
+
     /** 创建时返回 Rocom 图片则直接展示，取图失败只能由用户选择重试或跳过 */
     private static void checkInlineCode() {
         MainActivity tv = start(23, false, "wechat", "rocom");
@@ -167,7 +202,7 @@ final class TvRewardGateChecks {
         AppDialog original = tv.dialog;
         checkScanButtons(original);
         LinearLayout body = (LinearLayout) original.view;
-        assert body.labels.get(0).text.equals("正在获取微信小程序码");
+        assert body.labels.get(0).text.equals("正在获取二维码");
         assert body.media.spinner.visibility == View.VISIBLE && body.media.image.displayed == 0;
         tv.holdPosts = false;
         for (Runnable task : tv.held) task.run();
@@ -282,6 +317,7 @@ final class TvRewardGateChecks {
     public static void main(String[] args) {
         checkScanProviders();
         checkInlineCode();
+        checkQrLinks();
         checkScannedPlayback();
         checkScanExit();
         checkScanEnd();

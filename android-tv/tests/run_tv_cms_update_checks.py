@@ -92,7 +92,7 @@ public class CmsAppServices {
         public boolean supported=true, updateAvailable=true, required, noticeUpdate;
         public int code=131, minSdk=23;
         public long sizeBytes=3;
-        public String name="v131", notes="", browserDownload="", downloadUrl="";
+        public String name="v131", notes="", browserDownload="", downloadUrl="", backupDownloadUrl="";
         public String sha256="ba7816bf8f01cfea414140de5dae2223b00361a396177a9cb410ff61f20015ad";
     }
 }''',

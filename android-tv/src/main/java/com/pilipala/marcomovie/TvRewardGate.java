@@ -192,7 +192,7 @@ final class TvRewardGate {
         skipAfterCreate = dailyFull;
         // 复用 AppDialog 的正文和按钮，状态切换只更新文字和图片，不重开窗口或抢走遥控器焦点。
         LinearLayout body = activity.vertical();
-        TextView title = activity.text(dailyFull ? "正在确认领取额度" : "正在获取微信小程序码", 22, MainActivity.WHITE);
+        TextView title = activity.text(dailyFull ? "正在确认领取额度" : "正在获取二维码", 22, MainActivity.WHITE);
         title.setTypeface(null, Typeface.BOLD);
         body.addView(title);
         activity.gap(body, 12);
@@ -229,7 +229,7 @@ final class TvRewardGate {
             try {
                 JSONObject created = account.rewardRequest("POST", "xinghui/sessions",
                         new JSONObject().put("requestId", creatingId).put("platform", "android-tv")
-                                .put("includeCode", !dailyFull && !skipAfterCreate));
+                                .put("includeCode", !dailyFull && !skipAfterCreate).put("preferQrLink", true));
                 // 直看回执可能早于创建或取码返回，已到账时无需再次展示二维码。
                 if (scanEnded(creatingId, created)) return;
                 boolean alreadyScanned = created.optBoolean("scanned");
@@ -248,17 +248,33 @@ final class TvRewardGate {
                     }
                 });
                 if (alreadyScanned || skipAfterCreate || !creatingId.equals(requestId)) return;
-                // Rocom 随创建回执出码，缺图也只提示手动重试。星汇和旧服务仍单独取码。
+                // 普通链接在本地出码。旧服务仍沿用 Rocom 随单图片、星汇单独取图。
                 JSONObject code = created;
-                if ("rocom".equalsIgnoreCase(created.optString("provider"))) {
+                if (!created.optString("qrUrl").isEmpty() || "rocom".equalsIgnoreCase(created.optString("provider"))) {
                     if (!"pending".equals(created.optString("status"))) throw new IOException("扫码会话未就绪");
                 } else {
-                    code = account.rewardRequest("GET", "xinghui/sessions/" + creatingId + "/code", null);
+                    code = account.rewardRequest("GET", "xinghui/sessions/" + creatingId + "/code?preferQrLink=true", null);
                     if (scanEnded(creatingId, code)) return;
+                    if (code.optBoolean("scanned")) {
+                        activity.ui.post(() -> {
+                            if (!creatingId.equals(requestId) || !current() || skipAfterCreate) return;
+                            scanned = true;
+                            showScanned.run();
+                            poll(showScanned);
+                        });
+                        return;
+                    }
                 }
-                byte[] bytes = Base64.decode(code.optString("imageBase64"), Base64.DEFAULT);
-                Bitmap bitmap = BitmapFactory.decodeByteArray(bytes, 0, bytes.length);
-                if (bitmap == null) throw new IOException("小程序码图片无效");
+                String qrUrl = code.optString("qrUrl");
+                Bitmap bitmap;
+                if (!qrUrl.isEmpty()) {
+                    if (!qrUrl.startsWith("https://")) throw new IOException("二维码链接无效");
+                    bitmap = TvQrInputHelper.renderQrBitmap(qrUrl, 720);
+                } else {
+                    byte[] bytes = Base64.decode(code.optString("imageBase64"), Base64.DEFAULT);
+                    bitmap = BitmapFactory.decodeByteArray(bytes, 0, bytes.length);
+                    if (bitmap == null) throw new IOException("二维码图片无效");
+                }
                 activity.ui.post(() -> {
                     if (!creatingId.equals(requestId)) return;
                     if (!current()) { cancel(); return; }
@@ -268,7 +284,7 @@ final class TvRewardGate {
                     image.setImageBitmap(bitmap);
                     poll(showScanned);
                 });
-            } catch (IOException | org.json.JSONException | IllegalArgumentException unavailable) {
+            } catch (IOException | org.json.JSONException | IllegalArgumentException | com.google.zxing.WriterException unavailable) {
                 activity.ui.post(() -> {
                     if (!creatingId.equals(requestId)) return;
                     if (!current()) { cancel(); return; }

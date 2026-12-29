@@ -14,6 +14,21 @@ jar = ensure_json_jar()
 
 # 仅替代系统边界、账号网络与弹窗，使用生产代码完成渠道判定、回退与播放放行。
 stubs = {
+    'com/google/zxing/WriterException.java': '''
+package com.google.zxing;
+public class WriterException extends Exception {}
+''',
+    'com/pilipala/marcomovie/TvQrInputHelper.java': '''
+package com.pilipala.marcomovie;
+public class TvQrInputHelper {
+    static String last;
+    static android.graphics.Bitmap renderQrBitmap(String url, int px) throws com.google.zxing.WriterException {
+        assert px >= 320;
+        last = url;
+        return new android.graphics.Bitmap();
+    }
+}
+''',
     'android/app/Activity.java': '''
 package android.app;
 public class Activity { public static final int RESULT_OK = -1; }
@@ -210,6 +225,7 @@ public class CmsAccountSession {
         if (path.equals("xinghui/sessions")) {
             assert method.equals("POST") && body.getString("platform").equals("android-tv");
             assert body.get("includeCode") instanceof Boolean;
+            assert body.getBoolean("preferQrLink");
             includeCode = body.getBoolean("includeCode");
             scans.add(body.getString("requestId"));
             if (createFailed) throw new IOException();
@@ -222,8 +238,8 @@ public class CmsAccountSession {
         // 即便最终小程序是 Rocom，取码和轮询也必须使用原会话。
         String session = "xinghui/sessions/" + scans.get(scans.size() - 1);
         assert method.equals("GET");
-        if (path.endsWith("/code")) {
-            assert path.equals(session+"/code");
+        if (path.endsWith("/code?preferQrLink=true")) {
+            assert path.equals(session+"/code?preferQrLink=true");
             codes++;
             if (codeFailed) throw new IOException();
             return code;

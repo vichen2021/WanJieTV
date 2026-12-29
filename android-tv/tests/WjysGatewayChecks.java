@@ -54,7 +54,7 @@ public final class WjysGatewayChecks {
     }
 
     static final class Gateway implements CmsAccountClient.ConnectionFactory {
-        String versionQuery = "platform=android-tv&versionCode=1&tvSdk=23&tvVariant=scan";
+        String versionQuery = "platform=android-tv&versionCode=1&tvSdk=23&tvVariant=scan&downloadProtocol=1";
         org.json.JSONArray ads = new org.json.JSONArray();
         final CompletableFuture<JSONObject> diagnostic = new CompletableFuture<>();
         final java.util.concurrent.BlockingQueue<String> confirmations = new java.util.concurrent.LinkedBlockingQueue<>();
@@ -162,6 +162,8 @@ public final class WjysGatewayChecks {
         check(gateway.readTimeout == 40000, "扫码创建读取时限");
         session.rewardRequest("GET", scan + "/test/code", null);
         check(gateway.readTimeout == 40000, "小程序码读取时限");
+        session.rewardRequest("GET", scan + "/test/code?preferQrLink=true", null);
+        check(gateway.readTimeout == 40000, "优先链接时兼容旧服务取图时限");
         session.rewardRequest("GET", scan + "/test", null);
         check(gateway.readTimeout == 5000, "扫码状态读取时限");
         session.rewardRequest("POST", "sessions/test/skip", new JSONObject());
@@ -199,10 +201,10 @@ public final class WjysGatewayChecks {
 
     /** 覆盖两种更新请求、直看版本门槛、旧服务兼容和下载地址校验。 */
     private static void checkVersionDelivery(CmsAccountClient client, Gateway gateway) throws Exception {
-        gateway.versionQuery = "platform=android-tv&versionCode=1&tvSdk=30&tvVariant=direct";
+        gateway.versionQuery = "platform=android-tv&versionCode=1&tvSdk=30&tvVariant=direct&downloadProtocol=1";
         CmsAppServices direct = new CmsAppServices(client, "android-tv", 1, 30, true);
         check(direct.initialization().version.required && direct.version().required, "direct update queries");
-        gateway.versionQuery = "platform=android-tv&versionCode=1&tvSdk=30&tvVariant=scan";
+        gateway.versionQuery = "platform=android-tv&versionCode=1&tvSdk=30&tvVariant=scan&downloadProtocol=1";
         CmsAppServices scan = new CmsAppServices(client, "android-tv", 1, 30, false);
         check(scan.initialization().version.required && scan.version().required, "scan on Android 8+");
         String base = client.originKey();
@@ -224,6 +226,43 @@ public final class WjysGatewayChecks {
         check(new CmsAppServices.Version(data, 1, base, 26).downloadUrl.isEmpty(), "invalid digest");
         data.put("sha256", "b".repeat(64)).put("downloadUrl", "https://foreign.invalid/app.apk");
         check(new CmsAppServices.Version(data, 1, base, 26).downloadUrl.isEmpty(), "foreign APK blocked");
+        checkApkHosts(data, base);
+    }
+
+    /** 独立下载域只承载可验包的 APK，不能经浏览器或备用地址放宽边界。 */
+    private static void checkApkHosts(JSONObject data, String base) throws Exception {
+        String primary = "https://download.wjys.top/tv/app.apk";
+        String backup = "https://download-backup.wjys.top:443/tv/app.apk";
+        data.put("downloadUrl", primary).put("backupDownloadUrl", backup).put("browserDownloadUrl", primary);
+        CmsAppServices.Version dual = new CmsAppServices.Version(data, 1, base, 26);
+        check(primary.equals(dual.downloadUrl) && backup.equals(dual.backupDownloadUrl)
+                && dual.browserDownload.isEmpty(), "pinned primary and backup, no browser delegation");
+        data.put("backupDownloadUrl", primary);
+        check(new CmsAppServices.Version(data, 1, base, 26).backupDownloadUrl.isEmpty(), "deduplicate source");
+        data.put("backupDownloadUrl", backup).put("downloadUrl", "https://untrusted.example/app.apk");
+        CmsAppServices.Version fallback = new CmsAppServices.Version(data, 1, base, 26);
+        check(backup.equals(fallback.downloadUrl) && fallback.backupDownloadUrl.isEmpty(), "trusted backup only");
+
+        // 验证每个字段，防止主地址被拒绝时经备用地址或外部浏览器出站。
+        for (String target : new String[] {
+                "http://download.wjys.top/tv/app.apk", "https://download.wjys.top:8443/app.apk",
+                "https://download.wjys.top.invalid/app.apk", "https://sub.download-backup.wjys.top/app.apk",
+                "https://name@download.wjys.top/app.apk", "https://download.wjys.top@invalid.example/app.apk",
+                "https://download.wjys.top/tv/info", primary + "?ticket=test", backup + "#fragment"
+        }) {
+            data.put("downloadUrl", target).put("backupDownloadUrl", target).put("browserDownloadUrl", target);
+            CmsAppServices.Version blocked = new CmsAppServices.Version(data, 1, base, 26);
+            check(blocked.downloadUrl.isEmpty() && blocked.backupDownloadUrl.isEmpty()
+                    && blocked.browserDownload.isEmpty(), "untrusted APK origin or path");
+        }
+        data.put("sha256", "").put("downloadUrl", primary).put("backupDownloadUrl", backup)
+                .put("browserDownloadUrl", backup);
+        CmsAppServices.Version noHash = new CmsAppServices.Version(data, 1, base, 26);
+        check(noHash.downloadUrl.isEmpty() && noHash.backupDownloadUrl.isEmpty()
+                && noHash.browserDownload.isEmpty(), "no unverified APK via browser");
+        data.put("browserDownloadUrl", base + "/old-download");
+        check(new CmsAppServices.Version(data, 1, base, 26).browserDownload.equals(base + "/old-download"),
+                "legacy same-origin browser URL retained");
     }
 
     static void offline() throws Exception {

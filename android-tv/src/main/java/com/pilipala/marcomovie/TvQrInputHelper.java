@@ -934,7 +934,8 @@ final class TvQrInputHelper {
         }
     }
 
-    static Bitmap renderQrBitmap(String content, int sizePx) throws Exception {
+    /** 将链接绘制为带白边的黑白二维码，供电视输入和扫码激励共用 */
+    static Bitmap renderQrBitmap(String content, int sizePx) throws com.google.zxing.WriterException {
         int px = Math.max(96, sizePx);
         BitMatrix matrix = new QRCodeWriter().encode(content, BarcodeFormat.QR_CODE, px, px);
         int[] pixels = new int[px * px];

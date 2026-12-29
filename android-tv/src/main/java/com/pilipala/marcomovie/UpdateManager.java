@@ -23,7 +23,7 @@ final class UpdateManager {
         /** 只复用已验证的 CMS 直链和精确文件信息 */
         Release(CmsAppServices.Version version) {
             super(version.code, version.name, version.minSdk, version.sizeBytes,
-                    version.sha256, version.downloadUrl, version.notes);
+                    version.sha256, version.downloadUrl, version.backupDownloadUrl, version.notes);
         }
     }
 
@@ -65,7 +65,7 @@ final class UpdateManager {
     volatile String cmsDownload = "";
     volatile CmsAppServices.Version cmsVersion;
 
-    /** 电视分发走同源 APK，原有订阅渠道保留各自的下载策略 */
+    /** 电视分发只使用版本服务筛选的可信 APK 地址，原有订阅渠道保留各自的下载策略 */
     private UpdateManager(Context c) {
         this(c, c.getSharedPreferences("updates", 0), null);
         if (cmsDistribution) {
@@ -371,7 +371,7 @@ final class UpdateManager {
                     if (cancel) throw new InterruptedIOException();
                     long beforeLen = part.length();
                     message =
-                            (cmsDistribution ? "正在下载星汇影视 "
+                            (cmsDistribution ? (source == 0 ? "正在下载星汇影视 " : "正在从备用线路下载 ")
                                     : sources[source].startsWith(UpdatePolicy.MIRROR)
                                             ? "正在从镜像站下载 "
                                             : "正在从 GitHub 下载 ")
@@ -533,7 +533,7 @@ final class UpdateManager {
         return open(address, 0, false);
     }
 
-    /** CMS 仅请求版本响应中核验过的同源地址，不跟随跳转，也不携带用户凭据 */
+    /** CMS 仅请求版本响应中核验过的地址，不跟随跳转，也不携带用户凭据 */
     private static HttpURLConnection open(String address, long offset, boolean cms) throws Exception {
         for (int hops = 0; hops < 6; hops++) {
             if (!cms && !UpdatePolicy.transferUrl(address)) throw new IOException("untrusted host");

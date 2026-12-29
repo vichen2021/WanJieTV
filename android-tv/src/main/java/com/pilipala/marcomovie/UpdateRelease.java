@@ -13,8 +13,9 @@ class UpdateRelease {
     final boolean preview;
     final String[] downloads;
 
-    /** CMS 已按 TV 设备和同源策略选定唯一安装包，下载时不再引入其他渠道 */
-    UpdateRelease(int code, String version, int minSdk, long size, String sha, String url, String notes) {
+    /** CMS 主备地址指向同一版本、长度及摘要的安装包，可以沿用断点续传和验包逻辑 */
+    UpdateRelease(int code, String version, int minSdk, long size, String sha, String url,
+            String backupUrl, String notes) {
         this.code = code;
         this.version = version;
         this.minSdk = minSdk;
@@ -23,7 +24,7 @@ class UpdateRelease {
         this.url = url;
         this.notes = notes;
         preview = false;
-        downloads = new String[] {url};
+        downloads = backupUrl.isEmpty() ? new String[] {url} : new String[] {url, backupUrl};
     }
 
     UpdateRelease(JSONObject data, String channel, boolean mobile) throws Exception {
