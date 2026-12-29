@@ -11,7 +11,8 @@
    - **禁止跨端同步**：除非用户明确提出「同时改两端」，否则修改 `android-tv/` 时不得顺带改动 `android-mobile/`，修改 `android-mobile/` 时也不得顺带改动 `android-tv/`。两端 UI、交互、设置项、功能节奏与版本号完全各自独立。
 
 2. **包名、签名与更新隔离**：
-   - 电视端与手机端**保持包名 `com.pilipala.marcomovie` 与原正式签名不变**（保证现有电视与手机老用户可无缝覆盖升级且不丢失本地配置与收藏）。
+   - **电视端**：除非用户明确授权变更，所有星汇影视 Android TV 应用（含扫码、直看、测试、调试和正式版）只能使用 ApexAdx 登记的包名 `com.bj.qmj.xh`。保留原正式签名。Java 和资源命名空间仍为 `com.pilipala.marcomovie`。
+   - **手机端**：保持包名 `com.pilipala.marcomovie` 与原正式签名不变。
    - 两端通过 `AndroidManifest.xml` 中的 `com.pilipala.marcomovie.EDITION`（`tv` / `mobile`）与独立更新通道（`updates/android-tv.json` / `updates/android-mobile.json`）严格隔离，严禁混发或跨通道覆盖。
 
 3. **跨平台公共层约束**：
@@ -19,7 +20,7 @@
    - 改动 `shared/java/` 时必须保持 API 14+ 兼容（因为 `lite/` 也编译 `shared/java/`），且仅放真正跨端通用的底层修复。
 
 4. **独立验证命令**：
-   - TV 端：`python -X utf8 scripts/build_android_tv.py` + `android-tv/tests/run_*.py`
+   - TV 端：`python -X utf8 scripts/build_android_tv.py` + `android-tv/tests/run_*.py`。可单独运行 `python -X utf8 android-tv/tests/run_tv_package_checks.py` 离线核对包名约束，扫码和直看包见 [TV 构建说明](android-tv/BUILD-WJ.md)。
    - 手机端：`python -X utf8 scripts/build_android_mobile.py` + `android-mobile/tests/run_*.py`
    - 通用守卫：`python -X utf8 scripts/check_public_content.py`、`python -X utf8 scripts/sync_readme_versions.py --check`
 

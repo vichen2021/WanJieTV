@@ -56,7 +56,7 @@ python -B -X utf8 scripts/build_wj_android_tv.py --variant both --ads-sdk $sdk -
 
 ## Android 测试资料与联调入口
 
-默认测试包名为 `com.ld.cww.apex`，测试初始化 ID 为 `68758`。下表仅用于 CMS 测试环境。客户端从 CMS 读取编号，没有本地默认值。现有 TV 主包 `com.pilipala.marcomovie` 的包名、签名、升级通道及播放流程保持原样。由于本次合并的 libmpv AAR 要求 API 26，调试包适用 Android 8.0 及以上、支持 `armeabi-v7a` 的设备。
+广告调试包与正式包使用同一个 ApexAdx 登记包名 `com.bj.qmj.xh`。下表和初始化 ID `68758` 仅作 CMS 测试资料，使用前需确认厂商允许该登记包名联调。客户端从 CMS 读取编号，没有本地默认值。由于合并的 libmpv AAR 要求 API 26，调试包适用 Android 8.0 及以上、支持 `armeabi-v7a` 的设备。
 
 | 联调入口 | Android 测试位 | 请求与展示 | 关闭及校验 |
 | --- | --- | --- | --- |
@@ -105,7 +105,7 @@ gradle -p android-tv/ads --no-daemon --project-cache-dir "$out/cache" "-PadsDir=
 adb install -r "$out/build/outputs/apk/debug/xinghui-tv-ads-debug.apk"
 ```
 
-如需验证厂商登记包名，在上述 Gradle 命令的 `assembleDebug` 前加 `-PxinghuiPackage=true`，生成 `com.bj.qmj.xh` 的独立 Debug 包。这个参数只切换包名，不切换网关或广告位。使用单独的 `$out` 目录重新准备资源，避免覆盖默认测试 APK。发起请求前确认 TV 网关下发 `85682` 和对应正式位，并确认厂商允许联调。调试签名不能覆盖安装签名不同的同名应用。
+`assembleDebug` 和 `assembleRelease` 的包名均固定为 `com.bj.qmj.xh`，构建参数不提供包名切换。发起请求前确认 TV 网关下发厂商允许联调的应用 ID 和对应广告位。调试签名不能覆盖安装签名不同的同名应用。
 
 ## CMS App 广告错误日志
 

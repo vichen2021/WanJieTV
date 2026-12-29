@@ -30,6 +30,8 @@ from build_quickjs_deadline import build as build_quickjs_deadline
 MODULE = ROOT / 'android-tv'
 SRC = MODULE / 'src/main'
 BUILD = MODULE / 'build'
+# TV 应用仅使用 ApexAdx 登记的包名，Java 类和资源仍保留原命名空间。
+TV_APPLICATION_ID = 'com.bj.qmj.xh'
 # arm64 仅用于显式指定的 TV 真机测试，默认发行架构保持 armv7。
 TV_ABI = os.environ.get('MARCOMOVIE_TV_ABI', 'armeabi-v7a')
 if TV_ABI not in ('armeabi-v7a', 'arm64-v8a'):
@@ -61,8 +63,16 @@ def build_tv_python_runtime():
     return native_libs, assets
 
 
-def main(application_id='com.pilipala.marcomovie'):
-    """构建独立 TV 包，原生库统一使用显式选择的目标架构"""
+def verify_tv_package(apk: Path) -> str:
+    """签名前核对扫码包或直看包的实际应用 ID，返回清单信息供版本校验"""
+    badging = run(exe(SDK, 'aapt'), 'dump', 'badging', apk, capture=True)
+    if f"package: name='{TV_APPLICATION_ID}'" not in badging:
+        raise RuntimeError(f'TV 包名必须为 ApexAdx 登记的 {TV_APPLICATION_ID}')
+    return badging
+
+
+def main():
+    """使用 ApexAdx 登记包名构建 TV 应用，原生库统一使用选定的目标架构"""
     from prepare_python_html import verify as verify_python_html
     verify_python_html()
     from prepare_python_modules import verify as verify_python_modules
@@ -178,8 +188,9 @@ def main(application_id='com.pilipala.marcomovie'):
     tv_xml = (SRC / 'AndroidManifest.xml').read_text(encoding='utf-8')
     tv_xml = re.sub(r'android:versionCode="[^"]+"', f'android:versionCode="{version_code}"', tv_xml)
     tv_xml = re.sub(r'android:versionName="[^"]+"', f'android:versionName="{version}"', tv_xml)
+    # 更新文件的授权域随最终包名变化，源码中的组件相对类名仍由 aapt2 按原命名空间展开。
     tv_xml = tv_xml.replace('android:authorities="com.pilipala.marcomovie.updates"',
-                            f'android:authorities="{application_id}.updates"')
+                            f'android:authorities="{TV_APPLICATION_ID}.updates"')
     tv_manifest.write_text(tv_xml, encoding='utf-8')
 
     run(exe(SDK, 'aapt2'), 'compile', '--dir', SRC / 'res', '-o', BUILD / 'resources.zip')
@@ -199,7 +210,7 @@ def main(application_id='com.pilipala.marcomovie'):
         exe(SDK, 'aapt2'), 'link',
         '-o', BUILD / 'resources.apk',
         '--manifest', tv_manifest,
-        '--rename-manifest-package', application_id,
+        '--rename-manifest-package', TV_APPLICATION_ID,
         '-I', android_jar,
         '-A', SRC / 'assets',
         '-A', MODULE / 'cms-assets',
@@ -251,6 +262,8 @@ def main(application_id='com.pilipala.marcomovie'):
 
     run(exe(SDK, 'zipalign'), '-f', '4', BUILD / 'unsigned.apk', BUILD / 'aligned.apk')
 
+    # 先检查真正要签名的清单，包名不符时不能写入发行目录或生成兼容副本。
+    badging = verify_tv_package(BUILD / 'aligned.apk')
     key = resolve_signing_key(MODULE)
     apk = DIST / package_name(version, 'tv')
     run(
@@ -269,7 +282,6 @@ def main(application_id='com.pilipala.marcomovie'):
         raise RuntimeError(f'APK signer certificate mismatch: got {signer_sha256}, expected {expected_signer}')
 
     run(exe(SDK, 'zipalign'), '-c', '4', apk, capture=True)
-    badging = run(exe(SDK, 'aapt'), 'dump', 'badging', apk, capture=True)
     digest = hashlib.sha256(apk.read_bytes()).hexdigest()
 
     git_commit = ''
@@ -284,8 +296,6 @@ def main(application_id='com.pilipala.marcomovie'):
     (DIST / (apk.name + '.sha256')).write_text(digest + '  ' + apk.name + '\n', encoding='ascii')
     compatibility_alias(apk, version, 'tv')
     (BUILD / 'apk-signature.txt').write_text(signature, encoding='utf-8')
-    if f"package: name='{application_id}'" not in badging:
-        raise RuntimeError('Unexpected TV APK application ID')
     (BUILD / 'apk-badging.txt').write_text(badging, encoding='utf-8')
 
     result = {
@@ -298,7 +308,7 @@ def main(application_id='com.pilipala.marcomovie'):
         'signature_verified': True,
         'signer_sha256': signer_sha256,
         'zipalign_verified': True,
-        'package': application_id,
+        'package': TV_APPLICATION_ID,
         'version': version,
         'version_code': version_code,
         'git_commit': git_commit,

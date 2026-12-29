@@ -12,7 +12,7 @@ import zipfile
 
 
 def main():
-    """共用 TV 源码与原签名，按需输出 API 23 扫码包和 API 26 直看包。"""
+    """按统一的 TV 登记包名和签名输出 API 23 扫码包与 API 26 直看包"""
     parser = argparse.ArgumentParser(description=__doc__)
     parser.add_argument('--variant', choices=('scan', 'direct', 'both'), default='scan')
     parser.add_argument('--ads-sdk', type=Path, help='已核验的 ApexAdx 2.3.0 ZIP')
@@ -28,7 +28,7 @@ def main():
         raise SystemExit("MARCOMOVIE_SIGNING_KEY must point to the existing TV signing key")
     import build_android_tv as build
     origin = (build.MODULE / "cms-assets/wj_cms_origin.txt").read_bytes()
-    result = build.main(application_id="com.bj.qmj.xh")
+    result = build.main()
     with zipfile.ZipFile(build.DIST / result["apk"]) as apk:
         if apk.read("assets/wj_cms_origin.txt") != origin:
             raise RuntimeError("Packaged CMS origin does not match the TV gateway")
@@ -56,6 +56,11 @@ def main():
     aligned = args.ads_out / 'aligned.apk'
     direct_apk = build.DIST / (Path(result['apk']).stem + '-android8-reward.apk')
     run(exe(SDK, 'zipalign'), '-f', '4', unsigned, aligned)
+    # 直看包由 Gradle 独立生成，不能仅凭扫码基包的校验结果对它签名。
+    badging = build.verify_tv_package(aligned)
+    if ("sdkVersion:'26'" not in badging or f"versionCode='{result['version_code']}'" not in badging
+            or 'application-debuggable' in badging or "native-code: 'armeabi-v7a'" not in badging):
+        raise RuntimeError('直看包的最低系统、版本、调试标记或 ABI 不匹配')
     # 复用原 TV 签名，禁止用 Gradle Debug 签名替换用户安装包。
     run(exe(JDK / 'bin', 'java'), '-jar', SDK / 'lib/apksigner.jar', 'sign', '--ks', key,
         '--ks-key-alias', 'marcomovie', '--ks-pass', 'env:MARCOMOVIE_KEY_PASSWORD', '--out', direct_apk, aligned)
@@ -65,11 +70,6 @@ def main():
     if not signer or signer.group(1).lower() != result['signer_sha256']:
         raise RuntimeError('双构建签名不一致')
     run(exe(SDK, 'zipalign'), '-c', '4', direct_apk, capture=True)
-    badging = run(exe(SDK, 'aapt'), 'dump', 'badging', direct_apk, capture=True)
-    if ("package: name='com.bj.qmj.xh'" not in badging or "sdkVersion:'26'" not in badging
-            or f"versionCode='{result['version_code']}'" not in badging or 'application-debuggable' in badging
-            or "native-code: 'armeabi-v7a'" not in badging):
-        raise RuntimeError('直看包的包名、最低系统、版本、调试标记或 ABI 不匹配')
     with zipfile.ZipFile(direct_apk) as apk:
         if apk.read('assets/wj_cms_origin.txt') != origin:
             raise RuntimeError('直看包网关资源不匹配')
