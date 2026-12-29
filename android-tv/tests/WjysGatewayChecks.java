@@ -60,14 +60,16 @@ public final class WjysGatewayChecks {
         final CompletableFuture<Void> refreshed = new CompletableFuture<>();
         String confirmation = "pending";
         String adRequest;
-        int registrations, logins, sequence, refreshStatus = 401;
+        int registrations, logins, sequence, refreshStatus = 401, readTimeout;
         String owner = "42", generated;
         public HttpsURLConnection open(java.net.URL target) {
             return new HttpsURLConnection(target) {
                 final ByteArrayOutputStream body = new ByteArrayOutputStream();
                 final String path = target.getPath();
                 public java.io.OutputStream getOutputStream() { return body; }
+                /** 记录真实客户端为当前请求设置的读取时限并返回测试回执 */
                 public int getResponseCode() throws java.io.IOException {
+                    Gateway.this.readTimeout = getReadTimeout();
                     if (path.endsWith("/app/ad/event")) {
                         check(getRequestProperty("Authorization") == null, "anonymous diagnostic");
                         JSONObject event = new JSONObject(body.toString("UTF-8"));
@@ -153,7 +155,18 @@ public final class WjysGatewayChecks {
         Memory storage = new Memory();
         CmsAccountSession session = new CmsAccountSession(client, storage, "android-tv");
         session.restoreOrRegister();
+        // 只有扫码创建和取码涉及服务端渠道回退，轮询、月跳过与直看保持原时限。
+        String scan = "xinghui/sessions";
+        session.rewardRequest("POST", scan, new JSONObject());
+        check(gateway.readTimeout == 40000, "扫码创建读取时限");
+        session.rewardRequest("GET", scan + "/test/code", null);
+        check(gateway.readTimeout == 40000, "小程序码读取时限");
+        session.rewardRequest("GET", scan + "/test", null);
+        check(gateway.readTimeout == 5000, "扫码状态读取时限");
+        session.rewardRequest("POST", "sessions/test/skip", new JSONObject());
+        check(gateway.readTimeout == 5000, "月跳过读取时限");
         check(slot.begin(session).equals("a".repeat(32)), "session user");
+        check(gateway.readTimeout == 15000, "直看创建读取时限");
         String request = new JSONObject(gateway.adRequest).getString("requestId");
         check(session.confirmApex(request, "order") == 0, "pending");
         gateway.confirmations.clear();

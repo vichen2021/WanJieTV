@@ -9,6 +9,7 @@ import android.view.View;
 
 /** Animated TV playback indicator using the same brand mark as the home screen. */
 public final class BrandLogoLoaderView extends View {
+    static final int SIZE_DP = 72;
     private static final float CYCLE_SECONDS = MotionTokens.DURATION_LOGO_LOOP_MS / 1000f;
     private final Drawable logo;
 

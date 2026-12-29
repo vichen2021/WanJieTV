@@ -199,7 +199,11 @@ public final class CmsAccountClient {
             int timeout = path.equals(ROOT + "app/ad/config?platform=android-tv")
                     || path.startsWith(ROOT + "member/rewarded-video/apex/") ? 15000 : 5000;
             connection.setConnectTimeout(timeout);
-            connection.setReadTimeout(timeout);
+            // 星汇不可用时服务端还需向 Rocom 取码，仅创建和取码延长等待，轮询和跳过不重发。
+            String scans = ROOT + "member/rewarded-video/xinghui/sessions";
+            boolean prepareScan = ("POST".equals(method) && path.equals(scans))
+                    || ("GET".equals(method) && path.startsWith(scans + "/") && path.endsWith("/code"));
+            connection.setReadTimeout(prepareScan ? 40000 : timeout);
             connection.setRequestProperty("Accept", "application/json");
             // 冷启动刷新登录后紧接着读取广告配置，允许复用同一 HTTPS 连接。
             if (!path.equals(PREFIX + "refresh-token") && !path.startsWith(ROOT + "app/ad/config?"))

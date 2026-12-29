@@ -37,7 +37,7 @@ def main():
     scan_apk = build.DIST / (Path(result['apk']).stem + '-android6-scan.apk')
     if args.variant in ('scan', 'both'):
         shutil.copyfile(build.DIST / result['apk'], scan_apk)
-        scan_result = dict(result, apk=scan_apk.name, reward_channels=['wechat'])
+        scan_result = dict(result, apk=scan_apk.name, reward_channels=['wechat', 'rocom'])
         scan_apk.with_suffix('.json').write_text(json.dumps(scan_result, indent=2), encoding='utf-8')
         scan_apk.with_suffix('.apk.sha256').write_text(result['sha256'] + '  ' + scan_apk.name + '\n', encoding='ascii')
     if args.variant == 'scan':
@@ -73,7 +73,7 @@ def main():
     with zipfile.ZipFile(direct_apk) as apk:
         if apk.read('assets/wj_cms_origin.txt') != origin:
             raise RuntimeError('直看包网关资源不匹配')
-    direct_result = dict(result, apk=direct_apk.name, min_sdk=26, reward_channels=['wechat', 'apexadx'],
+    direct_result = dict(result, apk=direct_apk.name, min_sdk=26, reward_channels=['wechat', 'rocom', 'apexadx'],
                          sha256=hashlib.sha256(direct_apk.read_bytes()).hexdigest(), bytes=direct_apk.stat().st_size)
     direct_apk.with_suffix('.json').write_text(json.dumps(direct_result, indent=2), encoding='utf-8')
     direct_apk.with_suffix('.apk.sha256').write_text(direct_result['sha256'] + '  ' + direct_apk.name + '\n', encoding='ascii')
