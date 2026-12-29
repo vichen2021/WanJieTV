@@ -221,7 +221,7 @@ class _MacosOfficialNoticeDialogState
                         crossAxisAlignment: CrossAxisAlignment.start,
                         children: [
                           Text(
-                            '欢迎使用 Marco Movie',
+                            '欢迎使用 星汇影视',
                             style: TextStyle(
                               color: palette.labelPrimary,
                               fontSize: 18,

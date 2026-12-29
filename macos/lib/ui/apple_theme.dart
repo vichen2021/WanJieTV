@@ -1,6 +1,7 @@
 import 'dart:io' show Platform;
 import 'dart:math' as math;
 import 'dart:ui';
+import 'package:marco_movie/ui/motion/brand_logo_loader.dart';
 import '../core/ohos_runtime.dart';
 import 'ios_liquid_glass.dart';
 import 'motion/aurora_background.dart';
@@ -630,14 +631,14 @@ class MarcoBrandLogo extends StatelessWidget {
         ),
         children: [
           TextSpan(
-            text: 'Marco',
+            text: '星汇',
             style: TextStyle(
               color: useLightInk ? const Color(0xFFF8FAFC) : const Color(0xFF111114),
               fontWeight: FontWeight.w700,
             ),
           ),
           TextSpan(
-            text: ' Movie',
+            text: '影视',
             style: TextStyle(
               color: useLightInk ? const Color(0xFFD8E0EE) : const Color(0xFF63636C),
               fontWeight: FontWeight.w600,
@@ -3387,6 +3388,7 @@ class AppleCapsuleButton extends StatelessWidget {
   final bool destructive;
   final bool compact;
   final bool useBackdrop;
+  final bool loading;
   const AppleCapsuleButton({
     super.key,
     required this.label,
@@ -3396,11 +3398,12 @@ class AppleCapsuleButton extends StatelessWidget {
     this.destructive = false,
     this.compact = false,
     this.useBackdrop = true,
+    this.loading = false,
   });
   @override
   Widget build(BuildContext context) {
     if (usesWindowsSettings(context)) {
-      return WinButton(label, icon: icon, selected: primary, onPressed: onPressed,
+      return WinButton(label, icon: icon, selected: primary, loading: loading, onPressed: onPressed,
           foregroundColor: destructive ? AppleColors.systemRed : null);
     }
     final palette = ApplePalette.of(context);
@@ -3419,8 +3422,11 @@ class AppleCapsuleButton extends StatelessWidget {
         mainAxisSize: MainAxisSize.min,
         mainAxisAlignment: MainAxisAlignment.center,
         children: [
-          if (icon != null) ...[
-            Icon(icon, size: compact ? 14.5 : 17, color: fg),
+          if (loading || icon != null) ...[
+            if (loading)
+              BrandLogoLoader(size: compact ? 18 : 21)
+            else
+              Icon(icon, size: compact ? 14.5 : 17, color: fg),
             SizedBox(width: compact ? 5.5 : 7),
           ],
           Flexible(

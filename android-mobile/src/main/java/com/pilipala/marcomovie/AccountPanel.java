@@ -1149,6 +1149,7 @@ final class AccountPanel {
         }
     }
 
+    /** 批量同步期间在原操作区域显示等待反馈 */
     private static View buildPriorityOrderBanner(
             final MainActivity a, final Cms.Site configSite, final Runnable onRefresh) {
         final MobileTheme.Palette p = MobileTheme.of(a);
@@ -1222,6 +1223,7 @@ final class AccountPanel {
                 v -> {
                     if (syncing[0]) return;
                     syncing[0] = true;
+                    CmsLoadingDrawable.bind(syncTv, true);
                     syncTv.setText("正在穿透同步所有订阅与多仓…");
                     syncAllBtn.setAlpha(0.72f);
                     NetdiskCookieSync.syncAllSourcesAsync(
@@ -1230,6 +1232,7 @@ final class AccountPanel {
                             report -> {
                                 syncing[0] = false;
                                 if (!syncAllBtn.isAttachedToWindow()) return;
+                                CmsLoadingDrawable.bind(syncTv, false);
                                 syncAllBtn.setAlpha(1f);
                                 if (report == null) {
                                     syncTv.setText(syncLabel);
@@ -1673,7 +1676,7 @@ final class AccountPanel {
                         return;
                     }
                     if (handleRef[0] != null) handleRef[0].dismiss();
-                    a.toast(drive.tvAlias + " 已保存，正在同步");
+                    a.toast(drive.tvAlias + " 已保存");
                     refreshActivePage();
                 });
         body.addView(saveBtn, new LinearLayout.LayoutParams(-1, -2));

@@ -2,6 +2,7 @@ import 'dart:async';
 import 'dart:io';
 import 'dart:math' as math;
 
+import 'package:marco_movie/ui/motion/brand_logo_loader.dart';
 import 'package:file_picker/file_picker.dart';
 import 'package:flutter/cupertino.dart';
 import 'package:flutter/foundation.dart'
@@ -791,10 +792,7 @@ class _AddResourceLibraryViewState extends State<AddResourceLibraryView> {
                             }
                           },
                     child: busy
-                        ? const CupertinoActivityIndicator(
-                            color: Colors.white,
-                            radius: 10,
-                          )
+                        ? const BrandLogoLoader(size: 24)
                         : const Text(
                             '验证并添加资源库',
                             style: TextStyle(
@@ -938,10 +936,7 @@ class _AddResourceLibraryViewState extends State<AddResourceLibraryView> {
                             }
                           },
                     child: busy
-                        ? const CupertinoActivityIndicator(
-                            color: Colors.white,
-                            radius: 10,
-                          )
+                        ? const BrandLogoLoader(size: 24)
                         : const Text(
                             '验证并添加资源库',
                             style: TextStyle(
@@ -1126,10 +1121,7 @@ class _AddResourceLibraryViewState extends State<AddResourceLibraryView> {
                     borderRadius: BorderRadius.circular(14),
                     onPressed: submitting ? null : handleImport,
                     child: submitting
-                        ? const CupertinoActivityIndicator(
-                            color: Colors.white,
-                            radius: 10,
-                          )
+                        ? const BrandLogoLoader(size: 24)
                         : const Text(
                             '立即解析并导入',
                             style: TextStyle(
@@ -1733,9 +1725,7 @@ class _LegacyResourceTileButtonState extends State<_LegacyResourceTileButton> {
                           borderRadius: BorderRadius.circular(13.0),
                         ),
                         child: const Center(
-                          child: CupertinoActivityIndicator(
-                            color: Colors.white,
-                          ),
+                          child: BrandLogoLoader(size: 24),
                         ),
                       ),
                   ],
@@ -2331,9 +2321,7 @@ class _IosLibraryIconTileState extends State<_IosLibraryIconTile> {
                             child: ColoredBox(
                               color: Colors.black.withValues(alpha: 0.38),
                               child: const Center(
-                                child: CupertinoActivityIndicator(
-                                  color: Colors.white,
-                                ),
+                                child: BrandLogoLoader(size: 24),
                               ),
                             ),
                           ),
@@ -3517,10 +3505,7 @@ class _EmbyLibraryFormSheetState extends State<_EmbyLibraryFormSheet> {
               borderRadius: BorderRadius.circular(14),
               onPressed: _busy ? null : _submit,
               child: _busy
-                  ? const CupertinoActivityIndicator(
-                      color: Colors.white,
-                      radius: 10,
-                    )
+                  ? const BrandLogoLoader(size: 24)
                   : Text(
                       isEditing ? '验证并保存修改' : '验证并添加资源库',
                       style: const TextStyle(

@@ -234,12 +234,12 @@ enum MarcoMenuBarInstaller {
 
     let mainMenu = NSMenu(title: "MainMenu")
 
-    // 1. Application Menu (Marco Movie)
+    // 1. 应用菜单
     let appMenuItem = NSMenuItem()
-    let appMenu = NSMenu(title: "Marco Movie")
+    let appMenu = NSMenu(title: "星汇影视")
     appMenu.addItem(
       makeItem(
-        title: "关于 Marco Movie",
+        title: "关于 星汇影视",
         action: #selector(MarcoMenuActionTarget.openAboutPanel(_:)),
         target: target
       )
@@ -264,7 +264,7 @@ enum MarcoMenuBarInstaller {
     appMenu.addItem(.separator())
     appMenu.addItem(
       makeItem(
-        title: "隐藏 Marco Movie",
+        title: "隐藏 星汇影视",
         action: #selector(NSApplication.hide(_:)),
         keyEquivalent: "h",
         modifiers: [.command],
@@ -290,7 +290,7 @@ enum MarcoMenuBarInstaller {
     appMenu.addItem(.separator())
     appMenu.addItem(
       makeItem(
-        title: "退出 Marco Movie",
+        title: "退出 星汇影视",
         action: #selector(NSApplication.terminate(_:)),
         keyEquivalent: "q",
         modifiers: [.command],
@@ -996,7 +996,7 @@ extension MainFlutterWindow {
             if self.playbackActivity == nil {
               self.playbackActivity = ProcessInfo.processInfo.beginActivity(
                 options: .idleDisplaySleepDisabled,
-                reason: "Marco Movie Video Playback"
+                reason: "星汇影视 Video Playback"
               )
             }
           } else if let token = self.playbackActivity {

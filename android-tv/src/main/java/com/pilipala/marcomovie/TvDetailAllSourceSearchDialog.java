@@ -227,7 +227,7 @@ final class TvDetailAllSourceSearchDialog {
         Runnable pendingRender;
 
         TextView headerMeta;
-        TextView statusView;
+        BrandLogoLoaderView emptyLoader;
         Button groupBtn;
         Button closeBtn;
         HorizontalScrollView filterScroll;
@@ -310,7 +310,7 @@ final class TvDetailAllSourceSearchDialog {
             titleTv.setIncludeFontPadding(false);
             header.addView(titleTv, new LinearLayout.LayoutParams(0, -2, 1f));
 
-            headerMeta = a.text("搜索中…", 11.5f, TEXT_SECONDARY);
+            headerMeta = a.text("", 11.5f, TEXT_SECONDARY);
             headerMeta.setSingleLine(true);
             headerMeta.setIncludeFontPadding(false);
             headerMeta.setPadding(a.dp(10), a.dp(4), a.dp(10), a.dp(4));
@@ -355,34 +355,29 @@ final class TvDetailAllSourceSearchDialog {
             fsLp.topMargin = a.dp(4);
             root.addView(filterScroll, fsLp);
 
-            // 3. Status Line
-            statusView = a.text("正在并发检索全部来源…", 11.5f, TEXT_MUTED);
-            statusView.setSingleLine(true);
-            statusView.setEllipsize(TextUtils.TruncateAt.END);
-            statusView.setIncludeFontPadding(false);
-            LinearLayout.LayoutParams stLp = new LinearLayout.LayoutParams(-1, -2);
-            stLp.topMargin = a.dp(2);
-            stLp.bottomMargin = a.dp(4);
-            root.addView(statusView, stLp);
-
-            // 4. Body (Empty / Searching State + Scaled-down Poster Grid)
+            // 搜索、无结果和海报网格占用同一块区域，标题和筛选栏不承载等待状态。
             FrameLayout bodyWrap = new FrameLayout(a);
             bodyWrap.setClipChildren(false);
             bodyWrap.setClipToPadding(false);
 
             emptyBox = a.vertical();
-            emptyBox.setGravity(Gravity.CENTER_VERTICAL);
+            emptyBox.setGravity(Gravity.CENTER);
             emptyBox.setPadding(a.dp(18), a.dp(18), a.dp(18), a.dp(18));
             GradientDrawable emptyBg = new GradientDrawable();
             emptyBg.setColor(0x16ffffff);
             emptyBg.setCornerRadius(a.dp(14));
             emptyBox.setBackground(emptyBg);
-            emptyText = a.text("正在全源并发检索「" + query + "」…", 13.5f, TEXT_SECONDARY);
+            emptyLoader = new BrandLogoLoaderView(a);
+            emptyLoader.setTag("popup-search-loading");
+            int logoSize = a.dp(BrandLogoLoaderView.SIZE_DP);
+            emptyBox.addView(emptyLoader, logoSize, logoSize);
+            emptyText = a.text("", 13.5f, TEXT_SECONDARY);
+            emptyText.setGravity(Gravity.CENTER);
             emptyText.setLineSpacing(a.dp(3), 1.12f);
             emptyBox.addView(emptyText, new LinearLayout.LayoutParams(-1, -2));
 
             LinearLayout emptyActions = a.row();
-            emptyActions.setGravity(Gravity.CENTER_VERTICAL);
+            emptyActions.setGravity(Gravity.CENTER);
             emptyActions.setClipChildren(false);
             emptyActions.setClipToPadding(false);
             LinearLayout.LayoutParams eaLp = new LinearLayout.LayoutParams(-1, -2);
@@ -393,7 +388,7 @@ final class TvDetailAllSourceSearchDialog {
             retryBtn.setVisibility(View.GONE);
             emptyActions.addView(retryBtn, new LinearLayout.LayoutParams(-2, a.dp(36)));
 
-            bodyWrap.addView(emptyBox, new FrameLayout.LayoutParams(-1, -2, Gravity.TOP));
+            bodyWrap.addView(emptyBox, new FrameLayout.LayoutParams(-1, -1));
 
             recycler = new RecyclerView(a);
             recycler.setTag("popup-search-grid");
@@ -607,15 +602,7 @@ final class TvDetailAllSourceSearchDialog {
             sourceCount = searchSites.size();
             renderSearch();
 
-            if (sourceCount == 0) {
-                statusView.setText(formatPopupStatus(0, 0, 0, 0));
-                headerMeta.setText("0 项");
-                emptyText.setText("当前仓库没有可搜索来源，请检查订阅配置。");
-                emptyBox.setVisibility(View.VISIBLE);
-                recycler.setVisibility(View.GONE);
-                retryBtn.setVisibility(View.GONE);
-                return;
-            }
+            if (sourceCount == 0) return;
 
             int threads =
                     GlobalSearchScreen.computeEffectiveSearchThreads(
@@ -858,35 +845,28 @@ final class TvDetailAllSourceSearchDialog {
             return true;
         }
 
+        /** 全源检索只在空网格中显示等待，已有结果时持续更新真实数量 */
         private void renderResults() {
             List<TvSearchMatcher.Hit> hits =
                     activeFilter.isEmpty() ? rankedResults : rankedBySite.get(activeFilter);
             if (hits == null) hits = Collections.emptyList();
             int allHitsCount = rankedResults.size();
-            statusView.setText(formatPopupStatus(finished, sourceCount, matched, allHitsCount));
-            headerMeta.setText(
-                    finished < sourceCount
-                            ? (allHitsCount > 0 ? allHitsCount + " 项 · 搜索中" : "搜索中…")
-                            : (allHitsCount + " 项"));
-
+            headerMeta.setText(allHitsCount + " 项");
+            // 按当前筛选实际可见的卡片决定是否等待，其他来源的请求不占用单独的进度行。
+            boolean waiting = hits.isEmpty() && finished < sourceCount
+                    && (activeFilter.isEmpty() || !results.containsKey(activeFilter));
+            emptyLoader.setVisibility(waiting ? View.VISIBLE : View.GONE);
             if (hits.isEmpty()) {
                 recycler.setVisibility(View.GONE);
                 emptyBox.setVisibility(View.VISIBLE);
-                if (finished < sourceCount) {
-                    emptyText.setText(
-                            "正在搜索"
-                                    + "「"
-                                    + query
-                                    + "」（已完成 "
-                                    + finished
-                                    + "/"
-                                    + sourceCount
-                                    + " 个来源）…");
-                    retryBtn.setVisibility(View.GONE);
+                if (waiting) {
+                    emptyText.setText(formatPopupStatus(finished, sourceCount, matched, allHitsCount));
+                } else if (sourceCount == 0) {
+                    emptyText.setText("当前仓库没有可搜索来源，请检查订阅配置。");
                 } else {
                     emptyText.setText("当前范围内没有片源返回「" + query + "」的结果。");
-                    retryBtn.setVisibility(View.VISIBLE);
                 }
+                retryBtn.setVisibility(!waiting && sourceCount > 0 ? View.VISIBLE : View.GONE);
                 adapter.setItems(Collections.emptyList());
                 return;
             }

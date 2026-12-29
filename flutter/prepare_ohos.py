@@ -14,14 +14,21 @@ from pathlib import Path
 
 ROOT = Path(__file__).resolve().parent
 REPO_ROOT = ROOT.parent
-DEFAULT_ICON_SOURCE = REPO_ROOT / "docs" / "images" / "app-icon-512.png"
+DEFAULT_ICON_SOURCE = REPO_ROOT / "shared" / "brand" / "app-icon-512.png"
 
 # Resource paths emitted by the Stage resource compiler and Flutter asset bundler.
+# 手机、平板和二合一设备沿用 base。智慧屏用设备限定目录保留既有桌面和启动图标。
+TV_ICON_SOURCE = REPO_ROOT / "docs" / "images" / "app-icon-512.png"
 HAP_BRAND_MASTERS = {
+    "resources/tv/media/app_icon.png": TV_ICON_SOURCE,
+    "resources/tv/media/icon.png": TV_ICON_SOURCE,
     "resources/base/media/app_icon.png": DEFAULT_ICON_SOURCE,
     "resources/base/media/icon.png": DEFAULT_ICON_SOURCE,
-    "resources/rawfile/flutter_assets/assets/logo_mark.png":
-        REPO_ROOT / "android-tv/src/main/res/drawable-nodpi/logo_mark.png",
+    **{
+        f"resources/rawfile/flutter_assets/assets/{filename}":
+            REPO_ROOT / "android-mobile/src/product/res/drawable-nodpi" / filename
+        for filename in ("logo_mark.png", "xh_loading.png")
+    },
     **{
         f"resources/rawfile/flutter_assets/assets/{filename}": DEFAULT_ICON_SOURCE.parent / filename
         for filename in ("brand-horizontal-dark.png", "brand-horizontal-light.png")
@@ -190,7 +197,7 @@ def _copy_bytes_idempotent(src: Path, dst: Path) -> bool:
 
 def sync_ohos_icons(project_root: Path = ROOT, icon_source: Path | None = None) -> list[Path]:
     """Idempotently populate HarmonyOS AppScope and entry media icon PNGs."""
-    source = icon_source or (project_root.parent / "docs" / "images" / "app-icon-512.png")
+    source = icon_source or (project_root.parent / "shared" / "brand" / "app-icon-512.png")
     if not source.exists():
         source = DEFAULT_ICON_SOURCE
     if not source.exists():
@@ -202,6 +209,8 @@ def sync_ohos_icons(project_root: Path = ROOT, icon_source: Path | None = None) 
     ]
     for target in targets:
         _copy_bytes_idempotent(source, target)
+        tv_target = target.parents[2] / "tv" / "media" / target.name
+        _copy_bytes_idempotent(TV_ICON_SOURCE, tv_target)
     return targets
 
 

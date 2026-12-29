@@ -928,6 +928,7 @@ final class AccountPanel {
         a.open(page, true);
     }
 
+    /** 展示电视账号面板，配置中心刷新时保留现有操作与焦点 */
     private static void showTvDialog(final MainActivity a, final View anchor) {
         final Dialog dialog = new TvRemoteDialog(a);
         a.accountDialog = dialog;
@@ -1258,6 +1259,8 @@ final class AccountPanel {
         final Runnable[] renderCenterTabsRef = new Runnable[1];
         final java.util.List<Cms.Video> currentEmbedVideos = new java.util.ArrayList<>();
         final TextView embedStatusTv = a.text("", 12f, MainActivity.MUTED);
+        final LinearLayout.LayoutParams embedStatusLp = new LinearLayout.LayoutParams(-2, -2);
+        embedStatusLp.gravity = android.view.Gravity.CENTER_HORIZONTAL;
         final LinearLayout centerTabsRow = a.row();
         centerTabsRow.setClipChildren(false);
         final LinearLayout embedCatsRow = a.row();
@@ -1270,11 +1273,17 @@ final class AccountPanel {
                     final Cms.Site cs = activeSiteRef[0];
                     if (cs == null) return;
                     final int req = ++embedReqGen[0];
-                    embedStatusTv.setText(
-                            folderTitle != null && !folderTitle.isEmpty()
-                                    ? ("正在加载 " + folderTitle + "…")
-                                    : "正在读取订阅源配置中心…");
-                    embedStatusTv.setVisibility(View.VISIBLE);
+                    // 有卡片时保留可操作的网格，只有空网格需要等待占位。
+                    if (currentEmbedVideos.isEmpty()) {
+                        BrandLogoLoaderView.setInline(embedStatusTv, true);
+                        embedStatusTv.setText(
+                                folderTitle != null && !folderTitle.isEmpty()
+                                        ? ("正在加载 " + folderTitle + "…")
+                                        : "正在读取订阅源配置中心…");
+                        embedStatusTv.setVisibility(View.VISIBLE);
+                        embedGridHost.removeAllViews();
+                        embedGridHost.addView(embedStatusTv, embedStatusLp);
+                    }
                     a.worker.execute(
                             () -> {
                                 java.util.List<Cms.Category> cats = new java.util.ArrayList<>();
@@ -1355,6 +1364,7 @@ final class AccountPanel {
                                             if (refreshDriveStatesRef[0] != null) {
                                                 refreshDriveStatesRef[0].run();
                                             }
+                                            BrandLogoLoaderView.setInline(embedStatusTv, false);
                                             if (!finalErr.isEmpty() && vids.isEmpty()) {
                                                 embedStatusTv.setText("配置中心加载失败：" + finalErr);
                                                 embedStatusTv.setVisibility(View.VISIBLE);
@@ -1449,6 +1459,9 @@ final class AccountPanel {
 
                     embedGridHost.removeAllViews();
                     int total = currentEmbedVideos.size();
+                    if (total == 0 && embedStatusTv.getVisibility() == View.VISIBLE) {
+                        embedGridHost.addView(embedStatusTv, embedStatusLp);
+                    }
                     for (int i = 0; i < total; i += 2) {
                         LinearLayout row = a.row();
                         row.setClipChildren(false);
@@ -1690,7 +1703,7 @@ final class AccountPanel {
             configEmbedBox.addView(catScroll, csLp);
 
             embedStatusTv.setPadding(a.dp(4), a.dp(4), a.dp(4), a.dp(8));
-            configEmbedBox.addView(embedStatusTv, new LinearLayout.LayoutParams(-1, -2));
+            embedStatusTv.setGravity(android.view.Gravity.CENTER);
             configEmbedBox.addView(embedGridHost, new LinearLayout.LayoutParams(-1, -2));
 
             final android.widget.Button refreshEmbedBtn =
@@ -1700,7 +1713,6 @@ final class AccountPanel {
                             () -> {
                                 refreshDriveStatesRef[0].run();
                                 reloadEmbeddedConfigRef[0].run();
-                                a.toast("正在刷新配置中心与登录状态…");
                             });
             styleTvCompatPill(a, refreshEmbedBtn, 0x1effffff, MainActivity.WHITE);
             LinearLayout.LayoutParams ocLp = new LinearLayout.LayoutParams(-1, a.dp(36));

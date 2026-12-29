@@ -123,6 +123,7 @@ public final class MobileEmbyAccounts {
         openEditor(a, null, callback);
     }
 
+    /** 校验账号时在原状态行提示等待，失败后保留可编辑表单 */
     public static void openEditor(
             final Activity a, final JSONObject existingSite, final OnConnected callback) {
         if (a == null || a.isFinishing()) return;
@@ -390,6 +391,7 @@ public final class MobileEmbyAccounts {
 
                         submitBtn.setEnabled(false);
                         status.setTextColor(p.accent);
+                        CmsLoadingDrawable.bind(status, true);
                         status.setText("正在验证并连接…");
                         status.setVisibility(View.VISIBLE);
 
@@ -482,6 +484,7 @@ public final class MobileEmbyAccounts {
                                                                         submitBtn.setEnabled(true);
                                                                         status.setTextColor(
                                                                                 p.danger);
+                                                                        CmsLoadingDrawable.bind(status, false);
                                                                         status.setText(
                                                                                 ex.getMessage());
                                                                         status.setVisibility(
@@ -498,6 +501,7 @@ public final class MobileEmbyAccounts {
                                                                         submitBtn.setEnabled(true);
                                                                         status.setTextColor(
                                                                                 p.danger);
+                                                                        CmsLoadingDrawable.bind(status, false);
                                                                         status.setText(
                                                                                 ex.getMessage());
                                                                         status.setVisibility(

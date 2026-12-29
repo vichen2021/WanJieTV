@@ -871,7 +871,7 @@ private final class CuratedImaxArcStageView: UIView, CuratedSpatialStageView, UI
         guard !videos.isEmpty else {
             titleLabel.text = "院线热映"
             ratingPill.isHidden = true
-            metaLabel.text = "正在加载精彩影单…"
+            metaLabel.text = "暂无精彩影单"
             modeCaptionLabel.text = ""
             return
         }
@@ -1674,7 +1674,7 @@ public final class CuratedHardcoverDeckStageView: UIView, UIGestureRecognizerDel
             rankPill.text = "  #0 / 0  "
             sortPill.text = sortByRating ? "  口碑排序  " : "  热度排序  "
             titleLabel.text = "华语强档"
-            metaLabel.text = "正在加载精装画册…"
+            metaLabel.text = "暂无画册内容"
             castLabel.isHidden = true
             introLabel.isHidden = true
             return
@@ -3599,7 +3599,7 @@ private final class CuratedRottenLightboxStageView: UIView, CuratedSpatialStageV
         activeImageToken?.cancel()
         guard !videos.isEmpty else {
             frontTitleLabel.text = "烂番茄口碑"
-            frontMetaLabel.text = "正在加载影评片单…"
+            frontMetaLabel.text = "暂无影评片单"
             return
         }
         let video = videos[focusedIndex]
@@ -4441,7 +4441,7 @@ private final class CuratedVarietyTurntableStageView: UIView, CuratedSpatialStag
     private func updateCaption() {
         guard !filteredVideos.isEmpty else {
             titleLabel.text = "热门综艺"
-            metaLabel.text = "正在点亮舞台聚光灯…"
+            metaLabel.text = "暂无综艺节目"
             castLabel.text = ""
             return
         }
@@ -4635,6 +4635,7 @@ public final class CuratedPosterWallViewController: UIViewController, UIGestureR
     private let topFeatherLayer = CAGradientLayer()
 
     private let stageHostContainer = UIView()
+    private let stageLoader = XingHuiLoadingView(size: 48)
     private var stageTopConstraint: NSLayoutConstraint?
     private var stageBottomConstraint: NSLayoutConstraint?
 
@@ -4768,8 +4769,8 @@ public final class CuratedPosterWallViewController: UIViewController, UIGestureR
         setupHierarchy()
         setupMultiTouchGestures()
         hydrateImmediateData()
-        mountStage(for: activePresetId, animated: false)
         refreshLiveIfNeeded(force: false)
+        mountStage(for: activePresetId, animated: false)
 
         NotificationCenter.default.addObserver(
             self,
@@ -4826,6 +4827,12 @@ public final class CuratedPosterWallViewController: UIViewController, UIGestureR
         stageHostContainer.clipsToBounds = false
         stageHostContainer.accessibilityIdentifier = "marco.curated.stage_host"
         view.addSubview(stageHostContainer)
+        stageLoader.translatesAutoresizingMaskIntoConstraints = false
+        stageHostContainer.addSubview(stageLoader)
+        NSLayoutConstraint.activate([
+            stageLoader.centerXAnchor.constraint(equalTo: stageHostContainer.centerXAnchor),
+            stageLoader.centerYAnchor.constraint(equalTo: stageHostContainer.centerYAnchor),
+        ])
 
         // Layer 2: Soft borderless top-edge feather (zero box, zero blur bar)
         topFeatherView.translatesAutoresizingMaskIntoConstraints = false
@@ -5188,8 +5195,7 @@ public final class CuratedPosterWallViewController: UIViewController, UIGestureR
                 self.ambientGlowView.setBlendedColor(from: fromColor, to: toColor, progress: progress)
             }
         }
-        nextStage.isHidden = false
-        nextStage.updateVideos(videos)
+        showStageVideos(videos)
 
         let fallbackAccent = CuratedTopicDescriptor.descriptor(for: normalized).accentColor
         if let first = videos.first {
@@ -5330,7 +5336,7 @@ public final class CuratedPosterWallViewController: UIViewController, UIGestureR
                             if mod.id == self.activePresetId { activeUpdated = true }
                         }
                         if activeUpdated {
-                            self.activeStageView?.updateVideos(self.videosForTopic(self.activePresetId))
+                            self.showStageVideos(self.videosForTopic(self.activePresetId))
                         }
                     }
                 }
@@ -5340,7 +5346,8 @@ public final class CuratedPosterWallViewController: UIViewController, UIGestureR
                 for mod in fetched where !mod.items.isEmpty && CuratedTopicDescriptor.validIdSet.contains(mod.id) {
                     self.videosByPreset[mod.id] = mod.items
                 }
-                self.activeStageView?.updateVideos(self.videosForTopic(self.activePresetId))
+                self.loadTask = nil
+                self.showStageVideos(self.videosForTopic(self.activePresetId))
             }
         }
     }
@@ -5376,8 +5383,20 @@ public final class CuratedPosterWallViewController: UIViewController, UIGestureR
         }
     }
 
+    private func showStageVideos(_ videos: [CmsVideo]) {
+        // 已有缓存或推荐片单时直接展示，后台刷新不遮挡海报。
+        let waiting = videos.isEmpty && loadTask != nil
+        activeStageView?.isHidden = waiting
+        if waiting {
+            stageLoader.startAnimating()
+        } else {
+            stageLoader.stopAnimating()
+            activeStageView?.updateVideos(videos)
+        }
+    }
+
     @objc private func handleStateChanged() {
-        activeStageView?.updateVideos(videosForTopic(activePresetId))
+        showStageVideos(videosForTopic(activePresetId))
     }
 
     private func openVideoDetail(_ video: CmsVideo, sourceView: UIView?) {

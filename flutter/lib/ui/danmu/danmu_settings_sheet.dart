@@ -1,6 +1,7 @@
 // Copyright (C) 2026 Pilipala. SPDX-License-Identifier: GPL-3.0-only
 import 'package:flutter/material.dart';
 
+import 'package:marco_movie/ui/motion/brand_logo_loader.dart';
 import '../../core/danmu/block_filter.dart';
 import '../../core/danmu/dandanplay_provider.dart';
 import '../../core/danmu/danmu_prefs.dart';
@@ -551,7 +552,7 @@ class _DanmuSettingsSheetState extends State<DanmuSettingsSheet> {
                   if (loading)
                     const Padding(
                       padding: EdgeInsets.symmetric(vertical: 18),
-                      child: CircularProgressIndicator(strokeWidth: 2),
+                      child: BrandLogoLoader(size: 36),
                     )
                   else if (errorMsg != null)
                     Padding(

@@ -4,6 +4,7 @@ import 'dart:async';
 import 'package:flutter/cupertino.dart';
 import 'package:flutter/material.dart';
 import 'package:flutter/services.dart';
+import 'package:marco_movie/ui/motion/brand_logo_loader.dart';
 import 'package:http/http.dart' as http;
 
 import '../core/ai_lab_passcode.dart';
@@ -614,7 +615,7 @@ class _WindowsAiLabPanelState extends State<WindowsAiLabPanel> {
                     ],
                     if (!finished) ...[
                       const SizedBox(height: 14),
-                      const LinearProgressIndicator(minHeight: 2),
+                      const Center(child: BrandLogoLoader(size: 24)),
                     ],
                   ],
                 ),
@@ -877,6 +878,7 @@ class _WindowsAiLabPanelState extends State<WindowsAiLabPanel> {
                     children: [
                       WinButton(
                         _unlocking ? '正在验签…' : '验证并解锁',
+                        loading: _unlocking,
                         key: const ValueKey('windows-ai-lab-unlock-btn'),
                         selected: true,
                         icon: CupertinoIcons.checkmark_shield,
@@ -1092,6 +1094,7 @@ class _WindowsAiLabPanelState extends State<WindowsAiLabPanel> {
                       ),
                       WinButton(
                         _discoveringLocal ? '扫描本机中…' : '发现本地模型',
+                        loading: _discoveringLocal,
                         key: const ValueKey('win-ai-discover-local-btn'),
                         icon: CupertinoIcons.desktopcomputer,
                         onPressed:
@@ -1347,6 +1350,7 @@ class _WindowsAiLabPanelState extends State<WindowsAiLabPanel> {
                       ),
                       WinButton(
                         _fetchingModels ? '拉取中…' : '拉取可用模型',
+                        loading: _fetchingModels,
                         key: const ValueKey('win-ai-fetch-models-btn'),
                         icon: CupertinoIcons.arrow_2_circlepath,
                         onPressed:
@@ -1354,6 +1358,7 @@ class _WindowsAiLabPanelState extends State<WindowsAiLabPanel> {
                       ),
                       WinButton(
                         _testingConnection ? '测试中…' : '测试连接',
+                        loading: _testingConnection,
                         key: const ValueKey('win-ai-test-conn-btn'),
                         icon: CupertinoIcons.antenna_radiowaves_left_right,
                         onPressed: _testingConnection ? null : _runTestConnection,
@@ -1742,7 +1747,7 @@ class _WindowsAiSearchDialogState extends State<_WindowsAiSearchDialog> {
                 ),
                 if (_loading) ...[
                   const SizedBox(height: 14),
-                  const LinearProgressIndicator(minHeight: 2),
+                  const Center(child: BrandLogoLoader(size: 24)),
                 ],
                 if (_error != null) ...[
                   const SizedBox(height: 12),
@@ -2036,7 +2041,7 @@ class _WindowsAiPicksDialogState extends State<_WindowsAiPicksDialog> {
                 ),
                 if (_loading) ...[
                   const SizedBox(height: 14),
-                  const LinearProgressIndicator(minHeight: 2),
+                  const Center(child: BrandLogoLoader(size: 24)),
                 ],
                 if (_error != null) ...[
                   const SizedBox(height: 12),

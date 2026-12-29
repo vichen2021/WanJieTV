@@ -10,7 +10,7 @@ enum CmsDestination {
   favorites('收藏', 'favorite', '/user/favorite'),
   history('观看历史', 'history', '/user/history'),
   downloads('下载', 'download', '/user/download'),
-  account('玩界账号', 'account', '/user/account'),
+  account('星汇账号', 'account', '/user/account'),
   notices('公告', 'notice', '/user/notice'),
   feedback('意见反馈', 'feedback', '/user/feedback');
 

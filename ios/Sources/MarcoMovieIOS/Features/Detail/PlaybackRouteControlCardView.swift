@@ -262,7 +262,6 @@ public final class PlaybackRouteControlCardView: UIView {
     private let drawerDivider = UIView()
     private let drawerHeaderStack = UIStackView()
     private let drawerSectionLabel = UILabel()
-    private let drawerSpinner = UIActivityIndicatorView(style: .medium)
     private let drawerScrollView = UIScrollView()
     private let drawerPillsStack = UIStackView()
 
@@ -485,16 +484,12 @@ public final class PlaybackRouteControlCardView: UIView {
         drawerSectionLabel.font = UIFont.systemFont(ofSize: 11.0, weight: .semibold)
         drawerSectionLabel.numberOfLines = 1
 
-        drawerSpinner.translatesAutoresizingMaskIntoConstraints = false
-        drawerSpinner.hidesWhenStopped = true
-        drawerSpinner.transform = CGAffineTransform(scaleX: 0.65, y: 0.65)
 
         drawerHeaderStack.translatesAutoresizingMaskIntoConstraints = false
         drawerHeaderStack.axis = .horizontal
         drawerHeaderStack.alignment = .center
         drawerHeaderStack.spacing = 6
         drawerHeaderStack.addArrangedSubview(drawerSectionLabel)
-        drawerHeaderStack.addArrangedSubview(drawerSpinner)
         drawerHeaderStack.addArrangedSubview(UIView())
         drawerContainer.addSubview(drawerHeaderStack)
 
@@ -622,7 +617,6 @@ public final class PlaybackRouteControlCardView: UIView {
             dividerHairlineTwo.backgroundColor = UIColor.white.withAlphaComponent(0.24)
             drawerDivider.backgroundColor = UIColor.white.withAlphaComponent(0.18)
             drawerSectionLabel.textColor = UIColor.white.withAlphaComponent(0.82)
-            drawerSpinner.color = .white
         } else {
             darkBackdropBlurView.isHidden = true
             cardSurface.backgroundColor = MarcoColors.cardSurface
@@ -631,7 +625,6 @@ public final class PlaybackRouteControlCardView: UIView {
             dividerHairlineTwo.backgroundColor = MarcoColors.separator
             drawerDivider.backgroundColor = MarcoColors.separator
             drawerSectionLabel.textColor = MarcoColors.secondaryText
-            drawerSpinner.color = MarcoColors.secondaryText
         }
     }
 
@@ -639,7 +632,7 @@ public final class PlaybackRouteControlCardView: UIView {
 
     private func refreshHeaderSummaries() {
         // Segment 0: Depot
-        let depotDisplay = isSwitchingDepot ? "切换中…" : activeDepotName
+        let depotDisplay = activeDepotName
         let depotCount = !depotOptions.isEmpty ? depotOptions.count : visibleDepots.count
         let depotCaption = depotCount > 1 ? "仓库 (\(depotCount))" : "仓库"
         depotSegmentControl.configure(
@@ -656,7 +649,7 @@ public final class PlaybackRouteControlCardView: UIView {
                 return ref.sourceLabel
             }
             if isDiscoveringSources {
-                return "检索中…"
+                return "当前片源"
             }
             if !depotOptions.isEmpty && sources.isEmpty {
                 return "暂无片源"
@@ -692,14 +685,14 @@ public final class PlaybackRouteControlCardView: UIView {
                 dotSpec = ("●", MarcoColors.success)
             }
         } else if isLoadingSelectedSourceLines {
-            lineDisplayName = "加载线路中…"
-            dotSpec = ("○", UIColor.systemOrange)
+            lineDisplayName = "播放线路"
+            dotSpec = nil
         } else if let placeholder = placeholderLineTitle, !placeholder.isEmpty {
             lineDisplayName = placeholder
             dotSpec = ("○", UIColor.systemOrange)
         } else if isResolvingLines {
-            lineDisplayName = "正在展开剧集…"
-            dotSpec = ("○", UIColor.systemOrange)
+            lineDisplayName = "播放线路"
+            dotSpec = nil
         } else {
             lineDisplayName = "暂无线路"
             dotSpec = nil
@@ -839,10 +832,7 @@ public final class PlaybackRouteControlCardView: UIView {
             sub.removeFromSuperview()
         }
 
-        guard let segment = activeExpandedSegment else {
-            drawerSpinner.stopAnimating()
-            return
-        }
+        guard let segment = activeExpandedSegment else { return }
 
         switch segment {
         case .depot:
@@ -850,11 +840,6 @@ public final class PlaybackRouteControlCardView: UIView {
             drawerSectionLabel.text = totalDepots == 0
                 ? "多仓 / 换仓"
                 : "切换仓库（\(totalDepots) 仓）"
-            if isSwitchingDepot {
-                drawerSpinner.startAnimating()
-            } else {
-                drawerSpinner.stopAnimating()
-            }
 
             if !depotOptions.isEmpty {
                 for (idx, option) in depotOptions.prefix(40).enumerated() {
@@ -916,20 +901,10 @@ public final class PlaybackRouteControlCardView: UIView {
             drawerPillsStack.addArrangedSubview(managePill)
 
         case .source:
-            if isDiscoveringSources {
-                drawerSectionLabel.text = sources.isEmpty
-                    ? "正在当前仓库检索片源…"
-                    : "本仓匹配片源（共 \(sources.count) 源 · 检索中…）"
-                drawerSpinner.startAnimating()
+            if sources.isEmpty {
+                drawerSectionLabel.text = isDiscoveringSources || isSwitchingDepot ? "片源" : "当前仓库暂无匹配片源"
             } else {
-                drawerSpinner.stopAnimating()
-                if sources.isEmpty {
-                    drawerSectionLabel.text = "当前仓库暂无匹配片源"
-                } else {
-                    drawerSectionLabel.text = sources.count > 1
-                        ? "切换片源（共 \(sources.count) 源）"
-                        : "当前片源"
-                }
+                drawerSectionLabel.text = sources.count > 1 ? "切换片源（共 \(sources.count) 源）" : "当前片源"
             }
 
             if sources.isEmpty {
@@ -947,7 +922,7 @@ public final class PlaybackRouteControlCardView: UIView {
                     drawerPillsStack.addArrangedSubview(emptyChip)
                 } else {
                     let currentChip = makeChipButton(
-                        title: activeSiteName.isEmpty ? "检索中…" : activeSiteName,
+                        title: activeSiteName.isEmpty ? "当前片源" : activeSiteName,
                         isSelected: true,
                         accentColor: MarcoColors.accentTint
                     ) { [weak self] in
@@ -995,19 +970,7 @@ public final class PlaybackRouteControlCardView: UIView {
             }()
             let isLineLoading = (isLoadingSelectedSourceLines || isResolvingLines) && lines.isEmpty
 
-            if isLineLoading {
-                drawerSectionLabel.text = "正在加载「\(sourceDisplay)」线路…"
-                drawerSpinner.startAnimating()
-            } else {
-                drawerSectionLabel.text = lines.count > 1
-                    ? "选择播放线路（\(lines.count) 条）"
-                    : "播放线路"
-                if isResolvingLines {
-                    drawerSpinner.startAnimating()
-                } else {
-                    drawerSpinner.stopAnimating()
-                }
-            }
+            drawerSectionLabel.text = lines.count > 1 ? "选择播放线路（\(lines.count) 条）" : "播放线路"
 
             if isLineLoading {
                 let loadingPill = makeInlineLoadingPill(text: "正在加载「\(sourceDisplay)」线路…")
@@ -1082,10 +1045,8 @@ public final class PlaybackRouteControlCardView: UIView {
             pill.applyHairlineBorder()
         }
 
-        let spinner = UIActivityIndicatorView(style: .medium)
+        let spinner = XingHuiLoadingView(size: 22)
         spinner.translatesAutoresizingMaskIntoConstraints = false
-        spinner.color = isOverDarkBackdrop ? .white : MarcoColors.accentTint
-        spinner.transform = CGAffineTransform(scaleX: 0.72, y: 0.72)
         spinner.startAnimating()
 
         let label = UILabel()
@@ -1107,8 +1068,6 @@ public final class PlaybackRouteControlCardView: UIView {
             row.bottomAnchor.constraint(equalTo: pill.bottomAnchor, constant: -6),
             row.leadingAnchor.constraint(equalTo: pill.leadingAnchor, constant: 10),
             row.trailingAnchor.constraint(equalTo: pill.trailingAnchor, constant: -12),
-            spinner.widthAnchor.constraint(equalToConstant: 16),
-            spinner.heightAnchor.constraint(equalToConstant: 16),
         ])
         return pill
     }

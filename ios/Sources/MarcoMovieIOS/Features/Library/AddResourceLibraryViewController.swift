@@ -772,6 +772,7 @@ final class MediaServerConnectionFormViewController: UITableViewController {
                 cell.textLabel?.textAlignment = .center
                 cell.textLabel?.font = MarcoTypography.bodySemibold
                 cell.textLabel?.textColor = MarcoColors.accentTint
+                if isDiscoveringPlex { cell.accessoryView = XingHuiLoadingView.running() }
                 cell.textLabel?.text = isDiscoveringPlex
                     ? "正在登录并发现名下 Plex 服务器…"
                     : (discoveredPlexServers.isEmpty ? "登录并发现我的 Plex 服务器" : "重新发现 Plex 服务器")
@@ -829,11 +830,13 @@ final class MediaServerConnectionFormViewController: UITableViewController {
         cell.backgroundColor = MarcoColors.cardSurface
         cell.textLabel?.textAlignment = .center
         if indexPath.row == 0 {
+            if isTesting { cell.accessoryView = XingHuiLoadingView.running() }
             cell.textLabel?.text = isTesting ? "正在测试连通性…" : "测试连通性"
             cell.textLabel?.font = MarcoTypography.bodySemibold
             cell.textLabel?.textColor = statusIsError ? MarcoColors.destructive : MarcoColors.accentTint
         } else {
             let defaultSaveTitle = isEditingExisting ? "保存修改" : "保存并添加到资源库"
+            if isSaving { cell.accessoryView = XingHuiLoadingView.running() }
             cell.textLabel?.text = isSaving ? "正在验证并保存…" : defaultSaveTitle
             cell.textLabel?.font = MarcoTypography.bodySemibold
             cell.textLabel?.textColor = MarcoColors.success
@@ -1555,6 +1558,7 @@ private final class QuickSubscriptionImportViewController: UITableViewController
 
         let cell = UITableViewCell(style: .default, reuseIdentifier: nil)
         cell.backgroundColor = MarcoColors.cardSurface
+        if isImporting { cell.accessoryView = XingHuiLoadingView.running() }
         cell.textLabel?.text = isImporting ? "正在解析并导入…" : "立即解析导入"
         cell.textLabel?.font = MarcoTypography.bodySemibold
         cell.textLabel?.textColor = MarcoColors.accentTint
@@ -2038,7 +2042,7 @@ public final class AddResourceLibraryViewController: UIViewController,
             QrScannerViewController.present(
                 from: self,
                 title: "扫描局域网快传二维码",
-                subtitle: "对准电视 / 电脑 / 手机端 Marco Movie 接收码自动同步"
+                subtitle: "对准电视 / 电脑 / 手机端 星汇影视 接收码自动同步"
             ) { [weak self] raw in
                 guard let self = self,
                       let cleaned = raw?.trimmingCharacters(in: .whitespacesAndNewlines),

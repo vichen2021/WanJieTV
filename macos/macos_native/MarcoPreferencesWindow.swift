@@ -175,7 +175,7 @@ final class MarcoAboutWindowController: NSObject, NSWindowDelegate {
       backing: .buffered,
       defer: false
     )
-    win.title = "关于 Marco Movie"
+    win.title = "关于 星汇影视"
     win.isReleasedWhenClosed = false
     win.isRestorable = false
     win.tabbingMode = .disallowed
@@ -436,7 +436,7 @@ struct MarcoGeneralPreferencesPane: View {
           } label: {
             if store.isSavingTmdbConfig {
               HStack(spacing: 5) {
-                ProgressView().controlSize(.small)
+                XingHuiLoadingView(size: 22)
                 Text("保存中…")
               }
             } else {
@@ -458,7 +458,7 @@ struct MarcoGeneralPreferencesPane: View {
           } label: {
             if store.isTestingTmdb {
               HStack(spacing: 5) {
-                ProgressView().controlSize(.small)
+                XingHuiLoadingView(size: 22)
                 Text("测试中…")
               }
             } else {
@@ -561,7 +561,7 @@ struct MarcoGeneralPreferencesPane: View {
 
       Section("版本与关于") {
         HStack(spacing: 10) {
-          Text("Marco Movie v\(store.appVersion) (\(store.buildNumber))")
+          Text("星汇影视 v\(store.appVersion) (\(store.buildNumber))")
             .foregroundStyle(.secondary)
           Spacer()
           Button("检查更新…") {
@@ -1110,8 +1110,7 @@ private struct MarcoSourcesConnectivitySummaryRow: View {
     VStack(alignment: .leading, spacing: 9) {
       HStack(alignment: .center, spacing: 10) {
         if probeStore.isProbing {
-          ProgressView()
-            .controlSize(.small)
+          XingHuiLoadingView(size: 22)
           VStack(alignment: .leading, spacing: 2) {
             Text("正在核验片源联通性（\(probeStore.completed)/\(displayTotal)）")
               .font(.system(size: 12.5, weight: .semibold))
@@ -1179,7 +1178,7 @@ private struct MarcoSourcesConnectivitySummaryRow: View {
             Task { await store.removeUnreachableSites(siteKeys: keys) }
           } label: {
             if probeStore.isCleaning {
-              ProgressView().controlSize(.mini)
+              XingHuiLoadingView(size: 18)
             } else {
               Label("一键清理 \(probeStore.unreachableCount) 个失联源", systemImage: "trash")
             }
@@ -1243,14 +1242,7 @@ private struct MarcoSourcesVerifyToolbarButton: View {
     Button {
       Task { await store.startSitesConnectivityProbe() }
     } label: {
-      if probeStore.isProbing {
-        HStack(spacing: 5) {
-          ProgressView().controlSize(.mini)
-          Text("核验中…")
-        }
-      } else {
-        Text("一键核验联通性")
-      }
+      Text("一键核验联通性")
     }
     .buttonStyle(.bordered)
     .disabled(!hasSites || probeStore.isProbing)
@@ -1399,7 +1391,7 @@ struct MarcoSourcesPreferencesPane: View {
                 }
               } label: {
                 if refreshingSubId == sub.id {
-                  ProgressView().controlSize(.small)
+                  XingHuiLoadingView(size: 22)
                 } else {
                   Image(systemName: "arrow.clockwise")
                 }
@@ -1497,7 +1489,7 @@ struct MarcoSourcesPreferencesPane: View {
           } label: {
             if isTestingGateway {
               HStack(spacing: 5) {
-                ProgressView().controlSize(.small)
+                XingHuiLoadingView(size: 22)
                 Text("测试中…")
               }
             } else {
@@ -1523,7 +1515,7 @@ struct MarcoSourcesPreferencesPane: View {
           } label: {
             if isDiscoveringGateways {
               HStack(spacing: 5) {
-                ProgressView().controlSize(.small)
+                XingHuiLoadingView(size: 22)
                 Text("发现中…")
               }
             } else {
@@ -1706,14 +1698,7 @@ struct MarcoNetdiskPreferencesPane: View {
           Button {
             Task { _ = await store.auditNetdiskSync() }
           } label: {
-            if store.isAuditingNetdisk {
-              HStack(spacing: 5) {
-                ProgressView().controlSize(.small)
-                Text("核验中…")
-              }
-            } else {
-              Text("核验全源同步")
-            }
+            Text("核验全源同步")
           }
           .disabled(store.isAuditingNetdisk || store.isSyncingNetdisk)
 
@@ -1726,7 +1711,10 @@ struct MarcoNetdiskPreferencesPane: View {
           .disabled(store.isSyncingNetdisk)
         }
 
-        if let audit = store.lastNetdiskSyncAudit {
+        if store.isAuditingNetdisk {
+          XingHuiLoadingView("正在核验同步结果…", size: 22)
+            .frame(maxWidth: .infinity, minHeight: 44)
+        } else if let audit = store.lastNetdiskSyncAudit {
           MarcoNetdiskAuditSummaryView(audit: audit, compact: true)
             .padding(.top, 4)
         }
@@ -1905,7 +1893,7 @@ struct MarcoSyncPreferencesPane: View {
           } label: {
             if isSyncingWebdav {
               HStack(spacing: 6) {
-                ProgressView().controlSize(.small)
+                XingHuiLoadingView(size: 22)
                 Text("同步中…")
               }
             } else {
@@ -2056,7 +2044,7 @@ struct MarcoSyncPreferencesPane: View {
     panel.allowedContentTypes = [.json]
     panel.canCreateDirectories = true
     panel.nameFieldStringValue = "marco-movie-backup.json"
-    panel.title = "导出 Marco Movie 备份文件"
+    panel.title = "导出 星汇影视 备份文件"
     guard panel.runModal() == .OK, let targetUrl = panel.url else { return }
 
     Task { @MainActor in
@@ -2080,7 +2068,7 @@ struct MarcoSyncPreferencesPane: View {
     panel.canChooseFiles = true
     panel.canChooseDirectories = false
     panel.allowsMultipleSelection = false
-    panel.title = "选择 Marco Movie 备份文件"
+    panel.title = "选择 星汇影视 备份文件"
     guard panel.runModal() == .OK, let sourceUrl = panel.url else { return }
 
     let accessed = sourceUrl.startAccessingSecurityScopedResource()
@@ -2142,7 +2130,7 @@ struct MarcoAboutPreferencesPane: View {
           } label: {
             if store.isCheckingUpdate {
               HStack(spacing: 6) {
-                ProgressView().controlSize(.small)
+                XingHuiLoadingView(size: 22)
                 Text("正在检查…")
               }
             } else {
@@ -2185,7 +2173,7 @@ struct MarcoAboutPreferencesPane: View {
         Text("维护与官方渠道")
       } footer: {
         Text(
-          "工具中立声明：Marco Movie 是一款本地多媒体播放器与配置源管理工具，本身不内置、不提供、不托管任何影视资源或直播流。所有订阅源与内容均由用户自行添加与管理，请严格遵守所在地区的法律法规。"
+          "工具中立声明：星汇影视 是一款本地多媒体播放器与配置源管理工具，本身不内置、不提供、不托管任何影视资源或直播流。所有订阅源与内容均由用户自行添加与管理，请严格遵守所在地区的法律法规。"
         )
         .font(.caption)
         .foregroundStyle(.secondary)

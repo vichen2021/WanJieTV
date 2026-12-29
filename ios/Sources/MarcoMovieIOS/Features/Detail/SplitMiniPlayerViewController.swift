@@ -213,7 +213,7 @@ public final class SplitMiniPlayerViewController: UIViewController,
     private let miniBottomScrimLayer = CAGradientLayer()
     private let floatingBackGlass = MarcoGlassSurfaceView(style: .capsule, isInteractive: true)
     private let floatingBackIconView = UIImageView()
-    private let miniLoadingSpinner = UIActivityIndicatorView(style: .medium)
+    private let miniLoadingSpinner = XingHuiLoadingView(size: 36)
     private let miniBottomBarStack = UIStackView()
     private let miniPlayToggleButton = MiniStageIconButton(symbolName: "play.fill")
     private let miniMuteToggleButton = MiniStageIconButton(symbolName: "speaker.wave.2.fill")
@@ -1549,7 +1549,6 @@ public final class SplitMiniPlayerViewController: UIViewController,
         floatingBackGlass.contentView.addSubview(floatingBackIconView)
 
         miniLoadingSpinner.translatesAutoresizingMaskIntoConstraints = false
-        miniLoadingSpinner.color = .white
         miniLoadingSpinner.hidesWhenStopped = true
         miniPlayerOverlayControlsView.addSubview(miniLoadingSpinner)
 

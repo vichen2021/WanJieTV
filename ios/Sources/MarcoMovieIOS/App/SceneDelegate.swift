@@ -17,7 +17,7 @@ public final class SceneDelegate: UIResponder, UIWindowSceneDelegate {
 
         let processInfo = ProcessInfo.processInfo
         if processInfo.isiOSAppOnMac || processInfo.isMacCatalystApp {
-            windowScene.title = "Marco Movie"
+            windowScene.title = "星汇影视"
             windowScene.sizeRestrictions?.minimumSize = CGSize(width: 760, height: 540)
             windowScene.sizeRestrictions?.maximumSize = CGSize(
                 width: CGFloat.greatestFiniteMagnitude,

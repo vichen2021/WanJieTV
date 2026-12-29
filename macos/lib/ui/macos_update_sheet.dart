@@ -5,6 +5,7 @@ import 'dart:io';
 import 'package:flutter/cupertino.dart';
 import 'package:flutter/foundation.dart';
 import 'package:flutter/material.dart';
+import 'package:marco_movie/ui/motion/brand_logo_loader.dart';
 import 'package:package_info_plus/package_info_plus.dart';
 import 'package:path_provider/path_provider.dart';
 
@@ -327,7 +328,7 @@ class _MacosUpdateSheetState extends State<MacosUpdateSheet> {
           Row(
             children: [
               if (_checking || _downloading) ...[
-                const CupertinoActivityIndicator(radius: 10),
+                const BrandLogoLoader(size: 24),
                 const SizedBox(width: 10),
               ] else ...[
                 Icon(
@@ -368,7 +369,7 @@ class _MacosUpdateSheetState extends State<MacosUpdateSheet> {
               borderRadius: BorderRadius.circular(999),
               child: LinearProgressIndicator(
                 key: const ValueKey('macos-update-progress'),
-                value: _progress > 0 ? _progress : null,
+                value: _progress,
                 minHeight: 6,
                 backgroundColor: palette.fill,
                 valueColor: AlwaysStoppedAnimation<Color>(palette.accent),

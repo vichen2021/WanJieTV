@@ -142,6 +142,7 @@ final class TvCmsLibraryPanel extends LinearLayout {
         } else if (!history) action.requestFocus();
     }
 
+    /** 展示收藏或历史记录，并从对应站点补全影片详情 */
     private android.util.Pair<TextView, TextView> addRow(final CmsLibrary.Row row, final int binding) {
         final String name = row.name.isEmpty() ? "影片" : row.name;
         LinearLayout line = new LinearLayout(a);
@@ -218,7 +219,7 @@ final class TvCmsLibraryPanel extends LinearLayout {
         if (site != null) {
             a.details.execute(() -> {
                 try {
-                    Cms.Listing result = Cms.listing(a.engine(site).detail(row.item.id));
+                    Cms.Listing result = Cms.listing(site, a.engine(site).detail(row.item.id));
                     if (result.videos.isEmpty()) return;
                     Cms.Video video = result.videos.get(0);
                     ui.post(() -> {
@@ -364,14 +365,15 @@ final class TvCmsLibraryPanel extends LinearLayout {
         });
     }
 
+    /** 列表请求和批量操作共用居中加载态，保留原有请求代次 */
     private int loading() {
         removeAllViews();
         FrameLayout container = new FrameLayout(a);
-        container.addView(new BrandLogoLoaderView(a),
-                new FrameLayout.LayoutParams(dp(42), dp(42), Gravity.CENTER));
+        int size = dp(BrandLogoLoaderView.SIZE_DP);
+        container.addView(new BrandLogoLoaderView(a), new FrameLayout.LayoutParams(size, size, Gravity.CENTER));
         int inset = a.homeDock == null ? 0 : a.homeDock.pageTopInset();
         int height = a.windowHeight() - inset - a.body.getPaddingTop() - a.body.getPaddingBottom();
-        addView(container, new LayoutParams(LayoutParams.MATCH_PARENT, Math.max(dp(42), height)));
+        addView(container, new LayoutParams(LayoutParams.MATCH_PARENT, Math.max(size, height)));
         return ++ticket;
     }
 

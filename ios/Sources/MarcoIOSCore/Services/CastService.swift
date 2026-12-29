@@ -787,7 +787,7 @@ public final class CastService: @unchecked Sendable {
         mediaUrl: String,
         mimeType: String? = nil
     ) -> String {
-        let safeTitle = escapeXml(title.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty ? "Marco Movie" : title.trimmingCharacters(in: .whitespacesAndNewlines))
+        let safeTitle = escapeXml(title.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty ? "星汇影视" : title.trimmingCharacters(in: .whitespacesAndNewlines))
         let safeUrl = escapeXml(mediaUrl.trimmingCharacters(in: .whitespacesAndNewlines))
         let mime = mimeType ?? inferDlnaMimeType(for: mediaUrl)
         return "<DIDL-Lite xmlns=\"urn:schemas-upnp-org:metadata-1-0/DIDL-Lite/\" "
@@ -803,7 +803,7 @@ public final class CastService: @unchecked Sendable {
     public func castMedia(
         to device: CastDevice,
         mediaUrl: URL,
-        title: String = "Marco Movie"
+        title: String = "星汇影视"
     ) async throws {
         try await castMedia(to: device, mediaUrl: mediaUrl, title: title, headers: [:])
     }
@@ -813,7 +813,7 @@ public final class CastService: @unchecked Sendable {
     public func castMedia(
         to device: CastDevice,
         mediaUrl: URL,
-        title: String = "Marco Movie",
+        title: String = "星汇影视",
         headers: [String: String],
         lanIpOverride: String? = nil
     ) async throws {

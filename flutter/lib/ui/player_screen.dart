@@ -8961,15 +8961,10 @@ class _PlayerScreenState extends State<PlayerScreen>
                       mainAxisSize: MainAxisSize.min,
                       children: [
                         widget.loadingIndicator ??
-                            (!OhosRuntime.isOhos
-                                ? const BrandLogoLoader(
+                            const BrandLogoLoader(
                                     key: Key('player-brand-logo-loader'),
                                     size: 22,
-                                  )
-                                : const CupertinoActivityIndicator(
-                                    radius: 10,
-                                    color: Colors.white,
-                                  )),
+                                  ),
                         const SizedBox(width: 9),
                         Flexible(
                           child: Text(
@@ -18182,32 +18177,28 @@ class _PlayerScreenState extends State<PlayerScreen>
                 ),
                 if (otherSources.isNotEmpty || _loadingCrossSiteSources) ...[
                   const SizedBox(height: 16),
-                  Padding(
-                    padding: const EdgeInsets.fromLTRB(4, 0, 4, 8),
-                    child: Row(
-                      children: [
-                        Expanded(
-                          child: Text(
-                            otherSources.isNotEmpty
-                                ? '其他站片源 (${otherSources.length})'
-                                : '正在查找其他站同剧片源…',
-                            style: const TextStyle(
-                              color: AppleColors.labelSecondary,
-                              fontSize: 12.5,
-                              fontWeight: FontWeight.w600,
-                            ),
-                          ),
+                  if (otherSources.isEmpty)
+                    const Padding(
+                      padding: EdgeInsets.symmetric(vertical: 16),
+                      child: Center(
+                        child: BrandLogoLoader(
+                          size: 22,
+                          label: Text('正在查找其他站同剧片源…'),
                         ),
-                        if (_loadingCrossSiteSources)
-                          const SizedBox(
-                            width: 14,
-                            height: 14,
-                            child: CupertinoActivityIndicator(radius: 7),
-                          ),
-                      ],
+                      ),
+                    )
+                  else ...[
+                    Padding(
+                      padding: const EdgeInsets.fromLTRB(4, 0, 4, 8),
+                      child: Text(
+                        '其他站片源 (${otherSources.length})',
+                        style: const TextStyle(
+                          color: AppleColors.labelSecondary,
+                          fontSize: 12.5,
+                          fontWeight: FontWeight.w600,
+                        ),
+                      ),
                     ),
-                  ),
-                  if (otherSources.isNotEmpty)
                     AppleGroupedSection(
                       children: [
                         for (final ref in otherSources)
@@ -18250,7 +18241,10 @@ class _PlayerScreenState extends State<PlayerScreen>
                                 iconBgColor: err != null
                                     ? AppleColors.systemOrange
                                     : AppleColors.groupedTertiary,
-                                title: ref.site.name,
+                          title: ref.site.name,
+                          trailing: err == null && _loadingCrossSiteSources
+                              ? const BrandLogoLoader(size: 18)
+                              : null,
                                 subtitle: err != null
                                     ? '连接失败：$err（点此重试）'
                                     : (_loadingCrossSiteSources
@@ -18270,6 +18264,7 @@ class _PlayerScreenState extends State<PlayerScreen>
                           }(),
                       ],
                     ),
+                  ],
                 ],
               ],
             );

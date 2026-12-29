@@ -599,7 +599,6 @@ final class OnlineSubtitleDanmakuService {
                         return captureEpisodeIdentity(a);
                     }
                 };
-        a.toast("正在下载字幕：" + cand.title);
         a.worker.execute(
                 () -> {
                     try {
@@ -739,12 +738,6 @@ final class OnlineSubtitleDanmakuService {
                                     selection.sessionId,
                                     selection.playbackGeneration,
                                     selection.episodeIdentity);
-                            a.ui.post(
-                                    () -> {
-                                        if (isSelectionStillActive(selection, stateProbe)) {
-                                            a.toast("正在后台生成全片 AI 双语字幕，首段就绪后自动无打断呈现…");
-                                        }
-                                    });
                             return;
                         }
 

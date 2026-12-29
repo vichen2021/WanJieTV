@@ -3,6 +3,7 @@ import 'dart:io';
 import 'package:flutter/cupertino.dart';
 import 'package:flutter/material.dart';
 import 'package:flutter/services.dart';
+import 'package:marco_movie/ui/motion/brand_logo_loader.dart';
 import 'package:package_info_plus/package_info_plus.dart';
 import 'package:path_provider/path_provider.dart';
 import 'package:share_plus/share_plus.dart';
@@ -303,7 +304,7 @@ class _IosUpdateSheetState extends State<IosUpdateSheet> {
     } catch (_) {
       if (mounted) {
         setState(() => _status =
-            '未能打开系统分享。IPA 已保存，可从「文件 → 我的 iPhone / iPad → 玩界影视」中导入安装工具。');
+            '未能打开系统分享。IPA 已保存，可从「文件 → 我的 iPhone / iPad → 星汇影视」中导入安装工具。');
       }
     } finally {
       if (mounted) setState(() => _sharing = false);
@@ -372,8 +373,8 @@ class _IosUpdateSheetState extends State<IosUpdateSheet> {
                   children: [
                     Row(
                       children: [
-                        if (_checking || _downloading) ...[
-                          const CupertinoActivityIndicator(radius: 10),
+                        if (busy) ...[
+                          const BrandLogoLoader(size: 24),
                           const SizedBox(width: 10),
                         ] else ...[
                           Icon(
@@ -393,7 +394,7 @@ class _IosUpdateSheetState extends State<IosUpdateSheet> {
                                 ? (_validVersion(_version)
                                     ? (_newer
                                         ? '发现新版本 ${release.version}'
-                                        : '玩界影视 已是最新版本')
+                                        : '星汇影视 已是最新版本')
                                     : '可用版本 ${release.version}')
                                 : (_checking ? '正在检查软件更新…' : '软件更新状态'),
                             style: TextStyle(
@@ -415,11 +416,11 @@ class _IosUpdateSheetState extends State<IosUpdateSheet> {
                         ),
                       ),
                     ],
-                    if (busy) ...[
+                    if (_downloading && _progress != null) ...[
                       const SizedBox(height: 12),
                       LinearProgressIndicator(
                         key: const ValueKey('ios-update-progress'),
-                        value: _downloading ? _progress : null,
+                        value: _progress,
                       ),
                     ],
                     if (release == null ||
@@ -530,14 +531,17 @@ class _IosUpdateSheetState extends State<IosUpdateSheet> {
         ],
         if (busy) ...[
           const SizedBox(height: 4),
-          ClipRRect(
-            borderRadius: BorderRadius.circular(999),
-            child: LinearProgressIndicator(
-              key: const ValueKey('ios-update-progress'),
-              minHeight: 5,
-              value: _downloading ? _progress : null,
-            ),
-          ),
+          if (_downloading && _progress != null)
+            ClipRRect(
+              borderRadius: BorderRadius.circular(999),
+              child: LinearProgressIndicator(
+                key: const ValueKey('ios-update-progress'),
+                minHeight: 5,
+                value: _progress,
+              ),
+            )
+          else
+            const Center(child: BrandLogoLoader(size: 26)),
           const SizedBox(height: 12),
         ],
         // Keep status visible even after an error or handoff.

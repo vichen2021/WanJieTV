@@ -486,6 +486,7 @@ final class TvSourceHealthTools {
         return new CleanResult(out.deletedFiles, 0, out.freedBytes, out.message);
     }
 
+    /** 跟随线路核验快照切换进度和完成状态 */
     static void showVerifyDialog(final MainActivity a, final Runnable onChanged) {
         if (a == null || a.isFinishing()) return;
         if (a.config == null || a.config.sites == null || a.config.sites.isEmpty()) {
@@ -495,7 +496,7 @@ final class TvSourceHealthTools {
         LinearLayout body = a.vertical();
         body.setPadding(a.dp(4), a.dp(4), a.dp(4), a.dp(4));
 
-        final TextView statusTv = a.text("正在并发核验全部线路可用性…", 14.5f, MainActivity.WHITE);
+        final TextView statusTv = a.text("", 14.5f, MainActivity.WHITE);
         statusTv.setTypeface(null, Typeface.BOLD);
         body.addView(statusTv);
 
@@ -505,15 +506,28 @@ final class TvSourceHealthTools {
 
         final LinearLayout listBox = a.vertical();
         body.addView(listBox, new LinearLayout.LayoutParams(-1, -2));
+        TextView waiting = a.text("正在核验线路…", 14f, MainActivity.MUTED);
+        waiting.setGravity(Gravity.CENTER);
+        BrandLogoLoaderView.setInline(waiting, true);
 
         final AppDialog[] holder = new AppDialog[1];
         final Runnable renderSnapshot =
                 () -> {
                     if (a.isFinishing() || holder[0] == null || !holder[0].isShowing()) return;
                     VerifySnapshot s = snapshot();
+                    listBox.removeAllViews();
+                    boolean emptyWait = s.running && s.checked == 0;
+                    statusTv.setVisibility(emptyWait ? View.GONE : View.VISIBLE);
+                    summaryTv.setVisibility(emptyWait ? View.GONE : View.VISIBLE);
+                    if (emptyWait) {
+                        LinearLayout.LayoutParams slot = new LinearLayout.LayoutParams(-2, a.dp(94));
+                        slot.gravity = Gravity.CENTER_HORIZONTAL;
+                        listBox.addView(waiting, slot);
+                        return;
+                    }
                     statusTv.setText(
                             s.running
-                                    ? ("正在核验 " + s.checked + " / " + s.total + " 条线路…")
+                                    ? ("已核验 " + s.checked + " / " + s.total + " 条线路")
                                     : ("核验完成（共 " + s.total + " 条线路）"));
                     summaryTv.setText(
                             "✓ 正常 "
@@ -524,7 +538,6 @@ final class TvSourceHealthTools {
                                     + s.failCount
                                     + "   ·   不可用 "
                                     + s.unsupportedCount);
-                    listBox.removeAllViews();
                     int shown = 0;
                     for (VerifyItem it : s.items) {
                         if (STATUS_PENDING.equals(it.status)) continue;

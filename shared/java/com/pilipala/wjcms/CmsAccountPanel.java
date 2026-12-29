@@ -707,9 +707,11 @@ public final class CmsAccountPanel extends LinearLayout {
         if (remote) retry.requestFocus();
     }
 
+    /** 账号请求共用加载状态，切换到表单或结果页时随行移除 */
     private int busy(String message) {
         removeAllViews();
-        text(message, 16, secondaryColor);
+        TextView waiting = text(message, 16, secondaryColor);
+        if (getContext() instanceof CmsLoadingHost) ((CmsLoadingHost) getContext()).showLoading(waiting);
         return ++generation;
     }
 

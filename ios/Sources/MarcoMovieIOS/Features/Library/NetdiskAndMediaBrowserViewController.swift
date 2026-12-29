@@ -309,7 +309,10 @@ public final class NetdiskAndMediaBrowserViewController: UIViewController,
     private var categoryChipHeightConstraint: NSLayoutConstraint?
     private var collectionView: UICollectionView!
     private let refreshControl = UIRefreshControl()
-    private let spinner = UIActivityIndicatorView(style: .medium)
+    private let refreshSpinner = XingHuiLoadingView()
+    private let moreSpinner = XingHuiLoadingView(size: 24)
+    private lazy var contentsWaiting = XingHuiLoadingView.listPlaceholder("正在加载…")
+    private lazy var searchWaiting = XingHuiLoadingView.listPlaceholder("正在搜索…")
     private let loadMoreBar = UIButton(type: .system)
     private var loadMoreHeightConstraint: NSLayoutConstraint?
 
@@ -416,7 +419,6 @@ public final class NetdiskAndMediaBrowserViewController: UIViewController,
             action: #selector(toggleLayoutTapped)
         )
         toggleItem.accessibilityLabel = isGridLayout ? "切换为列表视图" : "切换为海报网格"
-        let spinnerItem = UIBarButtonItem(customView: spinner)
 
         var rightItems: [UIBarButtonItem] = [toggleItem]
         if case .personalNetdisk = mode {
@@ -430,7 +432,6 @@ public final class NetdiskAndMediaBrowserViewController: UIViewController,
             mountItem.accessibilityIdentifier = "marco.media_browser.mount_folder_button"
             rightItems.append(mountItem)
         }
-        rightItems.append(spinnerItem)
         navigationItem.rightBarButtonItems = rightItems
     }
 
@@ -623,6 +624,9 @@ public final class NetdiskAndMediaBrowserViewController: UIViewController,
 
     private func selectServerCategoryChip(_ category: CmsCategory) {
         guard case .mediaLibrary(let site, _, _) = mode else { return }
+        if selectedServerCategoryId != category.id {
+            libraryVideos.removeAll()
+        }
         selectedServerCategoryId = category.id
         activePaginationCategoryId = category.id
         rebuildServerCategoryChips()
@@ -639,16 +643,19 @@ public final class NetdiskAndMediaBrowserViewController: UIViewController,
         isLoadingMore = false
         currentPage = 1
         hasMore = false
-        spinner.startAnimating()
-        collectionView.backgroundView = nil
+        if refreshControl.isRefreshing { refreshSpinner.startAnimating() }
+        collectionView.backgroundView = filteredEntries.isEmpty && !refreshControl.isRefreshing ? contentsWaiting : nil
+        collectionView.reloadData()
         updateLoadMoreFooter()
         let store = AppStateStore.shared
 
         loadTask = Task { [weak self] in
             guard let self = self else { return }
             defer {
-                self.spinner.stopAnimating()
-                self.refreshControl.endRefreshing()
+                if !Task.isCancelled {
+                    self.refreshSpinner.stopAnimating()
+                    self.refreshControl.endRefreshing()
+                }
             }
             do {
                 let listing = try await store.cmsClient.fetchCategory(
@@ -737,6 +744,15 @@ public final class NetdiskAndMediaBrowserViewController: UIViewController,
         collectionView.register(MediaBrowserListCell.self, forCellWithReuseIdentifier: MediaBrowserListCell.reuseIdentifier)
         collectionView.register(MediaBrowserGridCell.self, forCellWithReuseIdentifier: MediaBrowserGridCell.reuseIdentifier)
 
+        // 仍由系统处理下拉距离、触发和收起，只替换等待指示器。
+        refreshControl.tintColor = .clear
+        refreshSpinner.hidesWhenStopped = false
+        refreshSpinner.translatesAutoresizingMaskIntoConstraints = false
+        refreshControl.addSubview(refreshSpinner)
+        NSLayoutConstraint.activate([
+            refreshSpinner.centerXAnchor.constraint(equalTo: refreshControl.centerXAnchor),
+            refreshSpinner.centerYAnchor.constraint(equalTo: refreshControl.centerYAnchor),
+        ])
         refreshControl.addTarget(self, action: #selector(loadContents), for: .valueChanged)
         collectionView.refreshControl = refreshControl
         view.addSubview(collectionView)
@@ -755,6 +771,14 @@ public final class NetdiskAndMediaBrowserViewController: UIViewController,
         loadMoreBar.backgroundColor = MarcoColors.cardSurface
         loadMoreBar.addTarget(self, action: #selector(loadMoreTapped), for: .touchUpInside)
         view.addSubview(loadMoreBar)
+        if let caption = loadMoreBar.titleLabel {
+            moreSpinner.translatesAutoresizingMaskIntoConstraints = false
+            loadMoreBar.addSubview(moreSpinner)
+            NSLayoutConstraint.activate([
+                moreSpinner.centerYAnchor.constraint(equalTo: loadMoreBar.centerYAnchor),
+                moreSpinner.trailingAnchor.constraint(equalTo: caption.leadingAnchor, constant: -6),
+            ])
+        }
 
         let hConstraint = loadMoreBar.heightAnchor.constraint(equalToConstant: 0)
         loadMoreHeightConstraint = hConstraint
@@ -807,16 +831,19 @@ public final class NetdiskAndMediaBrowserViewController: UIViewController,
         currentPage = 1
         hasMore = false
         nextMarker = ""
-        spinner.startAnimating()
-        collectionView.backgroundView = nil
+        if refreshControl.isRefreshing { refreshSpinner.startAnimating() }
+        collectionView.backgroundView = filteredEntries.isEmpty && !refreshControl.isRefreshing ? contentsWaiting : nil
+        collectionView.reloadData()
         updateLoadMoreFooter()
         let store = AppStateStore.shared
 
         loadTask = Task { [weak self] in
             guard let self = self else { return }
             defer {
-                self.spinner.stopAnimating()
-                self.refreshControl.endRefreshing()
+                if !Task.isCancelled {
+                    self.refreshSpinner.stopAnimating()
+                    self.refreshControl.endRefreshing()
+                }
             }
             do {
                 switch self.mode {
@@ -988,8 +1015,9 @@ public final class NetdiskAndMediaBrowserViewController: UIViewController,
                 try? await Task.sleep(nanoseconds: 300_000_000)
             }
             guard !Task.isCancelled, let self = self else { return }
-            self.spinner.startAnimating()
-            defer { self.spinner.stopAnimating() }
+            if self.filteredEntries.isEmpty {
+                self.collectionView.backgroundView = self.searchWaiting
+            }
             do {
                 let hits = try await store.cmsClient.search(
                     site: site,
@@ -1003,7 +1031,8 @@ public final class NetdiskAndMediaBrowserViewController: UIViewController,
                 self.reloadUI()
             } catch {
                 guard !Task.isCancelled else { return }
-                // Fall back silently to already-loaded local filtering if server search fails.
+                // 服务端搜索失败时恢复当前本地筛选结果，避免留在等待状态。
+                self.updateEmptyBackgroundIfNeeded()
             }
         }
     }
@@ -1015,7 +1044,9 @@ public final class NetdiskAndMediaBrowserViewController: UIViewController,
     }
 
     private func updateLoadMoreFooter() {
-        if hasMore && filterQuery.isEmpty {
+        let showFooter = hasMore && filterQuery.isEmpty
+        if showFooter && isLoadingMore { moreSpinner.startAnimating() } else { moreSpinner.stopAnimating() }
+        if showFooter {
             loadMoreBar.setTitle(isLoadingMore ? "正在加载更多…" : "加载更多", for: .normal)
             loadMoreBar.isEnabled = !isLoadingMore
             loadMoreBar.isHidden = false

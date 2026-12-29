@@ -33,6 +33,7 @@ final class CmsAccountScreen {
         show(activity, false);
     }
 
+    /** 账号和反馈页在资料返回前复用同一个状态行 */
     private static void show(MainActivity activity, boolean feedback) {
         // Preserve the standard settings shell and its existing return stack.
         activity.renderPage(feedback ? "意见反馈" : TITLE, "");
@@ -44,6 +45,7 @@ final class CmsAccountScreen {
         }
         int generation = activity.generation;
         TextView status = activity.text("正在检查登录状态…", 18, MainActivity.WHITE);
+        BrandLogoLoaderView.setInline(status, true);
         activity.body.addView(status);
         CmsAccountSession.enqueue(() -> {
             CmsAccountClient.Profile loaded = null;
@@ -52,6 +54,7 @@ final class CmsAccountScreen {
             boolean signed = account.hasSession();
             activity.ui.post(() -> {
                 if (activity.generation != generation || activity.isDestroyed()) return;
+                BrandLogoLoaderView.setInline(status, false);
                 if (signed) {
                     status.setText(profile == null ? "账号暂时无法连接" :
                             profile.nickName.isEmpty() ? profile.memberName : profile.nickName);
@@ -104,22 +107,25 @@ final class CmsAccountScreen {
 
     private interface Operation { String execute() throws IOException; }
 
+    /** 提交时只在对应按钮内等待，保留原有互斥操作 */
     private static void run(MainActivity a, Button button, TextView status, Operation task, boolean reload, boolean feedback, Button... related) {
         int generation = a.generation;
         button.setEnabled(false);
         for (Button other : related) other.setEnabled(false);
-        status.setText("正在处理…");
+        BrandLogoLoaderView.setInline(button, true);
         CmsAccountSession.enqueue(() -> {
             try {
                 String message = task.execute();
                 a.ui.post(() -> {
                     if (generation != a.generation || a.isDestroyed()) return;
+                    BrandLogoLoaderView.setInline(button, false);
                     if (reload) { a.toast(message); show(a, feedback); }
                     else { status.setText(message); button.setEnabled(true); }
                 });
             } catch (IOException failed) {
                 a.ui.post(() -> {
                     if (generation != a.generation || a.isDestroyed()) return;
+                    BrandLogoLoaderView.setInline(button, false);
                     status.setText("请求失败，请检查输入或稍后重试");
                     button.setEnabled(true);
                     for (Button other : related) other.setEnabled(true);

@@ -50,6 +50,7 @@ final class UpdateScreen {
     private Button viewAllNotesBtn;
     private View progressWrap;
     private View progressFill;
+    private TextView progressTitle;
     private TextView progressPercentView;
     private Button primaryBtn;
     private Button secondaryActionBtn;
@@ -275,8 +276,8 @@ final class UpdateScreen {
         progContainer.setPadding(0, a.dp(16), 0, 0);
         LinearLayout progLabelRow = a.row();
         progLabelRow.setGravity(Gravity.CENTER_VERTICAL);
-        TextView progTitle = a.text("正在优先从镜像站传输安装包…", 12, MainActivity.MUTED);
-        progLabelRow.addView(progTitle, new LinearLayout.LayoutParams(0, -2, 1f));
+        progressTitle = a.text("", 12, MainActivity.MUTED);
+        progLabelRow.addView(progressTitle, new LinearLayout.LayoutParams(0, -2, 1f));
         progressPercentView = a.text("0%", 12, 0xff5ac8fa);
         progressPercentView.setTypeface(null, Typeface.BOLD);
         progLabelRow.addView(progressPercentView, new LinearLayout.LayoutParams(-2, -2));
@@ -594,13 +595,13 @@ final class UpdateScreen {
         status.setLineSpacing(a.dp(3), 1f);
         leftCard.addView(status, new LinearLayout.LayoutParams(-1, -2));
 
-        // Download progress bar (shown when busy && percent >= 0)
+        // 检查、传输和校验共用进度区，只有取得数值进度后才显示进度条。
         LinearLayout progContainer = a.vertical();
         progContainer.setPadding(0, a.dp(14), 0, 0);
         LinearLayout progLabelRow = a.row();
         progLabelRow.setGravity(Gravity.CENTER_VERTICAL);
-        TextView progTitle = a.text("正在传输安装包…", 12, MainActivity.MUTED);
-        progLabelRow.addView(progTitle, new LinearLayout.LayoutParams(0, -2, 1f));
+        progressTitle = a.text("", 12, MainActivity.MUTED);
+        progLabelRow.addView(progressTitle, new LinearLayout.LayoutParams(0, -2, 1f));
         progressPercentView = a.text("0%", 12, 0xff5ac8fa);
         progressPercentView.setTypeface(null, Typeface.BOLD);
         progLabelRow.addView(progressPercentView, new LinearLayout.LayoutParams(-2, -2));
@@ -887,6 +888,7 @@ final class UpdateScreen {
                 .show();
     }
 
+    /** 更新检查、传输和校验沿用原进度值，任务结束即移除动画 */
     void refresh() {
         // 离开更新页或将应用切到后台后，只保留已校验的安装包，不突然拉起系统安装器。
         if (installAfterDownload && !updates.busy) {
@@ -899,6 +901,7 @@ final class UpdateScreen {
         if (prompt) {
             String progress = updates.percent < 0 ? "" : "  " + updates.percent + "%";
             status.setText(updates.message + progress);
+            BrandLogoLoaderView.setInline(status, updates.busy);
             if (primaryBtn != null) primaryBtn.setText(updates.busy ? "取消任务"
                     : updates.ready() ? "立即安装" : updates.available == null ? "网页下载" : "立即更新");
             return;
@@ -913,9 +916,7 @@ final class UpdateScreen {
                     "当前版本 "
                             + installedVer
                             + " · 正式版\n"
-                            + updates.message
-                            + (updates.percent >= 0 ? " · " + updates.percent + "%" : "")
-                            + "\n"
+                            + (updates.busy ? "" : updates.message + "\n")
                             + modeName(updates.mode()));
             if (updates.ready() || (rel == null && !updates.busy)) {
                 status.setTextColor(0xff34d399);
@@ -944,21 +945,24 @@ final class UpdateScreen {
         }
 
         if (progressWrap != null && progressFill != null && progressPercentView != null) {
-            if (updates.busy && updates.percent >= 0) {
-                progressWrap.setVisibility(View.VISIBLE);
+            progressWrap.setVisibility(updates.busy ? View.VISIBLE : View.GONE);
+            BrandLogoLoaderView.setInline(progressTitle, updates.busy);
+            if (updates.busy) progressTitle.setText(updates.message);
+            boolean showPercent = updates.busy && updates.percent >= 0;
+            progressPercentView.setVisibility(showPercent ? View.VISIBLE : View.GONE);
+            View parent = (View) progressFill.getParent();
+            parent.setVisibility(showPercent ? View.VISIBLE : View.GONE);
+            if (showPercent) {
                 int pct = Math.max(0, Math.min(100, updates.percent));
                 progressPercentView.setText(pct + "%");
-                View parent = (View) progressFill.getParent();
                 int totalW =
-                        parent != null && parent.getWidth() > 0
+                        parent.getWidth() > 0
                                 ? parent.getWidth()
                                 : (a.windowWidth() - a.dp(80));
                 FrameLayout.LayoutParams lp =
                         (FrameLayout.LayoutParams) progressFill.getLayoutParams();
                 lp.width = Math.max(a.dp(8), Math.round(totalW * (pct / 100f)));
                 progressFill.setLayoutParams(lp);
-            } else {
-                progressWrap.setVisibility(View.GONE);
             }
         }
 

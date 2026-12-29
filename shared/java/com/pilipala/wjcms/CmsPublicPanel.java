@@ -52,9 +52,11 @@ public final class CmsPublicPanel extends LinearLayout {
         super.onDetachedFromWindow();
     }
 
+    /** 版本和导航共用等待状态，返回内容时整行卸载 */
     private void load() {
         removeAllViews();
-        text("正在加载…");
+        TextView waiting = text("正在加载…");
+        if (getContext() instanceof CmsLoadingHost) ((CmsLoadingHost) getContext()).showLoading(waiting);
         final int ticket = ++request;
         WORK.execute(new Runnable() {
             @Override public void run() {

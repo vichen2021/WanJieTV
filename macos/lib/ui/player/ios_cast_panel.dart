@@ -7,6 +7,7 @@ import 'package:flutter/material.dart';
 import 'package:flutter/physics.dart';
 import 'package:flutter/services.dart';
 
+import 'package:marco_movie/ui/motion/brand_logo_loader.dart';
 import '../../core/cast_service.dart';
 import '../apple_theme.dart';
 import '../ios_glass_popover.dart' show activeIosGlassPopoverCount;
@@ -301,16 +302,11 @@ class _Ios27InsetCastPanelOverlayState
                                       onPressed: controller.scanning
                                           ? null
                                           : () => controller.scanDevices(),
-                                      child: controller.scanning
-                                          ? const CupertinoActivityIndicator(
-                                              radius: 7.5,
-                                              color: Colors.white70,
-                                            )
-                                          : const Icon(
-                                              CupertinoIcons.refresh,
-                                              size: 16,
-                                              color: Colors.white70,
-                                            ),
+                                      child: const Icon(
+                                        CupertinoIcons.refresh,
+                                        size: 16,
+                                        color: Colors.white70,
+                                      ),
                                     );
                                   },
                                 ),
@@ -405,9 +401,7 @@ class _Ios27InsetCastPanelOverlayState
                                       ),
                                       const Spacer(),
                                       Text(
-                                        controller.scanning
-                                            ? '正在搜索…'
-                                            : '发现 ${devices.length} 台',
+                                        '发现 ${devices.length} 台',
                                         style: const TextStyle(
                                           color: Colors.white38,
                                           fontSize: 11,
@@ -435,13 +429,14 @@ class _Ios27InsetCastPanelOverlayState
                                     child: Column(
                                       mainAxisSize: MainAxisSize.min,
                                       children: [
-                                        Icon(
-                                          controller.scanning
-                                              ? CupertinoIcons.wifi
-                                              : CupertinoIcons.tv,
-                                          size: 24,
-                                          color: Colors.white54,
-                                        ),
+                                        if (controller.scanning)
+                                          const BrandLogoLoader(size: 28)
+                                        else
+                                          const Icon(
+                                            CupertinoIcons.tv,
+                                            size: 24,
+                                            color: Colors.white54,
+                                          ),
                                         const SizedBox(height: 8),
                                         Text(
                                           controller.scanning
@@ -513,6 +508,8 @@ class _Ios27InsetCastPanelOverlayState
                                     ),
                                     const SizedBox(height: 7),
                                   ],
+                                if (devices.isNotEmpty && controller.scanning)
+                                  const Center(child: BrandLogoLoader(size: 22)),
                                 const SizedBox(height: 6),
                                 _CastRowTile(
                                   key: const Key('ios-cast-manual-ip-row'),
@@ -1023,25 +1020,24 @@ class _IosCastingRemoteStageState extends State<IosCastingRemoteStage> {
                                     children: [
                                       Row(
                                         children: [
-                                          Container(
-                                            width: 7,
-                                            height: 7,
-                                            decoration: BoxDecoration(
-                                              color: isConnecting
-                                                  ? AppleColors.systemOrange
-                                                  : AppleColors.systemGreen,
-                                              shape: BoxShape.circle,
-                                              boxShadow: [
-                                                BoxShadow(
-                                                  color: (isConnecting
-                                                          ? AppleColors.systemOrange
-                                                          : AppleColors.systemGreen)
-                                                      .withValues(alpha: 0.6),
-                                                  blurRadius: 6,
-                                                ),
-                                              ],
+                                          if (isConnecting)
+                                            const BrandLogoLoader(size: 18)
+                                          else
+                                            Container(
+                                              width: 7,
+                                              height: 7,
+                                              decoration: BoxDecoration(
+                                                color: AppleColors.systemGreen,
+                                                shape: BoxShape.circle,
+                                                boxShadow: [
+                                                  BoxShadow(
+                                                    color: AppleColors.systemGreen
+                                                        .withValues(alpha: 0.6),
+                                                    blurRadius: 6,
+                                                  ),
+                                                ],
+                                              ),
                                             ),
-                                          ),
                                           const SizedBox(width: 6),
                                           Flexible(
                                             child: Text(

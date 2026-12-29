@@ -2998,7 +2998,7 @@ private final class HomeEmptySourceCardCell: UICollectionViewCell {
                 weight: .semibold,
                 hierarchicalColor: MarcoColors.accentTint
             )
-            titleLabel.text = "欢迎使用 Marco Movie"
+            titleLabel.text = "欢迎使用 星汇影视"
             bodyLabel.text = "本工具不内置、不提供、不托管任何影视内容或片源。请先导入您自有的合规订阅源、连接个人网盘或局域网媒体库（Emby / Jellyfin / Plex / WebDAV / SMB）。"
             importButton.setContent(title: "+ 导入片源订阅", symbolName: nil)
             qrButton.isHidden = false
@@ -3707,7 +3707,7 @@ public final class HomeViewController: UIViewController,
 
     // Floating Pull-to-Refresh Pill
     private let pullRefreshPill = MarcoGlassSurfaceView(style: .capsule, isInteractive: false)
-    private let pullRefreshSpinner = UIActivityIndicatorView(style: .medium)
+    private let pullRefreshSpinner = XingHuiLoadingView()
     private let pullRefreshLabel = UILabel()
 
     // CollectionView & Diffable DataSource

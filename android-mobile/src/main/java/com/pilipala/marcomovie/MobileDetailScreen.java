@@ -760,6 +760,20 @@ final class MobileDetailScreen {
                 int hMargin = Math.max(a.dp(16), spec.horizontalMarginPx);
 
                 // Common inline visibility toggles
+                // 竖屏自动播放的等待区是上方视频窗口。平板和分栏布局在选集内容内等待。
+                if (!loadingDetached[0]) {
+                    detailsBody.removeAllViews();
+                    boolean inVideo = kind == DETAIL_KIND_SINGLE_PORTRAIT && !playingInline;
+                    loadingState.setTextColor(inVideo ? Color.WHITE : p.textSecondary);
+                    if (inVideo) {
+                        heroStage.addView(loadingState, new FrameLayout.LayoutParams(-1, -2, Gravity.CENTER));
+                    } else {
+                        TextView heading = a.text("选集", 17f, p.textPrimary);
+                        heading.setTypeface(null, Typeface.BOLD);
+                        detailsBody.addView(heading, new LinearLayout.LayoutParams(-1, -2));
+                        detailsBody.addView(loadingState, new LinearLayout.LayoutParams(-1, -2));
+                    }
+                }
                 portraitBackdrop.setInlinePoster(playingInline);
                 View inlineDownload = detailsBody.findViewWithTag("inline-episode-download");
                 if (inlineDownload != null) {
@@ -834,6 +848,10 @@ final class MobileDetailScreen {
                         final int action = i;
                         LinearLayout button = a.vertical();
                         button.setTag(tags[i]);
+                        if (action == 1) {
+                            button.setEnabled(downloadTopBtn.isEnabled());
+                            button.setAlpha(downloadTopBtn.getAlpha());
+                        }
                         button.setGravity(Gravity.CENTER);
                         button.setMinimumHeight(Math.max(minTouch, a.dp(60)));
                         button.addView(MobileIcons.create(a, icons[i], 22f, p.textPrimary),
@@ -854,7 +872,6 @@ final class MobileDetailScreen {
                     }
                     lowerBody.addView(actions, new LinearLayout.LayoutParams(-1, -2));
                     if (playingInline) lowerBody.addView(playBtnWrap, new LinearLayout.LayoutParams(-1, -2));
-                    if (!loadingDetached[0]) lowerBody.addView(loadingState, new LinearLayout.LayoutParams(-1, -2));
                     lowerBody.addView(detailsBody, new LinearLayout.LayoutParams(-1, -2));
                     scrollView.setVisibility(View.VISIBLE);
                     scrollView.addView(lowerBody, new ScrollView.LayoutParams(-1, -2));
@@ -975,9 +992,6 @@ final class MobileDetailScreen {
                             safeT + minTouch + a.dp(14),
                             Math.max(hMargin, safeR + a.dp(12)),
                             safeB + a.dp(32));
-                    if (!loadingDetached[0]) {
-                        lowerBody.addView(loadingState, new LinearLayout.LayoutParams(-1, -2));
-                    }
                     LinearLayout.LayoutParams detLp = new LinearLayout.LayoutParams(-1, -2);
                     detLp.topMargin = a.dp(4);
                     lowerBody.addView(detailsBody, detLp);
@@ -1108,9 +1122,6 @@ final class MobileDetailScreen {
                     synLp.topMargin = a.dp(12);
                     lowerBody.addView(synopsisWrap, synLp);
 
-                    if (!loadingDetached[0]) {
-                        lowerBody.addView(loadingState, new LinearLayout.LayoutParams(-1, -2));
-                    }
                     LinearLayout.LayoutParams detLp = new LinearLayout.LayoutParams(-1, -2);
                     detLp.topMargin = a.dp(14);
                     lowerBody.addView(detailsBody, detLp);
@@ -1236,9 +1247,6 @@ final class MobileDetailScreen {
                         lowerBody.addView(synopsisWrap, synLp);
                     }
 
-                    if (!loadingDetached[0]) {
-                        lowerBody.addView(loadingState, new LinearLayout.LayoutParams(-1, -2));
-                    }
 
                     LinearLayout.LayoutParams detailsLp = new LinearLayout.LayoutParams(-1, -2);
                     detailsLp.topMargin = playingInline ? 0 : a.dp(16);
@@ -1950,6 +1958,13 @@ final class MobileDetailScreen {
         if (topDownView == null) return;
         final String safeName =
                 targetEpisode != null && targetEpisode.name != null ? targetEpisode.name : "";
+        topDownView.setEnabled(true);
+        topDownView.setAlpha(1f);
+        View downloadAction = a.root.findViewWithTag("detail-action-download");
+        if (downloadAction != null) {
+            downloadAction.setEnabled(true);
+            downloadAction.setAlpha(1f);
+        }
         topDownView.setOnClickListener(
                 v ->
                         MobileDownloads.pick(
@@ -3259,16 +3274,18 @@ final class MobileDetailScreen {
 
         final TextView loadingState =
                 a.text(
-                        MobileCuratedDiscovery.isCuratedSite(s)
+                        !a.cmsOriginSupplied && MobileCuratedDiscovery.isCuratedSite(s)
                                 ? "正在您已添加的订阅源中匹配播放资源…"
                                 : "正在加载剧集资源…",
                         13.5f,
                         p.textSecondary);
         loadingState.setTag("detail-loading");
         loadingState.setGravity(Gravity.CENTER);
+        CmsLoadingDrawable.bind(loadingState, true);
         loadingState.setPadding(a.dp(4), a.dp(24), a.dp(4), a.dp(16));
 
         final LinearLayout detailsBody = a.vertical();
+        detailsBody.setTag("detail-resources");
         disableClippingCompat(detailsBody);
 
         final int[] beforeInlineScroll = {0};
@@ -3358,7 +3375,8 @@ final class MobileDetailScreen {
         downloadTopBtn.addView(
                 dlIcon, new FrameLayout.LayoutParams(a.dp(17), a.dp(17), Gravity.CENTER));
         MobileMotion.bindPress(downloadTopBtn, 0.90f);
-        downloadTopBtn.setOnClickListener(v -> a.toast("正在加载剧集列表，请稍候…"));
+        downloadTopBtn.setEnabled(false);
+        downloadTopBtn.setAlpha(0.45f);
         rightActionPill.addView(
                 downloadTopBtn, new LinearLayout.LayoutParams(minTouchPx, minTouchPx));
 
@@ -3798,6 +3816,7 @@ final class MobileDetailScreen {
                         return;
                     }
                     loadingState.setVisibility(View.VISIBLE);
+                    CmsLoadingDrawable.bind(loadingState, false);
                     loadingState.setText("暂未获取到可播放的剧集资源");
                     sourceTopBtn.setText(s.name);
                     srcDownIcon.setVisibility(View.GONE);
@@ -3819,6 +3838,7 @@ final class MobileDetailScreen {
                         detailsBody.addView(loadingState, new LinearLayout.LayoutParams(-1, -2));
                     }
                     loadingState.setVisibility(View.VISIBLE);
+                    CmsLoadingDrawable.bind(loadingState, true);
                     loadingState.setText(a.cmsOriginSupplied ? "正在匹配剧集与上次进度…" : "正在从「" + s.name + "」重新匹配剧集与上次进度…");
                     a.details.execute(
                             () -> {
@@ -4018,6 +4038,7 @@ final class MobileDetailScreen {
                                 return;
                             }
                             loadingState.setVisibility(View.VISIBLE);
+                            CmsLoadingDrawable.bind(loadingState, false);
                             loadingState.setText(a.cmsOriginSupplied ? "暂时无法加载，请稍后重试" : a.message(err));
                         });
             }
@@ -4031,6 +4052,7 @@ final class MobileDetailScreen {
     }
 
     /**
+     * 匹配精选影片并在无可播放结果时撤下加载图标
      * Resolves a curated discovery item strictly from the user's own added subscription sources
      * (matching iOS {@code _resolveCuratedFromUserSources}). Never supplies built-in streams.
      */
@@ -4101,6 +4123,7 @@ final class MobileDetailScreen {
             int noSrcPlayH = resolveLiveMinTouchPx(a);
             noSrcPlay.setMinimumHeight(noSrcPlayH);
             playBtnWrap.addView(noSrcPlay, new LinearLayout.LayoutParams(-1, noSrcPlayH));
+            CmsLoadingDrawable.bind(loadingState, false);
             loadingState.setText(a.cmsOriginSupplied ? "暂时无法播放，请稍后重试"
                     : "暂无片源数据，请先添加订阅资源后再播放《" + targetVideo.title + "》");
             return;
@@ -4149,6 +4172,7 @@ final class MobileDetailScreen {
                                     }
                                     return;
                                 }
+                                CmsLoadingDrawable.bind(loadingState, false);
                                 loadingState.setText(
                                         a.cmsOriginSupplied ? "暂未找到可播放的内容"
                                                 : "您已添加的订阅源中暂未找到《" + targetVideo.title + "》的播放资源");
@@ -4283,7 +4307,8 @@ final class MobileDetailScreen {
             a.inlinePlayer.showMoreOptions();
             return;
         }
-        MobileBottomSheet.showPicker(a, "更多", null, new String[]{"收藏", "下载"}, -1,
+        MobileBottomSheet.showPicker(a, "更多", null,
+                download.isEnabled() ? new String[]{"收藏", "下载"} : new String[]{"收藏"}, -1,
                 index -> { if (index == 0) favorite.performClick(); else download.performClick(); });
     }
 
@@ -4751,7 +4776,6 @@ final class MobileDetailScreen {
                                     AiAssistantService.isConfigured(a));
                     a.mobilePrefs().edit().putInt(Prefs.EPISODE_CLEAN_MODE, nextMode).apply();
                     if (nextMode == 2 && nowUnlocked) {
-                        a.toast("正在调用 AI 智能净化集名…");
                         final int cleanTicket = a.generation;
                         AiAssistantService.cleanEpisodesAsync(
                                 a,

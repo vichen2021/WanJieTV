@@ -917,41 +917,29 @@ public final class MotionTokenChecks {
         check(auroraAgsl.contains("uElapsedSec * 0.38"), "aurora AGSL uses 0.38 rate");
         check(auroraAgsl.contains("half4(half3(color), 1.0)"), "aurora AGSL opaque premul output");
 
-        // BrandLogoLoaderView (F8) 1.6s trace + sheen + reduce-motion breathing
-        checkClose(0.0, BrandLogoLoaderView.computeStrokeFraction(0.0f, false), 1e-5, "stroke@0");
-        float midStroke = BrandLogoLoaderView.computeStrokeFraction(0.28f, false);
-        check(midStroke > 0.45f && midStroke < 0.55f, "stroke@0.28 mid: " + midStroke);
-        checkClose(
-                1.0, BrandLogoLoaderView.computeStrokeFraction(0.56f, false), 1e-5, "stroke@0.56");
-        checkClose(
-                1.0, BrandLogoLoaderView.computeStrokeFraction(0.95f, false), 1e-5, "stroke@0.95");
+        // 银光掠影 1× 共 80 个 20ms 时隙，覆盖循环边界和长时间运行的绘制时钟。
+        check(MotionTokens.DURATION_LOGO_LOOP_MS == 1600, "silver loop duration");
+        for (int i = 0; i < 80; i++) {
+            long time = 1_600_000_000_000L + i * 20;
+            check(BrandLogoLoaderView.frameIndex(time, false) == i, "frame starts at " + i);
+            check(BrandLogoLoaderView.frameIndex(time + 19, false) == i, "frame ends at " + i);
+            check(BrandLogoLoaderView.frameIndex(time, true) == 0, "reduced fixed frame");
+        }
+        check(BrandLogoLoaderView.frameIndex(1600, false) == 0, "loop wraps at 1.6s");
 
-        check(BrandLogoLoaderView.computeSheenProgress(0.20f, false) < 0f, "sheen off before 0.48");
-        float midSheen = BrandLogoLoaderView.computeSheenProgress(0.69f, false);
-        check(midSheen > 0.45f && midSheen < 0.55f, "sheen@0.69 mid: " + midSheen);
-        check(BrandLogoLoaderView.computeSheenProgress(0.95f, false) < 0f, "sheen off after 0.90");
-
-        // Reduce-motion: static full ribbon + calm breathing alpha strictly in [0.72, 1.0]
+        // 减少动态效果只允许轻微的透明度变化。
         for (int i = 0; i <= 100; i++) {
             float p = i / 100f;
-            checkClose(
-                    1.0,
-                    BrandLogoLoaderView.computeStrokeFraction(p, true),
-                    1e-5,
-                    "rm stroke always 1.0 at " + p);
-            check(
-                    BrandLogoLoaderView.computeSheenProgress(p, true) < 0f,
-                    "rm sheen always off at " + p);
-            float alpha = BrandLogoLoaderView.computeRibbonAlpha(p, true);
+            float alpha = BrandLogoLoaderView.breathingAlpha(p);
             check(
                     alpha >= MotionTokens.REDUCE_MOTION_LOGO_MIN_ALPHA - 1e-4f
                             && alpha <= MotionTokens.REDUCE_MOTION_LOGO_MAX_ALPHA + 1e-4f,
                     "rm breathing alpha in [0.72, 1.0] at " + p + " got=" + alpha);
         }
         checkClose(
-                1.0, BrandLogoLoaderView.computeRibbonAlpha(0.0f, true), 1e-4, "rm alpha peak@0");
+                1.0, BrandLogoLoaderView.breathingAlpha(0.0f), 1e-4, "rm alpha peak@0");
         checkClose(
-                0.72, BrandLogoLoaderView.computeRibbonAlpha(0.5f, true), 1e-4, "rm alpha min@0.5");
+                0.72, BrandLogoLoaderView.breathingAlpha(0.5f), 1e-4, "rm alpha min@0.5");
 
         // BrandLogoLoaderView lifecycle gating
         check(BrandLogoLoaderView.shouldRunLoop(true, true, true, true), "logo runs visible");

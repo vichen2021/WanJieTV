@@ -2,11 +2,11 @@
 ; Required ISCC defines: AppVersion, ReleaseDir, IconFile, PackageDir.
 [Setup]
 AppId={{8E9A5D2B-4F31-4C19-9A62-7B8D1E3F4A50}
-AppName=玩界影视
+AppName=星汇影视
 AppVersion={#AppVersion}
 AppPublisher=Pilipala
 DefaultDirName={autopf}\Marco Movie
-DefaultGroupName=玩界影视
+DefaultGroupName=星汇影视
 PrivilegesRequired=lowest
 PrivilegesRequiredOverridesAllowed=dialog
 UsePreviousAppDir=yes
@@ -42,13 +42,13 @@ Name: "desktopicon"; Description: "创建桌面快捷方式(&D)"; GroupDescripti
 Source: "{#ReleaseDir}\*"; DestDir: "{app}"; Flags: ignoreversion recursesubdirs createallsubdirs
 
 [Icons]
-Name: "{group}\玩界影视"; Filename: "{app}\marco_movie.exe"; WorkingDir: "{app}"; IconFilename: "{app}\MarcoMovie-{#AppVersion}.ico"
-Name: "{autodesktop}\玩界影视"; Filename: "{app}\marco_movie.exe"; WorkingDir: "{app}"; IconFilename: "{app}\MarcoMovie-{#AppVersion}.ico"; Tasks: desktopicon
+Name: "{group}\星汇影视"; Filename: "{app}\marco_movie.exe"; WorkingDir: "{app}"; IconFilename: "{app}\MarcoMovie-{#AppVersion}.ico"
+Name: "{autodesktop}\星汇影视"; Filename: "{app}\marco_movie.exe"; WorkingDir: "{app}"; IconFilename: "{app}\MarcoMovie-{#AppVersion}.ico"; Tasks: desktopicon
 ; Retain and refresh an existing shortcut even when an old install did not save task selection.
-Name: "{autodesktop}\玩界影视"; Filename: "{app}\marco_movie.exe"; WorkingDir: "{app}"; IconFilename: "{app}\MarcoMovie-{#AppVersion}.ico"; Check: RefreshExistingDesktopShortcut
+Name: "{autodesktop}\星汇影视"; Filename: "{app}\marco_movie.exe"; WorkingDir: "{app}"; IconFilename: "{app}\MarcoMovie-{#AppVersion}.ico"; Check: RefreshExistingDesktopShortcut
 
 [Run]
-Filename: "{app}\marco_movie.exe"; Description: "立即启动玩界影视"; WorkingDir: "{app}"; Flags: nowait postinstall
+Filename: "{app}\marco_movie.exe"; Description: "立即启动星汇影视"; WorkingDir: "{app}"; Flags: nowait postinstall
 
 [Code]
 // Only migrate legacy shortcuts that point at this installation.
@@ -72,7 +72,8 @@ end;
 function RefreshExistingDesktopShortcut: Boolean;
 begin
   Result := (not WizardIsTaskSelected('desktopicon')) and
-    (FileExists(ExpandConstant('{autodesktop}\玩界影视.lnk')) or
+    (IsAppShortcut(ExpandConstant('{autodesktop}\星汇影视.lnk')) or
+     IsAppShortcut(ExpandConstant('{autodesktop}\玩界影视.lnk')) or
      IsAppShortcut(ExpandConstant('{autodesktop}\Marco Movie.lnk')));
 end;
 
@@ -81,15 +82,24 @@ end;
 procedure SHChangeNotify(wEventId: Integer; uFlags: Cardinal; dwItem1, dwItem2: Integer);
   external 'SHChangeNotify@shell32.dll stdcall';
 
+// 仅在新快捷方式已就位后清理同一安装的旧名，保留用户自建的同名快捷方式
+procedure MigrateAppShortcut(Folder, OldName: String);
+var
+  OldPath: String;
+begin
+  OldPath := ExpandConstant(Folder + '\' + OldName + '.lnk');
+  if IsAppShortcut(ExpandConstant(Folder + '\星汇影视.lnk')) and IsAppShortcut(OldPath) then
+    DeleteFile(OldPath);
+end;
+
 procedure CurStepChanged(CurStep: TSetupStep);
 begin
   if CurStep = ssPostInstall then
   begin
-    if FileExists(ExpandConstant('{autodesktop}\玩界影视.lnk')) and
-       IsAppShortcut(ExpandConstant('{autodesktop}\Marco Movie.lnk')) then
-      DeleteFile(ExpandConstant('{autodesktop}\Marco Movie.lnk'));
-    if IsAppShortcut(ExpandConstant('{group}\Marco Movie.lnk')) then
-      DeleteFile(ExpandConstant('{group}\Marco Movie.lnk'));
+    MigrateAppShortcut('{autodesktop}', '玩界影视');
+    MigrateAppShortcut('{autodesktop}', 'Marco Movie');
+    MigrateAppShortcut('{group}', '玩界影视');
+    MigrateAppShortcut('{group}', 'Marco Movie');
     SHChangeNotify($08000000, 0, 0, 0);
   end;
 end;

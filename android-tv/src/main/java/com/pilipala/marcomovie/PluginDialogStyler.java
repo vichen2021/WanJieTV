@@ -813,6 +813,13 @@ final class PluginDialogStyler {
     }
 
     private static boolean isAppOwnedWindow(View decor) {
+        // 全局窗口列表也包含广告 SDK 等独立 Activity，不能按插件弹窗改尺寸或关闭。
+        ViewGroup.LayoutParams params = decor.getLayoutParams();
+        if (params instanceof WindowManager.LayoutParams
+                && ((WindowManager.LayoutParams) params).type
+                        == WindowManager.LayoutParams.TYPE_BASE_APPLICATION) {
+            return true;
+        }
         Object tag = decor.getTag();
         if (isAppOwnedTagValue(tag)) {
             return true;

@@ -156,7 +156,7 @@ public final class MarcoBrandHeaderView: UIView {
         logoContainer.isUserInteractionEnabled = true
         logoContainer.isAccessibilityElement = true
         logoContainer.accessibilityTraits = [.header, .staticText]
-        logoContainer.accessibilityLabel = "Marco Movie"
+        logoContainer.accessibilityLabel = "星汇影视"
         logoContainer.accessibilityIdentifier = "marco.brand.logo"
 
         let silentTap = UITapGestureRecognizer(target: self, action: #selector(handleSilentLogoTap))

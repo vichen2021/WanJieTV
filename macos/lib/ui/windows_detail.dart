@@ -224,7 +224,7 @@ extension _WindowsDetail on _DetailScreenState {
                 ? (bookmark != null && bookmark.resumePosition > 0
                     ? '继续观看'
                     : '立即播放')
-                : (_loading ? '加载片源中…' : '搜索其他片源'),
+                : '搜索其他片源',
             style: const TextStyle(fontSize: 14, fontWeight: FontWeight.w700),
           ),
         ),
@@ -830,14 +830,11 @@ extension _WindowsDetail on _DetailScreenState {
                 ),
             ],
           ),
-          if (_loading)
+          if (_loading && !hasLines)
             const Padding(
-              padding: EdgeInsets.only(top: 14),
-              child: LinearProgressIndicator(
-                minHeight: 2,
-                color: Color(0xFF4C9AFF),
-                backgroundColor: Color(0x22FFFFFF),
-              ),
+              key: ValueKey('windows-detail-episodes-loading'),
+              padding: EdgeInsets.symmetric(vertical: 20),
+              child: Center(child: BrandLogoLoader(size: 28)),
             ),
           if (_error != null)
             Padding(

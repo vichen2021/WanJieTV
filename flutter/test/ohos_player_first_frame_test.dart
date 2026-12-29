@@ -8,6 +8,7 @@ import 'package:marco_movie/core/models.dart';
 import 'package:marco_movie/core/ohos_runtime.dart';
 import 'package:marco_movie/core/storage_service.dart';
 import 'package:marco_movie/core/video_kernel.dart';
+import 'package:marco_movie/ui/motion/brand_logo_loader.dart';
 import 'package:marco_movie/ui/player_screen.dart';
 import 'package:media_kit/media_kit.dart';
 import 'package:shared_preferences/shared_preferences.dart';
@@ -171,6 +172,8 @@ void main() {
                 ))),
       ));
       Future<void> advance() async {
+        // 减少动态效果时没有常驻动画帧，先让播放器事件送达，再推进封面过渡。
+        await tester.idle();
         await tester.pump();
         await tester.pump(const Duration(milliseconds: 400));
       }
@@ -208,6 +211,8 @@ void main() {
               .getBottomLeft(find.byKey(const Key('player-tool-dock-portrait')))
               .dy,
           lessThanOrEqualTo(880 - 28));
+      final loader = find.byKey(const Key('player-brand-logo-loader'));
+      expect(tester.state<BrandLogoLoaderState>(loader).isAnimating, !reduced);
       final old = players.single;
       final oldGeneration = opens.single.arguments['mediaGeneration'] as int;
       expect(find.byKey(cover.key!), findsOneWidget);
@@ -246,6 +251,11 @@ void main() {
       frame(current, generation);
       await advance();
       expect(find.byKey(cover.key!), findsNothing);
+      expect(loader, findsOneWidget, reason: '已有首帧但仍在缓冲');
+      current.handleNativeEvent(
+          {'type': 'state', 'playing': true, 'buffering': false});
+      await advance();
+      expect(loader, findsNothing);
       expect(opens, hasLength(2));
 
       for (final key in ['player-progress-bar', 'player-tool-dock-portrait']) {

@@ -84,7 +84,7 @@ final class HomeScreen {
     CategoryFlow filters;
     InlineFilters inlineFilters;
     HomeAmbient ambient;
-    private BrandLogoLoaderView heroLoader, libraryLoader, footerLoader;
+    private LinearLayout libraryWait;
     TextView status, source, filterToggle, more, earlier, allHistory;
     TextView libraryAction;
     int ticket, request, posterWidth, gridEpoch;
@@ -235,6 +235,7 @@ final class HomeScreen {
                 siteKey, TvCuratedHome.peekOrSeed(activity), readDiskSnapshot(activity, siteKey));
     }
 
+    /** 根据缓存展示首页，首屏数据和后续分页分别提示等待 */
     void show() {
         final StartupCache startupCache = a.startupHomeCache;
         if (a.isTvDevice()) {
@@ -333,8 +334,7 @@ final class HomeScreen {
                                     || hasModalDialogOpen()) {
                                 return;
                             }
-                            final BrandLogoLoaderView indicator = heroLoader;
-                            if (indicator != null) indicator.setVisibility(View.VISIBLE);
+                            // 推荐位已有可浏览的缓存或预置内容，后台更新不遮挡海报。
                             TvCuratedHome.loadAsync(
                                     a,
                                     fresh -> {
@@ -416,8 +416,6 @@ final class HomeScreen {
                                                     }
                                                 };
                                         applyFresh.run();
-                                    }, () -> {
-                                        if (indicator != null) indicator.setVisibility(View.GONE);
                                     });
                         };
                 long refreshDelay =
@@ -517,7 +515,6 @@ final class HomeScreen {
         status.setPadding(a.dp(4), a.dp(12), 0, a.dp(12));
         status.setVisibility(View.GONE);
         libraryParent.addView(status);
-        libraryLoader = addLoader(libraryParent, 42, 72);
         earlier =
                 pill(
                         "查看前面的影片",
@@ -558,7 +555,6 @@ final class HomeScreen {
         footer.setClipToPadding(false);
         footer.setGravity(Gravity.CENTER);
         footer.setPadding(0, a.dp(14), 0, a.dp(8));
-        footerLoader = addLoader(footer, 32, 0);
         footer.addView(more, new LinearLayout.LayoutParams(a.dp(180), a.dp(40)));
         libraryParent.addView(footer);
         more.setVisibility(View.GONE);
@@ -749,26 +745,25 @@ final class HomeScreen {
                         && !cached.categories.isEmpty());
     }
 
-    private BrandLogoLoaderView addLoader(LinearLayout parent, int side, int margin) {
-        BrandLogoLoaderView loader = new BrandLogoLoaderView(a);
-        loader.setVisibility(View.GONE);
-        LinearLayout.LayoutParams lp = new LinearLayout.LayoutParams(a.dp(side), a.dp(side));
-        lp.gravity = Gravity.CENTER;
-        lp.topMargin = lp.bottomMargin = a.dp(margin);
-        parent.addView(loader, lp);
-        return loader;
-    }
-
-    private void showLibraryLoader(boolean first) {
+    /** 空片库把等待占位放在海报行内，已有影片时静默补页 */
+    private void showLibraryLoader() {
         status.setVisibility(View.GONE);
-        libraryLoader.setVisibility(first ? View.VISIBLE : View.GONE);
-        footerLoader.setVisibility(first ? View.GONE : View.VISIBLE);
+        if (content.getChildCount() != 0) return;
+        libraryWait = a.row();
+        libraryWait.setGravity(Gravity.CENTER);
+        libraryWait.setTag("home-library-loading");
+        int side = a.dp(BrandLogoLoaderView.SIZE_DP);
+        libraryWait.addView(new BrandLogoLoaderView(a), new LinearLayout.LayoutParams(side, side));
+        content.addView(libraryWait, new LinearLayout.LayoutParams(-1, a.dp(224)));
     }
 
+    /** 返回结果或终止请求时移除占位，后续卡片从第一行开始排布 */
     private void finishLibraryLoad() {
         busy = false;
-        if (libraryLoader != null) libraryLoader.setVisibility(View.GONE);
-        if (footerLoader != null) footerLoader.setVisibility(View.GONE);
+        if (libraryWait != null) {
+            content.removeView(libraryWait);
+            libraryWait = null;
+        }
     }
 
     private void offerSourceLibrary() {
@@ -1026,7 +1021,7 @@ final class HomeScreen {
         if (earlier != null) earlier.setVisibility(View.GONE);
         if (more != null) more.setVisibility(View.GONE);
         if (status != null) {
-            showLibraryLoader(true);
+            showLibraryLoader();
         }
         wireNavigation();
         alignSwitchAnchorIfActive(false);
@@ -1052,21 +1047,20 @@ final class HomeScreen {
         loadHome();
     }
 
-    static Cms.Listing parseHomeListing(String raw) {
+    /** 识别首页返回的片单，只有分类的响应留给后续分类请求处理 */
+    static Cms.Listing parseHomeListing(Cms.Site site, String raw) {
         if (raw == null || raw.trim().isEmpty()) return new Cms.Listing();
         try {
             String trimmed = raw.trim();
-            if (trimmed.startsWith("<")) {
-                return Cms.listing(raw);
-            }
-            if (new JSONObject(raw).has("list")) {
-                return Cms.listing(raw);
+            if (trimmed.startsWith("<") || new JSONObject(raw).has("list")) {
+                return Cms.listing(site, raw);
             }
         } catch (Throwable ignored) {
         }
         return new Cms.Listing();
     }
 
+    /** 静默更新当前站点的首页推荐和首个分类 */
     void refreshHomeSilently() {
         final int token = request;
         final Cms.Site reqSite = site;
@@ -1079,12 +1073,12 @@ final class HomeScreen {
                         String raw = libraryHome(engine);
                         RequestScope.checkCurrent();
                         List<Cms.Category> categories = Cms.categories(raw);
-                        Cms.Listing list = parseHomeListing(raw);
+                        Cms.Listing list = parseHomeListing(reqSite, raw);
                         clean(list.videos);
                         if (list.videos.isEmpty())
                             try {
                                 traceSourcePhase("recommendations_begin");
-                                list = Cms.listing(engine.homeVideos());
+                                list = Cms.listing(reqSite, engine.homeVideos());
                                 traceSourcePhase("recommendations_ready");
                                 clean(list.videos);
                             } catch (Throwable ignored) {
@@ -1094,7 +1088,7 @@ final class HomeScreen {
                         if (list.videos.isEmpty() && !categories.isEmpty()) {
                             skip = categories.get(0).id;
                             traceSourcePhase("category_begin");
-                            list = Cms.listing(engine.category(skip, 1));
+                            list = Cms.listing(reqSite, engine.category(skip, 1));
                             traceSourcePhase("category_ready");
                             clean(list.videos);
                         }
@@ -1410,12 +1404,13 @@ final class HomeScreen {
         a.prefs.edit().putString(Prefs.LOADING_SITE, siteKey == null ? "" : siteKey).commit();
     }
 
+    /** 加载首页，按请求发起时的站点解析推荐片单 */
     void loadHome() {
         if (busy) return;
         final Cms.Site reqSite = site;
         if (reqSite == null) return;
         busy = true;
-        showLibraryLoader(true);
+        showLibraryLoader();
         more.setVisibility(View.GONE);
         final int reqGeneration = ticket;
         final int token = ++request;
@@ -1433,7 +1428,7 @@ final class HomeScreen {
                         String raw = libraryHome(engine);
                         RequestScope.checkCurrent();
                         List<Cms.Category> categories = Cms.categories(raw);
-                        Cms.Listing list = parseHomeListing(raw);
+                        Cms.Listing list = parseHomeListing(reqSite, raw);
                         clean(list.videos);
                         if (list.videos.isEmpty()
                                 && !categories.isEmpty()
@@ -1448,13 +1443,13 @@ final class HomeScreen {
                                             return;
                                         snapshot = navigation;
                                         renderSnapshot();
-                                        showLibraryLoader(true);
+                                        showLibraryLoader();
                                     });
                         }
                         if (list.videos.isEmpty())
                             try {
                                 traceSourcePhase("recommendations_begin");
-                                list = Cms.listing(engine.homeVideos());
+                                list = Cms.listing(reqSite, engine.homeVideos());
                                 traceSourcePhase("recommendations_ready");
                                 clean(list.videos);
                             } catch (Throwable ignored) {
@@ -1464,7 +1459,7 @@ final class HomeScreen {
                         if (list.videos.isEmpty() && !categories.isEmpty()) {
                             skip = categories.get(0).id;
                             traceSourcePhase("category_begin");
-                            list = Cms.listing(engine.category(skip, 1));
+                            list = Cms.listing(reqSite, engine.category(skip, 1));
                             traceSourcePhase("category_ready");
                             clean(list.videos);
                         }
@@ -2702,6 +2697,7 @@ final class HomeScreen {
         }
     }
 
+    /** 构建精选推荐首屏，在内容就绪前显示独立的等待标记 */
     private View buildCuratedHeroCard(final List<Cms.Video> heroList) {
         float density = Math.max(0.5f, a.getResources().getDisplayMetrics().density);
         int winHDp = Math.round(a.windowHeight() / density);
@@ -2965,12 +2961,6 @@ final class HomeScreen {
                 });
         curatedHeroBtn = playBtn;
         bindHero.run();
-        heroLoader = new BrandLogoLoaderView(a);
-        heroLoader.setVisibility(View.GONE);
-        FrameLayout.LayoutParams logo = new FrameLayout.LayoutParams(
-                a.dp(42), a.dp(42), Gravity.END | Gravity.CENTER_VERTICAL);
-        logo.rightMargin = a.dp(28);
-        hero.addView(heroLoader, logo);
         return hero;
     }
 
@@ -4158,6 +4148,7 @@ final class HomeScreen {
         } else loadCategory(true);
     }
 
+    /** 加载当前分类及补充分页，沿用同一站点的线路规则 */
     void loadCategory(boolean first) {
         if (busy || snapshot == null) return;
         final Cms.Site reqSite = site;
@@ -4183,7 +4174,7 @@ final class HomeScreen {
             remoteFilters.remove(satisfiedDim);
         }
         final Cms.Listing unfilteredBaseline = first ? state.categoryCache.get(category) : null;
-        showLibraryLoader(first);
+        showLibraryLoader();
         more.setVisibility(View.GONE);
         DetailRequest timing = new DetailRequest("MovieCategoryTiming");
         a.submitPage(
@@ -4203,7 +4194,7 @@ final class HomeScreen {
                         timing.gateWaitNanos = phases[0];
                         timing.delegateNanos = phases[1];
                         RequestScope.checkCurrent();
-                        Cms.Listing list = Cms.listing(raw);
+                        Cms.Listing list = Cms.listing(reqSite, raw);
                         clean(list.videos);
                         int received = list.videos.size();
                         boolean remoteIgnored =
@@ -4250,7 +4241,7 @@ final class HomeScreen {
                             String extraRaw =
                                     engine.category(effectiveCategory, nextPage, remoteFilters);
                             RequestScope.checkCurrent();
-                            Cms.Listing extra = Cms.listing(extraRaw);
+                            Cms.Listing extra = Cms.listing(reqSite, extraRaw);
                             clean(extra.videos);
                             if (extra.videos.isEmpty()) {
                                 resolvedPageCount = resolvedPage;

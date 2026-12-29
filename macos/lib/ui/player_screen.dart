@@ -6674,14 +6674,10 @@ class _PlayerScreenState extends State<PlayerScreen>
                         mainAxisSize: MainAxisSize.min,
                         children: [
                           widget.loadingIndicator ??
-                              (!OhosRuntime.isOhos
-                                  ? const BrandLogoLoader(
+                              const BrandLogoLoader(
                                       key: Key('player-brand-logo-loader'),
                                       size: 26,
-                                    )
-                                  : const CupertinoActivityIndicator(
-                                      radius: 11,
-                                    )),
+                                    ),
                           const SizedBox(width: 12),
                           Flexible(
                             child: Text(
@@ -6709,14 +6705,10 @@ class _PlayerScreenState extends State<PlayerScreen>
                         mainAxisSize: MainAxisSize.min,
                         children: [
                           widget.loadingIndicator ??
-                              (!OhosRuntime.isOhos
-                                  ? const BrandLogoLoader(
+                              const BrandLogoLoader(
                                       key: Key('player-brand-logo-loader'),
                                       size: 26,
-                                    )
-                                  : const CupertinoActivityIndicator(
-                                      radius: 11,
-                                    )),
+                                    ),
                           const SizedBox(width: 12),
                           Flexible(
                             child: Text(

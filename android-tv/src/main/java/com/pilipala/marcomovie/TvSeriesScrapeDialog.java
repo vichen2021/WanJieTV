@@ -569,6 +569,7 @@ final class TvSeriesScrapeDialog {
                 .show();
     }
 
+    /** 异步检索剧集元数据并显示候选结果 */
     private static void runMetadataSearch(
             final MainActivity a,
             final Cms.Site site,
@@ -576,7 +577,6 @@ final class TvSeriesScrapeDialog {
             final String query,
             final SeriesScrapeStore.OverrideRecord record,
             final Runnable onUpdated) {
-        a.toast("正在刮削「" + query + "」…");
         final int ticket = a.generation;
         final String siteKey = site != null && site.key != null ? site.key : "";
         final String videoId = video.id != null ? video.id : "";
@@ -617,6 +617,7 @@ final class TvSeriesScrapeDialog {
                 });
     }
 
+    /** 异步同步所选剧集的分集资料 */
     private static void applyCandidateAsync(
             final MainActivity a,
             final String siteKey,
@@ -626,7 +627,6 @@ final class TvSeriesScrapeDialog {
             final MediaCandidate cand,
             final SeriesScrapeStore.OverrideRecord record,
             final Runnable onUpdated) {
-        a.toast("正在同步「" + cand.title + "」分集信息…");
         a.worker.execute(
                 () -> {
                     Map<Integer, String> epTitles = new LinkedHashMap<>();
@@ -731,6 +731,7 @@ final class TvSeriesScrapeDialog {
         }
     }
 
+    /** 检索弹幕番剧并展示可绑定的候选项 */
     private static void showDanmuAnimeBinder(
             final MainActivity a,
             final String siteKey,
@@ -777,7 +778,6 @@ final class TvSeriesScrapeDialog {
                                     input.getText().toString().trim().isEmpty()
                                             ? defaultQuery
                                             : input.getText().toString().trim();
-                            a.toast("正在检索弹幕番剧「" + q + "」…");
                             a.worker.execute(
                                     () -> {
                                         try {

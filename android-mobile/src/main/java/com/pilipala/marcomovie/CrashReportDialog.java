@@ -612,7 +612,6 @@ final class CrashReportDialog {
             final MainActivity a,
             final List<CrashReportStore.CrashReport> chosen,
             final boolean persistSubmittedFlag) {
-        a.toast("正在自动提交崩溃日志至 GitHub Issue…");
         a.worker.execute(
                 () -> {
                     final CrashReportUploader.UploadResult res = CrashReportUploader.submit(chosen);

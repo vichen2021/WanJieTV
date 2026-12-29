@@ -101,6 +101,11 @@ public class MoviePlayer {
                 });
     }
 
+    /** 三种播放内核统一在主线程通知缓冲状态 */
+    protected final void notifyBuffering(boolean buffering) {
+        if (bufferingListener != null) bufferingListener.onBufferingChanged(buffering);
+    }
+
     public void setOnBufferingListener(OnBufferingListener listener) {
         onMain(
                 () -> {
@@ -576,10 +581,8 @@ public class MoviePlayer {
                                 @Override
                                 public void onPlaybackStateChanged(int state) {
                                     if (released) return;
-                                    if (bufferingListener != null) {
-                                        bufferingListener.onBufferingChanged(
-                                                state == Player.STATE_BUFFERING);
-                                    }
+                                    // 首播和拖动后的缓冲均来自内核的实际状态。
+                                    notifyBuffering(state == Player.STATE_BUFFERING);
                                     if (state == Player.STATE_READY
                                             && !readySent
                                             && !unsupportedVideo) {

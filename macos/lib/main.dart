@@ -173,7 +173,7 @@ class MarcoMovieApp extends StatelessWidget {
       builder: (context, themeMode, _) {
         return MaterialApp(
           scrollBehavior: const AppScrollBehavior(),
-          title: 'Marco Movie',
+          title: '星汇影视',
           debugShowCheckedModeBanner: false,
           themeMode: themeMode,
           theme: ThemeData(

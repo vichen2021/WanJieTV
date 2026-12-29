@@ -13,12 +13,16 @@ public final class SearchCaseProbe extends Instrumentation {
     final CountDownLatch launched = new CountDownLatch(1);
     final JSONObject report = new JSONObject();
     final List<String> requests = Collections.synchronizedList(new ArrayList<>());
-    boolean keyboardOnly;
+    boolean keyboardOnly, loadingOnly;
+    final CountDownLatch firstSource = new CountDownLatch(1);
+    final CountDownLatch lastSource = new CountDownLatch(1);
+    final CountDownLatch pendingClear = new CountDownLatch(1);
 
     @Override
     public void onCreate(Bundle b) {
         super.onCreate(b);
         keyboardOnly = b != null && "keyboard".equals(b.getString("suite"));
+        loadingOnly = b != null && "loading".equals(b.getString("suite"));
         start();
     }
 
@@ -240,6 +244,50 @@ public final class SearchCaseProbe extends Instrumentation {
         check("menu_restores_input_card", true);
     }
 
+    /** 分批返回时，只有空结果区显示加载，首张卡片到达即撤下等待标记 */
+    void checkResultLoading(GlobalSearchScreen screen) throws Exception {
+        runOnMainSync(() -> {
+            screen.keyboard.set("加载样本");
+            screen.submit(false);
+            a.root.findViewWithTag("search-submit").requestFocus();
+        });
+        View loader = a.root.findViewWithTag("search-first-loading");
+        ViewGroup grid = a.root.findViewWithTag("tv-search-results-wall");
+        await(() -> loader.isShown() && !grid.isShown());
+        check("search_wait_is_in_empty_wall", ui(() ->
+                loader.getParent().getParent() == grid.getParent()
+                        && !screen.status.isShown()));
+        firstSource.countDown();
+        await(() -> screen.finished == 1 && grid.getChildCount() > 0);
+        int[] before = new int[2];
+        check("partial_results_have_no_loading_row", ui(() -> {
+            grid.getChildAt(0).getLocationOnScreen(before);
+            return !screen.status.isShown() && !loader.isShown()
+                    && grid.isShown();
+        }));
+        lastSource.countDown();
+        await(() -> screen.finished == 2 && grid.getChildCount() == 2);
+        waitForIdleSync();
+        check("last_source_does_not_move_card", ui(() -> {
+            int[] after = new int[2];
+            grid.getChildAt(0).getLocationOnScreen(after);
+            return Arrays.equals(before, after) && !screen.status.isShown() && !loader.isShown()
+                    && a.root.findViewWithTag("search-submit").hasFocus();
+        }));
+
+        // 直接提交后用遥控器清空，即使旧请求尚未返回也要立即恢复历史区。
+        runOnMainSync(() -> {
+            screen.keyboard.set("清空样本");
+            screen.submit(false);
+        });
+        await(loader::isShown);
+        runOnMainSync(() -> a.root.findViewWithTag("search-clear").performClick());
+        pendingClear.countDown();
+        waitForIdleSync();
+        check("clear_dismisses_loading", ui(() -> screen.submitted.isEmpty()
+                && !loader.isShown() && !grid.isShown() && !screen.status.isShown()));
+    }
+
     void checkLegacyMatchModes(SharedPreferences fixture) throws Exception {
         for (int value = 0; value <= 1; value++) {
             check(
@@ -329,6 +377,16 @@ public final class SearchCaseProbe extends Instrumentation {
                                         }
 
                                         public String search(String q, int page) throws Exception {
+                                            if ("清空样本".equals(q)) {
+                                                pendingClear.await(8, TimeUnit.SECONDS);
+                                                return "{\"list\":[]}";
+                                            }
+                                            if ("加载样本".equals(q)) {
+                                                (chinese ? firstSource : lastSource).await(8, TimeUnit.SECONDS);
+                                                return chinese
+                                                        ? "{\"list\":[{\"vod_id\":\"one\",\"vod_name\":\"加载样本\"}],\"pagecount\":1}"
+                                                        : "{\"list\":[{\"vod_id\":\"two\",\"vod_name\":\"加载样本 第二季\"}],\"pagecount\":1}";
+                                            }
                                             requests.add((chinese ? "cn:" : "literal:") + q);
                                             return chinese && q.equals("斗罗大陆")
                                                     ? results(true)
@@ -340,7 +398,7 @@ public final class SearchCaseProbe extends Instrumentation {
                         }
                         a.config = cfg;
                     });
-            if (keyboardOnly) {
+            if (keyboardOnly || loadingOnly) {
                 runOnMainSync(
                         () -> {
                             // Leave the real device's welcome notice unread when testing after an
@@ -358,6 +416,11 @@ public final class SearchCaseProbe extends Instrumentation {
                             }
                             a.openSearch("");
                         });
+                if (loadingOnly) {
+                    checkResultLoading(a.searchScreen);
+                    report.put("passed", true);
+                    return;
+                }
                 checkKeyboardFocus(a.searchScreen);
             }
             checkLegacyMatchModes(fixture);
@@ -366,6 +429,7 @@ public final class SearchCaseProbe extends Instrumentation {
                 return;
             }
             final GlobalSearchScreen screen = a.searchScreen;
+            checkResultLoading(screen);
             runOnMainSync(
                     () -> {
                         screen.keyboard.set("dldl");
@@ -431,6 +495,9 @@ public final class SearchCaseProbe extends Instrumentation {
             } catch (Exception ignored) {
             }
         } finally {
+            firstSource.countDown();
+            lastSource.countDown();
+            pendingClear.countDown();
             if (a != null && original != null) {
                 SharedPreferences prefs = original;
                 Cms.Config saved = config;

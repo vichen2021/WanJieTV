@@ -194,21 +194,41 @@ public final class CmsAccountSession {
         WORKER.execute(work);
     }
 
+    /** 启动时恢复账号，短暂断网后在同一账号队列重试，不阻塞播放检查 */
     public void start(boolean privateMode) {
         if (privateMode) return;
         enqueue(new Runnable() {
+            private int retries;
+
+            /** 复用首次注册记录，播放或手动登录已恢复账号时跳过延迟任务 */
             @Override public void run() {
+                if (retries > 0 && profile != null) return;
+                boolean retry;
                 try {
-                    restoreOrRegister();
-                    // 重启后仅恢复未完成的会员验奖，不恢复上个进程的播放任务。
-                    JSONObject pending = pendingReward();
-                    if (pending != null) {
-                        confirmPlaybackReward(pending.optString("owner"), pending.optString("requestId"),
-                                pending.optString("transId"), pending.optLong("expiresAt"));
-                    }
-                    if (adVersion >= 0) refreshPageAds();
+                    // 有本地会话但资料未取到也需重试，主动退出后无会话则保持退出。
+                    retry = restoreOrRegister() == null && hasSession();
+                } catch (CmsAccountClient.Failure failure) {
+                    // 凭证被明确拒绝时不重复登录，也不注册替代账号。
+                    if (failure.expired || failure.rejected || failure.httpStatus == 403) return;
+                    retry = true;
                 } catch (IOException unavailable) {
-                    // Interactive account actions remain available for retry.
+                    retry = true;
+                }
+                if (retry) {
+                    // 延迟一秒、两秒各重试一次，期间用户点播放可先执行恢复。
+                    if (retries < 2) WORKER.schedule(this, ++retries, TimeUnit.SECONDS);
+                    return;
+                }
+                // 重启后仅恢复未完成的会员验奖，不恢复上个进程的播放任务。
+                JSONObject pending = pendingReward();
+                if (pending != null) {
+                    confirmPlaybackReward(pending.optString("owner"), pending.optString("requestId"),
+                            pending.optString("transId"), pending.optLong("expiresAt"));
+                }
+                // 广告配置拉取失败与登录结果无关，后续页面会重新拉取。
+                if (adVersion >= 0) {
+                    try { refreshPageAds(); }
+                    catch (IOException unavailable) { clearPageAds(); }
                 }
             }
         });

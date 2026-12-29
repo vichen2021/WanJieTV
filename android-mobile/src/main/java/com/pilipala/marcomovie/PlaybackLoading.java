@@ -16,6 +16,7 @@ final class PlaybackLoading extends FrameLayout {
         return hasActiveInlinePlayer;
     }
 
+    /** 解析期间沿用播放器动效，避免与竖屏内嵌提示重复 */
     PlaybackLoading(MainActivity a) {
         super(a);
         setTag("playback-loading");
@@ -42,7 +43,7 @@ final class PlaybackLoading extends FrameLayout {
         pill.setBackground(bg);
         UiCompat.setElevation(pill, a.dp(12));
         BrandLogoLoaderView loader = new BrandLogoLoaderView(a);
-        loader.setReducedMotion(a.reduced);
+        loader.setReducedMotion(MobileMotion.isReduced(a));
         loader.setActive(true);
         pill.addView(loader, new LinearLayout.LayoutParams(a.dp(28), a.dp(28)));
 

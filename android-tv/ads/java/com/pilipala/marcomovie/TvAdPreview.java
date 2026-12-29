@@ -24,9 +24,10 @@ import java.util.HashMap;
 import java.util.List;
 
 /** 一次遥控器选择对应一个预览页，返回即释放本次请求 */
-public final class TvAdPreview extends Activity {
+public final class TvAdPreview extends Activity implements android.app.Application.ActivityLifecycleCallbacks {
     private FrameLayout container;
     private TextView status;
+    private BrandLogoLoaderView loading;
     private ApexAdxReward reward;
     private ApexAdxInterstitial interstitial;
     private ApexAdxSplash splash;
@@ -45,16 +46,27 @@ public final class TvAdPreview extends Activity {
     private String stage = "Init";
     private final Runnable timeout = () -> fail(stage, "Timeout", null, "广告请求超时");
 
-    /** 仅在用户主动选择后初始化，2.3.0 的异步回调成功后才请求广告 */
+    /** 直看在原画面上等待，只有联调预览显示加载文案 */
     @Override protected void onCreate(Bundle state) {
         super.onCreate(state);
+        // 沿用 TV 主界面的沉浸模式，避免导航栏挤偏加载动画。
+        getWindow().getDecorView().setSystemUiVisibility(5894);
         FrameLayout page = new FrameLayout(this);
         setContentView(page);
-        status = new TextView(this);
-        status.setGravity(Gravity.CENTER);
-        status.setTextSize(20);
-        status.setText("正在初始化广告服务，按返回键取消");
-        page.addView(status, -1, -1);
+        // 直看宿主保持透明，广告窗口由 SDK 在素材加载成功后打开。
+        boolean playbackReward = getIntent().getBooleanExtra("playbackReward", false);
+        loading = TvRewardGate.showLoading(page);
+        loading.setReducedMotion(getIntent().getBooleanExtra("reducedMotion", false));
+        if (!playbackReward) {
+            page.setBackgroundColor(0xff101012);
+            status = new TextView(this);
+            status.setGravity(Gravity.CENTER);
+            // 预览保留文案，给居中星形和星芒让出空间。
+            status.setPadding(0, Math.round(100 * getResources().getDisplayMetrics().density), 0, 0);
+            status.setTextSize(20);
+            status.setText("正在获取数据");
+            page.addView(status, -1, -1);
+        }
         // 开屏 SDK 会清空传入的容器，状态和业务视图必须独立。
         container = new FrameLayout(this);
         page.addView(container, -1, -1);
@@ -63,10 +75,10 @@ public final class TvAdPreview extends Activity {
         String origin = CmsNoticeConfig.origin(this);
         if (origin.isEmpty()) { unavailable("未配置 CMS 网关"); return; }
         session = CmsAccountScreen.session(this);
-        status.setText("正在获取 CMS 广告位");
+        // 直看复用播放前检查得到的配置，预览才单独请求广告位。
         CmsAccountSession.enqueue(() -> {
             try {
-                if (getIntent().getBooleanExtra("playbackReward", false)) {
+                if (playbackReward) {
                     if (session == null || session.displayProfile() == null
                             || !session.displayProfile().id.equals(getIntent().getStringExtra("rewardOwner"))) {
                         runOnUiThread(this::finish);
@@ -78,7 +90,7 @@ public final class TvAdPreview extends Activity {
                     slot = TvAdSlot.fetch(session, index, true);
                 }
                 if (slot == null) { runOnUiThread(() -> unavailable("CMS 未启用此广告位或配置不完整")); return; }
-                slot.startTracking(session, getIntent().getBooleanExtra("playbackReward", false) ? "PlaybackReward" : "Preview");
+                slot.startTracking(session, playbackReward ? "PlaybackReward" : "Preview");
                 if (slot.format == TvAdSlot.Format.Reward) {
                     if (session == null || !session.hasSession()) {
                         ended = true;
@@ -105,11 +117,10 @@ public final class TvAdPreview extends Activity {
         });
     }
 
-    /** 广告配置和激励会话就绪后才启动 SDK 计时。 */
+    /** 广告配置和激励会话就绪后启动 SDK 计时，加载期间保持同一等待状态 */
     private void initialize() {
         if (isFinishing() || isDestroyed()) return;
-        status.setText("正在初始化广告服务，按返回键取消");
-        status.postDelayed(timeout, slot.format == TvAdSlot.Format.Splash ? 5000 : 15000);
+        container.postDelayed(timeout, slot.format == TvAdSlot.Format.Splash ? 5000 : 15000);
         // SDK 同步抛错与异步失败走同一兜底，不让直看异常阻断扫码。
         try {
             ApexAdx sdk = ApexAdx.getInstance();
@@ -120,10 +131,12 @@ public final class TvAdPreview extends Activity {
                     if (isFinishing() || isDestroyed()) return;
                     try {
                         sdk.setPersonalizedAdvertisingEnabled(getIntent().getBooleanExtra("personalized", false));
-                        status.setText("正在加载广告，按返回键取消");
                         stage = "Load";
                         switch (slot.format) {
-                            case Reward: loadReward(); break;
+                            case Reward:
+                                getApplication().registerActivityLifecycleCallbacks(TvAdPreview.this);
+                                loadReward(false);
+                                break;
                             case Splash: loadSplash(); break;
                             case Interstitial: loadInterstitial(); break;
                             case Feed: loadFeed(); break;
@@ -147,7 +160,7 @@ public final class TvAdPreview extends Activity {
     private void complete(String message) {
         if (isFinishing() || isDestroyed()) return;
         recordClose();
-        status.removeCallbacks(timeout);
+        container.removeCallbacks(timeout);
         setResult(RESULT_OK, new Intent().putExtra("result", message).putExtra("rewardGranted", granted)
                 .putExtra("rewardWatched", watched && getIntent().getBooleanExtra("playbackReward", false))
                 .putExtra("scanFallback", scanFallback).putExtra("rewardRequestId", slot == null ? null : slot.requestId));
@@ -160,10 +173,10 @@ public final class TvAdPreview extends Activity {
         complete(message);
     }
 
-    /** 只有厂商明确说明无填充时才归为 NoFill，原始消息不出设备。 */
+    /** 仅厂商明确说明无填充时归为 NoFill，无错误详情也按广告失败返回 */
     private void failed(String phase, ApexAdxError error) {
-        boolean empty = error.msg != null && error.msg.contains("无广告返回");
-        String code = error.code != null && error.code.matches("[A-Za-z0-9_-]{1,24}") ? error.code : "unknown";
+        boolean empty = error != null && error.msg != null && error.msg.contains("无广告返回");
+        String code = error != null && error.code != null && error.code.matches("[A-Za-z0-9_-]{1,24}") ? error.code : "unknown";
         fail(phase, empty ? "NoFill" : "Sdk", code, (empty ? "无广告返回" : "广告失败") + " · " + code);
     }
 
@@ -185,35 +198,38 @@ public final class TvAdPreview extends Activity {
         }
     }
 
-    /** 展示后取消加载计时，避免中断长视频 */
+    /** 真正展示时撤下等待提示并取消计时，避免素材就绪到首帧之间出现空白 */
     private void shown() {
         if (ended) return;
         displayed = true;
         slot.event("Show");
-        status.removeCallbacks(timeout);
-        status.setText("");
+        container.removeCallbacks(timeout);
+        loading.setVisibility(View.GONE);
+        if (status != null) status.setText("");
     }
 
-    /** SDK 确认观看成功后立即恢复正片，会员领取交给账号队列 */
-    private void loadReward() {
+    /** 同一次直看最多补载一次，复用原验奖会话和 15 秒总时限 */
+    private void loadReward(boolean retry) {
         ApexAdxRewardRequest request = new ApexAdxRewardRequest(slot.placementId, userId, null);
         reward = new ApexAdxReward(this, request, new ApexAdxRewardListener() {
-            /** 加载成功后再展示，避免退出后弹出广告 */
+            private boolean retired;
+
+            /** 仅首次加载成功且仍在等待时拉起广告，忽略返回或超时后的回调 */
             @Override public void onVideoAdLoadSuccess(String pid) {
-                if (isFinishing() || isDestroyed() || ended) return;
+                if (retired || isFinishing() || isDestroyed() || ended || !"Load".equals(stage)) return;
                 slot.event("Load"); stage = "Show";
                 try { reward.show(null); }
                 catch (RuntimeException sdkFailure) { fail("Show", "Sdk", "unknown", "广告展示失败"); }
             }
             /** 开始播放后解除超时 */
-            @Override public void onVideoAdPlayStart() { shown(); }
+            @Override public void onVideoAdPlayStart() { if (!retired) shown(); }
             /** 结束播放不代表奖励有效 */
-            @Override public void onVideoAdPlayEnd() { if (!ended) slot.event("PlayEnd"); }
+            @Override public void onVideoAdPlayEnd() { if (!retired && !ended) slot.event("PlayEnd"); }
             /** 点击由广告 SDK 处理 */
-            @Override public void onVideoAdClicked() { if (!ended) slot.event("Click"); }
+            @Override public void onVideoAdClicked() { if (!retired && !ended) slot.event("Click"); }
             /** 只接受一次有效激励，播放结束和关闭事件本身不放行 */
             @Override public void onVideoRewarded(String id, AdRewardVerify result) {
-                if (isFinishing() || isDestroyed() || ended) return;
+                if (retired || isFinishing() || isDestroyed() || ended) return;
                 if (result == null || !result.isReward() || id == null || id.trim().isEmpty() || watched) return;
                 watched = true;
                 slot.event("Reward");
@@ -227,7 +243,7 @@ public final class TvAdPreview extends Activity {
             }
             /** 成功回调已交回播放任务，后到的关闭事件不能再触发跳过 */
             @Override public void onVideoAdClosed() {
-                if (ended || isFinishing() || isDestroyed()) return;
+                if (retired || ended || isFinishing() || isDestroyed()) return;
                 // 没有开始播放就被 SDK 关闭时，不能误提示用户消耗月跳过次数。
                 if (!displayed && !watched && !returnRequested) {
                     fail("Show", "EmptyMaterial", null, "暂无可播放的广告");
@@ -239,10 +255,30 @@ public final class TvAdPreview extends Activity {
                 else if (!watched) complete("已关闭，未收到有效激励");
                 else if (confirmation != null) complete(confirmation);
             }
-            /** 处理加载失败 */
-            @Override public void onVideoAdLoadError(ApexAdxError e, String pid) { failed("Load", e); }
+            /** 仅正式直看明确无填充时补载，旧素材的迟到通知不能展示、触发跳过或发奖。 */
+            @Override public void onVideoAdLoadError(ApexAdxError e, String pid) {
+                runOnUiThread(() -> {
+                    if (retired || ended || isFinishing() || isDestroyed() || !"Load".equals(stage)) return;
+                    if (retry || !getIntent().getBooleanExtra("playbackReward", false)
+                            || e == null || !"9902".equals(e.code) || e.msg == null || !e.msg.contains("无广告返回")) {
+                        failed("Load", e);
+                        return;
+                    }
+                    retired = true;
+                    AppLog.i("TvReward", "Load NoFill 9902, retry once");
+                    container.postDelayed(() -> {
+                        if (ended || isFinishing() || isDestroyed()) return;
+                        try {
+                            reward.destroy();
+                            loadReward(true);
+                        } catch (RuntimeException sdkFailure) {
+                            fail("Load", "Sdk", "unknown", "广告加载失败");
+                        }
+                    }, 1500);
+                });
+            }
             /** 处理播放失败 */
-            @Override public void onVideoAdPlayError(ApexAdxError e, String pid) { failed("Play", e); }
+            @Override public void onVideoAdPlayError(ApexAdxError e, String pid) { if (!retired) failed("Play", e); }
         });
         reward.loadRewardAd();
     }
@@ -259,7 +295,7 @@ public final class TvAdPreview extends Activity {
                 if (isFinishing() || isDestroyed()) return;
                 // 厂商回调可能晚到，联调页最多补查两次。
                 if (value <= 0 && attempt < 2) {
-                    status.postDelayed(() -> confirmPreviewReward(id, attempt + 1), 1200);
+                    container.postDelayed(() -> confirmPreviewReward(id, attempt + 1), 1200);
                     return;
                 }
                 granted = value > 0;
@@ -270,22 +306,21 @@ public final class TvAdPreview extends Activity {
         });
     }
 
-    /** 正式播放入口按返回先询问，联调页维持原关闭行为。 */
+    /** 直看等待会话建立后确认跳过，联调页直接退出 */
     @Override public void onBackPressed() {
         if (isFinishing() || isDestroyed()) return;
         if (getIntent().getBooleanExtra("playbackReward", false)) {
             returnRequested = true;
             if (userId != null) askSkip();
-            else status.setText("正在准备领取记录，请稍候");
         } else super.onBackPressed();
     }
 
-    /** 把未完成的原会话交回主页面，复用统一 TV 弹窗确认月额度跳过。 */
+    /** 把未完成的原会话交回主页面，复用统一 TV 弹窗确认月额度跳过 */
     private void askSkip() {
         if (skipPrompt || isFinishing() || isDestroyed()) return;
         skipPrompt = true;
         recordClose();
-        status.removeCallbacks(timeout);
+        container.removeCallbacks(timeout);
         setResult(RESULT_OK, new Intent().putExtra("skipRequestId", slot.requestId));
         finish();
     }
@@ -416,10 +451,29 @@ public final class TvAdPreview extends Activity {
         });
     }
 
+    /** 仅调整本次直看拉起的横屏激励页，保留 SDK 自己的内容和关闭按钮。 */
+    @Override public void onActivityResumed(Activity screen) {
+        if (ended || screen.getTaskId() != getTaskId()
+                || !"com.qq.e.ads.LandscapeADActivity".equals(screen.getClass().getName())) return;
+        android.view.Window window = screen.getWindow();
+        window.setBackgroundDrawable(new android.graphics.drawable.ColorDrawable(android.graphics.Color.BLACK));
+        window.setGravity(Gravity.CENTER);
+        window.setLayout(android.view.ViewGroup.LayoutParams.MATCH_PARENT,
+                Math.round(screen.getResources().getDisplayMetrics().heightPixels * 0.98f));
+    }
+
+    @Override public void onActivityCreated(Activity screen, Bundle state) {}
+    @Override public void onActivityStarted(Activity screen) {}
+    @Override public void onActivityPaused(Activity screen) {}
+    @Override public void onActivityStopped(Activity screen) {}
+    @Override public void onActivitySaveInstanceState(Activity screen, Bundle state) {}
+    @Override public void onActivityDestroyed(Activity screen) {}
+
     /** 同时释放信息流素材和请求对象，取消本页定时任务 */
     @Override protected void onDestroy() {
+        getApplication().unregisterActivityLifecycleCallbacks(this);
         if (isFinishing()) recordClose();
-        status.removeCallbacks(timeout);
+        container.removeCallbacks(timeout);
         container.removeAllViews();
         if (splash != null) splash.destroy();
         if (reward != null) reward.destroy();

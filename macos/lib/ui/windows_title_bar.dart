@@ -299,7 +299,7 @@ class WindowsTitleBar extends StatelessWidget {
                           MarcoBrandLogo(iconSize: 15, showWordmark: false),
                           SizedBox(width: 7),
                           Text(
-                            'Marco Movie',
+                            '星汇影视',
                             style: TextStyle(
                               color: Color(0xFFE5E7EB),
                               fontSize: 11.5,

@@ -51,7 +51,7 @@ public class MarcoBaseSettingsTableController: UITableViewController {
         return cell
     }
 
-    func makeSubtitleCell(title: String, subtitle: String, accessory: UITableViewCell.AccessoryType = .none) -> UITableViewCell {
+    func makeSubtitleCell(title: String, subtitle: String, accessory: UITableViewCell.AccessoryType = .none, loading: Bool = false) -> UITableViewCell {
         let cell = UITableViewCell(style: .subtitle, reuseIdentifier: nil)
         cell.backgroundColor = MarcoColors.cardSurface
         cell.preservesSuperviewLayoutMargins = false
@@ -65,6 +65,7 @@ public class MarcoBaseSettingsTableController: UITableViewController {
         cell.detailTextLabel?.textColor = MarcoColors.secondaryText
         cell.detailTextLabel?.numberOfLines = 0
         cell.accessoryType = accessory
+        if loading { cell.accessoryView = XingHuiLoadingView.running() }
         return cell
     }
 
@@ -254,7 +255,8 @@ public final class SourcesSettingsViewController: MarcoBaseSettingsTableControll
             return makeSubtitleCell(
                 title: isCheckingGateway ? "正在检测网关连通性…" : "连通性检测",
                 subtitle: gatewayHealthNote,
-                accessory: .disclosureIndicator
+                accessory: .disclosureIndicator,
+                loading: isCheckingGateway
             )
 
         default:
@@ -1650,6 +1652,7 @@ public final class CloudSyncAndLanSettingsViewController: MarcoBaseSettingsTable
     private var syncStatusNote: String = ""
     private var testStatusNote: String = "点击一键验证 WebDAV 连通性与账号权限"
     private var isTestingWebDav = false
+    private var isSyncing = false
 
     public init(store: AppStateStore = .shared) {
         super.init(pageTitle: "云同步与局域网快传", store: store)
@@ -1700,7 +1703,8 @@ public final class CloudSyncAndLanSettingsViewController: MarcoBaseSettingsTable
                 return makeSubtitleCell(
                     title: isTestingWebDav ? "正在测试 WebDAV 连通性…" : "一键测试 WebDAV 连通性",
                     subtitle: testStatusNote,
-                    accessory: .disclosureIndicator
+                    accessory: .disclosureIndicator,
+                    loading: isTestingWebDav
                 )
             case 3:
                 return makeToggleCell(title: "自动同步", subtitle: "启动及收藏、观看记录、订阅变动时自动与 WebDAV 双向同步", isOn: cfg.autoSync) { [weak self] on in
@@ -1721,7 +1725,7 @@ public final class CloudSyncAndLanSettingsViewController: MarcoBaseSettingsTable
                 }
             default:
                 let status = !syncStatusNote.isEmpty ? syncStatusNote : (cfg.lastSyncStatus.isEmpty ? "就绪" : cfg.lastSyncStatus)
-                return makeSubtitleCell(title: "立即同步到 WebDAV", subtitle: status, accessory: .disclosureIndicator)
+                return makeSubtitleCell(title: "立即同步到 WebDAV", subtitle: status, accessory: .disclosureIndicator, loading: isSyncing)
             }
 
         case 1:
@@ -1745,7 +1749,7 @@ public final class CloudSyncAndLanSettingsViewController: MarcoBaseSettingsTable
 
                 let hint = UILabel()
                 hint.translatesAutoresizingMaskIntoConstraints = false
-                hint.text = "使用另一台 Marco Movie 扫描此加密绑定码\n浏览器访问：\(activeLanWebUrl ?? "")"
+                hint.text = "使用另一台 星汇影视 扫描此加密绑定码\n浏览器访问：\(activeLanWebUrl ?? "")"
                 hint.font = MarcoTypography.caption
                 hint.textColor = MarcoColors.secondaryText
                 hint.textAlignment = .center
@@ -1928,6 +1932,7 @@ public final class CloudSyncAndLanSettingsViewController: MarcoBaseSettingsTable
     }
 
     private func runSyncNow() {
+        isSyncing = true
         syncStatusNote = "正在与 WebDAV 双向合并同步…"
         tableView.reloadData()
         Task { [weak self] in
@@ -1935,10 +1940,12 @@ public final class CloudSyncAndLanSettingsViewController: MarcoBaseSettingsTable
             do {
                 let summary = try await self.store.webDavSync.syncNow()
                 self.store.reloadConfig()
+                self.isSyncing = false
                 self.syncStatusNote = "同步完成：\(summary.subscriptionCount) 订阅 / \(summary.favoriteCount) 收藏 / \(summary.historyCount) 历史"
                 self.tableView.reloadData()
                 MarcoHaptics.success()
             } catch {
+                self.isSyncing = false
                 self.syncStatusNote = "同步失败：\(error.localizedDescription)"
                 self.tableView.reloadData()
                 MarcoHaptics.error()
@@ -1974,16 +1981,19 @@ public final class CloudSyncAndLanSettingsViewController: MarcoBaseSettingsTable
             else { return }
 
             if let parsed = WebdavBindCrypto.parseBindQrInput(cleaned) {
+                self.isSyncing = true
                 self.syncStatusNote = "正在与对端执行加密绑定同步…"
                 self.tableView.reloadData()
                 Task { [weak self] in
                     guard let self = self else { return }
                     do {
                         let msg = try await self.store.executeBindTarget(parsed)
+                        self.isSyncing = false
                         self.syncStatusNote = msg
                         self.tableView.reloadData()
                         self.showMessage(title: "扫码绑定完成", message: msg)
                     } catch {
+                        self.isSyncing = false
                         self.syncStatusNote = "绑定失败：\(error.localizedDescription)"
                         self.tableView.reloadData()
                         self.showMessage(title: "扫码绑定失败", message: error.localizedDescription)
@@ -2098,7 +2108,8 @@ public final class AiLabSettingsViewController: MarcoBaseSettingsTableController
                 return makeSubtitleCell(
                     title: isTestingAi ? "正在测试 AI 接口连通性…" : "测试 AI 接口连通性",
                     subtitle: aiTestNote,
-                    accessory: .disclosureIndicator
+                    accessory: .disclosureIndicator,
+                    loading: isTestingAi
                 )
             }
 
@@ -2809,7 +2820,7 @@ public final class PrivacySpaceSettingsViewController: MarcoBaseSettingsTableCon
         case 0:
             return "隐私空间拥有独立的外观主题、首页板块、播放解码、弹幕、网盘授权与片源列表；一键读取外部设置后，隐私空间内的后续修改仍完全独立，绝不影响外部空间。"
         default:
-            return "五连击品牌 Logo 隐蔽切换：在首页左上角连续点击 5 次 Marco Movie 标志（1.8 秒内）即可唤起隐私空间验证；锁定后立即清空内存海报缓存并自动与 WebDAV 云端隔离。"
+            return "五连击品牌 Logo 隐蔽切换：在首页左上角连续点击 5 次 星汇影视 标志（1.8 秒内）即可唤起隐私空间验证；锁定后立即清空内存海报缓存并自动与 WebDAV 云端隔离。"
         }
     }
 
@@ -2953,6 +2964,7 @@ public final class PrivacySpaceSettingsViewController: MarcoBaseSettingsTableCon
 // MARK: - 10. 检查更新与关于
 
 public final class AboutAndUpdateSettingsViewController: MarcoBaseSettingsTableController {
+    private var isCheckingUpdate = false
     private var updateStatusText = "点击检查 GitHub Releases 最新版本"
 
     public init(store: AppStateStore = .shared) {
@@ -2998,13 +3010,13 @@ public final class AboutAndUpdateSettingsViewController: MarcoBaseSettingsTableC
         case 0:
             if indexPath.row == 0 {
                 let c = makeValueCell(
-                    title: "Marco Movie iOS / iPadOS 原生版",
+                    title: "星汇影视 iOS / iPadOS 原生版",
                     detail: "v\(currentVersionString) (\(currentBuildNumber))"
                 )
                 c.selectionStyle = .none
                 return c
             }
-            return makeSubtitleCell(title: "检查版本更新", subtitle: updateStatusText, accessory: .disclosureIndicator)
+            return makeSubtitleCell(title: "检查版本更新", subtitle: updateStatusText, accessory: .disclosureIndicator, loading: isCheckingUpdate)
 
         default:
             let report = store.lastMigrationReport
@@ -3027,6 +3039,7 @@ public final class AboutAndUpdateSettingsViewController: MarcoBaseSettingsTableC
     }
 
     private func checkUpdatesNow() {
+        isCheckingUpdate = true
         updateStatusText = "正在查询 updates/ios.json…"
         tableView.reloadData()
         let ver = currentVersionString
@@ -3040,14 +3053,17 @@ public final class AboutAndUpdateSettingsViewController: MarcoBaseSettingsTableC
                 )
                 switch outcome.relation {
                 case .updateAvailable:
+                    self.isCheckingUpdate = false
                     self.updateStatusText = "发现新版本 v\(outcome.release.version) (\(outcome.release.buildNumber))"
                     self.tableView.reloadData()
                     self.presentUpdatePrompt(outcome.release)
                 case .upToDate, .aheadOfChannel:
+                    self.isCheckingUpdate = false
                     self.updateStatusText = "当前已是最新版本 v\(ver) (\(build))"
                     self.tableView.reloadData()
                 }
             } catch {
+                self.isCheckingUpdate = false
                 self.updateStatusText = "检查失败：\(error.localizedDescription)"
                 self.tableView.reloadData()
             }

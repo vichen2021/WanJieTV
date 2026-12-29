@@ -290,10 +290,11 @@ final class MobileSearchPage {
 
         /** 内置片库只显示搜索进度和结果数量，保留暂停及停止状态 */
         synchronized String status(boolean builtIn) {
+            if (isActive() && !paused && hits.isEmpty()) return "搜索结果";
             if (!builtIn) return status;
             if (paused) return "搜索已暂停 · 已找到 " + hits.size() + " 条结果";
             if (stopped) return "搜索已停止 · 已找到 " + hits.size() + " 条结果";
-            return isComplete() ? "搜索完成 · 共找到 " + hits.size() + " 条结果" : "正在搜索…";
+            return isComplete() ? "搜索完成 · 共找到 " + hits.size() + " 条结果" : "已找到 " + hits.size() + " 条结果";
         }
 
         synchronized String selectedSiteFilter() {
@@ -1052,6 +1053,7 @@ final class MobileSearchPage {
 
         // 3. Results area (either Top Filter Pills + Vertical Scroll, or Left Sidebar + Right List)
         final FrameLayout resultsStage = new FrameLayout(a);
+        resultsStage.setTag("search-results");
         page.addView(resultsStage, new LinearLayout.LayoutParams(-1, 0, 1f));
 
         final SearchSession[] displayedSession = {null};
@@ -1071,9 +1073,24 @@ final class MobileSearchPage {
         final Runnable[] runSearch = new Runnable[1];
         final int bottomPad = a.navigationBarHeight() + a.dp(106);
 
+        // 只在空结果区等待首批数据，顶部保留结果数量、暂停和结束操作。
+        final TextView waiting = a.text("正在搜索…", 13f, p.textSecondary);
+        waiting.setTag("search-results-loading");
+        waiting.setGravity(Gravity.CENTER);
+        final FrameLayout.LayoutParams waitingLayout = new FrameLayout.LayoutParams(-1, -2, Gravity.CENTER);
+        waitingLayout.bottomMargin = bottomPad / 2;
         final Runnable syncSearchControls =
                 () -> {
                     SearchSession s = displayedSession[0];
+                    // 暂停保留已有结果，只有真正运行中的查询继续展示动画。
+                    if (s != null && s.isActive() && !s.paused && !s.hasHits()) {
+                        waiting.setText("正在搜索…");
+                        if (waiting.getParent() == null) resultsStage.addView(waiting, waitingLayout);
+                        CmsLoadingDrawable.bind(waiting, true);
+                    } else {
+                        resultsStage.removeView(waiting);
+                        CmsLoadingDrawable.bind(waiting, false);
+                    }
                     if (s == null || s.cancelled || !s.isActive()) {
                         pauseResumeBtn.setVisibility(View.GONE);
                         stopBtn.setVisibility(View.GONE);
@@ -1147,8 +1164,8 @@ final class MobileSearchPage {
                             renderedPageItemCount[0] = 0;
                             allFilterChipRef[0] = null;
                             siteFilterChips.clear();
-                            resultsStage.removeAllViews();
                             if (session.isComplete()) {
+                                resultsStage.removeAllViews();
                                 renderZeroHitsEmpty(shell, resultsStage, session.keyword);
                             }
                             return;
@@ -1776,13 +1793,22 @@ final class MobileSearchPage {
                     resultsStage.removeAllViews();
 
                     final Cms.Config activeConfig = a.config;
+                    final long searchToken = beginPage();
+                    pageTokenHolder[0] = searchToken;
+                    displayedSession[0] = null;
+                    statusText.setText("搜索结果");
+                    syncSearchControls.run();
+                    resultsStage.addView(waiting, waitingLayout);
+                    CmsLoadingDrawable.bind(waiting, true);
                     if (!a.cmsOriginSupplied && !SELECTED_DEPOT_URLS.isEmpty() && activeConfig.depots != null) {
-                        statusText.setText("正在同步加载勾选的 " + SELECTED_DEPOT_URLS.size() + " 个子仓库…");
+                        waiting.setText("正在同步加载勾选的 " + SELECTED_DEPOT_URLS.size() + " 个子仓库…");
                     } else {
-                        statusText.setText(a.cmsOriginSupplied ? "正在搜索…" : "正在准备片源列表…");
+                        waiting.setText(a.cmsOriginSupplied ? "正在搜索…" : "正在准备片源列表…");
                     }
                     resolveSearchTargetsAsync(
-                            a, activeConfig, sites -> runWithSites.start(q, activeConfig, sites));
+                            a, activeConfig, sites -> {
+                                if (searchToken == pageTokenHolder[0]) runWithSites.start(q, activeConfig, sites);
+                            });
                 };
 
         View.OnClickListener switchMode =
@@ -1900,6 +1926,7 @@ final class MobileSearchPage {
                     if (cur != null
                             && cur.canRenderResults(a.privateMode, a.config, a.engineEpoch)) {
                         statusText.setText(cur.status(a.cmsOriginSupplied));
+                        syncSearchControls.run();
                     }
                 };
 

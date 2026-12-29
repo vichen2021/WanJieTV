@@ -3277,6 +3277,7 @@ public final class Cms {
         }
     }
 
+    /** 按接口原序组装影片和分集，线路优先级由片单入口按站点决定 */
     private static Video video(JSONObject j) {
         Video v = new Video();
         v.id = optSafeString(j, "vod_id", "");
@@ -3343,7 +3344,6 @@ public final class Cms {
             parsePlayLines(v, rawFrom.split("\\$\\$\\$", -1), rawUrl.split("\\$\\$\\$", -1));
         }
         readStructuredPlayLines(v, j.optJSONArray("vod_play_list"), !v.lines.isEmpty());
-        prioritizeDirectStreamLines(v);
         return v;
     }
 
@@ -3396,6 +3396,7 @@ public final class Cms {
         return sb.toString();
     }
 
+    /** 解析 XML 影片，保留各播放组与分集的对应关系 */
     private static Video videoXml(String block) {
         Video v = new Video();
         v.id = xmlTagValue(block, "id");
@@ -3451,11 +3452,26 @@ public final class Cms {
             }
             parsePlayLines(v, subFrom, subUrls);
         }
-        prioritizeDirectStreamLines(v);
         return v;
     }
 
+    /** 未提供站点时沿用通用片源的直链优先规则 */
     public static Listing listing(String json) throws Exception {
+        return listing(null, json);
+    }
+
+    /** 按请求站点解析片单，首页、搜索和详情共用同一套线路顺序 */
+    static Listing listing(Site site, String json) throws Exception {
+        Listing listing = parseListing(json);
+        // 官方片库已按后台播放器排序。第三方片源仍优先展示可以直接播放的线路。
+        if (!isProductVod(site)) {
+            for (Video video : listing.videos) prioritizeDirectStreamLines(video);
+        }
+        return listing;
+    }
+
+    /** 读取 XML 或 JSON 片单及分页信息，保留响应中的原始顺序 */
+    private static Listing parseListing(String json) throws Exception {
         if (json != null && json.trim().startsWith("<")) {
             Listing l = new Listing();
             java.util.regex.Matcher listM =

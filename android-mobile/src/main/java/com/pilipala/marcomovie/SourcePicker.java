@@ -1675,7 +1675,7 @@ final class SourcePicker {
                             String url = rows.optJSONObject(rowIdx).optString("url");
                             final long importSeq = SourceController.beginConfigImport(a);
                             final boolean snapshotPrivate = a.privateMode;
-                            a.toast("正在读取子仓库…");
+                            if (a.isTvDevice()) a.toast("正在读取子仓库…");
                             a.worker.execute(
                                     () -> {
                                         try {
@@ -1763,7 +1763,7 @@ final class SourcePicker {
                             }
                             final long importSeq = SourceController.beginConfigImport(a);
                             final boolean snapshotPrivate = a.privateMode;
-                            a.toast("正在读取 " + specs.size() + " 个子仓库并自动分组…");
+                            if (a.isTvDevice()) a.toast("正在读取 " + specs.size() + " 个子仓库并自动分组…");
                             a.worker.execute(
                                     () -> {
                                         try {
@@ -2909,6 +2909,7 @@ final class SourcePicker {
     /**
      * Compact 2-column small-card Multi-Depot / Saved-Subscription sheet replacing spacious legacy
      * full-width AppDialog pickers (Item 9).
+     * 读取保存的订阅时，加载状态与列表内容互斥
      */
     static void showMobileDepotCardsSheet(final MainActivity a, int initialTab) {
         if (a == null || a.isFinishing()) return;
@@ -2999,6 +3000,7 @@ final class SourcePicker {
                     } else if (loadedEntries.isEmpty()) {
                         TextView loadingTv = a.text("正在读取已保存订阅…", 12.5f, p.textSecondary);
                         loadingTv.setPadding(a.dp(4), a.dp(14), a.dp(4), a.dp(14));
+                        CmsLoadingDrawable.bind(loadingTv, true);
                         bodyHost.addView(loadingTv);
                     } else {
                         for (int i = 0; i < loadedEntries.size(); i++) {
@@ -3245,7 +3247,6 @@ final class SourcePicker {
                         MobileMotion.bindPress(refreshBtn, 0.95f);
                         refreshBtn.setOnClickListener(
                                 v -> {
-                                    a.toast("正在后台刷新订阅源…");
                                     SourceController.runDailyAutoUpdateIfNeeded(a, true);
                                 });
                         LinearLayout.LayoutParams rl =
@@ -3406,7 +3407,6 @@ final class SourcePicker {
             final MainActivity a, final Cms.Config previous, final String url) {
         final long importSeq = SourceController.beginConfigImport(a);
         final boolean snapshotPrivate = a.privateMode;
-        a.toast("正在读取子仓库…");
         a.worker.execute(
                 () -> {
                     try {
@@ -3453,7 +3453,6 @@ final class SourcePicker {
             final MainActivity a, final java.util.List<SubscriptionManager.ImportSpec> specs) {
         final long importSeq = SourceController.beginConfigImport(a);
         final boolean snapshotPrivate = a.privateMode;
-        a.toast("正在读取 " + specs.size() + " 个子仓库并自动分组…");
         a.worker.execute(
                 () -> {
                     try {

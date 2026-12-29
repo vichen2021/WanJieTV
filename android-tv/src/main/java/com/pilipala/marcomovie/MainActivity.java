@@ -19,7 +19,12 @@ import java.util.*;
 import java.util.concurrent.*;
 
 /** Independent first native build. No original APK code or artwork is embedded. */
-public final class MainActivity extends Activity {
+public final class MainActivity extends Activity implements com.pilipala.wjcms.CmsLoadingHost {
+    /** 共享服务面板在首次进入和重试时均复用 TV 的行内等待指示 */
+    @Override public void showLoading(TextView label) {
+        BrandLogoLoaderView.setInline(label, true);
+    }
+
     static final int WHITE = 0xfff5f5f7, MUTED = 0xffa1a1aa, DARK = 0xff101013;
 
     private static ThreadPoolExecutor boundedTvPool(int maxThreads, final String threadName) {
@@ -534,7 +539,7 @@ public final class MainActivity extends Activity {
             } catch (Throwable ignored) {
             }
         }
-        toast("当前电视系统未开放文件管理设置页，正在申请应用存储权限…");
+        toast("当前电视系统未开放文件管理设置页，请授予应用存储权限");
         requestRuntimeStoragePermission(null);
         return false;
     }
@@ -3541,6 +3546,7 @@ public final class MainActivity extends Activity {
         return new int[] {bottomMargin, rightMargin, maxWidth};
     }
 
+    /** 全局短提示仅反馈操作结果，等待状态留在对应的内容区 */
     void toast(String message) {
         final FrameLayout parent = root;
         if (parent == null) return;
@@ -3783,7 +3789,7 @@ public final class MainActivity extends Activity {
             FrameLayout loadingRoot = root;
             body.setGravity(Gravity.CENTER);
             ImageView logo = new ImageView(this);
-            logo.setImageResource(R.drawable.tv_start_lockup);
+            BrandLogoLoaderView.bindStartup(logo, true);
             body.addView(logo, getResources().getDimensionPixelSize(R.dimen.tv_start_brand_width),
                     getResources().getDimensionPixelSize(R.dimen.tv_start_brand_height));
             TextView message = text("正在加载…", 16, MUTED);
@@ -3792,6 +3798,7 @@ public final class MainActivity extends Activity {
             // 配置已到达或用户离开后，旧页面的超时回调不能抢走焦点。
             ui.postDelayed(() -> {
                 if (root != loadingRoot || !loadingRoot.isAttachedToWindow()) return;
+                BrandLogoLoaderView.bindStartup(logo, false);
                 message.setText("加载超时");
                 Button retry = navButton("重新加载", "primary", () -> {
                     home();

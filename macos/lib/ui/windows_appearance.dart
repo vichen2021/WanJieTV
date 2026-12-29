@@ -1,5 +1,6 @@
 import 'dart:io';
 import 'dart:ui' as ui;
+import 'package:marco_movie/ui/motion/brand_logo_loader.dart';
 import 'package:file_picker/file_picker.dart';
 import 'package:flutter/cupertino.dart';
 import 'package:flutter/foundation.dart';
@@ -647,9 +648,10 @@ class WinButton extends StatelessWidget {
   final VoidCallback? onPressed;
   final IconData? icon;
   final bool selected;
+  final bool loading;
   final Color? foregroundColor;
   const WinButton(this.label,
-      {super.key, required this.onPressed, this.icon, this.selected = false, this.foregroundColor});
+      {super.key, required this.onPressed, this.icon, this.selected = false, this.loading = false, this.foregroundColor});
   @override
   Widget build(BuildContext context) => ValueListenableBuilder<bool>(
       valueListenable: GlassworkBackdrop.reduceTransparency,
@@ -684,8 +686,8 @@ class WinButton extends StatelessWidget {
               shape: const StadiumBorder(),
               minimumSize: const Size(40, 40)),
           child: Row(mainAxisSize: MainAxisSize.min, children: [
-            if (icon != null) ...[
-              Icon(icon, size: 16),
+            if (loading || icon != null) ...[
+              if (loading) const BrandLogoLoader(size: 19) else Icon(icon, size: 16),
               const SizedBox(width: 7)
             ],
             Flexible(
@@ -937,7 +939,7 @@ class WindowsAppearanceSettings extends StatelessWidget {
                   padding:
                       const EdgeInsets.symmetric(horizontal: 32, vertical: 24),
                   child: Column(mainAxisSize: MainAxisSize.min, children: [
-                    Text('Marco Movie',
+                    Text('星汇影视',
                         style: TextStyle(
                             color: winInk(context),
                             fontSize: 26,
@@ -1063,6 +1065,7 @@ class WindowsAppearanceSettings extends StatelessWidget {
               style: TextStyle(color: winMuted(context), fontSize: 12)),
           const SizedBox(height: 18),
           WinButton(a.importing ? '正在导入…' : '选择本地图片',
+                    loading: a.importing,
               selected: true,
               icon: CupertinoIcons.photo,
               onPressed: a.importing ? null : () => _pick(context)),

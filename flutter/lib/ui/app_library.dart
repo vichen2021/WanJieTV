@@ -2,6 +2,7 @@
 import 'package:flutter/cupertino.dart';
 import 'package:flutter/material.dart';
 
+import 'package:marco_movie/ui/motion/brand_logo_loader.dart';
 import '../core/cms_account.dart';
 import '../core/cms_library.dart';
 import '../core/models.dart';
@@ -283,7 +284,7 @@ class _AccountLibraryViewState extends State<AccountLibraryView> {
     final lib = widget.library;
     if (lib == null) return const Center(child: Text('账号服务暂不可用'));
     if (_accountId == null) {
-      return Center(child: _action('玩界账号', _openAccount, focus: _firstFocus));
+      return Center(child: _action(widget.tv ? '玩界账号' : '星汇账号', _openAccount, focus: _firstFocus));
     }
     return ListView(
       padding: const EdgeInsets.fromLTRB(12, 12, 12, 28),
@@ -295,8 +296,16 @@ class _AccountLibraryViewState extends State<AccountLibraryView> {
         ]),
         if (_message != null)
           Padding(padding: const EdgeInsets.all(12), child: Text(_message!)),
-        if (_loading && _items.isEmpty)
+        if (widget.tv && _loading && _items.isEmpty)
           const Padding(padding: EdgeInsets.all(12), child: Text('正在加载…')),
+        if (!widget.tv && (_loading || _writing))
+          Padding(
+            padding: const EdgeInsets.all(12),
+            child: BrandLogoLoader(
+              size: 22,
+              label: Text(_loading ? '正在加载…' : '正在更新…'),
+            ),
+          ),
         if (!_loading && _message == null && _items.isEmpty)
           Padding(
               padding: const EdgeInsets.all(12),
@@ -333,7 +342,7 @@ class AccountLibraryOverview extends StatelessWidget {
         if (lib.account.profile == null) {
           return Center(
               child: _action(
-                  '玩界账号', () => openAppAccount(context, lib.account, tv: tv)));
+                  tv ? '玩界账号' : '星汇账号', () => openAppAccount(context, lib.account, tv: tv)));
         }
         return SingleChildScrollView(
           padding: const EdgeInsets.symmetric(vertical: 18, horizontal: 8),

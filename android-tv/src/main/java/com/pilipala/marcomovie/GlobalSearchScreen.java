@@ -149,6 +149,7 @@ public final class GlobalSearchScreen implements AutoCloseable {
     FocusMotion.SpringHandle tvInputCapsuleSpring;
     float tvSearchGlyphFocusProgress;
     LinearLayout tvStateContainer, tvRecentContainer, tvFooterRow;
+    private LinearLayout tvFirstResultsWait;
     TvScrollView tvRecentScroll;
     RecyclerView tvResultRecycler;
     GridLayoutManager tvResultLayout;
@@ -919,6 +920,7 @@ public final class GlobalSearchScreen implements AutoCloseable {
         tvResultLayout = null;
         tvResultAdapter = null;
         tvStateContainer = null;
+        tvFirstResultsWait = null;
         tvRecentContainer = null;
         tvRecentScroll = null;
         tvFooterRow = null;
@@ -1450,7 +1452,7 @@ public final class GlobalSearchScreen implements AutoCloseable {
         // TV 不创建来源筛选栏，全部结果直接展示，也不留下行高或焦点节点。
         sourceFilters = null;
 
-        // Status line
+        // 标题下仅放输入和恢复说明，加载中的检索只占用空白结果区。
         status = a.text("", 12, TEXT_MUTED);
         status.setVisibility(View.GONE);
         status.setSingleLine(true);
@@ -1499,6 +1501,17 @@ public final class GlobalSearchScreen implements AutoCloseable {
         tvRecentContainer.setPadding(a.dp(2), a.dp(6), a.dp(4), a.dp(10));
         tvRecentScroll.addView(tvRecentContainer, new ScrollView.LayoutParams(-1, -2));
         resultBody.addView(tvRecentScroll, new LinearLayout.LayoutParams(-1, 0, 1));
+
+        // 首批结果返回前，等待提示占用空白的结果区，左侧键盘仍可使用。
+        tvFirstResultsWait = a.vertical();
+        tvFirstResultsWait.setGravity(Gravity.CENTER);
+        tvFirstResultsWait.setVisibility(View.GONE);
+        BrandLogoLoaderView firstWait = new BrandLogoLoaderView(a);
+        firstWait.setTag("search-first-loading");
+        int waitSize = a.dp(BrandLogoLoaderView.SIZE_DP);
+        tvFirstResultsWait.addView(firstWait, waitSize, waitSize);
+        tvFirstResultsWait.addView(a.text("正在搜索…", 14, TEXT_SECONDARY), -2, -2);
+        resultBody.addView(tvFirstResultsWait, new LinearLayout.LayoutParams(-1, 0, 1));
 
         // 2) State container (searching / empty / all-fail / per-source
         // error)
@@ -1634,7 +1647,7 @@ public final class GlobalSearchScreen implements AutoCloseable {
             restoringResults = true;
             renderFilters();
             renderResults();
-            setSearchStatus("已恢复上次搜索结果 · " + matched + " 个来源有结果");
+            setSearchStatus("已恢复上次搜索结果 · " + matched + " 个来源有结果", false);
         } else {
             changed();
             showHistory();
@@ -1653,6 +1666,7 @@ public final class GlobalSearchScreen implements AutoCloseable {
         }
     }
 
+    /** 创建兼容布局，恢复已有结果时保持静态提示 */
     private void buildLegacyLayout(
             boolean reuse, String restored, boolean searchAgain, int restoredCandidatePage) {
         a.body.setPadding(a.dp(32), a.dp(14), a.dp(32), a.dp(16));
@@ -1779,7 +1793,7 @@ public final class GlobalSearchScreen implements AutoCloseable {
             restoringResults = true;
             renderFilters();
             renderResults();
-            setSearchStatus("已恢复上次结果 · " + matched + " 个来源有结果，可点立即搜索刷新");
+            setSearchStatus("已恢复上次结果 · " + matched + " 个来源有结果，可点立即搜索刷新", false);
         } else {
             changed();
             showHistory();
@@ -3220,6 +3234,7 @@ public final class GlobalSearchScreen implements AutoCloseable {
         syncTvPinyinBarVisibility();
     }
 
+    /** 输入法组词期间暂停搜索并清除等待提示 */
     void suspendForIme() {
         cancelSuggestions();
         if (pendingSearch != null) {
@@ -3229,7 +3244,7 @@ public final class GlobalSearchScreen implements AutoCloseable {
         searchSerial++;
         cancelWork();
         edited = "";
-        setSearchStatus("输入法正在组词，确认后搜索");
+        setSearchStatus("输入法正在组词，确认后搜索", false);
         resultBody.setVisibility(View.INVISIBLE);
     }
 
@@ -4104,6 +4119,7 @@ public final class GlobalSearchScreen implements AutoCloseable {
         return keyboard.committed().trim();
     }
 
+    /** 调度联想搜索，空关键词清除上一轮的状态 */
     void scheduleSearch() {
         if (!current() || keyboard == null || imeDraft.composing()) return;
         final String rawQuery = effectiveSearchTerm();
@@ -4160,16 +4176,20 @@ public final class GlobalSearchScreen implements AutoCloseable {
             if (!a.isTvDevice() && resultBody != null) resultBody.removeAllViews();
             resultGrid = null;
             updateResultHeader();
-            if (status != null) setSearchStatus("");
+            if (status != null) setSearchStatus("", false);
             showHistory();
             if (tvLeftCollapsed) expandLeftPanel(true);
             return;
         }
         updateResultHeader();
-        if (status != null) setSearchStatus("正在联想搜索 · " + query);
         if (tvHeaderTitle != null) {
-            tvHeaderTitle.setText("正在搜索「" + query + "」");
+            // 输入防抖期间先清掉上一次等待，不在结果标题上重复播报搜索状态。
+            setSearchStatus("", false);
+            tvFirstResultsWait.setVisibility(View.GONE);
+            tvHeaderTitle.setText("“" + query + "” 的结果");
             tvHeaderTitle.setVisibility(View.VISIBLE);
+        } else if (status != null) {
+            setSearchStatus("正在联想搜索 · " + query, true);
         }
         pendingSearch =
                 () -> {
@@ -4312,6 +4332,7 @@ public final class GlobalSearchScreen implements AutoCloseable {
         submitInternal(remember, "", false);
     }
 
+    /** 提交检索请求，只有实际存在可查询来源时才显示等待 */
     void submitInternal(boolean remember, String preserveFilter, boolean focusFirstOnResult) {
         if (!current() || keyboard == null) return;
         searchMultiSourceRev = a.multiSourceRevision();
@@ -4325,10 +4346,12 @@ public final class GlobalSearchScreen implements AutoCloseable {
         }
         final String rawQuery = effectiveSearchTerm();
         if (TvSearchMatcher.isBlankQuery(rawQuery)) {
-            submitted = "";
+            ++searchSerial;
+            cancelWork();
+            submitted = edited = "";
             pendingPaginationFocus = false;
             updateResultHeader();
-            if (status != null) setSearchStatus("请先输入片名；空关键词不会发起网络搜索。");
+            if (status != null) setSearchStatus("请先输入片名；空关键词不会发起网络搜索。", false);
             showHistory();
             if (tvLeftCollapsed) expandLeftPanel(true);
             return;
@@ -4344,6 +4367,8 @@ public final class GlobalSearchScreen implements AutoCloseable {
                 shouldAutoCollapseLeftPanelOnSubmit(
                         a.isTvDevice(), remember, focusFirstOnResult, true);
         focusNewResults = focusFirstOnResult || autoCollapseLeft;
+        // 直接提交和联想提交共用输入基准，清空时才能取消尚未返回的请求。
+        edited = query;
         submitted = query;
         PluginDialogStyler.watch(a);
         resultConfig = a.config;
@@ -4418,16 +4443,17 @@ public final class GlobalSearchScreen implements AutoCloseable {
         }
         updateResultHeader();
         renderFilters();
+        if (a.isTvDevice()) setSearchStatus("", false);
         if (total == 0) {
-            if (status != null) setSearchStatus(noSearchSourcesMessage());
+            if (!a.isTvDevice() && status != null) setSearchStatus(noSearchSourcesMessage(), false);
             renderResults();
             return;
         }
-        if (status != null) {
+        if (!a.isTvDevice() && status != null) {
             setSearchStatus(
-                    a.isTvDevice() ? "正在搜索..." : activeSearchGroup.isEmpty()
+                    activeSearchGroup.isEmpty()
                             ? ("正在搜索全部 " + total + " 个来源…")
-                            : ("正在搜索" + "「" + activeSearchGroup + "」分组 " + total + " 个来源…"));
+                            : ("正在搜索" + "「" + activeSearchGroup + "」分组 " + total + " 个来源…"), true);
         }
         renderResults();
         if (autoCollapseLeft) {
@@ -4620,6 +4646,7 @@ public final class GlobalSearchScreen implements AutoCloseable {
         coordinator.start(sources, query);
     }
 
+    /** 按搜索目标站点解析单源结果 */
     List<Cms.Video> searchSource(Cms.Site site, String query) throws Exception {
         return SearchVariants.runVideos(
                 query,
@@ -4627,7 +4654,7 @@ public final class GlobalSearchScreen implements AutoCloseable {
                 TvSearchMatcher.SOURCE_VIDEOS,
                 term -> {
                     try {
-                        return Cms.listing(a.engine(site).search(term, 1)).videos;
+                        return Cms.listing(site, a.engine(site).search(term, 1)).videos;
                     } catch (com.pilipala.catpaw.CatPawHost.DrpySourceException error) {
                         if ("drpy_verification_required".equals(error.code))
                             throw new SearchCoordinator.VerificationRequiredException();
@@ -5017,6 +5044,7 @@ public final class GlobalSearchScreen implements AutoCloseable {
         renderResults();
     }
 
+    /** 重试单个来源时由该来源的结果区提示等待 */
     void retrySelected() {
         SourceResult selected = results.get(activeFilter);
         if (!current() || selected == null || retryCoordinator != null) return;
@@ -5033,7 +5061,10 @@ public final class GlobalSearchScreen implements AutoCloseable {
         final int stepCap = TvSearchBudget.pageStepCap(tvDevice, lowRam);
         final int globalCap = TvSearchBudget.globalCap(tvDevice, lowRam);
         if (retrySource != null) retrySource.setEnabled(false);
-        if (emptyResult != null) emptyResult.setText("正在重新搜索此源…");
+        if (!tvDevice && emptyResult != null) {
+            BrandLogoLoaderView.setInline(emptyResult, true);
+            emptyResult.setText("正在重新搜索此源…");
+        }
         final SearchCoordinator[] retryOwner = new SearchCoordinator[1];
         retryOwner[0] =
                 new SearchCoordinator(
@@ -5121,6 +5152,7 @@ public final class GlobalSearchScreen implements AutoCloseable {
                         tvDevice ? TvSearchPages.MAX_RESULTS : 24);
         retryCoordinator = retryOwner[0];
         retryCoordinator.start(Collections.singletonList(selected.site), submitted);
+        if (tvDevice) renderResults();
     }
 
     private boolean allSourcesFailed() {
@@ -5136,7 +5168,9 @@ public final class GlobalSearchScreen implements AutoCloseable {
         return healthy == 0 && !results.isEmpty();
     }
 
-    private void setSearchStatus(String message) {
+    /** 电视端只显示输入说明，旧布局的检索状态沿用原提示 */
+    private void setSearchStatus(String message, boolean loading) {
+        if (tvFirstResultsWait == null) BrandLogoLoaderView.setInline(status, loading);
         status.setText(message);
         status.setVisibility(message.isEmpty() ? View.GONE : View.VISIBLE);
     }
@@ -5151,13 +5185,10 @@ public final class GlobalSearchScreen implements AutoCloseable {
         tvHeaderTitle.setText("“" + submitted + "” 的结果");
     }
 
-    /** TV 搜索仅展示简洁进度文案，完成后移除来源统计 */
+    /** TV 等待状态由实际渲染的结果决定，来源计数只供旧布局展示 */
     void updateStatus(int total) {
         updateResultHeader();
-        if (a.isTvDevice()) {
-            if (status != null) setSearchStatus(finished < total ? "正在搜索..." : "");
-            return;
-        }
+        if (a.isTvDevice()) return;
         String text =
                 "搜索"
                         + " · "
@@ -5179,7 +5210,7 @@ public final class GlobalSearchScreen implements AutoCloseable {
         if (status != null) {
             CharSequence prev = status.getText();
             if (prev == null || !text.equals(prev.toString())) {
-        setSearchStatus(text);
+        setSearchStatus(text, false);
     }
         }
     }
@@ -5702,16 +5733,8 @@ public final class GlobalSearchScreen implements AutoCloseable {
                             totalVideos = collectRankedHitsForFilter("").size();
                         }
                     }
-                    suffix =
-                            finished < sourceCount
-                                    ? (totalVideos > 0 ? " " + totalVideos : " · 搜索中")
-                                    : totalVideos == 0
-                                                    && (failed > 0
-                                                            || timedOut > 0
-                                                            || busy > 0
-                                                            || hasVerification())
-                                            ? " 0"
-                                            : " " + totalVideos;
+                    // 顶部筛选只报告实际数量，等待标记由下方空结果区独占。
+                    suffix = " " + totalVideos;
                 } else {
                     SourceResult result = results.get(key);
                     boolean hasMore =
@@ -5719,13 +5742,13 @@ public final class GlobalSearchScreen implements AutoCloseable {
                     int siteCount = result == null ? 0 : result.videos.size();
                     suffix =
                             result == null
-                                    ? " · 搜索中"
+                                    ? ""
                                     : result.outcome == SearchCoordinator.Outcome.RESULT
                                                     || result.outcome
                                                             == SearchCoordinator.Outcome.EMPTY
                                             ? (hasMore
                                                     ? (siteCount == 0
-                                                            ? " · 待加载"
+                                                            ? " 0+"
                                                             : " " + siteCount + "+")
                                                     : " " + siteCount)
                                             : result.outcome == SearchCoordinator.Outcome.TIMEOUT
@@ -5865,11 +5888,13 @@ public final class GlobalSearchScreen implements AutoCloseable {
         return true;
     }
 
+    /** 只在结果区尚无可见卡片时显示加载占位，后续来源不挤动已显示的影片 */
     private void renderTvResults() {
         if (tvResultRecycler == null || tvResultAdapter == null) return;
         long renderStart = android.os.SystemClock.elapsedRealtime();
         if (submitted.isEmpty()) {
             deferredRerankPending = false;
+            tvFirstResultsWait.setVisibility(View.GONE);
             if (tvResultRecycler != null) tvResultRecycler.setVisibility(View.GONE);
             if (tvStateContainer != null) tvStateContainer.setVisibility(View.GONE);
             if (tvFooterRow != null) tvFooterRow.setVisibility(View.GONE);
@@ -5919,10 +5944,16 @@ public final class GlobalSearchScreen implements AutoCloseable {
 
         tvResultAdapter.submitList(visible);
 
+        // 首批卡片和等待占位在同一轮渲染中互换，避免状态行先消失导致海报跳动。
+        boolean awaitingSource = finished < sourceCount
+                && (activeFilter.isEmpty() || !results.containsKey(activeFilter));
+        boolean waiting = visible.isEmpty()
+                && (awaitingSource || retryCoordinator != null || pageRequests.get() != null);
+        tvFirstResultsWait.setVisibility(waiting ? View.VISIBLE : View.GONE);
         if (visible.isEmpty()) {
             tvResultRecycler.setVisibility(View.GONE);
-            tvStateContainer.setVisibility(View.VISIBLE);
-            bindEmptyOrErrorState();
+            tvStateContainer.setVisibility(waiting ? View.GONE : View.VISIBLE);
+            if (!waiting) bindEmptyOrErrorState();
         } else {
             tvStateContainer.setVisibility(View.GONE);
             tvResultRecycler.setVisibility(View.VISIBLE);
@@ -5982,11 +6013,9 @@ public final class GlobalSearchScreen implements AutoCloseable {
         moreResults.setText(
                 localMore
                         ? "显示更多已取得结果 (" + (available - shownLimit) + ")"
-                        : pageRequests.get() != null
-                                ? "正在读取更多结果…"
-                                : next != null && next.site.key.equals(pageFailureSource)
-                                        ? pageFailureReason + " · 重试"
-                                        : "读取来源更多结果");
+                        : next != null && next.site.key.equals(pageFailureSource)
+                                ? pageFailureReason + " · 重试"
+                                : "读取来源更多结果");
 
         boolean limited = false;
         boolean anySourceHasMore = false;
@@ -6024,6 +6053,9 @@ public final class GlobalSearchScreen implements AutoCloseable {
                 selected != null && selected.pages != null && selected.pages.hasMore();
         boolean allFailed = activeFilter.isEmpty() && allSourcesFailed();
         boolean doneAll = finished >= sourceCount && sourceCount > 0;
+        if (!a.isTvDevice()) {
+            BrandLogoLoaderView.setInline(emptyResult, retryCoordinator != null || pageRequests.get() != null);
+        }
 
         boolean showRetryAll = false;
         boolean showRetryOne = false;
@@ -6032,7 +6064,7 @@ public final class GlobalSearchScreen implements AutoCloseable {
             emptyResult.setText(noSearchSourcesMessage());
         } else if (!activeFilter.isEmpty()) {
             if (selected == null) {
-                emptyResult.setText(a.isTvDevice() ? "正在搜索..." : "正在等待此来源的搜索结果…");
+                emptyResult.setText(a.isTvDevice() ? "此来源没有返回结果。" : "正在等待此来源的搜索结果…");
             } else if (selectedDeferred) {
                 emptyResult.setText(
                         pageRequests.get() != null ? "正在读取此来源的后续分页…" : "当前页已过滤无关项，此来源仍有后续分页可继续查找。");
@@ -7399,8 +7431,10 @@ public final class GlobalSearchScreen implements AutoCloseable {
         return merged;
     }
 
+    /** 清空查询后用历史与推荐内容替换首屏等待 */
     private void showTvHistory() {
         if (tvRecentContainer == null) return;
+        tvFirstResultsWait.setVisibility(View.GONE);
         if (tvResultRecycler != null) tvResultRecycler.setVisibility(View.GONE);
         if (tvStateContainer != null) tvStateContainer.setVisibility(View.GONE);
         if (tvFooterRow != null) tvFooterRow.setVisibility(View.GONE);

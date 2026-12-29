@@ -1417,7 +1417,7 @@ final class MobileHomePage {
             }
         };
 
-        final TextView statusView = a.text(a.cmsOriginSupplied ? "" : "正在连接片源…", 13, p.textSecondary);
+        final TextView statusView = a.text("", 13, p.textSecondary);
         statusView.setGravity(Gravity.CENTER);
         statusView.setPadding(a.dp(16), a.dp(28), a.dp(16), a.dp(12));
         body.addView(statusView, new LinearLayout.LayoutParams(-1, -2));
@@ -1459,6 +1459,10 @@ final class MobileHomePage {
                 };
 
         final LinearLayout gridWrap = a.vertical();
+        gridWrap.setTag("home-catalog-grid");
+        final TextView gridWaiting = a.text("正在加载片单…", 13, p.textSecondary);
+        gridWaiting.setGravity(Gravity.CENTER);
+        gridWaiting.setPadding(0, a.dp(36), 0, a.dp(36));
         gridWrap.setPadding(a.dp(16), a.dp(2), a.dp(16), 0);
         body.addView(gridWrap, new LinearLayout.LayoutParams(-1, -2));
 
@@ -1624,6 +1628,10 @@ final class MobileHomePage {
                 () -> {
                     final int myReq = ++reqId[0];
                     final boolean[] presentedInitialListing = {false};
+                    // 分类切换会复用状态行，旧请求的迟到回调不能负责清理新一页。
+                    gridWrap.removeView(gridWaiting);
+                    CmsLoadingDrawable.bind(moreBtn, false);
+                    moreBtn.setEnabled(true);
                     final int pageToLoad = curPage[0];
                     final String catId = selectedCategoryId;
                     boolean heroAllowed =
@@ -1766,11 +1774,18 @@ final class MobileHomePage {
                         clearFilterBtn.setVisibility(View.GONE);
                         recoverSwitchBtn.setVisibility(View.GONE);
                         statusView.setOnClickListener(null);
-                        statusView.setVisibility(a.cmsOriginSupplied ? View.GONE : View.VISIBLE);
-                        statusView.setText("正在加载片单…");
+                        boolean useSkeleton = a.cmsOriginSupplied && catId.isEmpty();
+                        statusView.setVisibility(View.GONE);
+                        if (!useSkeleton) {
+                            CmsLoadingDrawable.bind(gridWaiting, true);
+                            gridWrap.addView(gridWaiting, new LinearLayout.LayoutParams(-1, -2));
+                        }
                         // 仅首页首次取数覆盖整页；分类切换保留当前导航和筛选入口。
-                        loadingHome.setVisibility(a.cmsOriginSupplied && catId.isEmpty() ? View.VISIBLE : View.GONE);
+                        loadingHome.setVisibility(useSkeleton ? View.VISIBLE : View.GONE);
                     } else {
+                        // 追加期间保留已展示的内容，不允许连点跳页。
+                        moreBtn.setEnabled(false);
+                        CmsLoadingDrawable.bind(moreBtn, true);
                         moreBtn.setText("正在加载第 " + pageToLoad + " 页…");
                     }
 
@@ -1804,6 +1819,7 @@ final class MobileHomePage {
                                             if (currentVideos.isEmpty() && !initialListing.videos.isEmpty()) {
                                                 List<Cms.Video> first = VideoFilters.apply(
                                                         initialListing.videos, defsSnapshot, selectedFilters);
+                                                gridWrap.removeView(gridWaiting);
                                                 presentedInitialListing[0] = true;
                                                 currentVideos.addAll(first);
                                                 loadingHome.setVisibility(View.GONE);
@@ -1860,6 +1876,9 @@ final class MobileHomePage {
                                                         || ticket != a.generation
                                                         || myReq != reqId[0]) return;
                                                 loadingHome.setVisibility(View.GONE);
+                                                gridWrap.removeView(gridWaiting);
+                                                CmsLoadingDrawable.bind(moreBtn, false);
+                                                moreBtn.setEnabled(true);
                                                 if (catId.isEmpty()
                                                         && pageToLoad == 1
                                                         && freshSnap != null) {
@@ -1982,6 +2001,10 @@ final class MobileHomePage {
                                                     return;
                                                 }
                                                 loadingHome.setVisibility(View.GONE);
+                                                gridWrap.removeView(gridWaiting);
+                                                CmsLoadingDrawable.bind(moreBtn, false);
+                                                // 失败只保留原重试入口，避免“加载中”按钮和错误文案并存。
+                                                moreBtn.setVisibility(View.GONE);
                                                 clearFilterBtn.setVisibility(View.GONE);
                                                 statusView.setVisibility(View.VISIBLE);
                                                 statusView.setText(

@@ -1,6 +1,7 @@
 import 'dart:io' show Platform;
 import 'dart:math' as math;
 import 'dart:ui';
+import 'package:marco_movie/ui/motion/brand_logo_loader.dart';
 import '../core/ohos_runtime.dart';
 import 'ios_liquid_glass.dart';
 import 'ios_press_slide_menu.dart';
@@ -644,8 +645,8 @@ class AppleColors {
   static const Color glassHighlight = Color(0x52FFFFFF);
 }
 
-/// Brand logo widget rendering the 玩界影视 mark
-/// (`assets/logo_mark.png`) and the signature two-tone `玩界影视` wordmark.
+/// Brand logo widget rendering the 星汇影视 mark
+/// (`assets/logo_mark.png`) and the signature two-tone `星汇影视` wordmark.
 class MarcoBrandLogo extends StatelessWidget {
   final double iconSize;
   final double fontSize;
@@ -665,20 +666,22 @@ class MarcoBrandLogo extends StatelessWidget {
     if (OhosRuntime.isOhos) {
       // Each horizontal master already contains the M and its wordmark.
       final darkSurface = forceLightInk || ApplePalette.isDarkOf(context);
-      final width = showWordmark ? iconSize * 1872 / 422 : iconSize;
+      final tv = OhosRuntime.isSmartScreenHardware;
+      final base = tv ? 'assets/television' : 'assets';
+      final width = showWordmark ? iconSize * (tv ? 1872 / 422 : 880 / 200) : iconSize;
       final pixelRatio = MediaQuery.maybeOf(context)?.devicePixelRatio ?? 1.0;
       return Image.asset(
         showWordmark
-            ? 'assets/brand-horizontal-${darkSurface ? 'dark' : 'light'}.png'
-            : 'assets/logo_mark.png',
+            ? '$base/brand-horizontal-${darkSurface ? 'dark' : 'light'}.png'
+            : '$base/logo_mark.png',
         width: width,
         height: iconSize,
         cacheWidth: (width * pixelRatio)
             .round()
-            .clamp(1, showWordmark ? 1872 : 1254)
+            .clamp(1, showWordmark ? (tv ? 1872 : 880) : 1254)
             .toInt(),
         fit: BoxFit.contain,
-        semanticLabel: 'Marco Movie',
+        semanticLabel: tv ? 'Marco Movie' : '星汇影视',
       );
     }
     final iconWidget = SizedBox(
@@ -713,7 +716,7 @@ class MarcoBrandLogo extends StatelessWidget {
         ),
         children: [
           TextSpan(
-            text: '玩界',
+            text: '星汇',
             style: TextStyle(
               color: useLightInk ? const Color(0xFFF8FAFC) : const Color(0xFF111114),
               fontWeight: FontWeight.w700,
@@ -3172,6 +3175,7 @@ class AppleCapsuleButton extends StatelessWidget {
   final bool destructive;
   final bool compact;
   final bool useBackdrop;
+  final bool loading;
   const AppleCapsuleButton({
     super.key,
     required this.label,
@@ -3181,11 +3185,12 @@ class AppleCapsuleButton extends StatelessWidget {
     this.destructive = false,
     this.compact = false,
     this.useBackdrop = true,
+    this.loading = false,
   });
   @override
   Widget build(BuildContext context) {
     if (usesWindowsSettings(context)) {
-      return WinButton(label, icon: icon, selected: primary, onPressed: onPressed,
+      return WinButton(label, icon: icon, selected: primary, loading: loading, onPressed: onPressed,
           foregroundColor: destructive ? AppleColors.systemRed : null);
     }
     final palette = ApplePalette.of(context);
@@ -3204,8 +3209,11 @@ class AppleCapsuleButton extends StatelessWidget {
         mainAxisSize: MainAxisSize.min,
         mainAxisAlignment: MainAxisAlignment.center,
         children: [
-          if (icon != null) ...[
-            Icon(icon, size: compact ? 14.5 : 17, color: fg),
+          if (loading || icon != null) ...[
+            if (loading)
+              BrandLogoLoader(size: compact ? 18 : 21)
+            else
+              Icon(icon, size: compact ? 14.5 : 17, color: fg),
             SizedBox(width: compact ? 5.5 : 7),
           ],
           Flexible(

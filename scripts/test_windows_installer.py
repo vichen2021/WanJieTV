@@ -20,6 +20,10 @@ def validate_installer_script() -> None:
     assert '{#' not in rendered, 'Unresolved Inno Setup macro placeholder remains'
     assert 'AppId={{8E9A5D2B-4F31-4C19-9A62-7B8D1E3F4A50}' in rendered
     assert 'UsePreviousAppDir=yes' in rendered
+    assert 'AppName=星汇影视' in rendered and 'DefaultGroupName=星汇影视' in rendered
+    assert "MigrateAppShortcut('{autodesktop}', '玩界影视')" in rendered
+    assert "MigrateAppShortcut('{group}', 'Marco Movie')" in rendered
+    assert 'and IsAppShortcut(OldPath)' in rendered
     assert 'Type: filesandordirs; Name: "{app}\\data\\flutter_assets"' in rendered
     assert 'Type: filesandordirs; Name: "{app}\\data\\python"' in rendered, (
         'Missing {app}\\data\\python cleanup entry in [InstallDelete]'

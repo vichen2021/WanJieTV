@@ -731,7 +731,7 @@ class _OnboardingScreenState extends State<OnboardingScreen>
         const SizedBox(width: 8),
         Expanded(
           child: Text(
-            zh ? 'Marco Movie' : 'Marco Movie',
+            '星汇影视',
             maxLines: 1,
             overflow: TextOverflow.ellipsis,
             style: TextStyle(
@@ -1064,8 +1064,8 @@ class _OnboardingScreenState extends State<OnboardingScreen>
         eyebrow: zh ? '私人影院 · 优雅启幕' : 'Your Cinema Universe',
         headline: zh ? '把你的片源，装进一座液态玻璃影院' : 'A Liquid Glass Cinema for Your Sources',
         body: zh
-            ? 'Marco Movie 仅作播放与影视管理工具，不内置、不提供、不托管任何影视资源。导入您的自有片源或登录个人网盘，即刻拥有丝滑的 4K 观影体验。'
-            : 'Marco Movie is strictly a playback & library tool. It bundles, provides, and hosts zero media content. Connect your own sources or cloud drive to begin.',
+            ? '星汇影视 仅作播放与影视管理工具，不内置、不提供、不托管任何影视资源。导入您的自有片源或登录个人网盘，即刻拥有丝滑的 4K 观影体验。'
+            : '星汇影视 is strictly a playback & library tool. It bundles, provides, and hosts zero media content. Connect your own sources or cloud drive to begin.',
         palette: palette,
         action: Column(
           crossAxisAlignment: CrossAxisAlignment.start,
@@ -1199,7 +1199,7 @@ class _OnboardingScreenState extends State<OnboardingScreen>
                             crossAxisAlignment: CrossAxisAlignment.start,
                             children: [
                               const Text(
-                                'Marco Movie',
+                                '星汇影视',
                                 maxLines: 1,
                                 overflow: TextOverflow.ellipsis,
                                 style: TextStyle(

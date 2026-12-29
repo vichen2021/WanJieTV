@@ -323,7 +323,6 @@ struct MarcoDetailView: View {
   private func fullBleedDetailHeroStage(heroHeight: CGFloat) -> some View {
     let displayVideo = effectiveVideo
     let history = effectiveHistory
-    let isResolvingLines = store.isLoadingDetail && displayVideo.lines.isEmpty
 
     let activeScrollY: CGFloat = reduceMotion ? 0 : heroScrollY
     let positiveScrollY: CGFloat = max(0, activeScrollY)
@@ -362,7 +361,6 @@ struct MarcoDetailView: View {
       detailHeroMetadataColumn(
         video: displayVideo,
         history: history,
-        isResolvingLines: isResolvingLines,
         plane1OffsetY: plane1OffsetY,
         plane2OffsetX: plane2OffsetX,
         plane2OffsetY: plane2OffsetY,
@@ -408,7 +406,6 @@ struct MarcoDetailView: View {
   private func detailHeroMetadataColumn(
     video: MarcoVideo,
     history: MarcoHistoryItem?,
-    isResolvingLines: Bool,
     plane1OffsetY: CGFloat,
     plane2OffsetX: CGFloat,
     plane2OffsetY: CGFloat,
@@ -430,22 +427,6 @@ struct MarcoDetailView: View {
           .padding(.vertical, 4.5)
           .background(.ultraThinMaterial, in: Capsule())
           .overlay(Capsule().strokeBorder(Color.white.opacity(0.24), lineWidth: 0.8))
-        }
-
-        if isResolvingLines {
-          HStack(spacing: 6) {
-            ProgressView()
-              .controlSize(.mini)
-              .scaleEffect(0.76)
-            Text("正在解析播放线路…")
-              .font(.system(size: 11, weight: .medium))
-          }
-          .foregroundStyle(.white.opacity(0.84))
-          .padding(.horizontal, 10)
-          .padding(.vertical, 4)
-          .background(Color.white.opacity(0.12), in: Capsule())
-          .overlay(Capsule().strokeBorder(Color.white.opacity(0.18), lineWidth: 0.7))
-          .transition(.opacity)
         }
       }
       .offset(y: plane1OffsetY)
@@ -495,11 +476,7 @@ struct MarcoDetailView: View {
 
         detailSynopsisBlock(video: video)
 
-        detailHeroActionBar(
-          video: video,
-          history: history,
-          isResolvingLines: isResolvingLines
-        )
+        detailHeroActionBar(video: video, history: history)
       }
       .offset(y: plane1OffsetY)
     }
@@ -542,8 +519,7 @@ struct MarcoDetailView: View {
 
   private func detailHeroActionBar(
     video: MarcoVideo,
-    history: MarcoHistoryItem?,
-    isResolvingLines: Bool
+    history: MarcoHistoryItem?
   ) -> some View {
     let canPlayNow = !video.lines.isEmpty && !(activeLine?.episodes.isEmpty ?? true)
 
@@ -552,14 +528,8 @@ struct MarcoDetailView: View {
         triggerPrimaryPlay()
       } label: {
         HStack(spacing: 8) {
-          if isResolvingLines {
-            ProgressView()
-              .controlSize(.mini)
-              .scaleEffect(0.78)
-          } else {
-            Image(systemName: "play.fill")
-              .font(.system(size: 13, weight: .bold))
-          }
+          Image(systemName: "play.fill")
+            .font(.system(size: 13, weight: .bold))
           Text(primaryPlayButtonTitle(history: history))
             .font(.system(size: 14, weight: .bold))
         }
@@ -567,7 +537,7 @@ struct MarcoDetailView: View {
         .padding(.horizontal, 24)
         .frame(height: 44)
         .background(
-          canPlayNow ? Color.white : Color.white.opacity(isResolvingLines ? 0.72 : 0.45),
+          Color.white.opacity(canPlayNow ? 1 : 0.45),
           in: Capsule()
         )
         .shadow(
@@ -759,8 +729,7 @@ struct MarcoDetailView: View {
     return VStack(alignment: .leading, spacing: 18) {
       episodesHeaderBar(
         scrollProxy: scrollProxy,
-        hasLines: !lines.isEmpty,
-        isSkeletonActive: isSkeletonActive
+        hasLines: !lines.isEmpty
       )
 
       if isSkeletonActive {
@@ -804,8 +773,7 @@ struct MarcoDetailView: View {
 
   private func episodesHeaderBar(
     scrollProxy: ScrollViewProxy,
-    hasLines: Bool,
-    isSkeletonActive: Bool
+    hasLines: Bool
   ) -> some View {
     let isDark = colorScheme == .dark
     return HStack(alignment: .center, spacing: 10) {
@@ -821,28 +789,6 @@ struct MarcoDetailView: View {
           .padding(.vertical, 4)
           .background(marcoDetailGlassFill(isDark: isDark), in: Capsule())
           .overlay(Capsule().strokeBorder(marcoDetailGlassBorder(isDark: isDark), lineWidth: 0.7))
-      } else if isSkeletonActive {
-        HStack(spacing: 6) {
-          ProgressView()
-            .controlSize(.mini)
-          Text("同步播放线路中…")
-            .font(.system(size: 11.5, weight: .medium))
-            .foregroundStyle(.secondary)
-        }
-        .padding(.horizontal, 10)
-        .padding(.vertical, 4)
-        .background(marcoDetailGlassFill(isDark: isDark), in: Capsule())
-        .overlay(Capsule().strokeBorder(marcoDetailGlassBorder(isDark: isDark), lineWidth: 0.7))
-      }
-
-      if store.isLoadingEpisodeMeta && hasLines {
-        HStack(spacing: 5) {
-          ProgressView()
-            .controlSize(.mini)
-          Text("同步分集剧情…")
-            .font(.system(size: 11))
-            .foregroundStyle(.secondary)
-        }
       }
 
       Spacer()
@@ -1067,6 +1013,12 @@ struct MarcoDetailView: View {
       }
 
       if let line = activeLine {
+        if store.isLoadingEpisodeMeta && !displayedEpisodes.isEmpty {
+          XingHuiLoadingView("同步分集剧情…", size: 18)
+            .font(.caption)
+            .foregroundStyle(.secondary)
+            .frame(maxWidth: .infinity)
+        }
         if displayedEpisodes.isEmpty {
           Text("未找到匹配「\(episodeFilter)」的剧集")
             .font(.subheadline)
@@ -2321,7 +2273,7 @@ struct MarcoBatchDownloadSheet: View {
           enqueueSelected()
         } label: {
           if isSubmitting {
-            ProgressView().controlSize(.small)
+            XingHuiLoadingView(size: 22)
           } else {
             Text("开始下载 (\(selectedIndices.count) 集)")
           }
@@ -2408,17 +2360,16 @@ struct MarcoSeriesScrapeSheet: View {
               Button {
                 runCandidateSearch()
               } label: {
-                if isSearching {
-                  ProgressView().controlSize(.small)
-                } else {
-                  Text("搜索候选")
-                }
+                Text("搜索候选")
               }
               .buttonStyle(.bordered)
               .disabled(isSearching || searchKeyword.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty)
             }
 
-            if !candidates.isEmpty {
+            if isSearching {
+              XingHuiLoadingView("正在查找候选作品…", size: 24)
+                .frame(maxWidth: .infinity, minHeight: 80)
+            } else if !candidates.isEmpty {
               VStack(spacing: 6) {
                 ForEach(candidates.prefix(6)) { candidate in
                   Button {
@@ -2550,7 +2501,7 @@ struct MarcoSeriesScrapeSheet: View {
           saveCalibration()
         } label: {
           if isSaving {
-            ProgressView().controlSize(.small)
+            XingHuiLoadingView(size: 22)
           } else {
             Text("保存校准")
           }
@@ -3682,9 +3633,7 @@ struct MarcoNetdiskLibraryView: View {
         } label: {
           HStack(spacing: 7) {
             if store.isSyncingNetdisk {
-              ProgressView()
-                .controlSize(.mini)
-                .scaleEffect(0.75)
+              XingHuiLoadingView(size: 15)
             } else {
               Image(systemName: "arrow.triangle.2.circlepath.icloud.fill")
                 .font(.system(size: 13, weight: .bold))
@@ -3852,7 +3801,7 @@ struct MarcoNetdiskLibraryView: View {
         } else if store.isLoadingQuarkFiles && store.quarkFiles.isEmpty {
           HStack {
             Spacer()
-            ProgressView("正在加载夸克云盘目录…")
+            XingHuiLoadingView("正在加载夸克云盘目录…")
               .padding(.vertical, 32)
             Spacer()
           }

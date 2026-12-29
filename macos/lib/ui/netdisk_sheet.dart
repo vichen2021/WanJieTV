@@ -7,6 +7,7 @@ import 'package:flutter/foundation.dart'
     show TargetPlatform, defaultTargetPlatform;
 import 'package:flutter/material.dart';
 import 'package:flutter/services.dart';
+import 'package:marco_movie/ui/motion/brand_logo_loader.dart';
 import 'package:qr/qr.dart';
 import 'package:share_plus/share_plus.dart';
 import 'package:url_launcher/url_launcher.dart';
@@ -580,6 +581,7 @@ class _NetdiskAccountSheetState extends State<_NetdiskAccountSheet>
                     onPressed: () => Navigator.of(ctx).pop(),
                   ),
                   AppleCapsuleButton(
+                    loading: saving,
                     label: saving
                         ? '正在验证…'
                         : driveKey == 'quark'
@@ -1061,7 +1063,7 @@ class _NetdiskAccountSheetState extends State<_NetdiskAccountSheet>
               ],
             ),
             child: _loadingQr
-                ? Center(child: CupertinoActivityIndicator(radius: 14))
+                ? Center(child: BrandLogoLoader(size: 35))
                 : qrData.isEmpty
                     ? Center(
                         child: Icon(

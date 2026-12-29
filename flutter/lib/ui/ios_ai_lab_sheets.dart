@@ -2,6 +2,7 @@
 import 'dart:async';
 import 'dart:io';
 
+import 'package:marco_movie/ui/motion/brand_logo_loader.dart';
 import 'package:file_picker/file_picker.dart';
 import 'package:flutter/cupertino.dart';
 import 'package:flutter/material.dart' show Colors, SelectableText;
@@ -913,7 +914,7 @@ class _IosAiSubtitleStudioSheetBodyState
                     borderRadius: BorderRadius.circular(14),
                     onPressed: _busy ? null : _runTranslate,
                     child: _busy
-                        ? const CupertinoActivityIndicator(color: Colors.white)
+                        ? const BrandLogoLoader(size: 24)
                         : const Text(
                             'AI 精译并画面直显',
                             style: TextStyle(
@@ -1021,7 +1022,7 @@ Future<void> showIosAiWatchBriefSheet(
         if (snap.connectionState != ConnectionState.done) {
           return const Padding(
             padding: EdgeInsets.symmetric(vertical: 42),
-            child: Center(child: CupertinoActivityIndicator(radius: 12)),
+            child: Center(child: BrandLogoLoader(size: 30)),
           );
         }
         if (snap.hasError) {
@@ -1174,7 +1175,7 @@ Future<void> showIosAiPostCreditsSheet(
         if (snap.connectionState != ConnectionState.done) {
           return const Padding(
             padding: EdgeInsets.symmetric(vertical: 42),
-            child: Center(child: CupertinoActivityIndicator(radius: 12)),
+            child: Center(child: BrandLogoLoader(size: 30)),
           );
         }
         if (snap.hasError) {
@@ -1472,7 +1473,7 @@ class _IosAiWorkQaBodyState extends State<_IosAiWorkQaBody> {
           if (_loading)
             const Padding(
               padding: EdgeInsets.symmetric(vertical: 28),
-              child: Center(child: CupertinoActivityIndicator(radius: 12)),
+              child: Center(child: BrandLogoLoader(size: 30)),
             )
           else if (_error != null)
             Text(_error!, style: const TextStyle(color: AppleColors.systemRed))
@@ -1674,7 +1675,7 @@ class _IosAiMoodSommelierBodyState extends State<_IosAiMoodSommelierBody> {
           if (_loading)
             const Padding(
               padding: EdgeInsets.symmetric(vertical: 34),
-              child: Center(child: CupertinoActivityIndicator(radius: 12)),
+              child: Center(child: BrandLogoLoader(size: 30)),
             )
           else if (_error != null)
             Text(_error!, style: const TextStyle(color: AppleColors.systemRed))
@@ -1811,7 +1812,7 @@ Future<void> showIosAiDiagnosticsSheet(
         if (snap.connectionState != ConnectionState.done) {
           return const Padding(
             padding: EdgeInsets.symmetric(vertical: 42),
-            child: Center(child: CupertinoActivityIndicator(radius: 12)),
+            child: Center(child: BrandLogoLoader(size: 30)),
           );
         }
         if (snap.hasError) {
@@ -1932,7 +1933,7 @@ Future<void> showIosAiCustomSkillOutputSheet(
         if (snap.connectionState != ConnectionState.done) {
           return const Padding(
             padding: EdgeInsets.symmetric(vertical: 42),
-            child: Center(child: CupertinoActivityIndicator(radius: 12)),
+            child: Center(child: BrandLogoLoader(size: 30)),
           );
         }
         if (snap.hasError) {
@@ -2086,7 +2087,8 @@ Future<void> showIosDetailAiLabSheet(
                   cardBg: cardBg,
                   icon: CupertinoIcons.list_number,
                   iconColor: AppleColors.systemPurple,
-                  title: curating ? '正在智能识别正片集序…' : '网盘 / 杂乱剧集智能编排校准',
+                  loading: curating,
+                          title: curating ? '正在智能识别正片集序…' : '网盘 / 杂乱剧集智能编排校准',
                   subtitle: curateNotice ??
                       '自动识别 SP/花絮与集号偏移，一键生成刮削校准规则',
                   onTap: curating
@@ -2164,6 +2166,7 @@ Future<void> showIosDetailAiLabSheet(
 }
 
 Widget _buildHubActionTile({
+  bool loading = false,
   required ApplePalette p,
   required Color cardBg,
   required IconData icon,
@@ -2190,7 +2193,9 @@ Widget _buildHubActionTile({
               color: iconColor,
               borderRadius: BorderRadius.circular(9),
             ),
-            child: Icon(icon, color: Colors.white, size: 18),
+            child: loading
+                ? const BrandLogoLoader(size: 22)
+                : Icon(icon, color: Colors.white, size: 18),
           ),
           const SizedBox(width: 12),
           Expanded(
@@ -2568,7 +2573,7 @@ class _IosAiDanmuMatchBodyState extends State<_IosAiDanmuMatchBody> {
                 Row(
                   children: [
                     if (_searching) ...[
-                      const CupertinoActivityIndicator(radius: 8),
+                      const BrandLogoLoader(size: 19),
                       const SizedBox(width: 8),
                     ],
                     Expanded(
@@ -2627,7 +2632,7 @@ class _IosAiDanmuMatchBodyState extends State<_IosAiDanmuMatchBody> {
                       mainAxisSize: MainAxisSize.min,
                       children: [
                         if (_aligningOffset) ...[
-                          const CupertinoActivityIndicator(radius: 7),
+                          const BrandLogoLoader(size: 17),
                           const SizedBox(width: 5),
                         ] else ...[
                           const Icon(

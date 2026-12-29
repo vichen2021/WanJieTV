@@ -724,8 +724,48 @@ public final class TvEpisodeMetadataChecks {
         expect("co".equals(video.lines.get(0).name) && "咖啡".equals(video.lines.get(0).getDisplayName()), "structured-only response separates code and label");
     }
 
+    /** 同一份混合线路在官方站点保持原序，在第三方站点仍按直链优先展示 */
+    private static void lineOrderTests() throws Exception {
+        Cms.setProductGateway("https://official.test");
+        Cms.Site site = new Cms.Site();
+        site.api = "https://official.test/api/public/products/wjys/cinema/tvbox/vod";
+        // 同时覆盖编码含 m3u8 和首集为直链两种会被提前的线路。
+        JSONObject film = new JSONObject()
+                .put("vod_play_from", "co4k$$$fastm3u8$$$co$$$storm")
+                .put("vod_play_url", "1$co4k_1$$$1$fast_1$$$1$co_1$$$1$https://media.test/1.m3u8")
+                .put("vod_play_list", new JSONArray().put(new JSONObject().put("player_info",
+                        new JSONObject().put("from", "co4k").put("show", "咖啡4K"))));
+        String raw = new JSONObject().put("list", new JSONArray().put(film)).toString();
+        Cms.Video official = Cms.listing(site, raw).videos.get(0);
+        expect("咖啡4K".equals(official.lines.get(0).getDisplayName())
+                && "co4k_1".equals(official.lines.get(0).episodes.get(0).url)
+                && "fastm3u8".equals(official.lines.get(1).name)
+                && "co".equals(official.lines.get(2).name)
+                && "storm".equals(official.lines.get(3).name), "官方片库保留后台顺序、名称和地址");
+        expect("co4k".equals(HomeScreen.parseHomeListing(site, raw).videos.get(0).lines.get(0).name),
+                "首页直接进入详情也遵循后台顺序");
+        // 选线只决定当前播放项，续播按历史线路编码匹配，不能把选中项移到首位。
+        expect(TvDetailHost.initialSelection(official, null, "storm", null, false)[0] == 3,
+                "默认线路可以位于末尾");
+        WatchHistory.Entry history = new WatchHistory.Entry();
+        history.line = "co";
+        history.episode = "1";
+        expect(TvDetailHost.initialSelection(official, history, "storm", null, false)[0] == 2
+                && "co4k".equals(official.lines.get(0).name), "历史线路优先于默认线路且不改变顺序");
+
+        site.api = "https://third-party.test/api/public/products/wjys/cinema/tvbox/vod";
+        Cms.Video external = Cms.listing(site, raw).videos.get(0);
+        expect("fastm3u8".equals(external.lines.get(0).name)
+                && "storm".equals(external.lines.get(1).name)
+                && "co4k".equals(external.lines.get(2).name)
+                && "co".equals(external.lines.get(3).name), "第三方同路径仍按直链优先排序");
+        Cms.setProductGateway("");
+    }
+
+    /** 执行 TV 线路和分集元数据回归 */
     public static void main(String[] args) throws Exception {
         lineDisplayNameTests();
+        lineOrderTests();
         if (args.length == 2 && (args[0].equals("--seed") || args[0].equals("--recall"))) {
             diskCheck(new java.io.File(args[1]), args[0].equals("--seed"));
             return;

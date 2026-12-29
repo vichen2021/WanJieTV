@@ -6190,7 +6190,6 @@ final class MarcoAppStore: ObservableObject {
     guard !isSwitchingDepot else { return false }
     isSwitchingDepot = true
     defer { isSwitchingDepot = false }
-    showToast("正在切换子仓库：\(depot.name)…")
     do {
       let snapshot: MarcoAppSnapshot = try await bridge.call(
         "switchDepot",

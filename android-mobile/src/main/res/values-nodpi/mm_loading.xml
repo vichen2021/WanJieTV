@@ -1,0 +1,5 @@
+<?xml version="1.0" encoding="utf-8"?>
+<resources>
+    <!-- 与产品帧图使用相同的 nodpi 限定符，保证构建覆盖后只剩一个候选资源。 -->
+    <item type="drawable" name="xh_loading">@drawable/logo_mark</item>
+</resources>

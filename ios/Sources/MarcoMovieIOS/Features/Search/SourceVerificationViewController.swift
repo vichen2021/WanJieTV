@@ -24,7 +24,7 @@ public final class SourceVerificationViewController: UIViewController, UITextFie
     private let hintLabel = UILabel()
     private let imageContainer = UIView()
     private let challengeImageView = UIImageView()
-    private let imageSpinner = UIActivityIndicatorView(style: .medium)
+    private let imageSpinner = XingHuiLoadingView()
     private let imageFallbackLabel = UILabel()
     private let refreshButton = UIButton(type: .system)
     private let answerField = UITextField()
@@ -154,7 +154,6 @@ public final class SourceVerificationViewController: UIViewController, UITextFie
         imageContainer.addSubview(challengeImageView)
 
         imageSpinner.translatesAutoresizingMaskIntoConstraints = false
-        imageSpinner.color = .darkGray
         imageSpinner.hidesWhenStopped = true
         imageContainer.addSubview(imageSpinner)
 
@@ -248,6 +247,7 @@ public final class SourceVerificationViewController: UIViewController, UITextFie
 
     private func updateControlsEnabled() {
         let hasImage = challengeImageView.image != nil
+        if isBusy { imageSpinner.startAnimating() } else { imageSpinner.stopAnimating() }
         refreshButton.isEnabled = !isBusy
         answerField.isEnabled = !isBusy && hasImage
         submitButton.isEnabled = !isBusy && hasImage
@@ -280,7 +280,6 @@ public final class SourceVerificationViewController: UIViewController, UITextFie
         challengeImageView.image = nil
         challengeImageView.isHidden = true
         imageFallbackLabel.isHidden = true
-        imageSpinner.startAnimating()
         updateControlsEnabled()
 
         let client = cmsClient
@@ -294,7 +293,6 @@ public final class SourceVerificationViewController: UIViewController, UITextFie
                 await MainActor.run { [weak self] in
                     guard let self = self else { return }
                     self.isBusy = false
-                    self.imageSpinner.stopAnimating()
                     self.applyChallenge(next)
                     self.answerField.becomeFirstResponder()
                 }
@@ -303,7 +301,6 @@ public final class SourceVerificationViewController: UIViewController, UITextFie
                 await MainActor.run { [weak self] in
                     guard let self = self else { return }
                     self.isBusy = false
-                    self.imageSpinner.stopAnimating()
                     self.imageFallbackLabel.text = "验证码暂时无法加载，请刷新或跳过此源"
                     self.imageFallbackLabel.isHidden = false
                     self.setError(error.localizedDescription)

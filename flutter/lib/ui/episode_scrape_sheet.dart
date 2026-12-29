@@ -6,6 +6,7 @@ import 'package:flutter/cupertino.dart';
 import 'package:flutter/material.dart';
 import 'package:flutter/services.dart';
 
+import 'package:marco_movie/ui/motion/brand_logo_loader.dart';
 import '../core/episode_scraper.dart';
 import '../core/models.dart';
 import 'apple_theme.dart';
@@ -259,10 +260,7 @@ class _EpisodeScrapeSheetBodyState extends State<_EpisodeScrapeSheetBody> {
               borderRadius: BorderRadius.circular(10),
               onPressed: _scrapingOnline ? null : _runOnlineScrape,
               child: _scrapingOnline
-                  ? const CupertinoActivityIndicator(
-                      radius: 8,
-                      color: Colors.white,
-                    )
+                  ? const BrandLogoLoader(size: 19)
                   : const Text(
                       '智能刮削',
                       style: TextStyle(

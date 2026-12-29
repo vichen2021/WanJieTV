@@ -170,7 +170,7 @@ struct MarcoImportConfigSheet: View {
           submitImport()
         } label: {
           if isSubmitting {
-            ProgressView().controlSize(.small)
+            XingHuiLoadingView(size: 22)
           } else {
             Text("导入配置源")
           }
@@ -374,7 +374,7 @@ struct MarcoEmbyConnectSheet: View {
           submitConnect()
         } label: {
           if isConnecting {
-            ProgressView().controlSize(.small)
+            XingHuiLoadingView(size: 22)
           } else {
             Text("连接媒体库")
           }
@@ -429,8 +429,7 @@ private struct MarcoSubscriptionProbeBanner: View {
     if probeStore.isProbing || probeStore.unreachableCount > 0 || !probeStore.lastCleanupMessage.isEmpty {
       HStack(spacing: 12) {
         if probeStore.isProbing {
-          ProgressView()
-            .controlSize(.small)
+          XingHuiLoadingView(size: 22)
           VStack(alignment: .leading, spacing: 2) {
             Text("正在并发核验片源联通性（\(probeStore.completed)/\(max(probeStore.total, store.sites.count))）")
               .font(.system(size: 12.5, weight: .semibold))
@@ -467,7 +466,7 @@ private struct MarcoSubscriptionProbeBanner: View {
             Task { await store.removeUnreachableSites(siteKeys: keys) }
           } label: {
             if probeStore.isCleaning {
-              ProgressView().controlSize(.small)
+              XingHuiLoadingView(size: 22)
             } else {
               Label("一键清理 (\(probeStore.unreachableCount))", systemImage: "trash")
             }
@@ -595,7 +594,7 @@ struct MarcoSubscriptionManagerSheet: View {
           }
         } label: {
           if isRefreshingAll {
-            ProgressView().controlSize(.small)
+            XingHuiLoadingView(size: 22)
           } else {
             Label("全部安全刷新", systemImage: "arrow.triangle.2.circlepath")
           }
@@ -818,7 +817,7 @@ struct MarcoSubscriptionManagerSheet: View {
           }
         } label: {
           if refreshingId == sub.id {
-            ProgressView().controlSize(.small)
+            XingHuiLoadingView(size: 22)
           } else {
             Label("刷新", systemImage: "arrow.clockwise")
           }
@@ -952,15 +951,9 @@ struct MarcoNetdiskCenterSheet: View {
           Task { _ = await store.auditNetdiskSync() }
         } label: {
           HStack(spacing: 5) {
-            if store.isAuditingNetdisk {
-              ProgressView()
-                .controlSize(.mini)
-                .scaleEffect(0.72)
-            } else {
-              Image(systemName: "checkmark.shield")
-                .font(.system(size: 11.5, weight: .semibold))
-            }
-            Text(store.isAuditingNetdisk ? "核验中…" : "核验全源")
+            Image(systemName: "checkmark.shield")
+              .font(.system(size: 11.5, weight: .semibold))
+            Text("核验全源")
               .font(.system(size: 12, weight: .semibold))
           }
           .foregroundStyle(.primary)
@@ -977,15 +970,9 @@ struct MarcoNetdiskCenterSheet: View {
           Task { _ = await store.syncNetdiskToAllSources() }
         } label: {
           HStack(spacing: 6) {
-            if store.isSyncingNetdisk {
-              ProgressView()
-                .controlSize(.mini)
-                .scaleEffect(0.72)
-            } else {
-              Image(systemName: "arrow.triangle.2.circlepath.icloud.fill")
-                .font(.system(size: 12, weight: .bold))
-            }
-            Text(store.isSyncingNetdisk ? "同步中…" : "一键同步至全部片源")
+            Image(systemName: "arrow.triangle.2.circlepath.icloud.fill")
+              .font(.system(size: 12, weight: .bold))
+            Text("一键同步至全部片源")
               .font(.system(size: 12, weight: .bold))
           }
           .foregroundStyle(.white)
@@ -1017,7 +1004,11 @@ struct MarcoNetdiskCenterSheet: View {
 
       Divider().opacity(0.6)
 
-      if let audit = store.lastNetdiskSyncAudit {
+      if store.isAuditingNetdisk || store.isSyncingNetdisk {
+        XingHuiLoadingView(store.isAuditingNetdisk ? "正在核验同步结果…" : "正在同步片源…", size: 22)
+          .frame(maxWidth: .infinity, minHeight: 52)
+        Divider().opacity(0.45)
+      } else if let audit = store.lastNetdiskSyncAudit {
         MarcoNetdiskAuditSummaryView(audit: audit, compact: false)
           .padding(.horizontal, 18)
           .padding(.vertical, 10)
@@ -1220,18 +1211,17 @@ struct MarcoNetdiskCenterSheet: View {
         Button {
           requestQrCode(for: driveId)
         } label: {
-          if isLoadingQr {
-            ProgressView().controlSize(.small)
-          } else {
-            Text(qrSession == nil ? "获取登录二维码" : "刷新二维码")
-          }
+          Text(qrSession == nil ? "获取登录二维码" : "刷新二维码")
         }
         .buttonStyle(.bordered)
         .controlSize(.small)
         .disabled(isLoadingQr)
       }
 
-      if let img = qrImage {
+      if isLoadingQr {
+        XingHuiLoadingView(qrStatusText)
+          .frame(maxWidth: .infinity, minHeight: 180)
+      } else if let img = qrImage {
         HStack(spacing: 18) {
           Image(nsImage: img)
             .interpolation(.none)
@@ -1249,8 +1239,9 @@ struct MarcoNetdiskCenterSheet: View {
               .font(.callout.weight(.medium))
             if !qrStatusText.isEmpty {
               HStack(spacing: 6) {
-                ProgressView()
-                  .controlSize(.small)
+                if pollingDrive == driveId {
+                  XingHuiLoadingView(size: 22)
+                }
                 Text(qrStatusText)
                   .font(.caption)
                   .foregroundStyle(.secondary)
@@ -1377,7 +1368,7 @@ struct MarcoNetdiskCenterSheet: View {
           saveManualCredential(for: driveId, syncImmediately: false)
         } label: {
           if isSavingCredential {
-            ProgressView().controlSize(.small)
+            XingHuiLoadingView(size: 22)
           } else {
             Text("仅保存")
           }
@@ -1958,7 +1949,7 @@ struct MarcoPrivacyPinSheet: View {
           submitPin()
         } label: {
           if isSubmitting {
-            ProgressView().controlSize(.small)
+            XingHuiLoadingView(size: 22)
           } else {
             Text(isSettingNewPin ? "设置并进入" : "解锁")
           }
@@ -2012,7 +2003,7 @@ struct MarcoOfficialNoticeSheet: View {
         MarcoBrandLogoGlyph(size: 56)
           .shadow(color: .black.opacity(0.24), radius: 12, y: 5)
 
-        Text("Marco Movie 官方声明与安全提示")
+        Text("星汇影视 官方声明与安全提示")
           .font(.title3.weight(.bold))
 
         Text("当前版本 v\(store.appVersion) (\(store.buildNumber))")
@@ -2029,8 +2020,8 @@ struct MarcoOfficialNoticeSheet: View {
           noticeBox(
             symbol: "checkmark.seal.fill",
             tint: Color.accentColor,
-            title: "官方唯一作者渠道",
-            bodyText: "Marco Movie 作者在小红书、B站、抖音、微信公众号、视频号的官方统一账号均为「\(officialHandle)」，官方网站为 \(officialWebsite)。"
+            title: "原开源项目作者渠道",
+            bodyText: "星汇影视所用开源播放器 Marco Movie 的原作者在小红书、B站、抖音、微信公众号、视频号的账号均为「\(officialHandle)」，官方网站为 \(officialWebsite)。"
           )
 
           noticeBox(
@@ -2157,7 +2148,7 @@ struct MarcoUpdateSheet: View {
         if store.isCheckingUpdate && store.updateInfo == nil {
           VStack(spacing: 12) {
             Spacer()
-            ProgressView("正在检查 macOS 最新版本…")
+            XingHuiLoadingView("正在检查 macOS 最新版本…")
             Spacer()
           }
         } else if let info = store.updateInfo {
@@ -2656,7 +2647,7 @@ struct MarcoMultiDepotSheet: View {
         }
       } label: {
         if isRowSwitching {
-          ProgressView().controlSize(.small)
+          XingHuiLoadingView(size: 22)
         } else {
           Text(isActive ? "重新载入" : "切换至此仓")
         }
@@ -2714,7 +2705,7 @@ struct MarcoMultiDepotSheet: View {
       } label: {
         if isMerging {
           HStack(spacing: 6) {
-            ProgressView().controlSize(.small)
+            XingHuiLoadingView(size: 22)
             Text("合并中…")
           }
         } else {
@@ -2868,7 +2859,7 @@ struct MarcoSiteConnectivityAuditView: View {
       } label: {
         if probeStore.isCleaning {
           HStack(spacing: 5) {
-            ProgressView().controlSize(.small)
+            XingHuiLoadingView(size: 22)
             Text("清理中…")
           }
         } else {
@@ -2904,8 +2895,7 @@ struct MarcoSiteConnectivityAuditView: View {
       .frame(height: 5)
 
       HStack(spacing: 8) {
-        ProgressView()
-          .controlSize(.mini)
+        XingHuiLoadingView(size: 18)
         Text("正在并发核验 \(probeStore.completed)/\(displayTotal) 个片源…")
           .font(.system(size: 11.5, weight: .medium, design: .rounded))
           .foregroundStyle(.secondary)
@@ -3145,7 +3135,7 @@ private struct MarcoSiteProbeResultRow: View {
           onCleanSingle()
         } label: {
           if isCleaningRow {
-            ProgressView().controlSize(.mini)
+            XingHuiLoadingView(size: 18)
           } else {
             Text("清理")
               .font(.system(size: 11.5, weight: .semibold))

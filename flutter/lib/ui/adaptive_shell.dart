@@ -1,3 +1,4 @@
+import 'package:marco_movie/ui/motion/brand_logo_loader.dart';
 import 'package:package_info_plus/package_info_plus.dart';
 import 'package:window_manager/window_manager.dart';
 import 'desktop_horizontal_scroller.dart';
@@ -2803,7 +2804,7 @@ class _AdaptiveShellState extends State<AdaptiveShell>
         await _captureWindowsBoundsBeforeHideOrExit();
       unawaited(widget.storage.flushPendingHistory());
         final hidden =
-            await WindowsTrayService.hideToTray(tooltip: 'Marco Movie');
+            await WindowsTrayService.hideToTray(tooltip: '星汇影视');
       if (hidden) {
         return;
       }
@@ -5588,6 +5589,22 @@ class _AdaptiveShellState extends State<AdaptiveShell>
           }
 
           List<Widget> buildSourceCatalogSlivers({int? rexSectionSlotIndex}) {
+            if (_homeLoading) {
+              return const [
+                SliverFillRemaining(
+                  hasScrollBody: false,
+                  child: Padding(
+                    padding: EdgeInsets.symmetric(vertical: 40),
+                    child: Center(
+                      child: BrandLogoLoader(
+                        key: ValueKey('source-catalog-loading'),
+                        size: 32,
+                      ),
+                    ),
+                  ),
+                ),
+              ];
+            }
             final useRexCardInk =
                 showIosImmersiveHero && rexSectionSlotIndex != null;
             final gridExtent = viewport.posterGridExtent(
@@ -5774,8 +5791,8 @@ class _AdaptiveShellState extends State<AdaptiveShell>
                     bottom: useSidebar ? 32 : 24,
                   ),
                   child: Center(
-                    child: (_homeLoading || _loadingMore)
-                        ? const CupertinoActivityIndicator(radius: 13)
+                    child: _loadingMore
+                        ? const BrandLogoLoader(size: 32)
                         : (_homeVideos.isEmpty && _homeError == null)
                             ? Padding(
                                 padding: const EdgeInsets.symmetric(
@@ -6037,6 +6054,7 @@ class _AdaptiveShellState extends State<AdaptiveShell>
                     SliverPadding(
                       padding: EdgeInsets.only(top: topSafePad),
                       sliver: CupertinoSliverRefreshControl(
+                        builder: BrandLogoLoader.buildRefreshIndicator,
                         onRefresh: _refreshCurrentHomeView,
                       ),
                     ),
@@ -6071,6 +6089,7 @@ class _AdaptiveShellState extends State<AdaptiveShell>
                   SliverPadding(
                     padding: EdgeInsets.only(top: showOhosHero ? 0 : topSafePad),
                     sliver: CupertinoSliverRefreshControl(
+                      builder: BrandLogoLoader.buildRefreshIndicator,
                       onRefresh: _refreshCurrentHomeView,
                     ),
                   ),
@@ -7803,10 +7822,7 @@ class _AdaptiveShellState extends State<AdaptiveShell>
                           child: Row(
                             mainAxisSize: MainAxisSize.min,
                             children: [
-                              const CupertinoActivityIndicator(
-                                radius: 7.5,
-                                color: Colors.white,
-                              ),
+                              const BrandLogoLoader(size: 18),
                               const SizedBox(width: 6),
                               Text(
                                 _homeRefreshing
@@ -10477,11 +10493,7 @@ class _AdaptiveShellState extends State<AdaptiveShell>
                   ),
                   alignment: Alignment.center,
                   child: isLoading
-                      ? const CupertinoActivityIndicator(
-                          key: ValueKey('privacy-pin-loading'),
-                          color: Colors.white,
-                          radius: 11,
-                        )
+                      ? const BrandLogoLoader(key: ValueKey('privacy-pin-loading'), size: 28)
                       : const Icon(
                           CupertinoIcons.lock_shield_fill,
                           color: Colors.white,
@@ -11220,7 +11232,7 @@ class _AdaptiveShellState extends State<AdaptiveShell>
                   children: [
                     Row(
                       children: [
-                        const CupertinoActivityIndicator(radius: 7.5),
+                        const BrandLogoLoader(size: 18),
                         const SizedBox(width: 8),
                         Expanded(
                           child: Text(
@@ -11334,7 +11346,7 @@ class _AdaptiveShellState extends State<AdaptiveShell>
             // Main Multi-Column Channel Card Grid
             if (_liveLoading)
               const Expanded(
-                child: Center(child: CupertinoActivityIndicator(radius: 14)),
+                child: Center(child: BrandLogoLoader(size: 35)),
               )
             else if (_liveError != null)
               Expanded(
@@ -13241,7 +13253,7 @@ class _AdaptiveShellState extends State<AdaptiveShell>
       ]),
       builder: (context, _) {
         if (service.isInitializing) {
-          return const Center(child: CupertinoActivityIndicator(radius: 12));
+          return const Center(child: BrandLogoLoader(size: 30));
         }
         if (!service.isReady) {
           return Center(
@@ -13465,22 +13477,25 @@ class _AdaptiveShellState extends State<AdaptiveShell>
                     ),
                     SizedBox(height: 6),
                     if (!done) ...[
-                      ClipRRect(
-                        borderRadius: BorderRadius.circular(2),
-                        child: LinearProgressIndicator(
-                          value: t.status == DownloadStatus.queued &&
-                                  t.progress <= 0
-                              ? (_isIosNativeFlow ? 0.0 : null)
-                              : t.progress.clamp(0.0, 1.0),
-                          minHeight: 3,
-                          backgroundColor: ApplePalette.of(context).fill,
-                          valueColor: AlwaysStoppedAnimation<Color>(
-                            failed
-                                ? AppleColors.systemRed
-                                : AppleColors.systemBlue,
+                      if (t.status == DownloadStatus.queued && t.progress <= 0)
+                        const Align(
+                          alignment: Alignment.centerLeft,
+                          child: BrandLogoLoader(size: 18),
+                        )
+                      else
+                        ClipRRect(
+                          borderRadius: BorderRadius.circular(2),
+                          child: LinearProgressIndicator(
+                            value: t.progress.clamp(0.0, 1.0),
+                            minHeight: 3,
+                            backgroundColor: ApplePalette.of(context).fill,
+                            valueColor: AlwaysStoppedAnimation<Color>(
+                              failed
+                                  ? AppleColors.systemRed
+                                  : AppleColors.systemBlue,
+                            ),
                           ),
                         ),
-                      ),
                       const SizedBox(height: 4),
                     ],
                     Text(
@@ -13862,7 +13877,7 @@ class _AdaptiveShellState extends State<AdaptiveShell>
                     _buildSettingsQuickActionRow(
                       icon: CupertinoIcons.person_crop_circle,
                       iconBgColor: AppleColors.systemBlue,
-                      title: '玩界账号',
+                      title: '星汇账号',
                       onTap: () => openAppAccount(context, account),
                     ),
                   if (notices != null)
@@ -14533,7 +14548,7 @@ class _AdaptiveShellState extends State<AdaptiveShell>
       if (account != null)
         SettingsPane(
           'wj-account',
-          '玩界账号',
+          '星汇账号',
           '',
           CupertinoIcons.person_crop_circle,
           AppleColors.systemBlue,
@@ -15262,7 +15277,7 @@ class _AdaptiveShellState extends State<AdaptiveShell>
             children: [
               const IosSettingsRow(
                 title: '应用名称',
-                trailingText: '玩界影视',
+                trailingText: '星汇影视',
               ),
               IosSettingsRow(
                 key: const ValueKey('ios-about-version'),
@@ -16995,7 +17010,7 @@ class _AdaptiveShellState extends State<AdaptiveShell>
                   Row(
                     children: [
                       if (checking || downloading) ...[
-                        const CupertinoActivityIndicator(radius: 10),
+                        const BrandLogoLoader(size: 24),
                         const SizedBox(width: 10),
                       ] else ...[
                         Icon(
@@ -17775,7 +17790,7 @@ class _AdaptiveShellState extends State<AdaptiveShell>
                     child: Row(
                       mainAxisAlignment: MainAxisAlignment.center,
                       children: [
-                        CupertinoActivityIndicator(radius: 10),
+                        BrandLogoLoader(size: 24),
                         SizedBox(width: 10),
                         Text(
                           '正在加载所选子仓库…',
@@ -19891,7 +19906,7 @@ class _AdaptiveShellState extends State<AdaptiveShell>
                           }
                           final bytes = Uint8List.fromList(utf8.encode(payload));
                           final outputPath = await FilePicker.platform.saveFile(
-                            dialogTitle: '导出 玩界影视 备份 JSON',
+                            dialogTitle: '导出 星汇影视 备份 JSON',
                             fileName: 'marco-movie-backup.json',
                             type: FileType.custom,
                             allowedExtensions: const ['json'],

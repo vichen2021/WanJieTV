@@ -125,6 +125,7 @@ final class PersonalNetdiskBrowser {
         showQrLoginSheet(a, driveKey, false, onSuccess);
     }
 
+    /** 加载登录二维码，扫码阶段保留静态引导 */
     static void showQrLoginSheet(
             final MainActivity a,
             final String driveKey,
@@ -318,6 +319,7 @@ final class PersonalNetdiskBrowser {
                     qrImg.setImageDrawable(null);
                     openAppBtn.setEnabled(false);
                     resumedRetry.set(false);
+                    CmsLoadingDrawable.bind(statusTv, true);
                     statusTv.setText("正在获取最新二维码…");
                     a.worker.execute(
                             () -> {
@@ -331,6 +333,7 @@ final class PersonalNetdiskBrowser {
                                                 if (closed.get() || seq != attemptSeq.get()) return;
                                                 sessionRef.set(sess);
                                                 openAppBtn.setEnabled(true);
+                                                CmsLoadingDrawable.bind(statusTv, false);
                                                 qrImg.setImageBitmap(bmp);
                                                 statusTv.setText(
                                                         "请使用" + name + " App 扫码或点击下方按钮跳转授权");
@@ -341,6 +344,7 @@ final class PersonalNetdiskBrowser {
                                     a.ui.post(
                                             () -> {
                                                 if (closed.get() || seq != attemptSeq.get()) return;
+                                                CmsLoadingDrawable.bind(statusTv, false);
                                                 statusTv.setText("获取二维码失败：" + a.message(e));
                                             });
                                 }
@@ -908,6 +912,7 @@ final class PersonalNetdiskBrowser {
         a.open(screen, true);
     }
 
+    /** 显示目录初次加载与翻页进度，保留已展示的文件 */
     private static void renderFolderScreen(
             final MainActivity a, final String provider, final List<FolderBreadcrumb> stack) {
         a.applyMobileSystemBars(false);
@@ -1107,6 +1112,7 @@ final class PersonalNetdiskBrowser {
                     if (state.items.isEmpty() && state.loading) {
                         TextView loadingTv = a.text("正在加载网盘目录…", 13.5f, p.textSecondary);
                         loadingTv.setGravity(Gravity.CENTER);
+                        CmsLoadingDrawable.bind(loadingTv, true);
                         loadingTv.setPadding(0, a.dp(48), 0, a.dp(48));
                         listBody.addView(loadingTv, new LinearLayout.LayoutParams(-1, -2));
                         return;
@@ -1227,7 +1233,7 @@ final class PersonalNetdiskBrowser {
                                         state.reset();
                                         loadPageFn[0].run();
                                     } else {
-                                        playCloudItem(a, item);
+                                        playCloudItem(a, item, nameTv);
                                     }
                                 });
                         card.addView(row, new LinearLayout.LayoutParams(-1, -2));
@@ -1246,6 +1252,7 @@ final class PersonalNetdiskBrowser {
                         moreBtn.setEnabled(!state.loading);
                         moreBtn.setOnClickListener(v -> loadPageFn[0].run());
                         listBody.addView(moreBtn, new LinearLayout.LayoutParams(-1, a.dp(42)));
+                        CmsLoadingDrawable.bind(moreBtn, state.loading);
                     }
                 };
 
@@ -1277,10 +1284,15 @@ final class PersonalNetdiskBrowser {
      * account identity isolation and restoring watch-history resume position.
      */
     static void playCloudItem(final MainActivity a, final PersonalNetdiskLibrary.CloudItem item) {
+        playCloudItem(a, item, null);
+    }
+
+    private static void playCloudItem(final MainActivity a, final PersonalNetdiskLibrary.CloudItem item,
+            final TextView fileName) {
         if (a == null || item == null || a.isFinishing()) return;
         final int ticket = a.generation;
         final int sequence = ++a.cloudFilePlaySequence;
-        a.toast("正在解析 " + NetdiskStore.displayName(item.provider) + " 播放地址…");
+        if (fileName != null) CmsLoadingDrawable.bind(fileName, true);
         a.worker.execute(
                 () -> {
                     try {
@@ -1363,7 +1375,7 @@ final class PersonalNetdiskBrowser {
                                                         showQrLoginSheet(
                                                                 a,
                                                                 item.provider,
-                                                                () -> playCloudItem(a, item)));
+                                                                () -> playCloudItem(a, item, fileName)));
                                     } else {
                                         a.toast(pce.getMessage());
                                     }
@@ -1376,6 +1388,8 @@ final class PersonalNetdiskBrowser {
                                             && sequence == a.cloudFilePlaySequence)
                                         a.toast("播放地址解析失败：" + a.message(ex));
                                 });
+                    } finally {
+                        if (fileName != null) a.ui.post(() -> CmsLoadingDrawable.bind(fileName, false));
                     }
                 });
     }

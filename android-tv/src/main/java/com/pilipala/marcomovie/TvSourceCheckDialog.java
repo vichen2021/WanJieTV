@@ -391,6 +391,7 @@ final class TvSourceCheckDialog {
         SearchCoordinator coordinator;
         Thread nativeWorker;
 
+        /** 核验期间同步显示动效和真实数量，随进度弹窗移除 */
         void start(List<Cms.Site> targets) {
             quickSummary = "";
             total = pass.isEmpty() ? targets.size() : sites.size();
@@ -399,12 +400,13 @@ final class TvSourceCheckDialog {
                 for (TvSourceCheck.Result r : results.values())
                     if (r.checkedIn(pass)) counts[r.state.ordinal()]++;
             progress = a.text("", 15, MainActivity.WHITE);
+            BrandLogoLoaderView.setInline(progress, true);
             progress.setText("已核验 " + finished + " / " + total + "　·　最多同时检测 " + CONCURRENCY + " 个");
             AppDialog.Builder box = new AppDialog.Builder(a).setView(progress);
             if (!pass.isEmpty()) {
                 box.setTitle("全量核验并去重").setMessage("逐个测试「西游记」，全部完成后保留正常源、跳过重复项。中途停止可续测。");
             } else {
-                box.setTitle("正在核验搜索源");
+                box.setTitle("搜索源核验");
             }
             dialog =
                     box.setNegativeButton(

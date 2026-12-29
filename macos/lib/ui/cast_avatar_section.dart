@@ -1,7 +1,7 @@
 import 'dart:io';
 import 'dart:typed_data';
-import 'package:flutter/cupertino.dart';
 import 'package:flutter/material.dart';
+import 'package:marco_movie/ui/motion/brand_logo_loader.dart';
 import '../core/cast_avatar_service.dart';
 import 'apple_theme.dart';
 import 'desktop_horizontal_scroller.dart';
@@ -192,10 +192,7 @@ class _CastAvatarSectionState extends State<CastAvatarSection> {
               ],
               if (_loading && _members.isEmpty) ...[
                 const SizedBox(width: 8),
-                CupertinoActivityIndicator(
-                  radius: 7,
-                  color: palette.labelTertiary,
-                ),
+                BrandLogoLoader(size: 17),
               ],
             ],
           ),

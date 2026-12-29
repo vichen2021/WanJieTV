@@ -440,6 +440,7 @@ public class BitmapDrawable extends Drawable {
     private final Bitmap bitmap;
     public BitmapDrawable(Bitmap bitmap) { this.bitmap = bitmap; }
     public BitmapDrawable(Resources res, Bitmap bitmap) { this.bitmap = bitmap; }
+    public void setFilterBitmap(boolean filter) {}
     public Bitmap getBitmap() { return bitmap; }
     @Override public int getIntrinsicWidth() { return bitmap == null ? -1 : bitmap.getWidth(); }
     @Override public int getIntrinsicHeight() { return bitmap == null ? -1 : bitmap.getHeight(); }
@@ -602,6 +603,12 @@ public class Context {
         return resources;
     }
 
+    // 弹窗测试只关心图标的附着与移除，用 8 列 10 行的最小帧图替代设备资源。
+    public android.graphics.drawable.Drawable getDrawable(int id) {
+        return new android.graphics.drawable.BitmapDrawable(getResources(),
+                android.graphics.Bitmap.createBitmap(8, 10, android.graphics.Bitmap.Config.ARGB_8888));
+    }
+
     public Context getApplicationContext() {
         return this;
     }
@@ -759,6 +766,7 @@ public interface WindowManager {
         public static final int TYPE_APPLICATION_PANEL = 1000;
         public static final int TYPE_APPLICATION_SUB_PANEL = 1002;
         public static final int TYPE_APPLICATION_ATTACHED_DIALOG = 1003;
+        public static final int TYPE_BASE_APPLICATION = 1;
         public static final int TYPE_TOAST = 2005;
         public static final int FLAG_NOT_FOCUSABLE = 8;
         public static final int FLAG_NOT_TOUCHABLE = 16;
@@ -983,6 +991,11 @@ public class View {
     }
     public void setVisibility(int v) { this.visibility = v; }
     public int getVisibility() { return visibility; }
+    public int getWindowVisibility() { return isAttachedToWindow() ? VISIBLE : GONE; }
+    public boolean isShown() {
+        if (!isAttachedToWindow() || visibility != VISIBLE) return false;
+        return !(getParent() instanceof View) || ((View) getParent()).isShown();
+    }
     public void setFocusable(boolean f) { this.focusable = f; }
     public boolean isFocusable() { return focusable; }
     public void setFocusableInTouchMode(boolean f) { this.focusableInTouchMode = f; }
@@ -1346,6 +1359,14 @@ import android.text.TextUtils;
 import android.view.View;
 
 public class TextView extends View {
+    private final android.graphics.drawable.Drawable[] drawables = new android.graphics.drawable.Drawable[4];
+    public android.graphics.drawable.Drawable[] getCompoundDrawablesRelative() { return drawables.clone(); }
+    public void setCompoundDrawablesRelative(android.graphics.drawable.Drawable start, android.graphics.drawable.Drawable top,
+                                             android.graphics.drawable.Drawable end, android.graphics.drawable.Drawable bottom) {
+        drawables[0] = start; drawables[1] = top; drawables[2] = end; drawables[3] = bottom;
+    }
+    public float getTextSize() { return textSize; }
+    public int getLineHeight() { return Math.round(textSize * 1.2f); }
     private CharSequence text = "";
     private CharSequence hint = "";
     private int textColor = 0xffffffff;

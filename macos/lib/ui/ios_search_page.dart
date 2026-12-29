@@ -752,9 +752,6 @@ class _IosGlobalSearchPageState extends State<IosGlobalSearchPage> {
                       accentColor: accentColor,
                     ),
 
-                    if (snap.searching)
-                      _buildSearchingBar(accentColor: accentColor),
-
                     if (showResultsToolbar)
                       _buildResultsToolbar(
                         context: context,
@@ -896,8 +893,8 @@ class _IosGlobalSearchPageState extends State<IosGlobalSearchPage> {
     final String subtitle;
     if (snap.searching) {
       subtitle = snap.results.isEmpty
-          ? '正在并发检索 $availableSiteCount 个片源…'
-          : '检索中 · 已找到 ${snap.results.length} 条结果 ($hitSourceCount 个片源)';
+          ? '可用片源 $availableSiteCount 个'
+          : '已找到 ${snap.results.length} 条结果 ($hitSourceCount 个片源)';
     } else if (snap.searchPerformed && snap.results.isNotEmpty) {
       subtitle = _viewMode == 0
           ? '聚合 $aggregatedCount 部影片 · 来自 $hitSourceCount 个片源'
@@ -991,25 +988,15 @@ class _IosGlobalSearchPageState extends State<IosGlobalSearchPage> {
                         ],
                       ),
                       SizedBox(height: 3),
-                      Row(
-                        children: [
-                          if (snap.searching) ...[
-                            const CupertinoActivityIndicator(radius: 6.5),
-                            SizedBox(width: 6),
-                          ],
-                          Expanded(
-                            child: Text(
-                              subtitle,
-                              maxLines: 1,
-                              overflow: TextOverflow.ellipsis,
-                              style: TextStyle(
-                                color: ApplePalette.of(context).labelSecondary,
-                                fontSize: 12.5,
-                                fontWeight: FontWeight.w500,
-                              ),
-                            ),
-                          ),
-                        ],
+                      Text(
+                        subtitle,
+                        maxLines: 1,
+                        overflow: TextOverflow.ellipsis,
+                        style: TextStyle(
+                          color: ApplePalette.of(context).labelSecondary,
+                          fontSize: 12.5,
+                          fontWeight: FontWeight.w500,
+                        ),
                       ),
                     ],
                   ),
@@ -1052,27 +1039,6 @@ class _IosGlobalSearchPageState extends State<IosGlobalSearchPage> {
               },
             ),
         ],
-      ),
-    );
-  }
-
-  Widget _buildSearchingBar({required Color accentColor}) {
-    return Padding(
-      padding: const EdgeInsets.fromLTRB(16, 0, 16, 6),
-      child: ClipRRect(
-        borderRadius: BorderRadius.circular(999),
-        child: Container(
-          height: 2.2,
-          decoration: BoxDecoration(
-            gradient: LinearGradient(
-              colors: [
-                accentColor.withValues(alpha: 0.12),
-                accentColor.withValues(alpha: 0.85),
-                accentColor.withValues(alpha: 0.12),
-              ],
-            ),
-          ),
-        ),
       ),
     );
   }

@@ -207,6 +207,7 @@ public final class CinemaPlayerViewController: UIViewController,
     private var isUsingAiRefinedSubtitle: Bool = false
     private var isAiSubtitleOverwritingIncomplete: Bool = false
     private var isRefiningSubtitles: Bool = false
+    private let subtitleSpinner = XingHuiLoadingView(size: 18)
     private var aiSubtitleDisplayStyle: AiSubtitleDisplayStyle = .bilingualZhTop
     private var recentLiveSubtitleLines: [String] = []
     private var activeLiveCueRawKey: String = ""
@@ -362,7 +363,7 @@ public final class CinemaPlayerViewController: UIViewController,
     private let skipForwardButton = CinemaHudButton(symbolName: "goforward.15", pointSize: 22, diameter: 48)
     private let lockToggleButton = CinemaHudButton(symbolName: "lock.open", pointSize: 16, diameter: 44)
     private let bufferingContainer = MarcoGlassSurfaceView(style: .capsule, cornerRadius: 20)
-    private let bufferingIndicator = UIActivityIndicatorView(style: .medium)
+    private let bufferingIndicator = XingHuiLoadingView(size: 36)
     private let bufferingLabel = UILabel()
 
     // Bottom bar controls (Precision VOD scrubber + Live EPG deck)
@@ -1920,7 +1921,6 @@ public final class CinemaPlayerViewController: UIViewController,
         bufferingContainer.isUserInteractionEnabled = false
         view.addSubview(bufferingContainer)
 
-        bufferingIndicator.color = .white
         bufferingLabel.font = MarcoTypography.caption
         bufferingLabel.textColor = .white
         bufferingLabel.text = "正在加载..."
@@ -3931,7 +3931,7 @@ public final class CinemaPlayerViewController: UIViewController,
                 pendingNetdiskAuthPriorCredential = ""
                 errorAuthActionButton.isHidden = true
                 errorOverlaySurface.isHidden = true
-                showToast("\(driveName)授权已更新，正在继续播放")
+                showToast("\(driveName)授权已更新")
                 openCurrentEpisode(startPositionMs: currentPositionMs)
             }
         }
@@ -5013,6 +5013,7 @@ public final class CinemaPlayerViewController: UIViewController,
                 title: on ? "弹幕/字幕" : "弹幕关",
                 symbolName: "captions.bubble.fill"
             )
+            subtitleSpinner.replaceIcon(in: danmuSubBtn, loading: isRefiningSubtitles)
         }
 
         if let aspectBtn = vodToolbarButtonsById["aspect"] {
@@ -5705,9 +5706,6 @@ public final class CinemaPlayerViewController: UIViewController,
         if !originalExternalSubtitleRaw.isEmpty && !originalSubtitleCues.isEmpty {
             isRefiningSubtitles = true
             rebuildMenus()
-            if showIntroToast {
-                showToast(isOverwrite ? "AI 精译正在覆盖残缺字幕…" : "AI 精译正在生成替换字幕…")
-            }
             let rawText = originalExternalSubtitleRaw
             let workTitle = context.video.title
             let epName = currentEpisode()?.name ?? ""
@@ -5891,7 +5889,6 @@ public final class CinemaPlayerViewController: UIViewController,
         refreshLiveChannelControlsAvailability()
         updateLiveEpgUI()
         refreshLiveEpgForCurrentChannel()
-        showToast("正在切换至 \(channel.name)")
         openCurrentEpisode(startPositionMs: 0)
     }
 
@@ -6718,7 +6715,7 @@ public final class CinemaPlayerViewController: UIViewController,
                     self.errorOverlaySurface.isHidden = true
                     _ = AppStateStore.shared.syncAllNetdiskCredentials()
                     MarcoHaptics.success()
-                    self.showToast("\(driveName)授权成功，正在继续播放")
+                    self.showToast("\(driveName)授权成功")
                     self.openCurrentEpisode(startPositionMs: self.currentPositionMs)
                 }
             } catch {
@@ -8401,6 +8398,7 @@ private final class CinemaDlnaCastSheetController: UIViewController, UITableView
     private var scanTask: Task<Void, Never>?
 
     private let statusLabel = UILabel()
+    private var connectingDeviceId: String?
     private let tableView = UITableView(frame: .zero, style: .insetGrouped)
     private let remoteControlsStack = UIStackView()
 
@@ -8439,10 +8437,11 @@ private final class CinemaDlnaCastSheetController: UIViewController, UITableView
         )
 
         statusLabel.translatesAutoresizingMaskIntoConstraints = false
+        statusLabel.numberOfLines = 2
         statusLabel.font = MarcoTypography.cardSubtitle
         statusLabel.textColor = UIColor.white.withAlphaComponent(0.72)
         statusLabel.textAlignment = .center
-        statusLabel.text = "正在扫描局域网 DLNA 投屏设备..."
+        statusLabel.text = "可用设备"
 
         tableView.translatesAutoresizingMaskIntoConstraints = false
         tableView.backgroundColor = .clear
@@ -8498,7 +8497,10 @@ private final class CinemaDlnaCastSheetController: UIViewController, UITableView
 
     private func startSsdpDiscovery() {
         scanTask?.cancel()
-        statusLabel.text = "正在扫描局域网 DLNA 设备（AirPlay 可点击顶栏投屏图标）..."
+        if discoveredDevices.isEmpty {
+            tableView.backgroundView = XingHuiLoadingView.listPlaceholder("正在扫描投屏设备…")
+        }
+        statusLabel.text = "使用 AirPlay 可点顶栏投屏图标"
         scanTask = Task { [weak self] in
             guard let self = self else { return }
             let locations = await Self.discoverSsdpLocations(timeoutSec: 2.2)
@@ -8515,6 +8517,7 @@ private final class CinemaDlnaCastSheetController: UIViewController, UITableView
             await MainActor.run {
                 self.discoveredDevices = found
                 self.tableView.reloadData()
+                self.tableView.backgroundView = nil
                 self.statusLabel.text = found.isEmpty
                     ? "未发现局域网 DLNA 设备，请确认手机与电视处于同一 Wi-Fi"
                     : "发现 \(found.count) 台可投屏设备，点击即可推送播放"
@@ -8585,6 +8588,7 @@ private final class CinemaDlnaCastSheetController: UIViewController, UITableView
         cell.textLabel?.text = dev.name
         cell.detailTextLabel?.text = dev.host
         cell.accessoryType = (activeDevice?.id == dev.id) ? .checkmark : .disclosureIndicator
+        cell.accessoryView = connectingDeviceId == dev.id ? XingHuiLoadingView.running() : nil
         return cell
     }
 
@@ -8595,7 +8599,8 @@ private final class CinemaDlnaCastSheetController: UIViewController, UITableView
             statusLabel.text = "当前暂无可投屏的视频流地址"
             return
         }
-        statusLabel.text = "正在投屏至 \(device.name)..."
+        connectingDeviceId = device.id
+        tableView.reloadData()
         Task { [weak self] in
             guard let self = self else { return }
             do {
@@ -8603,11 +8608,14 @@ private final class CinemaDlnaCastSheetController: UIViewController, UITableView
                 await MainActor.run {
                     self.activeDevice = device
                     self.remoteControlsStack.isHidden = false
-                    self.statusLabel.text = "正在投屏至 \(device.name)"
+                    self.connectingDeviceId = nil
+                    self.statusLabel.text = "已连接到 \(device.name)"
                     self.tableView.reloadData()
                 }
             } catch {
                 await MainActor.run {
+                    self.connectingDeviceId = nil
+                    self.tableView.reloadData()
                     self.statusLabel.text = "投屏失败：\(error.localizedDescription)"
                 }
             }
@@ -9069,7 +9077,6 @@ private final class CinemaLiveEpgSheetController: UITableViewController {
     }
 
     override func tableView(_ tableView: UITableView, titleForHeaderInSection section: Int) -> String? {
-        if isLoading { return "正在加载 24 小时电子节目单…" }
         let count = schedule?.programmes.count ?? 0
         return count > 0 ? "今日节目单（共 \(count) 档）" : "电子节目单（EPG）"
     }
@@ -9089,6 +9096,7 @@ private final class CinemaLiveEpgSheetController: UITableViewController {
             empty.detailTextLabel?.textColor = MarcoColors.secondaryText
             empty.detailTextLabel?.numberOfLines = 0
             if isLoading {
+                empty.accessoryView = XingHuiLoadingView.running()
                 empty.textLabel?.text = "正在获取节目单…"
                 empty.detailTextLabel?.text = "正在解析 XMLTV / DIYP EPG 数据源"
             } else {

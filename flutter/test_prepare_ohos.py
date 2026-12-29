@@ -26,7 +26,7 @@ class PrepareOhosTests(unittest.TestCase):
             self.assertEqual(prepare_ohos.load_json5(FLUTTER_DIR / manifest)["version"], version["versionName"])
 
     def test_icon_copy_and_version_sync(self) -> None:
-        icon_master = REPO_ROOT / "docs" / "images" / "app-icon-512.png"
+        icon_master = REPO_ROOT / "shared" / "brand" / "app-icon-512.png"
         self.assertTrue(icon_master.exists(), f"Missing icon master: {icon_master}")
 
         with tempfile.TemporaryDirectory() as tmp:
@@ -61,6 +61,8 @@ class PrepareOhosTests(unittest.TestCase):
                 self.assertEqual(raw[:8], b"\x89PNG\r\n\x1a\n")
                 self.assertEqual(struct.unpack_from(">II", raw, 16), (512, 512))
                 self.assertEqual(raw, icon_master.read_bytes())
+                tv_icon = icon_path.parents[2] / "tv" / "media" / icon_path.name
+                self.assertEqual(tv_icon.read_bytes(), prepare_ohos.TV_ICON_SOURCE.read_bytes())
 
             # Idempotent re-run returns False (no unnecessary rewrite)
             self.assertFalse(prepare_ohos._copy_bytes_idempotent(icon_master, app_icon))
@@ -153,7 +155,7 @@ class PrepareOhosTests(unittest.TestCase):
             self.assertEqual(prod0["targetSdkVersion"], "26.0.0")
 
     def test_patch_and_restore_pubspec_roundtrip_is_byte_identical(self) -> None:
-        icon_master = REPO_ROOT / "docs" / "images" / "app-icon-512.png"
+        icon_master = REPO_ROOT / "shared" / "brand" / "app-icon-512.png"
         real_root_bytes = (FLUTTER_DIR / "pubspec.yaml").read_bytes()
         real_qjs_bytes = (FLUTTER_DIR / "packages" / "quickjs_engine" / "pubspec.yaml").read_bytes()
         real_lock_path = FLUTTER_DIR / "pubspec.lock"

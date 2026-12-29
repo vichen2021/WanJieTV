@@ -1410,12 +1410,10 @@ final class CloudSyncDialog {
             return;
         }
         if (!IN_FLIGHT.compareAndSet(false, true)) {
-            a.toast("正在同步中，请稍候…");
             return;
         }
         final Context appCtx = a.getApplicationContext() != null ? a.getApplicationContext() : a;
         final boolean syncSubs = isSyncSubscriptionsEnabled(a);
-        a.toast("正在通过加密通道绑定 WebDAV 并同步…");
         SYNC_EXEC.execute(
                 () -> {
                     boolean triggerFollowUpWebdavSync = false;
@@ -1577,11 +1575,9 @@ final class CloudSyncDialog {
             if (!silent) {
                 if (onComplete != null) PENDING_COMPLETE_CALLBACKS.add(onComplete);
                 if (resultListener != null) PENDING_RESULT_LISTENERS.add(resultListener);
-                a.toast("正在排队同步中，完成后将自动刷新…");
             }
             return;
         }
-        if (!silent && resultListener == null) a.toast("正在与 WebDAV 云端双向同步…");
 
         final Context appCtx = a.getApplicationContext() != null ? a.getApplicationContext() : a;
         final WeakReference<MainActivity> weakAct = new WeakReference<>(a);
@@ -1790,11 +1786,9 @@ final class CloudSyncDialog {
             return;
         }
         if (!IN_FLIGHT.compareAndSet(false, true)) {
-            a.toast("正在同步中，请稍候…");
             return;
         }
         final boolean syncSubs = isSyncSubscriptionsEnabled(a);
-        a.toast("正在连接局域网设备双向同步…");
         SYNC_EXEC.execute(
                 () -> {
                     try {
@@ -1854,7 +1848,7 @@ final class CloudSyncDialog {
                 });
     }
 
-    /** Opens the Multi-Device Cloud & LAN Sync configuration dialog. */
+    /** 显示云端连接测试及同步进度，沿用原有回调更新结果 */
     static void show(final MainActivity a, final Runnable onUpdated) {
         if (CmsLibraryScreen.enabled(a)) { CmsAccountScreen.open(a); return; }
         if (a.privateMode) {
@@ -2118,6 +2112,7 @@ final class CloudSyncDialog {
                         mobileTestBtnRef[0].setEnabled(false);
                         mobileTestBtnRef[0].setText("测试中…");
                     }
+                    CmsLoadingDrawable.bind(statusBadge, true);
                     statusBadge.setText("状态：正在检测 WebDAV 连通性与写入目录…");
                     if (!tv) {
                         statusBadge.setTextColor(p.accent);
@@ -2147,6 +2142,7 @@ final class CloudSyncDialog {
                                                     mobileTestBtnRef[0].setEnabled(true);
                                                     mobileTestBtnRef[0].setText("测试连接");
                                                 }
+                                                CmsLoadingDrawable.bind(statusBadge, false);
                                                 statusBadge.setText("状态：" + msg);
                                                 if (!tv) {
                                                     statusBadge.setTextColor(0xFF10B981);
@@ -2177,6 +2173,7 @@ final class CloudSyncDialog {
                                                     mobileTestBtnRef[0].setEnabled(true);
                                                     mobileTestBtnRef[0].setText("测试连接");
                                                 }
+                                                CmsLoadingDrawable.bind(statusBadge, false);
                                                 statusBadge.setText("状态：连接异常 · " + err);
                                                 if (!tv) {
                                                     statusBadge.setTextColor(p.danger);
@@ -2240,6 +2237,7 @@ final class CloudSyncDialog {
                                     mobileSyncBtnRef[0].setEnabled(false);
                                     mobileSyncBtnRef[0].setText("正在连接并双向同步…");
                                 }
+                                CmsLoadingDrawable.bind(statusBadge, true);
                                 statusBadge.setText("状态：正在连接 WebDAV 云端双向同步…");
                                 statusBadge.setTextColor(p.accent);
                                 statusBadge.setBackground(
@@ -2264,6 +2262,7 @@ final class CloudSyncDialog {
                                                 mobileSyncBtnRef[0].setEnabled(true);
                                                 mobileSyncBtnRef[0].setText("保存并立即 WebDAV 云同步");
                                             }
+                                            CmsLoadingDrawable.bind(statusBadge, false);
                                             statusBadge.setText("状态：" + statusSummary(a));
                                             int tone = ok ? 0xFF10B981 : p.danger;
                                             statusBadge.setTextColor(tone);

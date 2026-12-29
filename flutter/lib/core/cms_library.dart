@@ -102,7 +102,7 @@ class CmsLibrary extends ChangeNotifier {
       final config = CmsParser.parseConfig(raw,
           origin: official.configUrl.toString(),
           subscriptionId: 'wj_official_content',
-          defaultName: '玩界内容服务');
+          defaultName: '星汇内容服务');
       if (_disposed) return;
       officialConfig = config;
       _initialized = true;

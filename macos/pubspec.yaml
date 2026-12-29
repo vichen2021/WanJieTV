@@ -1,5 +1,5 @@
 name: marco_movie
-description: Marco Movie cross-platform player for macOS, iOS, iPadOS, Windows, and Android.
+description: 星汇影视 macOS 客户端
 publish_to: "none"
 version: 0.5.35+85
 
@@ -57,6 +57,7 @@ flutter:
     - assets/catpaw/
     - assets/python-host/
     - assets/logo_mark.png
+    - assets/xh_loading.png
     - assets/brand/
     - shaders/GLASSWORK-LICENSE.txt
     - assets/ui-spec/badge-rules.json

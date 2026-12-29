@@ -359,6 +359,11 @@ class PrepareMacosRunnerTests(unittest.TestCase):
             ):
                 self.assertIn(key, ent)
             self.assertTrue((fake_root / "assets" / "logo_mark.png").is_file())
+            sheet = fake_root / "assets" / "xh_loading.png"
+            self.assertEqual(sheet.read_bytes(), (prepare_platform.MOBILE_MARKS / sheet.name).read_bytes())
+            info = (runner / "Info.plist").read_text(encoding="utf-8")
+            self.assertIn("CFBundleDisplayName", info)
+            self.assertEqual(info.count("<string>星汇影视</string>"), 2)
             for brand_png in (
                 "brand-horizontal-dark.png",
                 "brand-horizontal-light.png",
@@ -400,6 +405,22 @@ class PrepareMacosRunnerTests(unittest.TestCase):
             self.assertTrue((runner / "Fonts" / "MarcoDisplay.otf").is_file())
             self.assertEqual(first_plist.count("ATSApplicationFontsPath"), 1)
             self.assertIn("<string>Fonts</string>", first_plist)
+
+    def test_waiting_belongs_to_the_requested_content(self):
+        native = prepare_platform.MACOS_NATIVE_DIR
+        search = (native / "MarcoLiveAndSearchViews.swift").read_text(encoding="utf-8")
+        controls = search.split("private func floatingSearchDeck", 1)[1].split("private func searchUtilityToolbar", 1)
+        self.assertNotIn("XingHuiLoadingView", controls[0])
+        self.assertNotIn("XingHuiLoadingView", controls[1].split("private func ", 1)[0])
+        self.assertIn('XingHuiLoadingView("正在跨片源并行搜索', search)
+        detail = (native / "MarcoDetailAndLibraryViews.swift").read_text(encoding="utf-8")
+        self.assertIn("MarcoDetailEpisodesShimmerSkeleton(", detail)
+        self.assertNotIn("isResolvingLines", detail)
+        self.assertNotIn("正在解析播放线路", detail)
+        self.assertNotIn("同步播放线路中", detail)
+        player = (native / "MarcoNativePlayerView.swift").read_text(encoding="utf-8")
+        self.assertIn("} else if let hint = controller.statusHint", player)
+        self.assertNotIn('controller.statusHint = "正在解析播放地址', player)
 
     def test_native_architecture_feature_contracts(self):
         native_dir = prepare_platform.MACOS_NATIVE_DIR
@@ -453,9 +474,14 @@ class PrepareMacosRunnerTests(unittest.TestCase):
         self.assertIn("MarcoImmersiveBrandWordmark", all_swift["MarcoNativeShellView.swift"])
         self.assertIn("MarcoBrandAssetLoader", all_swift["MarcoNativeShellView.swift"])
         self.assertIn("MarcoBrandSplashHeader", all_swift["MarcoNativeShellView.swift"])
+        self.assertIn('loadBrandPNG(named: "xh_loading")', all_swift["MarcoNativeShellView.swift"])
+        self.assertIn("sweep.duration = 1.6", all_swift["MarcoNativeShellView.swift"])
+        self.assertIn("XingHuiLoadingView(", all_swift["MarcoNativePlayerView.swift"])
+        self.assertIn("ProgressView(value:", all_swift["MarcoAuxiliarySheets.swift"])
         self.assertIn("brand-horizontal-dark", all_swift["MarcoNativeShellView.swift"])
         self.assertIn("brand-horizontal-light", all_swift["MarcoNativeShellView.swift"])
-        self.assertIn('Text(" Movie")', all_swift["MarcoNativeShellView.swift"])
+        self.assertIn('Text("星汇")', all_swift["MarcoNativeShellView.swift"])
+        self.assertIn('Text("影视")', all_swift["MarcoNativeShellView.swift"])
         self.assertIn("MarcoSourcePickerPopover", all_swift["MarcoNativeShellView.swift"])
         self.assertIn("marco_hide_unsupported_sources", all_swift["MarcoNativeShellView.swift"])
         self.assertIn("隐藏受限源", all_swift["MarcoNativeShellView.swift"])

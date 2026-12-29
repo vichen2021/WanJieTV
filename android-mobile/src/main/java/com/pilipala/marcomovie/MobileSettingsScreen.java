@@ -923,10 +923,7 @@ final class MobileSettingsScreen {
                                 "立即刷新订阅源",
                                 lastAuto.isEmpty() ? "立即拉取" : trimCompact(lastAuto, 12),
                                 p.accent,
-                                () -> {
-                                    a.toast("正在后台刷新订阅源…");
-                                    SourceController.runDailyAutoUpdateIfNeeded(a, true);
-                                }),
+                                () -> SourceController.runDailyAutoUpdateIfNeeded(a, true)),
                         "ms-sub-refresh-now"));
         addSection(a, body, "订阅与片源", null, cfgRows);
 
@@ -2042,43 +2039,40 @@ final class MobileSettingsScreen {
                                 loggedDrives > 0 ? ("已登 " + loggedDrives + " 项") : "扫码授权",
                                 () -> AccountPanel.show(a, null)),
                         "ms-netdisk"));
-        driveRows.add(
-                tagged(
-                        MobileSectionGroup.actionRow(
-                                a,
-                                MobileIcons.IC_CLOUD_SYNC,
-                                TINT_TEAL,
-                                "一键同步网盘 Cookie",
-                                readyVaultDrives > 0
-                                        ? ("已就绪 " + readyVaultDrives + " 盘")
-                                        : "同步多仓 / 订阅",
-                                p.accent,
-                                () -> {
-                                    a.toast("正在同步网盘 Cookie 到所有订阅源…");
-                                    NetdiskCookieSync.syncAllSourcesAsync(
-                                            a,
-                                            true,
-                                            report -> {
-                                                if (report == null) {
-                                                    a.toast("同步失败，请稍后重试");
-                                                } else if (report.driveCount <= 0) {
-                                                    a.toast("尚未配置可同步的网盘凭据，请先进入我的云盘登录");
-                                                } else {
-                                                    a.toast(
-                                                            "已同步 "
-                                                                    + report.driveCount
-                                                                    + " 个网盘至 "
-                                                                    + Math.max(
-                                                                            1,
-                                                                            report.subscriptionCount)
-                                                                    + " 个订阅 / "
-                                                                    + report.siteCount
-                                                                    + " 个站点");
-                                                }
-                                                reloadPreservingScroll(shell, sv);
-                                            });
-                                }),
-                        "ms-netdisk-sync-all"));
+        LinearLayout syncRow = MobileSectionGroup.actionRow(
+                a, MobileIcons.IC_CLOUD_SYNC, TINT_TEAL, "一键同步网盘 Cookie",
+                readyVaultDrives > 0 ? ("已就绪 " + readyVaultDrives + " 盘") : "同步多仓 / 订阅",
+                p.accent, null);
+        syncRow.setOnClickListener(v -> {
+            syncRow.setEnabled(false);
+            BrandLogoLoaderView spinner = new BrandLogoLoaderView(a);
+            syncRow.addView(spinner, new LinearLayout.LayoutParams(a.dp(24), a.dp(24)));
+            NetdiskCookieSync.syncAllSourcesAsync(
+                    a,
+                    true,
+                    report -> {
+                        syncRow.removeView(spinner);
+                        syncRow.setEnabled(true);
+                        if (report == null) {
+                            a.toast("同步失败，请稍后重试");
+                        } else if (report.driveCount <= 0) {
+                            a.toast("尚未配置可同步的网盘凭据，请先进入我的云盘登录");
+                        } else {
+                            a.toast(
+                                    "已同步 "
+                                            + report.driveCount
+                                            + " 个网盘至 "
+                                            + Math.max(
+                                                    1,
+                                                    report.subscriptionCount)
+                                            + " 个订阅 / "
+                                            + report.siteCount
+                                            + " 个站点");
+                        }
+                        reloadPreservingScroll(shell, sv);
+                    });
+        });
+        driveRows.add(tagged(syncRow, "ms-netdisk-sync-all"));
         driveRows.add(
                 tagged(
                         MobileSectionGroup.navRow(
@@ -3401,18 +3395,18 @@ final class MobileSettingsScreen {
 
         LinearLayout footerRow = a.row();
         footerRow.setGravity(Gravity.CENTER_VERTICAL);
-        TextView testBtn =
-                buildSheetActionPill(
-                        a,
-                        p,
-                        "测试连接",
-                        false,
-                        () -> {
-                            persist.run();
-                            if (!persistOk.get()) return;
-                            a.toast("正在测试 AI 模型连通性…");
-                            AiAssistantService.testConnectionAsync(a, a::toast);
-                        });
+        TextView testBtn = buildSheetActionPill(a, p, "测试连接", false, null);
+        testBtn.setOnClickListener(v -> {
+            persist.run();
+            if (!persistOk.get()) return;
+            testBtn.setEnabled(false);
+            CmsLoadingDrawable.bind(testBtn, true);
+            AiAssistantService.testConnectionAsync(a, result -> {
+                CmsLoadingDrawable.bind(testBtn, false);
+                testBtn.setEnabled(true);
+                a.toast(result);
+            });
+        });
         TextView saveBtn =
                 buildSheetActionPill(
                         a,
@@ -3693,17 +3687,18 @@ final class MobileSettingsScreen {
                 formField(
                         a, box, "弹幕 API 根地址 (兼容 /api/v2/search/episodes)", "https://…", "", false);
 
-        Runnable onBenchmark =
-                () -> {
-                    a.toast("正在并发测速全部弹幕源…");
-                    OnlineSubtitleDanmakuService.benchmarkDanmakuSourcesAsync(
-                            a,
-                            sorted -> {
-                                if (hRef[0] != null) hRef[0].dismiss();
-                                a.toast("已按响应延迟从快到慢完成自动排序");
-                                reloadPreservingScroll(shell, sv);
-                            });
-                };
+        TextView benchmark = buildSheetActionPill(a, p, "一键测速排序", false, null);
+        benchmark.setOnClickListener(v -> {
+            benchmark.setEnabled(false);
+            CmsLoadingDrawable.bind(benchmark, true);
+            OnlineSubtitleDanmakuService.benchmarkDanmakuSourcesAsync(a, sorted -> {
+                CmsLoadingDrawable.bind(benchmark, false);
+                benchmark.setEnabled(true);
+                if (hRef[0] != null) hRef[0].dismiss();
+                a.toast("已按响应延迟从快到慢完成自动排序");
+                reloadPreservingScroll(shell, sv);
+            });
+        });
         Runnable onAdd =
                 () -> {
                     String u =
@@ -3735,7 +3730,7 @@ final class MobileSettingsScreen {
         footerRow.setGravity(Gravity.CENTER_VERTICAL);
         LinearLayout.LayoutParams blp = new LinearLayout.LayoutParams(0, a.dp(44), 1f);
         blp.rightMargin = a.dp(8);
-        footerRow.addView(buildSheetActionPill(a, p, "一键测速排序", false, onBenchmark), blp);
+        footerRow.addView(benchmark, blp);
         footerRow.addView(
                 buildSheetActionPill(a, p, "添加弹幕源", true, onAdd),
                 new LinearLayout.LayoutParams(0, a.dp(44), 1.2f));
@@ -4266,6 +4261,7 @@ final class MobileSettingsScreen {
                 "ms-tmdb-key");
     }
 
+    /** 测试个人服务连接，结束后恢复结果文字 */
     private static void showTmdbPersonalApi(MobileRootShell shell, ScrollView sv, boolean saved) {
         final MainActivity a = shell.a;
         final MobileTheme.Palette p = MobileTheme.of(a);
@@ -4342,6 +4338,7 @@ final class MobileSettingsScreen {
                             }
                             testStatus.setVisibility(View.VISIBLE);
                             testStatus.setTextColor(p.textSecondary);
+                            CmsLoadingDrawable.bind(testStatus, true);
                             testStatus.setText("正在测试连接…");
                             final int ticket = a.generation;
                             a.worker.execute(
@@ -4356,6 +4353,7 @@ final class MobileSettingsScreen {
                                                     if (a.isFinishing() || ticket != a.generation) {
                                                         return;
                                                     }
+                                                    CmsLoadingDrawable.bind(testStatus, false);
                                                     testStatus.setVisibility(View.VISIBLE);
                                                     if (err == null) {
                                                         testStatus.setTextColor(p.success);

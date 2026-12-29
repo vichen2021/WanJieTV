@@ -106,6 +106,102 @@ public final class TvPlaybackMultiSourceChecks {
                         && !Cms.isProductPlayRequest(new java.net.URL(api + "?ac=detail&ids=1"))
                         && !Cms.isProductPlayRequest(new java.net.URL(thirdParty.api + "?ac=play&url=co_1")),
                 "仅官方分集解析请求使用单次等待窗口");
+        // 低速时每秒都有数据，HTTP 不会读超时，起播仍应在前台等待上限后转到同一集。
+        PlaybackOutputState wait = new PlaybackOutputState(15, false, true);
+        wait.onSurfaceAttached(1, true, 0);
+        for (int second = 0; second < 15; second++) {
+            wait.onBufferingChanged(true, second * 1000L);
+            check(!wait.mediaWaitExpired(second * 1000L), "不应提前中断仍在缓冲的 4K");
+        }
+        check(wait.mediaWaitExpired(15000), "持续低速启动有明确的等待上限");
+        wait.onForegroundChanged(false, 15001);
+        wait.onForegroundChanged(true, 48000);
+        check(!wait.mediaWaitExpired(48000), "切到后台不累计等待时长");
+        wait.onSurfaceDestroyed(49000);
+        wait.onSurfaceAttached(2, true, 68000);
+        check(!wait.mediaWaitExpired(68000), "画面被销毁期间不计入连续缓冲");
+        wait.onBufferingChanged(false, 68002);
+        wait.onDecoderPrepared(68002, true);
+        check(!wait.mediaWaitExpired(92000), "已就绪且未缓冲的黑屏交由原解码恢复");
+        wait.onFirstFrameRendered(2, 500);
+        wait.onBufferingChanged(true, 93000);
+        check(!wait.mediaWaitExpired(93000) && wait.mediaWaitExpired(108000),
+                "首帧后持续缓冲也有恢复路径");
+        wait.onPlayStateChanged(false, false, 108001);
+        check(!wait.mediaWaitExpired(140000), "暂停时不自动换线");
+        wait.onPlayStateChanged(true, true, 140001);
+        wait.onBufferingChanged(false, 140002);
+        check(!wait.mediaWaitExpired(160000), "缓冲恢复后撤销旧超时");
+
+        wait.onBufferingChanged(true, 161000);
+        check(!wait.mediaWaitExpired(161000), "流畅播放后重新开始计算缓冲时间");
+        wait.onBufferingChanged(false, 169000);
+        wait.onBufferingChanged(true, 170000);
+        check(!wait.mediaWaitExpired(177999) && wait.mediaWaitExpired(178000),
+                "反复播放一秒又卡住时，8 秒等待减 1 秒流畅再加 8 秒等待应换线");
+        wait.onBufferingChanged(false, 178000);
+        wait.onBufferingChanged(true, 198000);
+        check(!wait.mediaWaitExpired(212999), "恢复流畅播放后不会累加历史卡顿");
+        wait.onBufferingChanged(false, 212999);
+        wait.onPlayStateChanged(false, false, 213000);
+        wait.onPlayStateChanged(true, true, 214000);
+        wait.onBufferingChanged(true, 214100);
+        check(!wait.mediaWaitExpired(214100) && !wait.mediaWaitExpired(229099),
+                "暂停清除间歇缓冲，继续播放不立即触发换线");
+        wait.onSurfaceAttached(0, false, 229100);
+        wait.onSurfaceAttached(3, true, 251000);
+        check(!wait.mediaWaitExpired(251000), "失效的画面不累计等待");
+
+        Cms.Video series = new Cms.Video();
+        for (String name : new String[]{"CO4K", "co_egg", "covip", "co"}) {
+            Cms.Line candidate = new Cms.Line();
+            candidate.name = name;
+            for (int number = 1; number <= 2; number++) {
+                Cms.Episode part = new Cms.Episode();
+                part.name = String.valueOf(number);
+                part.url = name + "_" + number;
+                candidate.episodes.add(part);
+            }
+            series.lines.add(candidate);
+        }
+        Cms.Line current = series.lines.get(0);
+        Cms.Episode part = current.episodes.get(1);
+        for (String expected : new String[]{"covip", "co"}) {
+            PlaybackController.FreshOriginalTarget next =
+                    PlaybackController.nextLineAfterPlaybackFailure(site, series, current, part,
+                            MediaOptions.episode(site, part, new org.json.JSONObject().put("url", "https://example.org/show.m3u8")), true);
+            check(next != null && expected.equals(next.line.name) && "2".equals(next.episode.name),
+                    "咖啡超时换线只找同集正片，不落到花絮");
+            current = next.line;
+            part = next.episode;
+        }
+        check(PlaybackController.nextLineAfterPlaybackFailure(site, series, current, part,
+                MediaOptions.episode(site, part, new org.json.JSONObject().put("url", "https://example.org/show.m3u8")), true) == null,
+                "所有正片线路已尝试后不来回循环");
+        Cms.Line independent = new Cms.Line();
+        independent.name = "jsm3u8";
+        for (int number = 1; number <= 2; number++) {
+            Cms.Episode regular = new Cms.Episode();
+            regular.name = "第0" + number + "集";
+            regular.url = "https://example.org/show-" + number + ".m3u8";
+            independent.episodes.add(regular);
+        }
+        series.lines.add(independent);
+        Cms.Line firstLine = series.lines.get(0);
+        Cms.Episode firstPart = firstLine.episodes.get(1);
+        Cms.Episode source = MediaOptions.episode(site, firstPart,
+                new org.json.JSONObject().put("url", "https://example.org/slow.m3u8"));
+        PlaybackController.FreshOriginalTarget alternative = PlaybackController.nextLineAfterPlaybackFailure(
+                site, series, firstLine, firstPart, source, true);
+        check(alternative != null && alternative.line == independent && "第02集".equals(alternative.episode.name),
+                "咖啡网络超时优先切到其他来源的同集正片");
+        alternative = PlaybackController.nextLineAfterPlaybackFailure(site, series, firstLine, firstPart, source, false);
+        check(alternative != null && "covip".equals(alternative.line.name),
+                "非网络超时仍先按原始线路顺序降清晰度");
+        alternative = PlaybackController.nextLineAfterPlaybackFailure(
+                thirdParty, series, firstLine, firstPart, source, true);
+        check(alternative != null && "covip".equals(alternative.line.name),
+                "同名第三方线路保持原优先级");
         Cms.setProductGateway("");
     }
 
@@ -5212,13 +5308,30 @@ public final class TvPlaybackMultiSourceChecks {
             line.episodes.add(episode);
             video.lines.add(line);
         }
+        // 同一片单中正片和花絮都可能叫“第1集”，自动恢复不得播放另一类内容。
+        Cms.Video coffee = new Cms.Video();
+        for (String code : new String[]{"co", "co_egg"}) {
+            Cms.Line group = new Cms.Line();
+            group.name = code;
+            Cms.Episode part = new Cms.Episode();
+            part.name = "1";
+            part.url = "co_" + coffee.lines.size();
+            group.episodes.add(part);
+            coffee.lines.add(group);
+        }
+        for (Cms.Line group : coffee.lines) {
+            Cms.Episode part = group.episodes.get(0);
+            check(PlaybackController.nextLineAfterPlaybackFailure(site, coffee, group, part,
+                    PlaybackController.pluginEpisode(site, part, response), false) == null,
+                    "咖啡正片和花絮不得互相替代");
+        }
         Cms.Line line = video.lines.get(0);
         Cms.Episode catalog = line.episodes.get(0);
         for (int hop = 0; hop < 3; hop++) {
             resolved = PlaybackController.pluginEpisode(site, catalog, response);
             PlaybackController.FreshOriginalTarget next =
                     PlaybackController.nextLineAfterPlaybackFailure(
-                            site, video, line, catalog, resolved);
+                            site, video, line, catalog, resolved, false);
             check(
                     next != null
                             && next.line == video.lines.get(hop + 1)
@@ -5236,7 +5349,7 @@ public final class TvPlaybackMultiSourceChecks {
         resolved = PlaybackController.pluginEpisode(site, catalog, response);
         check(
                 PlaybackController.nextLineAfterPlaybackFailure(
-                                site, video, line, catalog, resolved)
+                                site, video, line, catalog, resolved, false)
                         == null,
                 "all dead links stop after three hops, even when each detail refresh recreates episodes");
         Cms.Episode selectedAgain = line.episodes.get(0);
@@ -5247,7 +5360,7 @@ public final class TvPlaybackMultiSourceChecks {
         resolved = PlaybackController.pluginEpisode(site, selectedAgain, response);
         PlaybackController.FreshOriginalTarget retry =
                 PlaybackController.nextLineAfterPlaybackFailure(
-                        site, video, line, selectedAgain, resolved);
+                        site, video, line, selectedAgain, resolved, false);
         check(
                 retry != null
                         && retry.episode.media.getInt("_lineHopCount") == 1

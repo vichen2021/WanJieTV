@@ -200,6 +200,9 @@ class PrepareWindowsRunnerTests(unittest.TestCase):
             fake_root = Path(tmp) / "flutter"
             win_runner = fake_root / "windows" / "runner"
             (win_runner / "resources").mkdir(parents=True, exist_ok=True)
+            (win_runner / "Runner.rc").write_text(
+                'VALUE "ProductName", "marco_movie"\nVALUE "FileDescription", "marco_movie"', encoding="utf-8"
+            )
             (win_runner / "main.cpp").write_text(SAMPLE_MAIN_CPP, encoding="utf-8")
             (win_runner / "win32_window.h").write_text(SAMPLE_W32_H, encoding="utf-8")
             (win_runner / "win32_window.cpp").write_text(SAMPLE_W32_CPP, encoding="utf-8")
@@ -218,6 +221,12 @@ class PrepareWindowsRunnerTests(unittest.TestCase):
                 first_cpp = (win_runner / "flutter_window.cpp").read_text(encoding="utf-8")
                 first_cmake = (win_runner / "CMakeLists.txt").read_text(encoding="utf-8")
 
+                self.assertIn('window.Create(L"星汇影视"', first_main)
+                self.assertIn('L"星汇影视"', first_cpp)
+                self.assertEqual(first_cmake.count('/utf-8'), 1)
+                self.assertEqual((win_runner / "Runner.rc").read_text(encoding="utf-8").count('星汇影视'), 2)
+                sheet = fake_root / "assets/xh_loading.png"
+                self.assertEqual(sheet.read_bytes(), (prepare_platform.MOBILE_MARKS / sheet.name).read_bytes())
                 # Second and third passes must be strictly idempotent
                 self._run_windows_patch(fake_root)
                 self._run_windows_patch(fake_root)

@@ -15,6 +15,7 @@ import 'package:marco_movie/ui/ios_filter_sheet.dart';
 import 'package:marco_movie/ui/ios_liquid_glass.dart';
 import 'package:marco_movie/ui/ios_press_slide_menu.dart';
 import 'package:shared_preferences/shared_preferences.dart';
+import 'fixtures/netdisk_sync.dart';
 
 class _AuditCmsClient extends CmsClient {
   _AuditCmsClient({required this.detailVideo})
@@ -346,6 +347,7 @@ void main() {
     testWidgets(
       'iOS Subscription Manager uses 添加订阅 header and confirms before deleting a subscription',
       (tester) async {
+        mockNetdiskSync();
         IosLiquidGlassBridge.setAvailableForTest(false);
         tester.view.physicalSize = const Size(390, 844);
         tester.view.devicePixelRatio = 1;

@@ -95,6 +95,7 @@ final class NetdiskQrBubble {
         PopupWindow popup;
         LinearLayout card;
         ImageView qrView;
+        BrandLogoLoaderView qrWait;
         TextView titleView;
         TextView statusView;
         Button refreshBtn;
@@ -111,6 +112,12 @@ final class NetdiskQrBubble {
         boolean closing;
         Runnable pollTask;
         RemoteInputServer lanInputServer;
+
+        /** 刷新时在原二维码方框内等待，不让过期二维码与动画同时出现 */
+        void showQrWait(boolean pending) {
+            qrView.setVisibility(pending ? View.INVISIBLE : View.VISIBLE);
+            qrWait.setVisibility(pending ? View.VISIBLE : View.GONE);
+        }
 
         ActiveSession(
                 MainActivity a,
@@ -292,6 +299,7 @@ final class NetdiskQrBubble {
         arm(a, anchor, driveKey, driveLabel, null, onLoginSuccess);
     }
 
+    /** 关联二维码与请求来源，扫码结果由气泡承载 */
     static void arm(
             MainActivity a,
             View anchor,
@@ -306,9 +314,6 @@ final class NetdiskQrBubble {
                 new ActiveSession(a, anchor, driveKey, driveLabel, baseline, onLoginSuccess);
         active = session;
         bindSource(a, source);
-        if (!session.driveKey.isEmpty()) {
-            a.toast("正在获取 " + session.driveLabel + " 二维码…");
-        }
         startPolling(session);
     }
 
@@ -411,6 +416,8 @@ final class NetdiskQrBubble {
     }
 
     /**
+     * 接收结构化二维码结果，恢复扫码说明并结束刷新状态
+     *
      * Called by {@link SourceController} when a structured JSON action returns {@code
      * type:"qrcode"} while a netdisk button is armed.
      */
@@ -435,8 +442,9 @@ final class NetdiskQrBubble {
         if (session.titleView != null && title != null && !title.isEmpty()) {
             session.titleView.setText(title);
         }
-        if (session.statusView != null && msg != null && !msg.isEmpty()) {
-            session.statusView.setText(msg);
+        if (session.statusView != null) {
+            session.showQrWait(false);
+            session.statusView.setText(msg == null || msg.isEmpty() ? "请使用手机扫码" : msg);
         }
         if (msg != null && !msg.isEmpty()) {
             session.lastCapturedStatus = msg;
@@ -494,6 +502,7 @@ final class NetdiskQrBubble {
         return attachLanCookieServerToSession(a, anchor, session);
     }
 
+    /** 绑定局域网扫码服务，更新扫码气泡中的操作提示 */
     private static boolean attachLanCookieServerToSession(
             final MainActivity a, final View anchor, final ActiveSession session) {
         if (a == null || anchor == null || session == null || a.isFinishing()) return false;
@@ -545,6 +554,7 @@ final class NetdiskQrBubble {
             if (session.popup == null || !session.popup.isShowing()) {
                 showBubbleWindow(a, anchor, session, hint);
             } else if (session.statusView != null) {
+                session.showQrWait(false);
                 session.statusView.setText(hint);
             }
             if (session.qrView != null) {
@@ -561,6 +571,7 @@ final class NetdiskQrBubble {
         }
     }
 
+    /** 把插件窗口中的二维码与状态同步到电视扫码气泡 */
     static void syncCapturedWindow(MainActivity a, ViewGroup decor) {
         ActiveSession session = active;
         if (session == null || session.closing || session.completed) return;
@@ -579,6 +590,7 @@ final class NetdiskQrBubble {
             session.sourceQrRef = new WeakReference<>(srcImg);
             Drawable d = srcImg.getDrawable();
             if (d != null && session.qrView != null) {
+                session.showQrWait(false);
                 Bitmap copy = extractBitmapSafe(d);
                 if (copy != null) {
                     session.qrView.setImageBitmap(copy);
@@ -594,6 +606,7 @@ final class NetdiskQrBubble {
         if (!status.isEmpty()) {
             session.lastCapturedStatus = status;
             if (session.statusView != null && !status.contentEquals(session.statusView.getText())) {
+                session.showQrWait(false);
                 session.statusView.setText(status);
             }
             if (isSuccessStatusText(status) && session.confirmationAt == 0L) {
@@ -711,6 +724,7 @@ final class NetdiskQrBubble {
         }
     }
 
+    /** 扫码成功后结束等待并展示确认状态 */
     private static void completeWithSuccess(final ActiveSession session, boolean directEntry) {
         if (session == null || session.completed || session.closing) return;
         session.completed = true;
@@ -728,6 +742,7 @@ final class NetdiskQrBubble {
         final MainActivity a = session.activityRef.get();
         if (a != null && !a.isFinishing()) {
             if (session.statusView != null) {
+                session.showQrWait(false);
                 session.statusView.setText("✓ 扫码成功");
                 session.statusView.setTextColor(0xff34d399);
             }
@@ -892,6 +907,7 @@ final class NetdiskQrBubble {
         }
     }
 
+    /** 展示扫码气泡，刷新二维码期间保留原有遥控器操作 */
     private static void showBubbleWindow(
             final MainActivity a,
             final View anchor,
@@ -971,7 +987,14 @@ final class NetdiskQrBubble {
         qrIv.setBackground(qrFrame);
         int qrInnerPad = a.dp(5);
         qrIv.setPadding(qrInnerPad, qrInnerPad, qrInnerPad, qrInnerPad);
-        card.addView(qrIv, new LinearLayout.LayoutParams(qrSize, qrSize));
+        FrameLayout qrSlot = new FrameLayout(a);
+        qrSlot.addView(qrIv, new FrameLayout.LayoutParams(-1, -1));
+        BrandLogoLoaderView qrWait = new BrandLogoLoaderView(a);
+        qrWait.setVisibility(View.GONE);
+        qrWait.setContentDescription("正在刷新二维码");
+        int waitSize = Math.min(qrSize, a.dp(BrandLogoLoaderView.SIZE_DP));
+        qrSlot.addView(qrWait, new FrameLayout.LayoutParams(waitSize, waitSize, Gravity.CENTER));
+        card.addView(qrSlot, new LinearLayout.LayoutParams(qrSize, qrSize));
         LinearLayout.LayoutParams captionLp = new LinearLayout.LayoutParams(qrSize, captionHeight);
         captionLp.topMargin = captionGap;
         card.addView(statusTv, captionLp);
@@ -986,8 +1009,8 @@ final class NetdiskQrBubble {
                                             ? session.sourceRefreshRef.get()
                                             : null;
                             if (src != null && src.isAttachedToWindow()) {
+                                session.showQrWait(true);
                                 src.performClick();
-                                statusTv.setText("正在刷新二维码…");
                             }
                         });
         refreshBtn.setVisibility(View.GONE);
@@ -1022,8 +1045,8 @@ final class NetdiskQrBubble {
                                         ? session.sourceRefreshRef.get()
                                         : null;
                         if (src != null && src.isAttachedToWindow()) {
+                            session.showQrWait(true);
                             src.performClick();
-                            statusTv.setText("正在刷新二维码…");
                         } else {
                             session.userCancelled = true;
                             dismissActive(true);
@@ -1054,6 +1077,7 @@ final class NetdiskQrBubble {
         session.popup = pop;
         session.card = card;
         session.qrView = qrIv;
+        session.qrWait = qrWait;
         session.titleView = titleTv;
         session.statusView = statusTv;
         session.refreshBtn = refreshBtn;

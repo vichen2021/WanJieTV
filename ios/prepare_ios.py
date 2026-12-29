@@ -84,23 +84,13 @@ PUBLIC_QUICKJS_HEADERS = (
     "quickjs-libc.h",
 )
 
-APP_ICON_CANDIDATES = (
-    REPO_ROOT / "flutter" / "brand" / "ios" / "1024.png",
-    REPO_ROOT / "docs" / "images" / "app-icon-512.png",
-)
-
-LOGO_MARK_CANDIDATES = (
-    REPO_ROOT / "android-tv" / "src" / "main" / "res" / "drawable-nodpi" / "logo_mark.png",
-    REPO_ROOT / "android-mobile" / "src" / "main" / "res" / "drawable-nodpi" / "logo_mark.png",
-)
-
-BRAND_HORIZONTAL_DARK_CANDIDATES = (
-    REPO_ROOT / "docs" / "images" / "brand-horizontal-dark.png",
-)
-
-BRAND_HORIZONTAL_LIGHT_CANDIDATES = (
-    REPO_ROOT / "docs" / "images" / "brand-horizontal-light.png",
-)
+# iOS、桌面与鸿蒙使用同一份星汇定稿，工程再生成时也保留透明星形和深浅色字标。
+BRAND_DIR = REPO_ROOT / "shared" / "brand"
+MOBILE_MARKS = REPO_ROOT / "android-mobile" / "src" / "product" / "res" / "drawable-nodpi"
+APP_ICON_CANDIDATES = (REPO_ROOT / "flutter" / "brand" / "ios" / "1024.png",)
+LOGO_MARK_CANDIDATES = (MOBILE_MARKS / "logo_mark.png",)
+BRAND_HORIZONTAL_DARK_CANDIDATES = (BRAND_DIR / "brand-horizontal-dark.png",)
+BRAND_HORIZONTAL_LIGHT_CANDIDATES = (BRAND_DIR / "brand-horizontal-light.png",)
 
 RUNNER_DIR = IOS_DIR / "RunnerProject"
 XCODEPROJ_DIR = RUNNER_DIR / "MarcoMovieIOS.xcodeproj"
@@ -5479,6 +5469,7 @@ def resolve_brand_horizontal_light_png(
 
 
 def generate_ios_xcassets(assets_dir: Path = ASSETS_DIR) -> None:
+    """打包星汇启动图、桌面图标、横版字标及加载动画帧图"""
     app_icon_src = resolve_app_icon_png()
     logo_mark_src = resolve_logo_mark_png()
     brand_dark_src = resolve_brand_horizontal_dark_png()
@@ -5492,6 +5483,15 @@ def generate_ios_xcassets(assets_dir: Path = ASSETS_DIR) -> None:
 
     assets_dir.mkdir(parents=True, exist_ok=True)
     _write_json(assets_dir / "Contents.json", {"info": {"author": "xcode", "version": 1}})
+
+    # 帧图按像素裁切，所有设备共享同一张原图，避免解码 80 份大图。
+    loading_dir = assets_dir / "XingHuiLoading.imageset"
+    loading_dir.mkdir(parents=True, exist_ok=True)
+    shutil.copyfile(MOBILE_MARKS / "xh_loading.png", loading_dir / "xh_loading.png")
+    _write_json(loading_dir / "Contents.json", {
+        "images": [{"filename": "xh_loading.png", "idiom": "universal", "scale": "1x"}],
+        "info": {"author": "xcode", "version": 1},
+    })
 
     # 1. AppIcon.appiconset (all iPhone + iPad + App Store 1024px opaque RGB slots)
     appicon_dir = assets_dir / "AppIcon.appiconset"
@@ -5536,7 +5536,7 @@ def generate_ios_xcassets(assets_dir: Path = ASSETS_DIR) -> None:
         {"images": brand_images, "info": {"author": "xcode", "version": 1}},
     )
 
-    # 3. BrandHorizontalDark.imageset (light wordmark + 3D film ribbon for DARK backgrounds)
+    # 3. BrandHorizontalDark.imageset (light wordmark + silver star for DARK backgrounds)
     horizontal_specs: tuple[tuple[int, int, int], ...] = (
         (1, 184, 40),
         (2, 368, 80),
@@ -5558,7 +5558,7 @@ def generate_ios_xcassets(assets_dir: Path = ASSETS_DIR) -> None:
         {"images": brand_dark_images, "info": {"author": "xcode", "version": 1}},
     )
 
-    # 4. BrandHorizontalLight.imageset (dark wordmark + 3D film ribbon for LIGHT backgrounds)
+    # 4. BrandHorizontalLight.imageset (dark wordmark + silver star for LIGHT backgrounds)
     brand_light_dir = assets_dir / "BrandHorizontalLight.imageset"
     brand_light_dir.mkdir(parents=True, exist_ok=True)
     brand_light_images: list[dict[str, str]] = []
@@ -5679,11 +5679,11 @@ def generate_info_plist(min_ios: str = DEFAULT_MIN_IOS, runner_dir: Path = RUNNE
     info = {
         "CFBundleDevelopmentRegion": "zh_CN",
         "CFBundleAllowMixedLocalizations": True,
-        "CFBundleDisplayName": "Marco Movie",
+        "CFBundleDisplayName": "星汇影视",
         "CFBundleExecutable": "MarcoMovieIOS",
         "CFBundleIdentifier": BUNDLE_IDENTIFIER,
         "CFBundleInfoDictionaryVersion": "6.0",
-        "CFBundleName": "MarcoMovieIOS",
+        "CFBundleName": "星汇影视",
         "CFBundlePackageType": "APPL",
         "CFBundleShortVersionString": "$(MARKETING_VERSION)",
         "CFBundleVersion": "$(CURRENT_PROJECT_VERSION)",

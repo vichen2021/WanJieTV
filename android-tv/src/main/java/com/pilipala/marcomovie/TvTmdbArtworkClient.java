@@ -1747,6 +1747,7 @@ final class TvTmdbArtworkClient {
         showSettingsDialog(a, null);
     }
 
+    /** 展示海报设置和网络连通性测试状态 */
     static void showSettingsDialog(final MainActivity a, final Runnable onSaved) {
         if (a == null || a.isFinishing()) return;
         LinearLayout body = a.vertical();
@@ -1814,9 +1815,9 @@ final class TvTmdbArtworkClient {
                                 testStatus.setVisibility(View.VISIBLE);
                                 return;
                             }
-                            testStatus.setText("正在通过 DoH / 网络测试 TMDB 连通性…");
-                            testStatus.setTextColor(0xff93c5fd);
-                            testStatus.setVisibility(View.VISIBLE);
+                            Button target = body.findViewWithTag("tmdb-test-conn");
+                            BrandLogoLoaderView.setInline(target, true);
+                            testStatus.setVisibility(View.GONE);
                             final int gen = a.generation;
                             String base = ap.isEmpty() ? DEFAULT_API_BASE : ap;
                             boolean bearer = isBearerToken(k);
@@ -1837,6 +1838,7 @@ final class TvTmdbArtworkClient {
                                                 () -> {
                                                     if (a.isFinishing() || gen != a.generation)
                                                         return;
+                                                    BrandLogoLoaderView.setInline(target, false);
                                                     testStatus.setText(
                                                             ok
                                                                     ? "✓ 连接成功！TMDB 配置接口响应正常"

@@ -16,7 +16,12 @@ import java.util.*;
 import java.util.concurrent.*;
 
 /** Independent first native build. No original APK code or artwork is embedded. */
-public final class MainActivity extends Activity {
+public final class MainActivity extends Activity implements com.pilipala.wjcms.CmsLoadingHost {
+    /** 共享账号、片库和版本面板复用手机端等待状态 */
+    @Override public void showLoading(TextView label) {
+        CmsLoadingDrawable.bind(label, true);
+    }
+
     static final int WHITE = 0xfff5f5f7, MUTED = 0xffa1a1aa, DARK = 0xff101013;
     final Handler ui = new Handler(Looper.getMainLooper());
     int cloudFilePlaySequence;

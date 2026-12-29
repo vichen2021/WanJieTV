@@ -2904,12 +2904,12 @@ class CmsParser {
   }) decodeBackupPayload(String rawBackup) {
     final decoded = jsonDecode(stripJsonComments(rawBackup));
     if (decoded is! Map<String, dynamic>) {
-      throw const FormatException('不是有效的 Marco Movie 备份文件');
+      throw const FormatException('不是有效的 星汇影视 备份文件');
     }
     final isAndroidFormat = decoded['format'] == 'MarcoMovie-1';
     final isFlutterSchema = decoded['schema'] == 'marco-movie-backup';
     if (!isAndroidFormat && !isFlutterSchema) {
-      throw const FormatException('不是有效的 Marco Movie 备份文件');
+      throw const FormatException('不是有效的 星汇影视 备份文件');
     }
     final origin = (decoded['origin'] ?? '').toString().trim();
     final rawCfgField = decoded['config'];

@@ -1181,7 +1181,7 @@ public final class NetdiskWebAuthViewController: UIViewController,
         }
         if !panAuthTriggered {
             panAuthTriggered = true
-            hintLabel.text = "已获取百度授权，正在同步网盘会话…"
+            hintLabel.text = "已获取百度授权"
             webView.customUserAgent = Self.desktopSafariUA
             if let authUrl = URL(string: "https://passport.baidu.com/v3/login/api/auth?return_type=3&tpl=netdisk&u=https%3A%2F%2Fpan.baidu.com%2Fdisk%2Fhome") {
                 webView.load(URLRequest(url: authUrl))

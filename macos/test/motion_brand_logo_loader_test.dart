@@ -4,58 +4,65 @@ import 'package:flutter/material.dart';
 import 'package:flutter_test/flutter_test.dart';
 import 'package:marco_movie/core/ohos_runtime.dart';
 import 'package:marco_movie/ui/motion/brand_logo_loader.dart';
-import 'package:marco_movie/ui/motion/motion_tokens.dart';
+import 'package:flutter/rendering.dart';
 
 void main() {
   tearDown(() {
     OhosRuntime.resetForTesting();
   });
 
-  test('BrandRibbonGeometry curves match 1.6s trace+sheen and reduce-motion [0.72, 1.0] alpha',
-      () {
-    // Ribbon M silhouette fits cleanly inside its bounding box.
-    final path = BrandRibbonGeometry.buildRibbonPath(const Size(100, 100));
-    final bounds = path.getBounds();
-    expect(bounds.left, greaterThan(4));
-    expect(bounds.right, lessThan(96));
-    expect(bounds.top, greaterThan(15));
-    expect(bounds.bottom, lessThan(80));
+  testWidgets('银光掠影按原速循环，在减少动态效果时静止', (tester) async {
+    final key = GlobalKey();
+    Widget sample(bool reduced) => Directionality(
+          textDirection: TextDirection.ltr,
+          child: Center(
+            child: RepaintBoundary(
+              key: key,
+              child: BrandLogoLoader(
+                size: 48,
+                reduceMotionOverride: reduced,
+                semanticsLabel: '正在获取片源',
+              ),
+            ),
+          ),
+        );
+    await tester.pumpWidget(const SizedBox.shrink());
+    await tester.runAsync(() async {
+      await precacheImage(const ExactAssetImage('assets/xh_loading.png'),
+          tester.element(find.byType(SizedBox)));
+    });
 
-    // Normal mode: first half stroke trace, second half metallic sheen.
-    expect(BrandRibbonGeometry.computeStrokeFraction(0.0, false), 0.0);
-    expect(
-      BrandRibbonGeometry.computeStrokeFraction(0.28, false),
-      inInclusiveRange(0.45, 0.55),
-    );
-    expect(BrandRibbonGeometry.computeStrokeFraction(0.56, false), 1.0);
-    expect(BrandRibbonGeometry.computeStrokeFraction(0.95, false), 1.0);
-
-    expect(BrandRibbonGeometry.computeSheenProgress(0.20, false), lessThan(0.0));
-    expect(
-      BrandRibbonGeometry.computeSheenProgress(0.69, false),
-      inInclusiveRange(0.45, 0.55),
-    );
-    expect(BrandRibbonGeometry.computeSheenProgress(0.95, false), lessThan(0.0));
-
-    // Reduce-motion: static full ribbon + calm breathing opacity in [0.72, 1.0].
-    for (int i = 0; i <= 100; i++) {
-      final p = i / 100.0;
-      expect(BrandRibbonGeometry.computeStrokeFraction(p, true), 1.0);
-      expect(BrandRibbonGeometry.computeSheenProgress(p, true), lessThan(0.0));
-      final alpha = BrandRibbonGeometry.computeRibbonAlpha(p, true);
-      expect(
-        alpha,
-        inInclusiveRange(
-          MotionTokens.reduceMotionLogoMinAlpha - 1e-6,
-          MotionTokens.reduceMotionLogoMaxAlpha + 1e-6,
-        ),
-      );
+    Future<List<int>> pixels() async {
+      final result = await tester.runAsync(() async {
+        final boundary =
+            key.currentContext!.findRenderObject()! as RenderRepaintBoundary;
+        final image = await boundary.toImage();
+        final bytes = await image.toByteData();
+        image.dispose();
+        return bytes!.buffer.asUint8List();
+      });
+      return result!;
     }
-    expect(BrandRibbonGeometry.computeRibbonAlpha(0.0, true), closeTo(1.0, 1e-6));
-    expect(BrandRibbonGeometry.computeRibbonAlpha(0.5, true), closeTo(0.72, 1e-6));
+
+    await tester.pumpWidget(sample(false));
+    await tester.pump();
+    expect(find.bySemanticsLabel('正在获取片源'), findsOneWidget);
+    expect(tester.getSize(find.byKey(key)), const Size.square(48));
+    final first = await pixels();
+    expect(first.any((pixel) => pixel != 0), isTrue);
+    await tester.pump(const Duration(milliseconds: 600));
+    expect(await pixels(), isNot(orderedEquals(first)));
+    await tester.pump(const Duration(milliseconds: 1000));
+    expect(await pixels(), orderedEquals(first));
+    await tester.pumpWidget(sample(true));
+    await tester.pump(const Duration(milliseconds: 600));
+    expect(await pixels(), orderedEquals(first));
+    await tester.pumpWidget(const SizedBox.shrink());
+    expect(tester.takeException(), isNull);
   });
 
-  testWidgets('BrandLogoLoader runs 1.6s loop, degrades under reduce-motion, guards OHOS & stops in background',
+  testWidgets(
+      'BrandLogoLoader runs 1.6s loop, stops under reduce-motion, when covered or in background',
       (tester) async {
     final key = GlobalKey<BrandLogoLoaderState>();
     var active = true;
@@ -117,7 +124,7 @@ void main() {
     await tester.pump();
     expect(key.currentState!.isAnimating, isFalse);
 
-    // Reduce-motion mode paints calm static breathing opacity cleanly.
+    // 减少动态效果时只显示第一帧。
     final rmKey = GlobalKey<BrandLogoLoaderState>();
     await tester.pumpWidget(
       MediaQuery(
@@ -130,9 +137,11 @@ void main() {
     );
     await tester.pump(const Duration(milliseconds: 800));
     expect(rmKey.currentState!.isReducedMotion, isTrue);
+    expect(rmKey.currentState!.isAnimating, isFalse);
+    expect(rmKey.currentState!.phase, 0);
     expect(tester.takeException(), isNull);
 
-    // HarmonyOS guard stops animation loop completely.
+    // 鸿蒙手持设备与其他客户端同速。
     OhosRuntime.debugIsOhosOverride = true;
     final ohosKey = GlobalKey<BrandLogoLoaderState>();
     await tester.pumpWidget(
@@ -142,7 +151,7 @@ void main() {
       ),
     );
     await tester.pump(const Duration(milliseconds: 200));
-    expect(ohosKey.currentState!.isAnimating, isFalse);
+    expect(ohosKey.currentState!.isAnimating, isTrue);
     expect(tester.takeException(), isNull);
   });
 }

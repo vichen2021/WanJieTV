@@ -709,7 +709,7 @@ final class LiveController {
         final int resolveSerial = ++a.playbackResolveSerial;
         if (a.playStatus != null && a.current != null && a.current.player) {
             a.playStatus.setText("正在打开 Emby 直播流…");
-        } else {
+        } else if (a.isTvDevice()) {
             a.toast("正在打开 Emby 直播流…");
         }
         a.worker.execute(
@@ -820,7 +820,7 @@ final class LiveController {
         final String userEpg = a.prefs != null ? a.prefs.getString(Prefs.LIVE_EPG_URL, "") : "";
         final String epgUrl = LiveEpgService.firstEpgUrl(a.liveSession.catalog, userEpg);
         if (a.liveSession.epgGuide != null) {
-            presentEpgDialog(a, channel, a.liveSession.epgGuide);
+            presentEpgDialog(a, channel, a.liveSession.epgGuide, null);
             return;
         }
         if (epgUrl.isEmpty()) {
@@ -832,21 +832,44 @@ final class LiveController {
             }
             return;
         }
-        a.toast("正在加载节目单…");
+        final LinearLayout programs;
+        if (a.isTvDevice()) {
+            programs = null;
+            a.toast("正在加载节目单…");
+        } else {
+            if (a.playbackControls == null) return;
+            programs = a.vertical();
+            TextView waiting = a.text("正在加载节目单…", 13f, 0xFFB8C0CE);
+            waiting.setGravity(Gravity.CENTER);
+            waiting.setPadding(0, a.dp(18), 0, a.dp(18));
+            CmsLoadingDrawable.bind(waiting, true);
+            programs.addView(waiting, new LinearLayout.LayoutParams(-1, -2));
+            a.playbackControls.openMobilePlayerSheet(channel.name +
+                    (LiveEpgService.supportsCatchup(channel) ? " · 节目单与回看" : " · 节目单"), programs);
+        }
         a.worker.execute(
                 () -> {
                     try {
                         LiveEpgService.Guide guide = LiveEpgService.load(epgUrl);
-                        a.liveSession.epgGuide = guide;
-                        a.ui.post(() -> presentEpgDialog(a, channel, guide));
+                        a.ui.post(() -> {
+                            if (programs != null && !UiCompat.isAttached(programs)) return;
+                            if (a.liveSession == null) return;
+                            a.liveSession.epgGuide = guide;
+                            presentEpgDialog(a, channel, guide, programs);
+                        });
                     } catch (Exception ex) {
-                        a.ui.post(() -> a.toast("节目单加载失败：" + a.message(ex)));
+                        a.ui.post(() -> {
+                            if (programs == null) a.toast("节目单加载失败：" + a.message(ex));
+                            else if (UiCompat.isAttached(programs) && a.playbackControls != null) {
+                                a.playbackControls.fillMobileChoices(programs, null, -1, null, "节目单加载失败");
+                            }
+                        });
                     }
                 });
     }
 
     private static void presentEpgDialog(
-            MainActivity a, LiveCatalog.Channel channel, LiveEpgService.Guide guide) {
+            MainActivity a, LiveCatalog.Channel channel, LiveEpgService.Guide guide, LinearLayout programs) {
         if (a.isFinishing() || a.playbackControls == null) return;
         long nowMs = System.currentTimeMillis();
         String tvgName = channel.options.get("tvg-name");
@@ -877,25 +900,30 @@ final class LiveController {
             actionPrograms.add(canCatchup ? p : null);
         }
         if (labels.size() <= 1) {
-            a.toast("该频道暂无匹配的 XMLTV 节目单记录");
+            if (programs == null) a.toast("该频道暂无匹配的 XMLTV 节目单记录");
+            else a.playbackControls.fillMobileChoices(programs, null, -1, null, "该频道暂无节目单记录");
             return;
         }
-        a.playbackControls.choose(
-                channel.name + (canCatchup ? " · 节目单与回看" : " · 节目单"),
-                labels.toArray(new String[0]),
-                current != null ? 1 : 0,
-                idx -> {
-                    if (idx == 0) {
-                        tuneLive(a, a.liveSession.index, 0);
-                        return;
-                    }
-                    LiveEpgService.Program chosen =
-                            idx >= 0 && idx < actionPrograms.size()
-                                    ? actionPrograms.get(idx)
-                                    : null;
-                    if (chosen == null) return;
-                    playCatchupProgram(a, channel, chosen);
-                });
+        PlayerBubble.IntAction select = idx -> {
+            if (idx == 0) {
+                tuneLive(a, a.liveSession.index, 0);
+                return;
+            }
+            LiveEpgService.Program chosen =
+                    idx >= 0 && idx < actionPrograms.size()
+                            ? actionPrograms.get(idx)
+                            : null;
+            if (chosen == null) return;
+            playCatchupProgram(a, channel, chosen);
+        };
+        String[] rows = labels.toArray(new String[0]);
+        int selected = current != null ? 1 : 0;
+        if (programs == null) {
+            a.playbackControls.choose(channel.name + (canCatchup ? " · 节目单与回看" : " · 节目单"),
+                    rows, selected, select);
+        } else {
+            a.playbackControls.fillMobileChoices(programs, rows, selected, select, "");
+        }
     }
 
     private static void playCatchupProgram(

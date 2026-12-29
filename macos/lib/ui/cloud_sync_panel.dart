@@ -6,6 +6,7 @@ import 'package:flutter/foundation.dart'
 import 'package:flutter/material.dart' show Colors;
 import 'package:flutter/services.dart';
 
+import 'package:marco_movie/ui/motion/brand_logo_loader.dart';
 import '../core/danmu/danmu_prefs.dart';
 import '../core/lan_sync_server.dart';
 import '../core/ohos_runtime.dart';
@@ -703,13 +704,18 @@ class _CloudSyncSettingsPanelState extends State<CloudSyncSettingsPanel> {
                     color: const Color(0x38FF453A),
                     borderRadius: BorderRadius.circular(8),
                     onPressed: _retryingDanmu ? null : _handleRetryDanmuSync,
-                    child: Text(
-                      _retryingDanmu ? '正在重试弹幕源同步…' : '重试弹幕源同步',
+                    child: DefaultTextStyle(
                       style: const TextStyle(
                         color: Colors.white,
                         fontSize: 12.5,
                         fontWeight: FontWeight.w600,
                       ),
+                      child: _retryingDanmu
+                          ? const BrandLogoLoader(
+                              size: 18,
+                              label: Text('正在重试弹幕源同步…'),
+                            )
+                          : const Text('重试弹幕源同步'),
                     ),
                   ),
                 ],
@@ -925,7 +931,7 @@ class _CloudSyncSettingsPanelState extends State<CloudSyncSettingsPanel> {
               iconColor: AppleColors.systemBlue,
               title: _syncingWebdav ? '正在与 WebDAV 云端同步…' : '保存并立即 WebDAV 云同步',
               trailing: _syncingWebdav
-                  ? const CupertinoActivityIndicator(radius: 9)
+                  ? const BrandLogoLoader(size: 22)
                   : null,
               showChevron: !_syncingWebdav,
               onTap: _syncingWebdav ? null : _handleSaveAndWebdavSync,
@@ -964,7 +970,7 @@ class _CloudSyncSettingsPanelState extends State<CloudSyncSettingsPanel> {
                   ? '接收服务运行中：$receiverUrl'
                   : '生成本机局域网二维码与同步地址供其他设备连接',
               trailing: _startingLanServer
-                  ? const CupertinoActivityIndicator(radius: 9)
+                  ? const BrandLogoLoader(size: 22)
                   : null,
               showChevron: !_startingLanServer && activeServer == null,
               onTap: _startingLanServer ? null : _toggleLanReceiver,
@@ -1091,7 +1097,7 @@ class _CloudSyncSettingsPanelState extends State<CloudSyncSettingsPanel> {
               iconColor: AppleColors.systemGreen,
               title: _syncingLan ? '正在双向同步局域网数据…' : '立即局域网双向同步',
               trailing: _syncingLan
-                  ? const CupertinoActivityIndicator(radius: 9)
+                  ? const BrandLogoLoader(size: 22)
                   : null,
               showChevron: !_syncingLan,
               onTap: _syncingLan ? null : _handleLanPeerSync,

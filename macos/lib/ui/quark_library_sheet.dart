@@ -3,6 +3,7 @@ import 'dart:async';
 import 'package:flutter/cupertino.dart';
 import 'package:flutter/gestures.dart';
 import 'package:flutter/material.dart';
+import 'package:marco_movie/ui/motion/brand_logo_loader.dart';
 import '../core/models.dart';
 import '../core/quark_drive.dart';
 import '../core/storage_service.dart';
@@ -252,7 +253,7 @@ class _QuarkLibraryState extends State<_QuarkLibrary> {
                   if (_loading)
                     const Padding(
                       padding: EdgeInsets.all(24),
-                      child: CupertinoActivityIndicator(),
+                      child: BrandLogoLoader(size: 24),
                     ),
                   if (_error.isNotEmpty)
                     Padding(

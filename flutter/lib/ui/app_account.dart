@@ -3,6 +3,7 @@ import 'package:flutter/cupertino.dart';
 import 'package:flutter/material.dart';
 import 'package:flutter/services.dart';
 
+import 'package:marco_movie/ui/motion/brand_logo_loader.dart';
 import '../core/cms_account.dart';
 import 'apple_theme.dart';
 import 'ios_settings.dart';
@@ -15,7 +16,7 @@ Future<void> openAppAccount(
   CmsAccountSession account, {
   bool tv = false,
 }) =>
-    openCmsPage(context, '玩界账号', CmsAccountView(account: account, tv: tv),
+    openCmsPage(context, tv ? '玩界账号' : '星汇账号', CmsAccountView(account: account, tv: tv),
         tv: tv);
 
 Future<void> openCmsPage(
@@ -374,7 +375,12 @@ class _CmsAccountViewState extends State<CmsAccountView> {
             IosSettingsRow(title: '手机号', subtitle: profile.phone),
         ]),
         if (_editMessage != null)
-          Semantics(liveRegion: true, child: Text(_editMessage!)),
+          Semantics(
+            liveRegion: true,
+            child: _busyEdit && !widget.tv
+                ? BrandLogoLoader(size: 22, label: Text(_editMessage!))
+                : Text(_editMessage!),
+          ),
         if (!_busyEdit)
           Wrap(spacing: 12, runSpacing: 8, children: [
             _action('编辑资料', _editProfile, focusNode: _initialFocus),
@@ -519,7 +525,12 @@ class _CmsAccountViewState extends State<CmsAccountView> {
         _field('wj-confirm-password', '确认新密码', _confirmPassword, secret: true),
       ],
       if (_editMessage != null)
-        Semantics(liveRegion: true, child: Text(_editMessage!)),
+        Semantics(
+          liveRegion: true,
+          child: _busyEdit && !widget.tv
+              ? BrandLogoLoader(size: 22, label: Text(_editMessage!))
+              : Text(_editMessage!),
+        ),
       if (!_busyEdit)
         Wrap(spacing: 12, runSpacing: 8, children: [
           _action('保存', _saveEditor, primary: true),
@@ -533,7 +544,12 @@ class _CmsAccountViewState extends State<CmsAccountView> {
     final account = widget.account;
     final body = switch (account.state) {
       CmsAccountState.initial || CmsAccountState.working => <Widget>[
-          Semantics(liveRegion: true, child: const Text('正在处理…')),
+          Semantics(
+            liveRegion: true,
+            child: widget.tv
+                ? const Text('正在处理…')
+                : const BrandLogoLoader(size: 24, label: Text('正在处理…')),
+          ),
         ],
       CmsAccountState.signedOut => _credentials(),
       CmsAccountState.signedIn =>

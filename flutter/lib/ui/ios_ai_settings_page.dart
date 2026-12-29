@@ -5,6 +5,7 @@ import 'package:flutter/foundation.dart'
     show TargetPlatform, defaultTargetPlatform, kIsWeb;
 import 'package:flutter/material.dart' show Colors, Material, MaterialType;
 import 'package:flutter/services.dart';
+import 'package:marco_movie/ui/motion/brand_logo_loader.dart';
 import 'package:url_launcher/url_launcher.dart';
 
 import '../core/ai_lab_gate.dart';
@@ -1427,7 +1428,7 @@ class _IosAiSettingsPageState extends State<IosAiSettingsPage> {
             if (_fetchingModels)
               const Padding(
                 padding: EdgeInsets.only(right: 5),
-                child: CupertinoActivityIndicator(radius: 6.5),
+                child: BrandLogoLoader(size: 16),
               )
             else
               Padding(
@@ -1492,7 +1493,7 @@ class _IosAiSettingsPageState extends State<IosAiSettingsPage> {
                 subtitle: '支持 Apple / Google 快捷登录与通行密钥（Passkey）',
                 titleColor: p.systemBlue,
                 trailing: _oauthSigningIn
-                    ? const CupertinoActivityIndicator(radius: 9)
+                    ? const BrandLogoLoader(size: 22)
                     : null,
                 onTap: _oauthSigningIn ? null : _handleStartOAuthLogin,
               ),
@@ -1619,6 +1620,7 @@ class _IosAiSettingsPageState extends State<IosAiSettingsPage> {
               icon: CupertinoIcons.bolt_horizontal_circle_fill,
               iconColor: AppleColors.systemBlue,
               title: _testingConnection ? '正在测试连接…' : '测试连接',
+              trailing: _testingConnection ? const BrandLogoLoader(size: 20) : null,
               titleColor: p.systemBlue,
               trailingText: _testResult == null
                   ? null
@@ -1771,6 +1773,7 @@ class _IosAiSettingsPageState extends State<IosAiSettingsPage> {
               icon: CupertinoIcons.bolt_horizontal_circle_fill,
               iconColor: AppleColors.systemBlue,
               title: _testingConnection ? '正在测试连接…' : '测试连接',
+              trailing: _testingConnection ? const BrandLogoLoader(size: 20) : null,
               titleColor: p.systemBlue,
               trailingText: _testResult == null
                   ? null
@@ -1854,7 +1857,7 @@ class _IosAiSettingsPageState extends State<IosAiSettingsPage> {
               child: _hydratingGate && !_service.isLabUnlocked
                   ? const Padding(
                       padding: EdgeInsets.symmetric(vertical: 48),
-                      child: Center(child: CupertinoActivityIndicator()),
+                      child: Center(child: BrandLogoLoader(size: 24)),
                     )
                   : !_service.isLabUnlocked
                       ? _buildLabPasscodeGateView(context)
@@ -2666,7 +2669,7 @@ class _IosAiSettingsPageState extends State<IosAiSettingsPage> {
                     if (_refreshingQuota)
                       const Padding(
                         padding: EdgeInsets.only(right: 4),
-                        child: CupertinoActivityIndicator(radius: 6),
+                        child: BrandLogoLoader(size: 14),
                       )
                     else
                       Icon(
@@ -2785,7 +2788,7 @@ class _IosApiBalanceCardContent extends StatelessWidget {
                   if (refreshing)
                     const Padding(
                       padding: EdgeInsets.only(right: 4),
-                      child: CupertinoActivityIndicator(radius: 6),
+                      child: BrandLogoLoader(size: 14),
                     )
                   else
                     Icon(
@@ -3151,6 +3154,7 @@ class _IosAiUsageDetailPageState extends State<IosAiUsageDetailPage> {
                           icon: CupertinoIcons.refresh_circled_solid,
                           iconColor: AppleColors.systemBlue,
                           title: _refreshing ? '正在同步订阅额度…' : '刷新实时订阅额度',
+                          trailing: _refreshing ? const BrandLogoLoader(size: 20) : null,
                           titleColor: p.systemBlue,
                           onTap: _refreshing ? null : _refreshQuota,
                         ),

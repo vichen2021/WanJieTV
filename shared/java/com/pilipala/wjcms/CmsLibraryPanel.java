@@ -167,9 +167,11 @@ public final class CmsLibraryPanel extends LinearLayout {
         });
     }
 
+    /** 读取和删除片库记录时使用本端提供的加载提示 */
     private int loading() {
         removeAllViews();
-        text("正在加载…");
+        TextView waiting = text("正在加载…");
+        if (getContext() instanceof CmsLoadingHost) ((CmsLoadingHost) getContext()).showLoading(waiting);
         return ++ticket;
     }
 
@@ -181,13 +183,15 @@ public final class CmsLibraryPanel extends LinearLayout {
         });
     }
 
-    private void text(String value) {
+    /** 返回已经挂载的状态行，供等待阶段附加图标 */
+    private TextView text(String value) {
         TextView label = new TextView(getContext());
         label.setText(value);
         label.setTextColor(color);
         label.setTextSize(17);
         label.setPadding(0, dp(8), 0, dp(8));
         addView(label);
+        return label;
     }
 
     private Button button(String title, final Runnable onClick) {

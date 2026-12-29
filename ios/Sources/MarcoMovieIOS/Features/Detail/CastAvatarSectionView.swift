@@ -273,7 +273,7 @@ public final class CastAvatarSectionView: UIView, UICollectionViewDataSource, UI
     private let headerStack = UIStackView()
     private let titleLabel = UILabel()
     private let countLabel = UILabel()
-    private let loadingIndicator = UIActivityIndicatorView(style: .medium)
+    private let loadingIndicator = XingHuiLoadingView()
     private var collectionView: UICollectionView!
 
     private var members: [CastMember] = []
@@ -319,7 +319,6 @@ public final class CastAvatarSectionView: UIView, UICollectionViewDataSource, UI
         countLabel.textColor = MarcoColors.tertiaryText
 
         loadingIndicator.hidesWhenStopped = true
-        loadingIndicator.transform = CGAffineTransform(scaleX: 0.72, y: 0.72)
 
         let spacer = UIView()
         headerStack.addArrangedSubview(titleLabel)

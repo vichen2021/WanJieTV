@@ -71,14 +71,18 @@ final class CatPawSettings {
                 .show();
     }
 
+    /** 本机配置地址就绪或获取失败后收起等待提示 */
     static void open(MainActivity a, Cms.Site site) {
-        a.notice("正在打开 CatPaw 本机配置");
+        TextView state = a.text("正在打开 CatPaw 本机配置", 16, MainActivity.WHITE);
+        BrandLogoLoaderView.setInline(state, true);
+        Dialog pending = new AppDialog.Builder(a).setView(state).setPositiveButton("知道了", null).show();
         a.worker.execute(
                 () -> {
                     try {
                         final String address = new CatPawHost(a).settings(site.api);
                         a.ui.post(
                                 () -> {
+                                    pending.dismiss();
                                     if (a.isFinishing() || a.isDestroyed()) return;
                                     final Dialog dialog = new TvRemoteDialog(a);
                                     dialog.requestWindowFeature(Window.FEATURE_NO_TITLE);
@@ -250,14 +254,17 @@ final class CatPawSettings {
                                     }
                                 });
                     } catch (Exception failure) {
-                        a.ui.post(() -> a.notice("无法打开本机配置，请确认 CatPaw 订阅已成功导入"));
+                        a.ui.post(() -> {
+                            pending.dismiss();
+                            a.notice("无法打开本机配置，请确认 CatPaw 订阅已成功导入");
+                        });
                     }
                 });
     }
 
+    /** 建立手机代配通道，准备期间保留电视配置页 */
     private static void openLanPhoneAssist(
             final MainActivity a, final Cms.Site site, final LanCatPawRelay[] activeRelayHolder) {
-        a.toast("正在准备手机局域网代配通道…");
         a.worker.execute(
                 () -> {
                     try {

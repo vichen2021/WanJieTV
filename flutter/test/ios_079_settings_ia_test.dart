@@ -1,3 +1,5 @@
+import 'dart:async';
+
 import 'package:flutter/material.dart';
 import 'package:flutter_test/flutter_test.dart';
 import 'package:http/http.dart' as http;
@@ -5,9 +7,12 @@ import 'package:http/testing.dart';
 import 'package:package_info_plus/package_info_plus.dart';
 import 'package:shared_preferences/shared_preferences.dart';
 import 'package:marco_movie/core/cms_client.dart';
+import 'package:marco_movie/core/device_quality_profiler.dart';
 import 'package:marco_movie/core/storage_service.dart';
 import 'package:marco_movie/ui/adaptive_shell.dart';
 import 'package:marco_movie/ui/ios_settings.dart';
+import 'package:marco_movie/ui/motion/brand_logo_loader.dart';
+import 'fixtures/netdisk_sync.dart';
 
 /// 0.7.9 iOS Settings information architecture:
 /// 内容与来源 → 播放 → 外观与主页 → 数据与存储 → 通用, with exactly one entry
@@ -42,6 +47,9 @@ void main() {
   const expectedHeaders = ['内容与来源', '播放', '外观与主页', '数据与存储', '通用'];
 
   setUp(() {
+    // 用固定设备信息完成识别，避免组件测试等待宿主播放器的原生回调。
+    DeviceQualityProfiler.testSnapshotOverride = const DeviceHardwareSnapshot();
+    addTearDown(() => DeviceQualityProfiler.testSnapshotOverride = null);
     PackageInfo.setMockInitialValues(
       appName: 'Marco Movie',
       packageName: 'test',
@@ -300,7 +308,19 @@ void main() {
       await tester.enterText(searchField(), '扫码');
       await tester.pumpAndSettle();
       expect(find.text('搜索结果 (1)'), findsOneWidget);
-      await tapKey(tester, 'settings-search-hit-netdisk');
+      final pending = Completer<Map<String, dynamic>>();
+    mockNetdiskSync(pending: pending.future);
+    await tester.tap(find.byKey(const ValueKey('settings-search-hit-netdisk')));
+    await tester.pump();
+    await tester.pump(const Duration(milliseconds: 500));
+    final syncing = find.descendant(
+      of: find.byKey(const ValueKey('config-center-sync-all-btn')),
+      matching: find.byType(BrandLogoLoader),
+    );
+    expect(syncing, findsOneWidget);
+    pending.complete({});
+    await tester.pumpAndSettle();
+    expect(syncing, findsNothing);
       expect(find.byKey(const ValueKey('netdisk-account-sheet')), findsOneWidget);
       expect(
         find.byKey(const ValueKey('config-center-unified-management-card')),

@@ -53,6 +53,7 @@ final class TvDanmuSearchDialog {
         return Math.max(minPreferred, Math.min(a.dp(270), avail));
     }
 
+    /** 搜索番剧与读取分集分别在左右列表内占位，不挤动另一个列表 */
     static Dialog show(
             final MainActivity a,
             final DandanplayProvider provider,
@@ -127,6 +128,15 @@ final class TvDanmuSearchDialog {
         epRows.setClipChildren(false);
         epRows.setClipToPadding(false);
         epScroll.addView(epRows, new ScrollView.LayoutParams(-1, -2));
+
+        // 分集只能在番剧返回后发起。列表重绘会先移除旧占位，两列共用一个不可聚焦的星标。
+        int paneH = computePaneHeightPx(a);
+        int side = a.dp(BrandLogoLoaderView.SIZE_DP);
+        BrandLogoLoaderView paneLoader = new BrandLogoLoaderView(a);
+        paneLoader.setTag("danmu-pane-loading");
+        LinearLayout.LayoutParams waitLp = new LinearLayout.LayoutParams(side, side);
+        waitLp.gravity = Gravity.CENTER_HORIZONTAL;
+        waitLp.topMargin = Math.max(0, (paneH - side) / 2 - animeScroll.getPaddingTop());
 
         final Dialog[] dialogHolder = {null};
 
@@ -217,7 +227,8 @@ final class TvDanmuSearchDialog {
                     epLabels.clear();
                     matchedEpisodeIndex[0] = -1;
                     renderEpisodeRows.run();
-                    statusLabel.setText("正在读取「" + hit.animeTitle + "」分集弹幕列表…");
+                    paneLoader.setContentDescription("正在读取分集弹幕列表");
+                    epRows.addView(paneLoader, waitLp);
                     a.worker.execute(
                             () -> {
                                 try {
@@ -285,6 +296,7 @@ final class TvDanmuSearchDialog {
                                                         || token.isCancelled()) {
                                                     return;
                                                 }
+                                                epRows.removeView(paneLoader);
                                                 statusLabel.setText("读取分集失败：" + a.message(err));
                                             });
                                 }
@@ -366,7 +378,9 @@ final class TvDanmuSearchDialog {
                     matchedEpisodeIndex[0] = -1;
                     renderAnimeRows.run();
                     renderEpisodeRows.run();
-                    statusLabel.setText("正在搜索弹幕库「" + q + "」…");
+                    statusLabel.setText("");
+                    paneLoader.setContentDescription("正在搜索弹幕库");
+                    animeRows.addView(paneLoader, waitLp);
                     a.worker.execute(
                             () -> {
                                 try {
@@ -422,6 +436,7 @@ final class TvDanmuSearchDialog {
                                                         || token.isCancelled()) {
                                                     return;
                                                 }
+                                                animeRows.removeView(paneLoader);
                                                 statusLabel.setText("搜索弹幕失败：" + a.message(err));
                                             });
                                 }
@@ -442,7 +457,6 @@ final class TvDanmuSearchDialog {
         root.addView(searchRow, new LinearLayout.LayoutParams(-1, -2));
         root.addView(statusLabel, new LinearLayout.LayoutParams(-1, -2));
 
-        int paneH = computePaneHeightPx(a);
         LinearLayout panes = a.row();
         panes.setClipChildren(false);
         panes.setClipToPadding(false);

@@ -11,7 +11,7 @@ private final class MarcoInlineHeaderActionButton: UIView, UIPointerInteractionD
     private let glassSurface = MarcoGlassSurfaceView(style: .capsule, isInteractive: true)
     private let contentStack = UIStackView()
     private let iconImageView = UIImageView()
-    private let spinnerView = UIActivityIndicatorView(style: .medium)
+    private let spinnerView = XingHuiLoadingView()
     private let titleLabel = UILabel()
     private let hitButton = UIButton(type: .system)
 
@@ -71,7 +71,6 @@ private final class MarcoInlineHeaderActionButton: UIView, UIPointerInteractionD
         if showsSpinner {
             spinnerView.translatesAutoresizingMaskIntoConstraints = false
             spinnerView.hidesWhenStopped = false
-            spinnerView.transform = CGAffineTransform(scaleX: 0.82, y: 0.82)
             spinnerView.startAnimating()
             contentStack.addArrangedSubview(spinnerView)
         } else if symbolName != nil {
@@ -157,9 +156,7 @@ private final class MarcoInlineHeaderActionButton: UIView, UIPointerInteractionD
 
     private func refreshColors() {
         let resolvedTint = customTintColor ?? MarcoColors.primaryText
-        if showsSpinner {
-            spinnerView.color = resolvedTint
-        } else if let symbol = symbolName {
+        if !showsSpinner, let symbol = symbolName {
             let ptSize: CGFloat = isIconOnly ? 16 : 13.5
             iconImageView.image = MarcoSymbols.image(
                 symbol,

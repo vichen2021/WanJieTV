@@ -357,7 +357,7 @@ private final class CollectiblePostcardView: UIView {
             bg: UIColor(red: 0.102, green: 0.098, blue: 0.118, alpha: 1.0),
             border: UIColor(red: 0.851, green: 0.706, blue: 0.408, alpha: 1.0),
             textColor: UIColor(red: 1.0, green: 0.918, blue: 0.722, alpha: 1.0),
-            label: "MARCO",
+            label: "星汇",
             angle: 0.06
         )
         cardSurface.addSubview(seal)
@@ -452,7 +452,7 @@ private final class CollectiblePostcardView: UIView {
             bg: UIColor(red: 0.847, green: 0.722, blue: 0.447, alpha: 0.16),
             border: UIColor(red: 0.847, green: 0.722, blue: 0.447, alpha: 0.65),
             textColor: UIColor(red: 1.0, green: 0.898, blue: 0.659, alpha: 1.0),
-            label: "MARCO",
+            label: "星汇",
             angle: 0
         )
         cardSurface.addSubview(seal)
@@ -544,7 +544,7 @@ private final class CollectiblePostcardView: UIView {
             bg: UIColor(red: 0.725, green: 0.169, blue: 0.220, alpha: 0.92),
             border: UIColor(red: 1.0, green: 0.847, blue: 0.690, alpha: 1.0),
             textColor: .white,
-            label: "MARCO",
+            label: "星汇",
             angle: -0.06
         )
         innerPaper.addSubview(seal)
@@ -617,7 +617,7 @@ private final class CollectiblePostcardView: UIView {
             bg: UIColor(red: 0.067, green: 0.067, blue: 0.086, alpha: 0.85),
             border: UIColor(red: 0.965, green: 0.761, blue: 0.420, alpha: 0.75),
             textColor: UIColor(red: 0.965, green: 0.761, blue: 0.420, alpha: 1.0),
-            label: "35MM · MARCO",
+            label: "35MM · 星汇",
             angle: 0
         )
         iv.addSubview(seal)

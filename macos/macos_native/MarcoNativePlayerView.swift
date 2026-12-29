@@ -787,8 +787,7 @@ private struct MarcoPlayerLoadingStatusPillView: View {
 
   var body: some View {
     HStack(spacing: 10) {
-      ProgressView()
-        .controlSize(.small)
+      XingHuiLoadingView(size: 28)
       VStack(alignment: .leading, spacing: 2) {
         Text(
           isResolving
@@ -929,8 +928,7 @@ private struct MarcoQuickDanmuPopoverView: View {
       // Status pill
       HStack(spacing: 6) {
         if engine.isLoading {
-          ProgressView()
-            .controlSize(.mini)
+          XingHuiLoadingView(size: 18)
           Text("正在匹配弹幕…")
             .font(.system(size: 11.5))
             .foregroundStyle(.secondary)
@@ -1146,14 +1144,8 @@ private struct MarcoQuickDanmuPopoverView: View {
           Button {
             performManualSearch()
           } label: {
-            if isSearchingCandidates {
-              ProgressView()
-                .controlSize(.mini)
-                .frame(width: 28)
-            } else {
-              Text("搜索")
-                .font(.system(size: 11.5, weight: .medium))
-            }
+            Text("搜索")
+              .font(.system(size: 11.5, weight: .medium))
           }
           .controlSize(.small)
           .disabled(
@@ -1163,7 +1155,11 @@ private struct MarcoQuickDanmuPopoverView: View {
         }
       }
 
-      if !engine.candidates.isEmpty {
+      if isSearchingCandidates {
+        XingHuiLoadingView("正在搜索弹幕源…", size: 18)
+          .font(.caption)
+          .frame(maxWidth: .infinity, minHeight: 52)
+      } else if !engine.candidates.isEmpty {
         VStack(alignment: .leading, spacing: 5) {
           Text("切换匹配番剧 / 影视源（\(engine.candidates.count)）")
             .font(.system(size: 11.5, weight: .medium))
@@ -2153,9 +2149,7 @@ struct MarcoNativePlayerView: View {
       } else if isResolving || controller.isLoading || controller.isBuffering {
         loadingStatusPill
           .allowsHitTesting(false)
-      }
-
-      if let hint = controller.statusHint, !hint.isEmpty, controller.errorMessage == nil {
+      } else if let hint = controller.statusHint, !hint.isEmpty {
         VStack {
           HStack(spacing: 7) {
             Image(systemName: iconNameForStatusHint(hint))
@@ -3321,7 +3315,7 @@ struct MarcoNativePlayerView: View {
     selectedDanmuCandidateId = ""
     isResolving = true
     controller.errorMessage = nil
-    controller.statusHint = "正在解析播放地址…"
+    controller.statusHint = nil
     danmuLoadTask?.cancel()
     danmakuEngine.clear()
 

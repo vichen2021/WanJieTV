@@ -441,7 +441,6 @@ final class UiWidgets {
         }
         final long importSeq = SourceController.beginConfigImport(a);
         final boolean snapshotPrivate = a.privateMode;
-        a.toast("正在读取并解析配置…");
         a.worker.execute(
                 () -> {
                     try {

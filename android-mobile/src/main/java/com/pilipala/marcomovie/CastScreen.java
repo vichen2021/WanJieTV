@@ -232,8 +232,10 @@ final class CastScreen {
         }
     }
 
+    /** 仅在接收服务尚未就绪时展示启动动效 */
     private void updateReceiverBadge(boolean enabled, CastService svc) {
         if (receiverBadgeView == null) return;
+        CmsLoadingDrawable.bind(receiverBadgeView, enabled && (svc == null || svc.closed));
         if (!enabled) {
             receiverBadgeView.setText("● 本机投屏接收已关闭");
             receiverBadgeView.setTextColor(MainActivity.MUTED);

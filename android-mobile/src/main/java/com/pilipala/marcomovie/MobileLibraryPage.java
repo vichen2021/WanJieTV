@@ -460,6 +460,7 @@ final class MobileLibraryPage {
         parent.addView(groupCard, new LinearLayout.LayoutParams(-1, -2));
     }
 
+    /** 拉取本周排期时在原刷新入口显示等待反馈 */
     private static void renderFollowCalendar(final MainActivity a, final LinearLayout parent) {
         final MobileTheme.Palette p = MobileTheme.of(a);
         final String[] dayLabels = {"周一", "周二", "周三", "周四", "周五", "周六", "周日"};
@@ -478,7 +479,8 @@ final class MobileLibraryPage {
         final TextView add = a.text("＋ 添加我的追剧排期", 14, p.accent);
         add.setGravity(Gravity.CENTER);
         parent.addView(add, 0, new LinearLayout.LayoutParams(-1, a.dp(42)));
-        parent.addView(status, new LinearLayout.LayoutParams(-1, -2));
+        status.setGravity(Gravity.CENTER);
+        status.setPadding(0, a.dp(16), 0, a.dp(16));
                     final Runnable renderDay =
                             new Runnable() {
                                 @Override
@@ -582,7 +584,7 @@ final class MobileLibraryPage {
 
                             groupCard.addView(row, new LinearLayout.LayoutParams(-1, -2));
                                     }
-                                    if (shown == 0) {
+                                    if (shown == 0 && status.isEnabled()) {
                                         renderEmptyState(
                                                 a,
                                                 itemsBox,
@@ -592,23 +594,26 @@ final class MobileLibraryPage {
                                     "可以添加自己追的剧，或切换星期查看放送安排",
                                                 null,
                                                 null);
-                                    } else {
-                            itemsBox.addView(groupCard, new LinearLayout.LayoutParams(-1, -2));
+                                    } else if (shown > 0) {
+                                        itemsBox.addView(groupCard, new LinearLayout.LayoutParams(-1, -2));
                                     }
+                                    itemsBox.addView(status, new LinearLayout.LayoutParams(-1, -2));
                                 }
                             };
         add.setOnClickListener(v -> editSchedule(a, "", selectedWeekday, dayLabels, renderDay));
-                    renderDay.run();
         Runnable fetch =
                 () -> {
                     status.setText("正在获取本周放送排期…");
+                    CmsLoadingDrawable.bind(status, true);
                     status.setEnabled(false);
+                    renderDay.run();
                     TrackingRatingService.fetchFollowCalendarAsync(
                             a,
                             result -> {
                                 if (!UiCompat.isAttached(itemsBox)) return;
                                 entries.clear();
                                 entries.addAll(result);
+                                CmsLoadingDrawable.bind(status, false);
                                 status.setText(
                                         result.isEmpty() ? "未取得在线排期 · 点击重试" : "本周在线排期 · 点击刷新");
                                 status.setEnabled(true);

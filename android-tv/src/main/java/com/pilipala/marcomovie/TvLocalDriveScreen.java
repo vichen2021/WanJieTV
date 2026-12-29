@@ -68,7 +68,7 @@ final class TvLocalDriveScreen {
         controlsHost.setClipToPadding(false);
         a.body.addView(controlsHost, new LinearLayout.LayoutParams(-1, -2));
 
-        statusLine = a.text("正在检测已挂载的移动硬盘…", 13f, 0xb8ebebf5);
+        statusLine = a.text("", 13f, 0xb8ebebf5);
         statusLine.setPadding(a.dp(4), a.dp(10), a.dp(4), a.dp(12));
         a.body.addView(statusLine, new LinearLayout.LayoutParams(-1, -2));
 
@@ -247,11 +247,21 @@ final class TvLocalDriveScreen {
         btn.setScaleY(scale);
     }
 
+    /** 扫描空片库时在海报墙中占位，保留已有影片直到新扫描结果返回 */
     private void startDriveScan(final boolean forceRescrape) {
         final int ticket = screenTicket;
-        if (statusLine != null) {
-            statusLine.setText("正在扫描已接入的移动硬盘与影视文件…");
-            statusLine.setVisibility(View.VISIBLE);
+        // 已有本地影片时后台刷新，空白海报墙才需要等待提示。
+        if (allItems.isEmpty()) {
+            statusLine.setText("");
+            gridHost.removeAllViews();
+            BrandLogoLoaderView scan = new BrandLogoLoaderView(a);
+            scan.setTag("local-drive-loading");
+            scan.setContentDescription("正在扫描移动硬盘");
+            int side = a.dp(BrandLogoLoaderView.SIZE_DP);
+            LinearLayout.LayoutParams lp = new LinearLayout.LayoutParams(side, side);
+            lp.gravity = Gravity.CENTER_HORIZONTAL;
+            lp.topMargin = lp.bottomMargin = a.dp(36);
+            gridHost.addView(scan, lp);
         }
         a.worker.execute(
                 () -> {
@@ -303,13 +313,9 @@ final class TvLocalDriveScreen {
                                     if (!it.scrapedOnline || it.posterUrl.isEmpty()) unscraped++;
                                 }
                                 if (unscraped > 0) {
-                                    statusLine.setText(
-                                            "已发现 "
-                                                    + grouped.size()
-                                                    + " 部本地影视，正在自动刮削海报墙（剩余 "
-                                                    + unscraped
-                                                    + " 部）…");
-                                    LocalMediaScraper.scrapeMissingAsync(
+                                    // 已显示的卡片逐个补图，不在整面墙上方播报后台进度。
+                        statusLine.setText("本地影视 · 共 " + grouped.size() + " 部");
+                        LocalMediaScraper.scrapeMissingAsync(
                                             a,
                                             grouped,
                                             ticket,
@@ -335,11 +341,6 @@ final class TvLocalDriveScreen {
                                                                         item.doubanScore));
                                                         bv.setVisibility(View.VISIBLE);
                                                     }
-                                                    statusLine.setText(
-                                                            "正在自动生成海报墙："
-                                                                    + completed
-                                                                    + " / "
-                                                                    + total);
                                                 }
 
                                                 @Override
@@ -617,7 +618,7 @@ final class TvLocalDriveScreen {
         } catch (Throwable ignored) {
         }
         LocalDriveScanner.addPersistedTreeUri(a, treeUri.toString());
-        a.toast("已添加硬盘目录，正在重新扫描…");
+        a.toast("已添加硬盘目录");
         a.open(new MainActivity.Screen(() -> new TvLocalDriveScreen(a).show()), false);
     }
 }

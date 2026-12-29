@@ -134,6 +134,7 @@ final class TvV17MarkerOverlay extends FrameLayout {
     private final ProgressBar progress;
     private String scopeNote = "";
 
+    /** 构建标记浮层，等待播放器暂停后再展示可调整时间 */
     TvV17MarkerOverlay(MainActivity a, Listener listener) {
         super(a);
         if (listener == null) throw new IllegalArgumentException("listener");
@@ -151,6 +152,7 @@ final class TvV17MarkerOverlay extends FrameLayout {
         lp.setMargins(a.dp(32), 0, a.dp(48), a.dp(78));
         addView(card, lp);
         status = a.text("正在暂停…", 15, TvV17Theme.MUTED);
+        BrandLogoLoaderView.setInline(status, true);
         card.addView(status);
         choices = a.text("片头结束     片尾开始", 20, TvV17Theme.TEXT);
         choices.setTypeface(null, Typeface.BOLD);
@@ -206,7 +208,9 @@ final class TvV17MarkerOverlay extends FrameLayout {
         render();
     }
 
+    /** 播放位置冻结后结束等待，显示可调整的标记时间 */
     private void render() {
+        BrandLogoLoaderView.setInline(status, false);
         String time =
                 PlaybackController.formatTime(
                         (int) Math.min(Integer.MAX_VALUE, state.selectedTimeMs));

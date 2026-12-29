@@ -5,6 +5,7 @@ import 'package:flutter/foundation.dart'
     show TargetPlatform, defaultTargetPlatform, kIsWeb;
 import 'package:flutter/material.dart';
 
+import 'package:marco_movie/ui/motion/brand_logo_loader.dart';
 import '../core/ai_service.dart';
 import '../core/ai_title_cleaner.dart';
 import '../core/cms_client.dart';
@@ -245,7 +246,7 @@ class _MediaFolderBrowserPageState extends State<MediaFolderBrowserPage> {
         child: Column(
           mainAxisSize: MainAxisSize.min,
           children: [
-            CupertinoActivityIndicator(radius: 13),
+            BrandLogoLoader(size: 32),
             SizedBox(height: 12),
             Text('正在读取目录…', style: TextStyle(fontSize: 13.5)),
           ],
@@ -348,7 +349,7 @@ class _MediaFolderBrowserPageState extends State<MediaFolderBrowserPage> {
             child: Padding(
               padding: const EdgeInsets.symmetric(vertical: 10),
               child: _loadingMore
-                  ? const CupertinoActivityIndicator()
+                  ? const BrandLogoLoader(size: 24)
                   : AppleCapsuleButton(
                       label: '加载更多（第 ${_page + 1} / $_pageCount 页）',
                       compact: true,

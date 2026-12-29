@@ -446,7 +446,7 @@ class _BrandedPostcardCard extends StatelessWidget {
     required Color bg,
     required Color border,
     required Color textColor,
-    String label = 'MARCO MOVIE',
+    String label = '星汇影视',
     double angle = 0.05,
   }) {
     return Transform.rotate(
@@ -563,7 +563,7 @@ class _BrandedPostcardCard extends StatelessWidget {
                           bg: const Color(0xFF1A191E),
                           border: const Color(0xFFD9B468),
                           textColor: const Color(0xFFFFEAB8),
-                          label: 'MARCO',
+                          label: '星汇',
                           angle: 0.06,
                         ),
                       ),
@@ -738,7 +738,7 @@ class _BrandedPostcardCard extends StatelessWidget {
                           bg: const Color(0x28D8B872),
                           border: const Color(0xAAD8B872),
                           textColor: const Color(0xFFFFE5A8),
-                          label: 'MARCO',
+                          label: '星汇',
                           angle: 0.0,
                         ),
                       ),
@@ -841,7 +841,7 @@ class _BrandedPostcardCard extends StatelessWidget {
                             bg: const Color(0xE8B92B38),
                             border: const Color(0xFFFFD8B0),
                             textColor: Colors.white,
-                            label: 'MARCO',
+                            label: '星汇',
                             angle: -0.06,
                           ),
                         ),
@@ -946,7 +946,7 @@ class _BrandedPostcardCard extends StatelessWidget {
                     bg: const Color(0xD8111116),
                     border: const Color(0xBBF6C26B),
                     textColor: const Color(0xFFF6C26B),
-                    label: '35MM · MARCO',
+                    label: '35MM · 星汇',
                     angle: 0.0,
                   ),
                 ),
@@ -1300,7 +1300,7 @@ class _DynamicIslandFeedbackPill extends StatelessWidget {
                   mainAxisSize: MainAxisSize.min,
                   children: [
                     const Text(
-                      'Marco Movie',
+                      '星汇影视',
                       maxLines: 1,
                       overflow: TextOverflow.ellipsis,
                       style: TextStyle(

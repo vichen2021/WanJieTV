@@ -2,6 +2,7 @@ import 'dart:async';
 import 'package:flutter/cupertino.dart';
 import 'package:flutter/material.dart' show Colors;
 import 'package:flutter/services.dart';
+import 'package:marco_movie/ui/motion/brand_logo_loader.dart';
 import '../core/cms_client.dart';
 import '../core/csp_bridge.dart';
 import '../core/models.dart';
@@ -305,7 +306,7 @@ class _SpiderExtensionsPanelState extends State<SpiderExtensionsPanel> {
                   key: const ValueKey('spider-pack-import-submit'),
                   onPressed: busy ? null : submit,
                   child: busy
-                      ? const CupertinoActivityIndicator(color: Colors.white)
+                      ? const BrandLogoLoader(size: 24)
                       : const Text(
                           '验证并导入扩展包',
                           style: TextStyle(
@@ -511,7 +512,8 @@ class _SpiderExtensionsPanelState extends State<SpiderExtensionsPanel> {
               icon: CupertinoIcons.plus_circle_fill,
               iconColor: AppleColors.systemBlue,
               title: _importingPack ? '正在更新扩展包…' : '导入脚本扩展包（粘贴链接或 JSON）',
-              showChevron: true,
+              trailing: _importingPack ? const BrandLogoLoader(size: 20) : null,
+              showChevron: !_importingPack,
               onTap: _importingPack ? null : _openImportPackDialog,
             ),
             IosSettingsRow(
@@ -685,7 +687,7 @@ class _SpiderExtensionsPanelState extends State<SpiderExtensionsPanel> {
               iconColor: AppleColors.systemBlue,
               title: _discoveringLan ? '正在搜索局域网 Android 端…' : '局域网发现 Android 端',
               trailing: _discoveringLan
-                  ? const CupertinoActivityIndicator(radius: 9)
+                  ? const BrandLogoLoader(size: 22)
                   : null,
               showChevron: !_discoveringLan,
               onTap: _discoveringLan ? null : _discoverLanAndroidGateways,
@@ -698,7 +700,7 @@ class _SpiderExtensionsPanelState extends State<SpiderExtensionsPanel> {
                   : const Color(0xFF636366),
               title: _testingGateway ? '正在测试网关连通性…' : '测试网关连接',
               trailing: _testingGateway
-                  ? const CupertinoActivityIndicator(radius: 9)
+                  ? const BrandLogoLoader(size: 22)
                   : null,
               showChevron: !_testingGateway,
               onTap: _testingGateway ? null : _testGatewayConnection,
@@ -727,11 +729,11 @@ class SpiderExtensionsGuidePage extends StatelessWidget {
   });
 
   static const String _aiPromptTemplate =
-      '请帮我把下面这个片源接口或脚本改写为 Marco Movie 支持的跨平台热插拔扩展包 JSON（协议版本 marco-adapter-pack-v1）。\n'
+      '请帮我把下面这个片源接口或脚本改写为 星汇影视 支持的跨平台热插拔扩展包 JSON（协议版本 marco-adapter-pack-v1）。\n'
       '要求：\n'
       '1. 根节点包含 schema("marco-adapter-pack-v1")、id、name、version、description、rules 数组；\n'
       '2. 每条 rule 包含 id、matchApis（例如 ["csp_目标接口名"]，支持末尾 * 通配）、kind（可选 js / drpy / python / t4）、以及 scriptUrl（https:// 链接）或 inlineScript（纯脚本文本）；\n'
-      '3. 只输出合法的纯 JSON，方便我直接复制并粘贴进 Marco Movie 的「设置 → 蜘蛛扩展与网关 → 导入脚本扩展包」。\n\n'
+      '3. 只输出合法的纯 JSON，方便我直接复制并粘贴进 星汇影视 的「设置 → 蜘蛛扩展与网关 → 导入脚本扩展包」。\n\n'
       '我要适配的源信息如下：\n'
       '（把你想适配的 csp_* 名称或脚本/接口粘贴在这里）';
 
@@ -896,7 +898,7 @@ class SpiderExtensionsGuidePage extends StatelessWidget {
                     children: [
                       _buildTextBlock(
                         '市面上很多安卓影视源把解码/加密代码打包在安卓专用的 .so 二进制文件里。苹果 iOS、macOS、Windows 和鸿蒙系统底层不能直接运行安卓 .so，所以这类线路默认会显示「未适配」。\n\n'
-                        '好消息是：绝大部分主流片源和 4K 网盘（夸克/UC/百度/阿里）Marco Movie 已经内置跨平台适配，打开就能直接看；只有少数仍依赖安卓 .so 的小众线路，才需要用到本页功能。',
+                        '好消息是：绝大部分主流片源和 4K 网盘（夸克/UC/百度/阿里）星汇影视 已经内置跨平台适配，打开就能直接看；只有少数仍依赖安卓 .so 的小众线路，才需要用到本页功能。',
                       ),
                     ],
                   ),
@@ -1059,7 +1061,7 @@ class SpiderExtensionsGuidePage extends StatelessWidget {
                       _buildFaqRow(
                         question: '这是连作者的服务器吗？多人使用会卡或失效吗？',
                         answer:
-                            '不是！Marco Movie 不存在任何官方中转服务器。扩展包完全在你手机本地运行；自建网关则只连你自己家里的设备，没人能蹭用你的带宽，也没有封服风险。',
+                            '不是！星汇影视 不存在任何官方中转服务器。扩展包完全在你手机本地运行；自建网关则只连你自己家里的设备，没人能蹭用你的带宽，也没有封服风险。',
                       ),
                       _buildFaqRow(
                         question: '打开网关后，本来能直接播的线路会变慢吗？',

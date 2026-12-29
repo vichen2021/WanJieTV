@@ -13,6 +13,7 @@ import 'package:http/testing.dart';
 import 'package:package_info_plus/package_info_plus.dart';
 import 'package:shared_preferences/shared_preferences.dart';
 import 'package:marco_movie/core/cms_client.dart';
+import 'package:marco_movie/core/device_quality_profiler.dart';
 import 'package:marco_movie/core/storage_service.dart';
 import 'package:marco_movie/ui/adaptive_shell.dart';
 import 'package:marco_movie/ui/apple_theme.dart';
@@ -21,6 +22,9 @@ import 'package:marco_movie/ui/ios_settings.dart';
 
 void main() {
   setUp(() {
+    // 用固定设备信息完成识别，避免组件测试等待宿主播放器的原生回调。
+    DeviceQualityProfiler.testSnapshotOverride = const DeviceHardwareSnapshot();
+    addTearDown(() => DeviceQualityProfiler.testSnapshotOverride = null);
     PackageInfo.setMockInitialValues(
         appName: 'Marco Movie',
         packageName: 'test',

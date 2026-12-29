@@ -216,6 +216,7 @@ final class CatalogScreen {
                 });
     }
 
+    /** 加载指定站点的分类或搜索结果，供详情页直接使用 */
     static void videos(
             MainActivity a, Cms.Site s, String cat, String title, int page, String search) {
         if (a.isTvDevice()) {
@@ -234,6 +235,7 @@ final class CatalogScreen {
                 () -> {
                     SourceEngine selected = a.engine(s);
                     return Cms.listing(
+                            s,
                             search != null
                                     ? selected.search(search, page)
                                     : selected.category(cat, page));
@@ -429,6 +431,7 @@ final class CatalogScreen {
         return !collectAlternativeHistorySites(a, failedSiteKey).isEmpty();
     }
 
+    /** 从历史记录恢复播放，配置未就绪时提示稍后重试 */
     static void resumeHistory(MainActivity a, WatchHistory.Entry e) {
         if (a == null || e == null) return;
         if (a.isTvDevice()
@@ -595,7 +598,7 @@ final class CatalogScreen {
         if (a.config == null) {
             String origin = a.prefs != null ? a.prefs.getString(Prefs.ORIGIN, "") : "";
             if (origin != null && !origin.trim().isEmpty()) {
-                a.toast("正在加载片源配置，请稍后再点击继续观看");
+                a.toast("片源配置暂不可用，请重试");
             } else {
                 a.notice("当前尚未导入片源配置，导入片源后即可继续观看该历史记录。");
             }
@@ -964,6 +967,7 @@ final class CatalogScreen {
         }
     }
 
+    /** 从备用片源恢复播放，匹配期间保留取消入口 */
     static void resumeHistoryFromAlternativeSources(
             final MainActivity a,
             final WatchHistory.Entry rawBookmark,
@@ -1003,26 +1007,21 @@ final class CatalogScreen {
                         reason + "，正在从其他 " + candidates.size() + " 个片源自动匹配《" + title + "》…",
                         14.5f,
                         MainActivity.WHITE);
+        BrandLogoLoaderView.setInline(statusText, true);
         statusText.setLineSpacing(a.dp(4), 1f);
+        // AppDialog.show() 从 Builder 绑定返回键回调，和取消按钮共用同一套收尾。
+        Runnable cancelSearch = () -> {
+            cancelled.set(true);
+            a.historyFallbackInFlight = false;
+            if (coordRef[0] != null) coordRef[0].close();
+        };
         final AppDialog progressDialog =
                 new AppDialog.Builder(a)
                         .setTitle("自动切换可用片源")
                         .setView(statusText)
-                        .setNegativeButton(
-                                "取消",
-                                (d, w) -> {
-                                    cancelled.set(true);
-                                    a.historyFallbackInFlight = false;
-                                    if (coordRef[0] != null) coordRef[0].close();
-                                })
-                        .create();
-        progressDialog.setOnCancelListener(
-                d -> {
-                    cancelled.set(true);
-                    a.historyFallbackInFlight = false;
-                    if (coordRef[0] != null) coordRef[0].close();
-                });
-        progressDialog.show();
+                        .setNegativeButton("取消", (d, w) -> cancelSearch.run())
+                        .setOnCancelListener(d -> cancelSearch.run())
+                        .show();
 
         final List<AltHistoryHit> hits = new ArrayList<>();
         final int[] finishedCount = {0};
@@ -1071,7 +1070,7 @@ final class CatalogScreen {
                                     } else {
                                         SourceEngine eng =
                                                 SourceController.engine(a, hit.site, ctx);
-                                        Cms.Listing list = Cms.listing(eng.detail(hit.video.id));
+                                        Cms.Listing list = Cms.listing(hit.site, eng.detail(hit.video.id));
                                         if (!list.videos.isEmpty()) {
                                             detailVideo = list.videos.get(0);
                                         }

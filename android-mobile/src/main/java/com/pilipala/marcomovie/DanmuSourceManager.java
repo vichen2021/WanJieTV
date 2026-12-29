@@ -658,7 +658,7 @@ final class DanmuSourceManager {
         return merged;
     }
 
-    /** Dedicated UI for discovering/probing and adding a new danmu service endpoint. */
+    /** 发现和探测弹幕服务，分别跟随列表和探测请求显示进度 */
     static void showDiscoverAndAddServiceSheet(final MainActivity a, final Runnable onAdded) {
         if (a == null || a.isFinishing()) return;
         final MobileTheme.Palette p = MobileTheme.of(a);
@@ -733,7 +733,9 @@ final class DanmuSourceManager {
                     final String dirUrl = dirUrlEt.getText().toString().trim();
                     discoverBtn.setEnabled(false);
                     discoveredHost.removeAllViews();
-                    discoveredHost.addView(a.text("正在搜索可用弹幕源…", 12f, p.accent));
+                    TextView waiting = a.text("正在搜索可用弹幕源…", 12f, p.accent);
+                    CmsLoadingDrawable.bind(waiting, true);
+                    discoveredHost.addView(waiting);
                     a.worker.execute(
                             () -> {
                                 final List<DiscoveredService> found =
@@ -799,6 +801,7 @@ final class DanmuSourceManager {
                     final String rawUrl = urlEt.getText().toString().trim();
                     final String kw = probeKwEt.getText().toString().trim();
                     probeBtn.setEnabled(false);
+                    CmsLoadingDrawable.bind(probeStatusTv, true);
                     probeStatusTv.setText("正在探测服务接口与延迟…");
                     probeStatusTv.setTextColor(p.accent);
                     a.worker.execute(
@@ -807,6 +810,7 @@ final class DanmuSourceManager {
                                 a.ui.post(
                                         () -> {
                                             if (a.isFinishing()) return;
+                                            CmsLoadingDrawable.bind(probeStatusTv, false);
                                             probeBtn.setEnabled(true);
                                             lastProbe[0] = res;
                                             probeStatusTv.setText(
@@ -854,6 +858,7 @@ final class DanmuSourceManager {
     // 2. In-Player Manual Episode Matching ("在已配置弹幕源里找本集弹幕")
     // =========================================================================
 
+    /** 搜索手动匹配的弹幕，在最新一轮结果返回时结束等待 */
     static void showManualMatchSheet(
             final MainActivity a,
             final String initialTitle,
@@ -959,12 +964,14 @@ final class DanmuSourceManager {
                             loadUnifiedSources(a);
                     final String originsText = enabledOriginsMultiline(latestSources);
                     if (originsText.isEmpty()) {
+                        CmsLoadingDrawable.bind(statusTv, false);
                         statusTv.setText("暂无已启用的弹幕服务源，请先点击「添加新源」。");
                         statusTv.setTextColor(p.danger);
                         return;
                     }
                     final String kw = titleEt.getText().toString().trim();
                     if (kw.isEmpty()) {
+                        CmsLoadingDrawable.bind(statusTv, false);
                         statusTv.setText("请输入片名后再搜索");
                         statusTv.setTextColor(p.danger);
                         return;
@@ -972,6 +979,7 @@ final class DanmuSourceManager {
                     final int season = parsePositiveInt(seasonEt.getText().toString());
                     final int epNum = parsePositiveInt(epEt.getText().toString());
                     final int seq = searchSeq.incrementAndGet();
+                    CmsLoadingDrawable.bind(statusTv, true);
                     statusTv.setText("正在并发检索 " + latestSources.size() + " 个已配置弹幕服务…");
                     statusTv.setTextColor(p.accent);
                     resultsBox.removeAllViews();
@@ -996,6 +1004,7 @@ final class DanmuSourceManager {
                                             () -> {
                                                 if (a.isFinishing() || seq != searchSeq.get())
                                                     return;
+                                                CmsLoadingDrawable.bind(statusTv, false);
                                                 resultsBox.removeAllViews();
                                                 if (candidates == null || candidates.isEmpty()) {
                                                     statusTv.setText("未在已配置服务中找到候选，请调整片名或季集重试");
@@ -1077,6 +1086,7 @@ final class DanmuSourceManager {
                                             () -> {
                                                 if (a.isFinishing() || seq != searchSeq.get())
                                                     return;
+                                                CmsLoadingDrawable.bind(statusTv, false);
                                                 statusTv.setText("检索失败：" + a.message(ex));
                                                 statusTv.setTextColor(p.danger);
                                             });

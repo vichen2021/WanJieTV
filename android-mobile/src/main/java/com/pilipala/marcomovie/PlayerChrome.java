@@ -87,7 +87,7 @@ final class PlayerChrome {
     boolean progressOnlyMode = false;
     boolean hdrSurfaceActive = false;
     boolean unlockPillShown = false;
-    private boolean loadingPillShown = true;
+    private boolean loadingPillShown;
     private int mobileHudAnimGen = 0;
     private boolean portraitRailShown = false;
     final Rect windowInsets = new Rect();
@@ -1242,7 +1242,7 @@ final class PlayerChrome {
         loadingIndicatorSlot = new FrameLayout(a);
         loadingIndicatorSlot.setTag("player-loading-indicator-slot");
         brandLoader = new BrandLogoLoaderView(a);
-        brandLoader.setReducedMotion(a.reduced);
+        brandLoader.setReducedMotion(MobileMotion.isReduced(a));
         brandLoader.setActive(true);
         loadingIndicatorSlot.addView(
                 brandLoader, new FrameLayout.LayoutParams(a.dp(28), a.dp(28), Gravity.CENTER));
@@ -1442,9 +1442,7 @@ final class PlayerChrome {
                                 if (a.isFinishing()
                                         || a.playerChrome != this
                                         || a.playbackControls == null) return;
-                                if (a.playbackControls.step(direction)) {
-                                    a.toast(direction < 0 ? "正在切换上一集" : "正在切换下一集");
-                                } else {
+                                if (!a.playbackControls.step(direction)) {
                                     a.toast(direction < 0 ? "已经是第一集" : "已经是最后一集");
                                 }
                             });
@@ -2880,6 +2878,7 @@ final class PlayerChrome {
         }
     }
 
+    /** 同步播放控件和缓冲状态，播放器准备完毕后仍可能因网络波动重新缓冲 */
     void update() {
         if (a.prepared) loading = false;
         syncClockViews();
@@ -2897,12 +2896,10 @@ final class PlayerChrome {
         int dur = a.player != null && a.prepared ? a.player.getDuration() : 0;
         syncSlimProgressVisibility(dur, isLiveStream);
         syncTvScrubCapsule();
-        boolean showSpinner =
-                a.isTvDevice()
-                        && loading
-                        && !a.prepared
-                        && a.playbackLoading == null
-                        && !a.miniMode;
+        // 解析弹层已经提供加载反馈，全屏播放器只接管准备和中途缓冲阶段。
+        boolean buffering = a.prepared && a.player != null && SeekCommitGuard.forHost(a).buffering;
+        boolean showSpinner = (loading || buffering) && a.playbackLoading == null && !a.miniMode;
+        if (buffering && !loadingPillShown) setLoadingStatus("正在缓冲…", null);
         if (!a.isTvDevice() && UiCompat.isAttached(loadingPill)) {
             if (loadingPillShown != showSpinner) {
                 loadingPillShown = showSpinner;

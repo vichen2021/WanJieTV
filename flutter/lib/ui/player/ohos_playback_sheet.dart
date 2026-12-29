@@ -2,6 +2,7 @@
 import 'dart:async';
 import 'dart:math' as math;
 
+import 'package:marco_movie/ui/motion/brand_logo_loader.dart';
 import 'package:flutter/material.dart';
 
 class OhosPlaybackChoice {
@@ -281,7 +282,9 @@ class _PlaybackSheetState extends State<_PlaybackSheet> {
                               maxLines: 1,
                               overflow: TextOverflow.ellipsis,
                               style: const TextStyle(color: Color(0xFFCAD5E0))),
-                      trailing: failed
+                      trailing: pending
+                            ? const BrandLogoLoader(size: 22)
+                            : failed
                           ? TextButton(
                               onPressed: () => _activate(i),
                               child: const Text('重试',

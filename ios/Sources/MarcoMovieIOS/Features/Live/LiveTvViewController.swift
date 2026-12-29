@@ -504,7 +504,7 @@ private final class LiveMiniDlnaCastSheetController: UITableViewController {
     }
 
     override func tableView(_ tableView: UITableView, titleForHeaderInSection section: Int) -> String? {
-        if isScanning { return "正在搜索局域网 DLNA / 电视设备…" }
+        if isScanning { return "投屏设备" }
         return devices.isEmpty
             ? "未发现局域网 DLNA 设备，请确认处于同一 Wi-Fi"
             : "发现 \(devices.count) 台设备，轻点即刻投屏"
@@ -523,6 +523,7 @@ private final class LiveMiniDlnaCastSheetController: UITableViewController {
             cell.textLabel?.textColor = MarcoColors.primaryText
             cell.detailTextLabel?.font = MarcoTypography.caption
             cell.detailTextLabel?.textColor = MarcoColors.secondaryText
+            if isScanning { cell.accessoryView = XingHuiLoadingView.running() }
             cell.textLabel?.text = isScanning ? "正在扫描局域网设备…" : "暂未发现可投屏设备"
             cell.detailTextLabel?.text = "点击右上角刷新重试，或在投屏菜单选择系统隔空播放（AirPlay）"
             return cell
@@ -650,7 +651,6 @@ private final class LiveEpgScheduleSheetViewController: UITableViewController {
     }
 
     override func tableView(_ tableView: UITableView, titleForHeaderInSection section: Int) -> String? {
-        if isLoading { return "正在加载 24 小时电子节目单…" }
         let count = schedule?.programmes.count ?? 0
         return count > 0 ? "今日节目单（共 \(count) 档）" : "电子节目单（EPG）"
     }
@@ -670,6 +670,7 @@ private final class LiveEpgScheduleSheetViewController: UITableViewController {
             empty.detailTextLabel?.textColor = MarcoColors.secondaryText
             empty.detailTextLabel?.numberOfLines = 0
             if isLoading {
+                empty.accessoryView = XingHuiLoadingView.running()
                 empty.textLabel?.text = "正在获取节目单…"
                 empty.detailTextLabel?.text = "正在解析 XMLTV / DIYP EPG 数据源"
             } else {
@@ -949,7 +950,7 @@ public final class LiveTvViewController: UIViewController,
     private let liveStageTitleLabel = UILabel()
     private let liveStageSubtitleLabel = UILabel()
     private let liveStageCloseButton = UIButton(type: .system)
-    private let liveStageSpinner = UIActivityIndicatorView(style: .medium)
+    private let liveStageSpinner = XingHuiLoadingView(size: 36)
     private let liveStageBottomBar = UIStackView()
     private let liveStageMuteButton = UIButton(type: .system)
     private let liveStageLineButton = UIButton(type: .system)
@@ -1491,7 +1492,6 @@ public final class LiveTvViewController: UIViewController,
         liveStageTopBar.addSubview(liveStageCloseButton)
 
         liveStageSpinner.translatesAutoresizingMaskIntoConstraints = false
-        liveStageSpinner.color = .white
         liveStageSpinner.hidesWhenStopped = true
         liveMiniStageCard.addSubview(liveStageSpinner)
 
@@ -2315,7 +2315,7 @@ public final class LiveTvViewController: UIViewController,
     private func collapseLiveMiniStage(animated: Bool) {
         liveResolveTask?.cancel()
         liveResolveTask = nil
-        liveStageSpinner.stopAnimating()
+        setLiveStageLoading(false)
 
         let previousId = activePreviewChannel?.id
         activePreviewChannel = nil
@@ -2463,20 +2463,19 @@ public final class LiveTvViewController: UIViewController,
             session.mpvMetalView.stop()
             session.isPlaying = false
             session.isStreamLoaded = false
-            liveStageSpinner.stopAnimating()
+            setLiveStageLoading(false)
             liveStageFallbackHintLabel.text = "\(channel.name) · 直播信号就绪"
             return
         }
         #endif
 
         guard let streamUrl = URL(string: rawUrlStr), !rawUrlStr.isEmpty else {
-            liveStageSpinner.stopAnimating()
+            setLiveStageLoading(false)
             liveStageFallbackHintLabel.text = "当前线路地址无效，请切换线路"
             return
         }
 
-        liveStageSpinner.startAnimating()
-        liveStageFallbackHintLabel.text = "正在连接直播信号…"
+        setLiveStageLoading(true)
 
         let prefs = store.storage.preferences()
         let adHosts = store.config.ads
@@ -2629,7 +2628,7 @@ public final class LiveTvViewController: UIViewController,
               let channel = activePreviewChannel,
               var escalator = session.fallbackEscalator
         else {
-            liveStageSpinner.stopAnimating()
+            setLiveStageLoading(false)
             return
         }
 
@@ -2637,7 +2636,7 @@ public final class LiveTvViewController: UIViewController,
             ? (session.currentResolvedURL?.absoluteString ?? "")
             : session.currentOriginalStreamURL
         guard let baseUrl = URL(string: rawUrlStr) ?? session.currentResolvedURL else {
-            liveStageSpinner.stopAnimating()
+            setLiveStageLoading(false)
             return
         }
 
@@ -2650,7 +2649,7 @@ public final class LiveTvViewController: UIViewController,
             mpvAvailable: MarcoMpvMetalView.isRuntimeAvailable,
             allowProxyWash: allowWash
         ) else {
-            liveStageSpinner.stopAnimating()
+            setLiveStageLoading(false)
             liveStageFallbackView.isHidden = false
             liveStageFallbackView.alpha = 1.0
             liveStageFallbackHintLabel.text = "当前线路暂不可用，请切换备用线路"
@@ -2773,8 +2772,18 @@ public final class LiveTvViewController: UIViewController,
         )
     }
 
+    private func setLiveStageLoading(_ loading: Bool) {
+        liveStageFallbackBadge.isHidden = loading
+        liveStageFallbackHintLabel.text = loading ? "正在连接直播信号…" : nil
+        if loading {
+            liveStageSpinner.startAnimating()
+        } else {
+            liveStageSpinner.stopAnimating()
+        }
+    }
+
     private func revealLiveVideoFrameIfNeeded() {
-        liveStageSpinner.stopAnimating()
+        setLiveStageLoading(false)
         if !liveStageFallbackView.isHidden && liveStageFallbackView.alpha > 0.01 {
             UIView.animate(withDuration: 0.22, animations: {
                 self.liveStageFallbackView.alpha = 0.0
@@ -2966,7 +2975,7 @@ public final class LiveTvViewController: UIViewController,
     public func avPlayerEngine(_ engine: MarcoAvPlayerEngine, onBufferingChanged isBuffering: Bool) {
         guard !isLiveSessionHandedOff, let session = liveSharedSession, session.activeEngineMode == .avplayer else { return }
         if isBuffering {
-            liveStageSpinner.startAnimating()
+            setLiveStageLoading(true)
         } else {
             revealLiveVideoFrameIfNeeded()
         }
@@ -3023,7 +3032,7 @@ public final class LiveTvViewController: UIViewController,
     public func mpvMetalView(_ view: MarcoMpvMetalView, onBufferingChanged isBuffering: Bool) {
         guard !isLiveSessionHandedOff, let session = liveSharedSession, session.activeEngineMode == .mpv else { return }
         if isBuffering {
-            liveStageSpinner.startAnimating()
+            setLiveStageLoading(true)
         } else {
             revealLiveVideoFrameIfNeeded()
         }

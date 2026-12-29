@@ -41,12 +41,12 @@ abstract final class OfficialChannelInfo {
   static const String antiTamperWarning =
       '下载软件请认准官网地址，以防不明渠道软件添加病毒等不良内容。';
   static const String antiScamWarning =
-      'Marco Movie 永久免费、无广告、无会员与付费激活码。任何在闲鱼、电商平台或群聊收费售卖安装包、「内部版」或代配置的均为骗局，切勿付款受骗。';
+      '请勿向第三方购买星汇影视安装包、「内部版」或激活码，也不要向陌生人提供账号信息或验证码。';
   static const String soleOfficialChannelNotice =
       '官网 marcotv.wlj9919.top 与应用内「设置 → 关于与更新」为唯一官方更新渠道，请勿安装来路不明的第三方改包。';
   static const String warmSponsorTitle = '深夜打磨 · 感恩同行';
   static const String warmSponsorBody =
-      'Marco Movie 由独立开发者利用业余深夜一点点打磨而成，始终坚持纯粹免费、无广告、无商业套路。'
+      '星汇影视使用了开源播放器 Marco Movie 的代码，感谢原作者和社区的贡献。'
       '如果它曾陪你度过一段松弛惬意的观影时光，欢迎量力前往官网请作者喝杯热茶，让这份热爱走得更远；'
       '当然，你的每一次安心使用与口碑推荐，本身就是最珍贵的支持。';
   static const String postUpdateSponsorBody =
@@ -520,7 +520,7 @@ class _OfficialChannelNoticeDialogState
                                   ),
                                   const SizedBox(height: 2),
                                   Text(
-                                    'Marco Movie 首次启动安全提醒',
+                                    '星汇影视首次启动安全提醒',
                                     style: TextStyle(
                                       color: p.labelSecondary,
                                       fontSize: 13,
@@ -1217,7 +1217,7 @@ class _PostUpdateWelcomeDialogState extends State<PostUpdateWelcomeDialog> {
                                 children: [
                                   Text(
                                     widget.version.trim().isEmpty
-                                        ? '欢迎使用新版 Marco Movie'
+                                        ? '欢迎使用新版星汇影视'
                                         : '欢迎升级至 v${widget.version.trim()}',
                                     style: TextStyle(
                                       color: p.labelPrimary,
@@ -1272,7 +1272,7 @@ class _PostUpdateWelcomeDialogState extends State<PostUpdateWelcomeDialog> {
                                         CrossAxisAlignment.start,
                                     children: [
                                       Text(
-                                        '谨防受骗 · 本软件永久免费',
+                                        '谨防受骗 · 认准官方渠道',
                                         style: TextStyle(
                                           color: warnInk,
                                           fontSize: 13.5,

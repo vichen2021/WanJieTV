@@ -725,7 +725,7 @@ struct MarcoCinemaTopBar: View {
         .help("返回上一页 (⌘[)")
       }
 
-      // Immersive non-button official brand mark + full "Marco Movie" typography
+      // 展示完整的星汇标志与字标。
       // ONLY triggers Privacy Space on 5 rapid taps — no button capsule or click navigation
       MarcoImmersiveBrandWordmark(useLightInk: useLightInk, overHero: overImmersiveHero)
         .contentShape(Rectangle())
@@ -909,15 +909,9 @@ struct MarcoCinemaTopBar: View {
       showDepotPopover.toggle()
     } label: {
       HStack(spacing: 6) {
-        if store.isSwitchingDepot {
-          ProgressView()
-            .controlSize(.mini)
-            .scaleEffect(0.75)
-        } else {
-          Image(systemName: "shippingbox.fill")
-            .font(.system(size: 12, weight: .semibold))
-            .foregroundStyle(Color.cyan.opacity(0.90))
-        }
+        Image(systemName: "shippingbox.fill")
+          .font(.system(size: 12, weight: .semibold))
+          .foregroundStyle(Color.cyan.opacity(0.90))
         Text("多仓")
           .font(.system(size: 12.5, weight: .medium))
           .foregroundStyle(useLightInk ? Color.white.opacity(0.84) : Color.primary.opacity(0.86))
@@ -1737,6 +1731,19 @@ enum MarcoBrandAssetLoader {
     loadBrandPNG(named: "logo_mark")
   }
 
+  /// 按定稿时间顺序切出 80 个 20 毫秒时间格，所有视图复用同一组图像
+  static let loadingFrames: [CGImage] = {
+    guard let sheet = loadBrandPNG(named: "xh_loading")?.cgImage(forProposedRect: nil, context: nil, hints: nil)
+    else { return [] }
+    let side = CGFloat(sheet.width) / 8
+    let inset = side / 12
+    return (0..<80).compactMap { index in
+      let x = CGFloat(index % 8) * side, y = CGFloat(index / 8) * side
+      let cell = CGRect(x: x, y: y, width: side, height: side)
+      return sheet.cropping(to: cell.insetBy(dx: inset, dy: inset))
+    }
+  }()
+
   private static func loadBrandPNG(named name: String) -> NSImage? {
     if let cached = imageCache[name] {
       return cached
@@ -1820,10 +1827,10 @@ struct MarcoImmersiveBrandWordmark: View {
           .shadow(color: .black.opacity(overHero ? 0.35 : 0.12), radius: 6, y: 2)
 
         (
-          Text("Marco")
+          Text("星汇")
             .font(.system(size: fontSize, weight: .bold, design: .default))
             .foregroundColor(primaryInk)
-          + Text(" Movie")
+          + Text("影视")
             .font(.system(size: fontSize, weight: .semibold, design: .default))
             .foregroundColor(secondaryInk)
         )
@@ -1868,12 +1875,91 @@ struct MarcoBrandLogoGlyph: View {
               RoundedRectangle(cornerRadius: size * 0.24, style: .continuous)
                 .strokeBorder(Color.white.opacity(0.24), lineWidth: 0.8)
             )
-          Text("M")
+          Text("★")
             .font(.system(size: size * 0.56, weight: .heavy, design: .default))
             .foregroundStyle(.white)
         }
         .frame(width: size, height: size)
       }
+    }
+  }
+}
+
+/// 星汇加载指示器，保留原有进度提示和按钮的无障碍标签
+@MainActor
+struct XingHuiLoadingView: View {
+  private let caption: String?
+  private let size: CGFloat
+  @Environment(\.accessibilityReduceMotion) private var reduceMotion
+
+  init(_ caption: String? = nil, size: CGFloat = 32) {
+    self.caption = caption
+    self.size = size
+  }
+
+  var body: some View {
+    HStack(spacing: 8) {
+      SilverSweep(reduceMotion: reduceMotion)
+        .frame(width: size, height: size)
+        .allowsHitTesting(false)
+      if let caption { Text(caption) }
+    }
+    .accessibilityElement(children: .ignore)
+    .accessibilityLabel(Text(caption ?? "正在加载"))
+  }
+
+  /// 交由 Core Animation 播放，避免跟着每一帧重建播放器和列表
+  private struct SilverSweep: NSViewRepresentable {
+    let reduceMotion: Bool
+
+    func makeNSView(context: Context) -> SweepView {
+      SweepView(frame: .zero)
+    }
+
+    func updateNSView(_ view: SweepView, context: Context) {
+      view.reduceMotion = reduceMotion
+    }
+  }
+
+  private final class SweepView: NSView {
+    var reduceMotion = false {
+      didSet { syncAnimation() }
+    }
+
+    override init(frame: NSRect) {
+      super.init(frame: frame)
+      let surface = CALayer()
+      surface.contents = MarcoBrandAssetLoader.loadingFrames.first
+      surface.contentsGravity = .resizeAspect
+      layer = surface
+      wantsLayer = true
+      for name in [NSApplication.didBecomeActiveNotification, NSApplication.didResignActiveNotification] {
+        NotificationCenter.default.addObserver(self, selector: #selector(syncAnimation), name: name, object: nil)
+      }
+    }
+
+    @available(*, unavailable)
+    required init?(coder: NSCoder) { fatalError() }
+
+    override func viewDidMoveToWindow() {
+      super.viewDidMoveToWindow()
+      syncAnimation()
+    }
+
+    /// 窗口移除、切到后台及开启减少动态效果时只保留首帧
+    @objc private func syncAnimation() {
+      guard let layer else { return }
+      guard window != nil, NSApp.isActive, !reduceMotion else {
+        layer.removeAnimation(forKey: "silver")
+        return
+      }
+      guard layer.animation(forKey: "silver") == nil else { return }
+      let sweep = CAKeyframeAnimation(keyPath: "contents")
+      sweep.values = MarcoBrandAssetLoader.loadingFrames
+      sweep.calculationMode = .discrete
+      sweep.duration = 1.6
+      sweep.repeatCount = .infinity
+      layer.add(sweep, forKey: "silver")
     }
   }
 }
@@ -1890,21 +1976,23 @@ struct MarcoBrandSplashHeader: View {
 
   var body: some View {
     VStack(spacing: 16) {
-      MarcoBrandLogoGlyph(size: logoSize)
-        .shadow(color: Color.black.opacity(colorScheme == .dark ? 0.36 : 0.14), radius: 18, y: 8)
+      if showSpinner {
+        XingHuiLoadingView(size: logoSize)
+        Text("星汇影视")
+          .font(.system(size: 22, weight: .semibold))
+      } else {
+        MarcoBrandLogoGlyph(size: logoSize)
+          .shadow(color: Color.black.opacity(colorScheme == .dark ? 0.36 : 0.14), radius: 18, y: 8)
 
-      MarcoImmersiveBrandWordmark(
-        useLightInk: colorScheme == .dark,
-        overHero: false,
-        lockupHeight: wordmarkHeight
-      )
+        MarcoImmersiveBrandWordmark(
+          useLightInk: colorScheme == .dark,
+          overHero: false,
+          lockupHeight: wordmarkHeight
+        )
+      }
 
       if let subtitle = subtitle, !subtitle.isEmpty {
         HStack(spacing: 8) {
-          if showSpinner {
-            ProgressView()
-              .controlSize(.small)
-          }
           Text(subtitle)
             .font(.system(size: 13.5, weight: .medium))
             .foregroundStyle(.secondary)

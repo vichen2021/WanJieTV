@@ -11,6 +11,7 @@ import 'package:marco_movie/ui/ios_liquid_glass.dart';
 import 'package:marco_movie/ui/ios_settings.dart';
 import 'package:marco_movie/ui/netdisk_sheet.dart';
 import 'test_storage_helper.dart';
+import 'fixtures/netdisk_sync.dart';
 
 void main() {
   tearDown(() {
@@ -553,6 +554,7 @@ void main() {
   testWidgets(
     'Netdisk iOS 26 page keeps native UISegmentedControl pinned outside SingleChildScrollView with zero BackdropFilter collisions',
     (tester) async {
+      mockNetdiskSync();
       IosLiquidGlassBridge.setAvailableForTest(true);
       tester.view.physicalSize = const Size(390, 844);
       tester.view.devicePixelRatio = 1;

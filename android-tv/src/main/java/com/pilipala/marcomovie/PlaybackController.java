@@ -749,6 +749,7 @@ final class PlaybackController {
     }
 
     private static final int MAX_BACKUP_LINES = 3;
+    private static final List<String> COFFEE_VOD_LINES = java.util.Arrays.asList("CO4K", "covip", "co");
 
     static final class PlayerProbeBudget {
         private final java.util.Set<List<String>> tried = new java.util.HashSet<>();
@@ -776,7 +777,8 @@ final class PlaybackController {
             Cms.Video video,
             Cms.Line activeLine,
             Cms.Episode original,
-            Cms.Episode resolved) {
+            Cms.Episode resolved,
+            boolean networkTimeout) {
         if (resolved == null
                 || resolved.media == null
                 || video == null
@@ -786,6 +788,11 @@ final class PlaybackController {
         if (hops >= Math.min(MAX_BACKUP_LINES, video.lines.size() - 1)) return null;
         java.util.Set<String> tried = readTriedLineNames(resolved, activeLine);
         List<Cms.Line> candidates = rankSiblingFallbackLines(site, activeLine, video.lines);
+        // 咖啡三条线路共用清单服务。网络超时时先找独立来源的同集正片，解码错误保留原顺序。
+        if (networkTimeout && Cms.isProductVod(site) && COFFEE_VOD_LINES.contains(activeLine.name)) {
+            java.util.Collections.sort(candidates, (left, right) -> Boolean.compare(
+                    COFFEE_VOD_LINES.contains(left.name), COFFEE_VOD_LINES.contains(right.name)));
+        }
         for (int tier = 0; tier < 2; tier++) {
             for (Cms.Line candidate : candidates) {
                 if (candidate.name != null && tried.contains(candidate.name.trim())) continue;
@@ -847,6 +854,7 @@ final class PlaybackController {
         return out;
     }
 
+    /** 在原站点按标题查找新的可播放详情 */
     static Cms.Video searchFreshVideoOnSameSite(
             MainActivity a, Cms.Site s, String title, String oldVodId) {
         if (a == null || s == null || !s.searchable || title == null || title.trim().isEmpty()) {
@@ -892,7 +900,7 @@ final class PlaybackController {
                 a.detailCache.remove(cacheKey);
                 SourceController.invalidateDetailDiskCache(a, s, picked.id.trim());
                 String rawDet = SourceController.engine(a, s, scope).detail(picked.id.trim());
-                Cms.Listing detList = Cms.listing(rawDet);
+                Cms.Listing detList = Cms.listing(s, rawDet);
                 if (!detList.videos.isEmpty()) {
                     loaded = detList.videos.get(0);
                     if (loaded.id == null || loaded.id.trim().isEmpty()) {
@@ -947,6 +955,7 @@ final class PlaybackController {
         return new FreshOriginalTarget(null, null);
     }
 
+    /** 刷新原站点详情并重新匹配当前线路和分集 */
     private static void triggerFreshOriginalLineReResolve(
             final MainActivity a,
             final int ticket,
@@ -985,7 +994,7 @@ final class PlaybackController {
                                     a.detailCache.remove(cacheKey);
                                     SourceController.invalidateDetailDiskCache(a, s, v.id);
                                     String rawDetail = a.engine(s).detail(v.id);
-                                    Cms.Listing listing = Cms.listing(rawDetail);
+                                    Cms.Listing listing = Cms.listing(s, rawDetail);
                                     if (!listing.videos.isEmpty()) {
                                         freshVideo = listing.videos.get(0);
                                         if (freshVideo.id == null || freshVideo.id.isEmpty()) {
@@ -1137,7 +1146,9 @@ final class PlaybackController {
                                             }
                                         }
                                     }
-                                    if (sLine != null && sEp != null) {
+                                    // 同名影片可能同时提供正片和花絮，刷新失败时不能跨类型续播。
+                                    if (sLine != null && sEp != null
+                                            && "co_egg".equals(origLineName) == "co_egg".equals(sLine.name)) {
                                         freshVideo = searchedVideo;
                                         freshLine = sLine;
                                         freshEp = sEp;
@@ -1345,8 +1356,11 @@ final class PlaybackController {
         return name.trim().replaceAll("\\s+", "").toLowerCase(Locale.ROOT);
     }
 
+    /** 自动换线只匹配同类内容，花絮和正片即使同名同集也不互换 */
     private static Cms.Episode findMatchingEpisode(
             Cms.Line targetLine, Cms.Line fromLine, Cms.Episode ep) {
+        if (targetLine != null && fromLine != null
+                && "co_egg".equals(targetLine.name) != "co_egg".equals(fromLine.name)) return null;
         return TvSeriesScraper.findMatchingEpisodeAcrossLines("", targetLine, fromLine, ep, null);
     }
 
@@ -1674,7 +1688,7 @@ final class PlaybackController {
                                         SourceController.invalidateDetailDiskCache(
                                                 a, s, v.id.trim());
                                         Cms.Listing freshList =
-                                                Cms.listing(a.engine(s).detail(v.id.trim()));
+                                                Cms.listing(s, a.engine(s).detail(v.id.trim()));
                                         if (!freshList.videos.isEmpty()) {
                                             Cms.Video freshVideo = freshList.videos.get(0);
                                             int curIdx =
@@ -2314,6 +2328,7 @@ final class PlaybackController {
                             // 只保存序号、状态和异常类别，不保存含凭据的URL或响应正文。
                             StringBuilder diagnostics = new StringBuilder("phase=resolve; parser_count=")
                                     .append(candidates.size());
+                            boolean upstreamFailed = false;
                             for (int i = 0; i < Math.min(4, candidates.size()); i++) {
                                 if (Thread.currentThread().isInterrupted()) return;
                                 Cms.Parse p = candidates.get(i);
@@ -2345,6 +2360,7 @@ final class PlaybackController {
                                     } catch (Exception error) {
                                         outcome = error.getClass().getSimpleName();
                                     }
+                                    if (httpStatus[0] == 502) upstreamFailed = true;
                                     diagnostics.append("; parser_index=").append(i + 1)
                                             .append(", http_status=").append(httpStatus[0] > 0
                                                     ? Integer.toString(httpStatus[0]) : "unavailable")
@@ -2352,6 +2368,10 @@ final class PlaybackController {
                                 }
                             }
                             final String finalPrefix = plan.webPrefix;
+                            // 解析服务已响应但未取得媒体地址，与没有可用接口区分开。
+                            final String failure = upstreamFailed
+                                    ? "此分集暂时无法解析，请选择其他分集或稍后重试"
+                                    : "此剧集需要外部解析，未找到可用解析接口";
                             a.ui.post(
                                     () -> {
                                         if (serial != a.playbackResolveSerial
@@ -2366,7 +2386,7 @@ final class PlaybackController {
                                         } else {
                                             a.changingMiniEpisode = false;
                                             clearPlaybackLoading(a);
-                                            failInPlaceSwitch(a, "此剧集需要外部解析，未找到可用解析接口",
+                                            failInPlaceSwitch(a, failure,
                                                     diagnostics.toString(), s, v);
                                         }
                                     });
@@ -2434,12 +2454,14 @@ final class PlaybackController {
         a.open(screen, a.current == null || !a.current.player);
     }
 
+    /** 获取磁力列表和准备文件期间显示等待，用户选择文件时暂停 */
     static void magnetPlayer(MainActivity a, Cms.Site site, Cms.Video video, Cms.Episode episode) {
         a.open(
                 new MainActivity.Screen(
                         () -> {
                             a.renderPage(video.title, "MAGNET PLAYBACK");
                             TextView state = a.text("正在获取磁力文件列表…", 17, MainActivity.MUTED);
+                            BrandLogoLoaderView.setInline(state, true);
                             a.body.addView(state);
                             final int ticket = a.generation;
                             try {
@@ -2458,6 +2480,7 @@ final class PlaybackController {
                                                             int suggested,
                                                             MagnetStream.Selection selection) {
                                                         if (ticket != a.generation) return;
+                                                        BrandLogoLoaderView.setInline(state, false);
                                                         String[] names = new String[files.size()];
                                                         for (int i = 0; i < names.length; i++)
                                                             names[i] = files.get(i).name;
@@ -2468,6 +2491,7 @@ final class PlaybackController {
                                                                         suggested,
                                                                         (dialog, index) -> {
                                                                             dialog.dismiss();
+                                                                            BrandLogoLoaderView.setInline(state, true);
                                                                             selection.select(index);
                                                                         })
                                                                 .setNegativeButton(
@@ -2482,6 +2506,7 @@ final class PlaybackController {
                                                     public void ready(
                                                             String url, String mime, String name) {
                                                         if (ticket != a.generation) return;
+                                                        BrandLogoLoaderView.setInline(state, false);
                                                         Cms.Episode resolved = new Cms.Episode();
                                                         resolved.name = name;
                                                         resolved.url = url;
@@ -2501,6 +2526,7 @@ final class PlaybackController {
 
                                                     public void error(String message) {
                                                         if (ticket == a.generation) {
+                                                            BrandLogoLoaderView.setInline(state, false);
                                                             state.setText(message);
                                                             a.addButton(
                                                                     a.body,
@@ -2513,6 +2539,7 @@ final class PlaybackController {
                                                 });
                             } catch (Throwable error) {
                                 AppLog.w("PlaybackController", "MagnetStream start failed", error);
+                                BrandLogoLoaderView.setInline(state, false);
                                 state.setText("磁力播放初始化失败：" + error.getClass().getSimpleName());
                             }
                         }),
@@ -2736,6 +2763,47 @@ final class PlaybackController {
 
     static void playerPage(MainActivity a, Cms.Site s, Cms.Video v, Cms.Episode ep) {
         playerPage(a, s, v, ep, true);
+    }
+
+    /** 持续低速仍有数据到达时，HTTP 读超时不会触发。起播和再次缓冲都按同一集的换线预算恢复。 */
+    private static Runnable coffeeBufferWatch(MainActivity a, Cms.Site s, Cms.Video v, Cms.Episode ep,
+            MoviePlayer player, PlaybackOutputState state) {
+        Cms.Line line = a.activeLine;
+        if (!Cms.isProductVod(s) || line == null
+                || java.util.Collections.disjoint(readTriedLineNames(ep, line), COFFEE_VOD_LINES)) return null;
+        int serial = a.playbackResolveSerial;
+        int ticket = a.generation;
+        return new Runnable() {
+            @Override public void run() {
+                if (a.player != player || a.playbackSessionId != state.sessionId || a.generation != ticket
+                        || a.playbackResolveSerial != serial || a.activeLine != line || a.isFinishing()
+                        || state.completed || state.reportedStalled || (a.playerChrome != null && a.playerChrome.terminalError)
+                        || (state.decoderPrepared && !state.buffering)) return;
+                if (!state.mediaWaitExpired(SystemClock.elapsedRealtime())) {
+                    a.ui.postDelayed(this, 1000);
+                    return;
+                }
+                // 先废弃旧播放器，防止弱网下迟到的准备完成回调和新线路同时起播。
+                String reason = state.decoderPrepared ? "rebuffer_timeout" : "startup_timeout";
+                FreshOriginalTarget next = nextLineAfterPlaybackFailure(s, v, line, a.activeEpisode, ep, true);
+                int position = safeCurrentPosition(player);
+                if (position > 0) a.resumeAt = position;
+                if (a.markerHost != null) a.markerHost.abort();
+                a.player = null;
+                a.prepared = a.playing = false;
+                updatePlaybackScreenOn(a, false);
+                safeReleasePlayer(player);
+                if (next == null) {
+                    failInPlaceSwitch(a, "当前线路缓冲超时，请重试或选择其他线路",
+                            "phase=" + reason, s, v);
+                    return;
+                }
+                reportAutoLineSwitch(a, s, v, next.line, 2002, reason);
+                a.toast(line.getDisplayName() + "缓冲超时，正在切换至" + next.line.getDisplayName());
+                rememberEpisodeOnBackStack(a, next.line, next.episode);
+                resolveWithinPlayRequest(a, s, v, next.line, next.episode);
+            }
+        };
     }
 
     /** 创建播放页并执行自动恢复，记录点播首帧耗时和恢复耗尽后的终态失败 */
@@ -3282,6 +3350,7 @@ final class PlaybackController {
                                                                         hdrSurface);
                                                             }
                                                         });
+                                                Runnable bufferWatch = coffeeBufferWatch(a, s, v, ep, ready, outputState);
                                                 ready.setOnBufferingListener(
                                                         (buf, pct) -> {
                                                             if (ticket != a.generation
@@ -3289,10 +3358,12 @@ final class PlaybackController {
                                                                                 != a.playbackSessionId
                                                                         || a.player != ready
                                                                     || a.isFinishing()) return;
-                                                                outputState.onBufferingChanged(
-                                                                        buf,
-                                                                        SystemClock
-                                                                                .elapsedRealtime());
+                                                            boolean changed = outputState.buffering != buf;
+                                                            outputState.onBufferingChanged(buf, SystemClock.elapsedRealtime());
+                                                            if (bufferWatch != null && changed && outputState.decoderPrepared) {
+                                                                a.ui.removeCallbacks(bufferWatch);
+                                                                if (buf) bufferWatch.run();
+                                                            }
                                                             if (a.playerChrome != null) {
                                                                 a.playerChrome.setBuffering(
                                                                         buf, pct);
@@ -3477,6 +3548,9 @@ final class PlaybackController {
                                                                         || a.player != ready
                                                                         || a.isFinishing()) return;
                                                             a.prepared = true;
+                                                            if (bufferWatch != null && !outputState.buffering) {
+                                                                a.ui.removeCallbacks(bufferWatch);
+                                                            }
                                                             a.historyFallbackInFlight = false;
                                                             a.historyFallbackBookmark = null;
                                                             boolean hdr = mp.isHdrVideo();
@@ -3764,7 +3838,6 @@ final class PlaybackController {
                                                                 } catch (Exception ignored) {
                                                                 }
                                                                 a.resumeAt = curPos;
-                                                                a.toast("网络波动，正在断点续连…");
                                                                 a.playStatus.setText(
                                                                         "网络中断，正在断点续连…");
                                                                 final Cms.Line retryLine =
@@ -3821,6 +3894,7 @@ final class PlaybackController {
                                                         });
                                                 ready.setOnErrorListener(
                                                         (mp, what, extra) -> {
+                                                            if (bufferWatch != null) a.ui.removeCallbacks(bufferWatch);
                                                             if (ticket != a.generation
                                                                         || sessionId
                                                                                 != a.playbackSessionId
@@ -3929,8 +4003,6 @@ final class PlaybackController {
                                                                     }
                                                                         a.resumeAt =
                                                                                 preservedResumePos;
-                                                                        a.toast(
-                                                                                "连接波动，正在刷新播放链接并续播…");
                                                                     a.playStatus.setText(
                                                                             "连接波动，正在刷新播放链接…");
                                                                     final Cms.Line retryLine =
@@ -4136,9 +4208,10 @@ final class PlaybackController {
                                                                         nextLineAfterPlaybackFailure(
                                                                                 s,
                                                                                 v,
-                                                                                    a.activeLine,
+                                                                                a.activeLine,
                                                                                 a.activeEpisode,
-                                                                                ep);
+                                                                                ep,
+                                                                                what == 2002);
                                                                 if (next != null) {
                                                                     a.resumeAt = preservedResumePos;
                                                                         a.playStatus.setText(
@@ -4206,7 +4279,8 @@ final class PlaybackController {
                                                             return true;
                                                         });
                                                 a.playStatus.setText("正在加载播放…");
-                                                    ready.prepareForForegroundVod(
+                                                if (bufferWatch != null && playWhenPrepared) bufferWatch.run();
+                                                ready.prepareForForegroundVod(
                                                             playWhenPrepared
                                                                     && a.foreground
                                                                     && !a.isLive()
@@ -4818,7 +4892,6 @@ final class PlaybackController {
                                     + sessionId
                                     + " count="
                                     + a.blackScreenRecoveryCount);
-                    a.toast("检测到视频未出画，正在切换兼容输出续播…");
                     if (a.playStatus != null) a.playStatus.setText("正在切换兼容输出续播…");
                     a.ui.post(
                             () -> {

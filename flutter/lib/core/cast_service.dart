@@ -658,7 +658,7 @@ class CastController extends ChangeNotifier {
 
       if (_devices.isEmpty) {
         if (permissionDenied) {
-          _statusMessage = '未开启本地网络权限，请前往 iPhone「设置 → 隐私与安全性 → 本地网络」允许 Marco Movie';
+          _statusMessage = '未开启本地网络权限，请前往 iPhone「设置 → 隐私与安全性 → 本地网络」允许 星汇影视';
         } else if (lanIp == null) {
           _statusMessage = '未检测到 Wi-Fi 局域网连接，请确认手机已连接 Wi-Fi（关闭 VPN/代理后重试）';
         } else if (multicastFailed) {
@@ -1156,7 +1156,7 @@ class CastController extends ChangeNotifier {
     required String mediaUrl,
     String? mimeType,
   }) {
-    final safeTitle = escapeXml(title.trim().isEmpty ? 'Marco Movie' : title.trim());
+    final safeTitle = escapeXml(title.trim().isEmpty ? '星汇影视' : title.trim());
     final safeUrl = escapeXml(mediaUrl.trim());
     final mime = mimeType ?? inferDlnaMimeType(mediaUrl);
     final dcNamespace = Uri(

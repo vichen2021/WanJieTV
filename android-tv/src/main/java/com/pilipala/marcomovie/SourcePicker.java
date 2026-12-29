@@ -4084,6 +4084,7 @@ final class SourcePicker {
         a.open(home, false);
     }
 
+    /** 展示订阅操作，刷新完成后更新当前订阅 */
     private static void showSubscriptionActionPanel(
             final MainActivity a,
             final Dialog parentDialog,
@@ -4208,7 +4209,6 @@ final class SourcePicker {
                                         "已下移「" + rec.name + "」",
                                         onStateChanged);
                             } else if ("refresh".equals(act)) {
-                                a.toast("正在刷新「" + rec.name + "」…");
                                 a.worker.execute(
                                         () -> {
                                             try {
@@ -4757,6 +4757,7 @@ final class SourcePicker {
         showWarehousesForRows(a, rows, "", previous.warehouse);
     }
 
+    /** 后台读取所选仓库的子仓库列表 */
     private static void showWarehousesForRows(
             final MainActivity a,
             final org.json.JSONArray rows,
@@ -4797,7 +4798,6 @@ final class SourcePicker {
                                                     && !explicitWarehouseRoot.isEmpty()
                                             ? explicitWarehouseRoot
                                             : rowObj.optString("_warehouseRoot", "");
-                            a.toast("正在读取子仓库…");
                             a.worker.execute(
                                     () -> {
                                         try {
@@ -4897,6 +4897,7 @@ final class SourcePicker {
                 .show();
     }
 
+    /** 批量读取并合并子仓库 */
     private static void showMergeWarehousesDialog(
             final MainActivity a, final org.json.JSONArray rows) {
         int count = Math.min(SubscriptionManager.MAX_BATCH_SOURCES, rows.length());
@@ -4930,7 +4931,6 @@ final class SourcePicker {
                                 a.notice("请至少勾选 2 个子仓库");
                                 return;
                             }
-                            a.toast("正在读取 " + specs.size() + " 个子仓库并自动分组…");
                             a.worker.execute(
                                     () -> {
                                         try {

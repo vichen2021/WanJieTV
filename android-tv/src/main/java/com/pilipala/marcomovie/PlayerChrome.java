@@ -199,7 +199,8 @@ final class PlayerChrome {
         }
 
         boolean shouldShowTvStatus(boolean prepared, boolean playing) {
-            return loading || buffering || terminalError || !prepared || !playing;
+            // 加载、首帧和缓冲已有画面内提示，顶部只保留暂停及失败信息。
+            return terminalError || (prepared && !playing && !loading && !buffering && !waitingForFirstFrame);
         }
     }
 
@@ -534,9 +535,7 @@ final class PlayerChrome {
                 }
             }
         }
-        if (out.isEmpty()) {
-            out.add(live ? "直播频道" : "准备播放");
-        }
+        if (out.isEmpty() && live) out.add("直播频道");
         if (out.size() > 6) {
             return new java.util.ArrayList<>(out.subList(0, 6));
         }
@@ -647,6 +646,7 @@ final class PlayerChrome {
         this(host, video, episode, live, "");
     }
 
+    /** 创建播放器控制层，在缓冲与切集期间显示星标和实时网速 */
     PlayerChrome(
             MainActivity host, Cms.Video video, Cms.Episode episode, boolean live, String siteKey) {
         a = host;
@@ -766,7 +766,7 @@ final class PlayerChrome {
                         : new LinearLayout.LayoutParams(-2, -2);
         titleLp.rightMargin = a.isTvDevice() ? vp(a, 16) : a.dp(10);
         titleRow.addView(titleView, titleLp);
-        resolution = a.text("分辨率读取中", 11, 0xffeeeef2);
+        resolution = a.text("", 11, 0xffeeeef2);
         resolution.setTag("player-resolution");
         resolution.setSingleLine();
         resolution.setEllipsize(android.text.TextUtils.TruncateAt.END);
@@ -1227,7 +1227,8 @@ final class PlayerChrome {
         loadingPill.setPadding(a.dp(28), a.dp(22), a.dp(28), a.dp(20));
         loadingPill.setBackground(TvGlassTier.framelessLoadingScrim(a));
         UiCompat.setElevation(loadingPill, 0);
-        int logoSize = a.dp(a.isTvDevice() ? 42 : 34);
+        // 定稿画布包含星芒留白，保持远距离可见的星形主体和下方网速读数。
+        int logoSize = a.dp(BrandLogoLoaderView.SIZE_DP);
         loadingIndicatorSlot = new FrameLayout(a);
         loadingIndicatorSlot.setTag("player-loading-indicator-slot");
         brandLoader = new BrandLogoLoaderView(a);
@@ -1265,7 +1266,7 @@ final class PlayerChrome {
             loadingSpeedText.setAccessibilityLiveRegion(View.ACCESSIBILITY_LIVE_REGION_NONE);
         }
         LinearLayout.LayoutParams spdLp = new LinearLayout.LayoutParams(-2, -2);
-        spdLp.topMargin = a.dp(10);
+        // 画布已为底部星芒留白，避免网速与图标相距过远。
         loadingPill.addView(loadingSpeedText, spdLp);
 
         loadingSpeedMonitor =
@@ -1573,9 +1574,7 @@ final class PlayerChrome {
                                 if (a.isFinishing()
                                         || a.playerChrome != this
                                         || a.playbackControls == null) return;
-                                if (a.playbackControls.step(direction)) {
-                                    a.toast(direction < 0 ? "正在切换上一集" : "正在切换下一集");
-                                } else {
+                                if (!a.playbackControls.step(direction)) {
                                     a.toast(direction < 0 ? "已经是第一集" : "已经是最后一集");
                                 }
                             });
@@ -2026,16 +2025,11 @@ final class PlayerChrome {
         boolean ultraShort = !a.isTvDevice() && height < a.dp(325);
         episodeLabel.setTextSize(compact ? 12f : 13.5f);
         episodeLabel.setVisibility(a.isTvDevice() || ultraShort ? View.GONE : View.VISIBLE);
-        if (a.playStatus != null) {
-            boolean showStatusOnCompact = !a.prepared && !loading;
-            a.playStatus.setVisibility(
-                    showStatusOnCompact
-                            ? View.VISIBLE
-                            : compact
-                                    ? View.GONE
-                                    : (a.isTvDevice() && a.prepared && a.playing && !loading
-                                            ? View.GONE
-                                            : View.VISIBLE));
+        if (a.playStatus != null && a.isTvDevice()) {
+            a.playStatus.setVisibility(a.playbackLoading == null && overlayState.shouldShowTvStatus(a.prepared, a.playing)
+                    ? View.VISIBLE : View.GONE);
+        } else if (a.playStatus != null) {
+            a.playStatus.setVisibility((!a.prepared && !loading) || !compact ? View.VISIBLE : View.GONE);
         }
         if (fsBtn != null) {
             fsBtn.setText(portrait ? "⛶ 全屏横屏" : "⛶ 退出全屏");
@@ -2624,7 +2618,7 @@ final class PlayerChrome {
         if (a.isTvDevice() && badgeRow != null) {
             renderBadgePills(null, lineName, epName);
         }
-        resolution.setText("分辨率读取中");
+        resolution.setText("");
         String loadingSub =
                 formatLoadingSubtitle(chromeVideo != null ? chromeVideo.title : "", epName);
         if (a.playStatus != null) a.playStatus.setText("正在加载播放…");
@@ -2990,7 +2984,7 @@ final class PlayerChrome {
         if (a.playStatus != null) {
             if (a.isTvDevice()) {
                 a.playStatus.setVisibility(
-                        overlayState.shouldShowTvStatus(a.prepared, a.playing)
+                        a.playbackLoading == null && overlayState.shouldShowTvStatus(a.prepared, a.playing)
                                 ? View.VISIBLE
                                 : View.GONE);
             } else {

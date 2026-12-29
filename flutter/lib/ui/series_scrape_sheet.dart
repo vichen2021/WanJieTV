@@ -1,6 +1,7 @@
 import 'dart:async';
 import 'package:flutter/cupertino.dart';
 import 'package:flutter/material.dart';
+import 'package:marco_movie/ui/motion/brand_logo_loader.dart';
 import '../core/danmu/provider.dart';
 import '../core/models.dart';
 import '../core/series_scraper.dart';
@@ -116,7 +117,7 @@ class _SeriesScrapeSheetState extends State<SeriesScrapeSheet> {
   String _formFilter = 'all';
   bool _searching = false;
   bool _searchTriggered = false;
-  bool _hydrating = false;
+  SeriesScrapeCandidate? _hydrating;
   String? _searchError;
   List<SeriesScrapeCandidate> _candidates = const [];
 
@@ -212,8 +213,8 @@ class _SeriesScrapeSheetState extends State<SeriesScrapeSheet> {
   }
 
   Future<void> _applyCandidate(SeriesScrapeCandidate cand) async {
-    if (_hydrating) return;
-    setState(() => _hydrating = true);
+    if (_hydrating != null) return;
+    setState(() => _hydrating = cand);
     try {
       final hydrated = widget.debugHydrateFn != null
           ? await widget.debugHydrateFn!(cand)
@@ -243,7 +244,7 @@ class _SeriesScrapeSheetState extends State<SeriesScrapeSheet> {
     } catch (e) {
       if (!mounted) return;
       setState(() {
-        _hydrating = false;
+        _hydrating = null;
         _searchError = '获取作品详情失败：$e';
       });
     }
@@ -735,19 +736,13 @@ class _SeriesScrapeSheetState extends State<SeriesScrapeSheet> {
             ],
           ),
         ),
-        if (_hydrating)
-          const LinearProgressIndicator(
-            minHeight: 2,
-            color: _accent,
-            backgroundColor: Color(0x22FFFFFF),
-          ),
         Expanded(
           child: _searching
               ? const Center(
                   child: Column(
                     mainAxisSize: MainAxisSize.min,
                     children: [
-                      CupertinoActivityIndicator(color: Colors.white70),
+                      BrandLogoLoader(size: 24),
                       SizedBox(height: 10),
                       Text(
                         '正在检索豆瓣、Bangumi 与 B站官方条目…',
@@ -921,7 +916,7 @@ class _SeriesScrapeSheetState extends State<SeriesScrapeSheet> {
           ),
           const SizedBox(width: 10),
           FilledButton(
-            onPressed: _hydrating ? null : () => _applyCandidate(cand),
+            onPressed: _hydrating != null ? null : () => _applyCandidate(cand),
             style: FilledButton.styleFrom(
               backgroundColor: isBound
                   ? const Color(0xFF30D158)
@@ -930,10 +925,12 @@ class _SeriesScrapeSheetState extends State<SeriesScrapeSheet> {
               padding: const EdgeInsets.symmetric(horizontal: 12, vertical: 8),
               minimumSize: const Size(0, 34),
             ),
-            child: Text(
-              isBound ? '已绑定' : '应用',
-              style: const TextStyle(fontSize: 12.5, fontWeight: FontWeight.w600),
-            ),
+            child: _hydrating == cand
+                ? const BrandLogoLoader(size: 18)
+                : Text(
+                    isBound ? '已绑定' : '应用',
+                    style: const TextStyle(fontSize: 12.5, fontWeight: FontWeight.w600),
+                  ),
           ),
         ],
       ),

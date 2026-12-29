@@ -10,6 +10,7 @@ final class PlaybackLoading extends FrameLayout {
     private final TextView speedView;
     private final NetworkSpeedMonitor speedMonitor;
 
+    /** 构建播放解析等待层，保留网速显示和原焦点恢复行为 */
     PlaybackLoading(MainActivity a) {
         super(a);
         setTag("playback-loading");
@@ -27,7 +28,8 @@ final class PlaybackLoading extends FrameLayout {
         pill.setBackground(TvGlassTier.framelessLoadingScrim(a));
         UiCompat.setElevation(pill, 0);
 
-        int logoSize = a.dp(a.isTvDevice() ? 42 : 34);
+        // 定稿画布包含星芒留白，保持远距离可见的星形主体和下方网速读数。
+        int logoSize = a.dp(BrandLogoLoaderView.SIZE_DP);
         loader = new BrandLogoLoaderView(a);
         loader.setTag("playback-loading-logo");
         loader.setReducedMotion(a.reduced);
@@ -49,7 +51,7 @@ final class PlaybackLoading extends FrameLayout {
             speedView.setAccessibilityLiveRegion(View.ACCESSIBILITY_LIVE_REGION_NONE);
         }
         LinearLayout.LayoutParams spdLp = new LinearLayout.LayoutParams(-2, -2);
-        spdLp.topMargin = a.dp(10);
+        // 画布已为底部星芒留白，避免网速与图标相距过远。
         pill.addView(speedView, spdLp);
 
         speedMonitor =

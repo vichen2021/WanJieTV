@@ -455,7 +455,7 @@ final class CatalogScreen {
         if (a.config == null) {
             String origin = a.prefs != null ? a.prefs.getString(Prefs.ORIGIN, "") : "";
             if (origin != null && !origin.trim().isEmpty()) {
-                a.toast("正在加载片源配置，请稍后再点击继续观看");
+                a.toast("片源暂不可用，观看记录已保留");
             } else {
                 a.notice("当前尚未导入片源配置，导入片源后即可继续观看该历史记录。");
             }
@@ -539,6 +539,7 @@ final class CatalogScreen {
         }
     }
 
+    /** 匹配可用剧集，进度随弹窗一并结束 */
     static void resumeHistoryFromAlternativeSources(
             final MainActivity a,
             final WatchHistory.Entry rawBookmark,
@@ -578,6 +579,7 @@ final class CatalogScreen {
                         reason + "，正在从其他 " + candidates.size() + " 个片源自动匹配《" + title + "》…",
                         14.5f,
                         MainActivity.WHITE);
+        CmsLoadingDrawable.bind(statusText, true);
         statusText.setLineSpacing(a.dp(4), 1f);
         final AppDialog progressDialog =
                 new AppDialog.Builder(a)

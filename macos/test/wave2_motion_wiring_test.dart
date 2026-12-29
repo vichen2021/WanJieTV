@@ -608,7 +608,7 @@ void main() {
     );
 
     testWidgets(
-      'PlayerScreen mounts BrandLogoLoader while buffering/loading (respecting disableAnimations) and falls back on OHOS',
+      'PlayerScreen mounts BrandLogoLoader while buffering/loading (respecting disableAnimations) on desktop and handheld HarmonyOS',
       variant: TargetPlatformVariant.only(TargetPlatform.macOS),
       (tester) async {
         final storage = await initTestStorage();
@@ -680,8 +680,8 @@ void main() {
           ),
         );
         await tester.pump(const Duration(milliseconds: 100));
-        expect(find.byKey(const Key('player-brand-logo-loader')), findsNothing);
-        expect(find.byType(CupertinoActivityIndicator), findsOneWidget);
+        expect(find.byKey(const Key('player-brand-logo-loader')), findsOneWidget);
+        expect(find.byType(CupertinoActivityIndicator), findsNothing);
       },
     );
 

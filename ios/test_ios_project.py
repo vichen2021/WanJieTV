@@ -298,6 +298,10 @@ class IOSWorkspaceAndPackagingTests(unittest.TestCase):
 
         # 5. AppIcon, BrandLogoMark, BrandHorizontal* & LaunchImage dimensions + real RGBA alpha
         assets_dir = IOS_DIR / "RunnerProject" / "Assets.xcassets"
+        # 检查工程实际打包的是与手机端一致的 8 × 10 帧图。
+        sheet = assets_dir / "XingHuiLoading.imageset" / "xh_loading.png"
+        self.assertEqual(prepare_ios.png_dimensions(sheet), (1152, 1440))
+        self.assertEqual(sheet.read_bytes(), (prepare_ios.MOBILE_MARKS / "xh_loading.png").read_bytes())
         appicon_dir = assets_dir / "AppIcon.appiconset"
         for idiom, size_label, scale, pixels in prepare_ios.APP_ICON_SLOTS:
             icon_file = appicon_dir / f"Icon-{idiom}-{size_label}@{scale}.png"
@@ -379,6 +383,8 @@ class IOSWorkspaceAndPackagingTests(unittest.TestCase):
         # 6. Info.plist required keys
         info = plistlib.loads((IOS_DIR / "RunnerProject" / "Info.plist").read_bytes())
         self.assertEqual(info["CFBundleIdentifier"], "com.pilipala.marcoMovie")
+        self.assertEqual(info["CFBundleDisplayName"], "星汇影视")
+        self.assertEqual(info["CFBundleName"], "星汇影视")
         self.assertEqual(info["UIDeviceFamily"], [1, 2])
         self.assertIs(info["CADisableMinimumFrameDurationOnPhone"], True)
         self.assertIs(info["UIApplicationSupportsIndirectInputEvents"], True)
@@ -391,6 +397,7 @@ class IOSWorkspaceAndPackagingTests(unittest.TestCase):
 
         # 7. Valid XML project.pbxproj with all 6 targets, all sources, zero MARCO_HAS_*, Debug-only -force_load
         pbx_path = IOS_DIR / "RunnerProject" / "MarcoMovieIOS.xcodeproj" / "project.pbxproj"
+        self.assertIn(b"XingHuiLoadingView.swift", pbx_path.read_bytes())
         pbx = plistlib.loads(pbx_path.read_bytes())
         self.assertEqual(pbx["objectVersion"], "56")
         objects = pbx["objects"]
@@ -748,6 +755,24 @@ class IOSWorkspaceAndPackagingTests(unittest.TestCase):
             plist_path.write_bytes(plistlib.dumps(meta, fmt=plistlib.FMT_XML))
             with self.assertRaisesRegex(ValueError, "UIApplicationSupportsIndirectInputEvents"):
                 patch_ios_ipa.validate_info_plist(app_dir)
+
+    def test_loading_stays_in_its_content(self) -> None:
+        """搜索、目录和线路只在本次请求的内容区域展示加载动效。"""
+        sources = IOS_DIR / "Sources" / "MarcoMovieIOS"
+        search = next(sources.rglob("SearchViewController.swift")).read_text(encoding="utf-8")
+        self.assertIn("collectionView.backgroundView = isSearching && snapshot.numberOfItems == 0", search)
+        self.assertNotIn("[progressSpinner, progressLabel]", search)
+        media = next(sources.rglob("NetdiskAndMediaBrowserViewController.swift")).read_text(encoding="utf-8")
+        self.assertNotIn("UIBarButtonItem(customView: spinner)", media)
+        self.assertIn("collectionView.backgroundView = self.searchWaiting", media)
+        live = next(sources.rglob("LiveTvViewController.swift")).read_text(encoding="utf-8")
+        self.assertIn("liveMiniStageCard.addSubview(liveStageSpinner)", live)
+        self.assertIn("liveStageFallbackBadge.isHidden = loading", live)
+        self.assertEqual(live.count("liveStageSpinner.startAnimating()"), 1)
+        for filename in ("CinemaCascadingRouteSheetController.swift", "PlaybackRouteControlCardView.swift"):
+            routes = next(sources.rglob(filename)).read_text(encoding="utf-8")
+            self.assertIn("makeInlineLoadingPill", routes)
+            self.assertNotRegex(routes, r"(line|source|drawer)Spinner\.startAnimating\(")
 
     def test_swift_delimiters_availability_and_isolation(self) -> None:
         swift_files = sorted(

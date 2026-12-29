@@ -35,6 +35,7 @@ final class TvRewardGate {
     private boolean scanned;
     private volatile boolean skipAfterCreate;
     private AppDialog dialog;
+    private BrandLogoLoaderView loading;
     private CmsAccountSession account;
 
     TvRewardGate(MainActivity activity) { this.activity = activity; }
@@ -46,6 +47,13 @@ final class TvRewardGate {
         int size = Math.round(BrandLogoLoaderView.SIZE_DP * parent.getResources().getDisplayMetrics().density);
         parent.addView(logo, new FrameLayout.LayoutParams(size, size, Gravity.CENTER));
         return logo;
+    }
+
+    /** 检查结束或离页时，从原页面移除等待动画 */
+    private void clearLoading() {
+        if (loading == null) return;
+        if (loading.getParent() instanceof FrameLayout) ((FrameLayout) loading.getParent()).removeView(loading);
+        loading = null;
     }
 
     /** 在账号队列恢复登录，再按当前账号的广告策略和权益决定是否播放 */
@@ -62,11 +70,11 @@ final class TvRewardGate {
         pendingEpisode = null;
         continuation = play;
         generation = activity.generation;
-        // 网络慢时告诉用户本次点击已生效，快速通过或已经离开详情页时不显示。
+        // 短请求不闪一下，慢请求只在当前页显示加载动画。
         activity.ui.postDelayed(() -> {
             if (continuation == play && pendingEpisode == null && generation == activity.generation && !activity.isDestroyed())
-                activity.toast("正在确认会员状态，请稍候");
-        }, 2000);
+                loading = showLoading(activity.root);
+        }, 250);
         CmsAccountSession.enqueue(() -> {
             try {
                 // 与启动任务串行，首次注册回包丢失时用原账号补登录，不等定时重试。
@@ -103,6 +111,8 @@ final class TvRewardGate {
                     // 点击早于启动登录时补齐账号和续播键。已有账号发生切换仍由 current 拦截。
                     if (owner.isEmpty()) pendingMember = resolved;
                     if (!current()) { cancel(); return; }
+                    // 后续直看、扫码和登录各自接管界面，不在透明广告页下叠加第二个标志。
+                    clearLoading();
                     pendingEpisode = pendingMember + episodeKey;
                     canScan = scanEnabled;
                     canDirect = directEnabled;
@@ -145,6 +155,7 @@ final class TvRewardGate {
         if (canDirect && android.os.Build.VERSION.SDK_INT >= 26) {
             Intent intent = new Intent().setClassName(activity, "com.pilipala.marcomovie.TvAdPreview")
                     .putExtra("slot", 0).putExtra("playbackReward", true)
+                    .putExtra("reducedMotion", activity.reduced)
                     .putExtra("rewardItems", directItems).putExtra("dailyFull", dailyFull)
                     .putExtra("rewardOwner", pendingMember);
             // 新系统也能安装扫码包，显式 Intent 需向包管理器核实直看页是否实际存在。
@@ -159,11 +170,11 @@ final class TvRewardGate {
         }
         if (!canScan) { fail("扫码广告尚未配置，请联系管理员"); return; }
         // 已达日上限时仍可主动使用月额度，不引导用户观看无法领奖的广告。
-        if (dailyFull) { openCode(); return; }
+        if (dailyFull) { openCode(true); return; }
         // 取码前尚未确定可用小程序，避免提前提示用户打开星汇助手。
         dialog = new AppDialog.Builder(activity).setTitle("观看广告领取会员时长")
                 .setMessage("会员时长已结束，领取后继续播放")
-                .setPositiveButton("微信扫码", (d, w) -> openCode())
+                .setPositiveButton("微信扫码", (d, w) -> openCode(false))
                 .setNegativeButton("退出播放", (d, w) -> cancel())
                 .setOnCancelListener(d -> cancel()).show();
     }
@@ -172,7 +183,7 @@ final class TvRewardGate {
     private void fallbackToScan() {
         if (canScan) {
             activity.toast("TV 广告暂不可用，已转为微信扫码");
-            openCode();
+            openCode(false);
             return;
         }
         // 未展示广告不等于用户主动跳过，不能自动扣次或放行。
@@ -184,15 +195,15 @@ final class TvRewardGate {
     }
 
     /** 在同一弹窗中展示取码、扫码及等待结果，重试沿用原请求号 */
-    private void openCode() {
+    private void openCode(boolean requestSkip) {
         if (requestId == null) requestId = UUID.randomUUID().toString();
         final String creatingId = requestId;
         sessionReady = scanned;
         // 与直看一致，月跳过必须先有领取会话，日额度耗尽不再取图和轮询。
-        skipAfterCreate = dailyFull;
+        skipAfterCreate = dailyFull || requestSkip;
         // 复用 AppDialog 的正文和按钮，状态切换只更新文字和图片，不重开窗口或抢走遥控器焦点。
         LinearLayout body = activity.vertical();
-        TextView title = activity.text(dailyFull ? "正在确认领取额度" : "正在获取二维码", 22, MainActivity.WHITE);
+        TextView title = activity.text(skipAfterCreate ? "正在确认领取额度" : "正在获取二维码", 22, MainActivity.WHITE);
         title.setTypeface(null, Typeface.BOLD);
         body.addView(title);
         activity.gap(body, 12);
@@ -292,7 +303,7 @@ final class TvRewardGate {
                     if (sessionReady && skipAfterCreate) return;
                     if (dialog != null) dialog.dismiss();
                     AppDialog.Builder builder = new AppDialog.Builder(activity).setTitle("二维码暂时无法加载")
-                            .setPositiveButton("重试", (d, w) -> openCode())
+                            .setPositiveButton("重试", (d, w) -> openCode(requestSkip))
                             .setOnCancelListener(d -> cancel());
                     if (sessionReady) builder.setMessage("可以重试，或使用本月跳过次数")
                             .setNeutralButton("退出播放", (d, w) -> cancel())
@@ -315,8 +326,19 @@ final class TvRewardGate {
             // 请求完成时用户可能已退出或开始播放其他内容。
             if (!id.equals(requestId)) return;
             if (!current()) { cancel(); return; }
-            if (completed) admit();
-            else fail("expired".equals(status) ? "二维码已过期，请重新发起播放" : "扫码领取已结束，请重新发起播放");
+            if (completed) { admit(); return; }
+            if ("cancelled".equals(status)) { fail("扫码领取已结束，请重新发起播放"); return; }
+            // 旧版小程序会把一次加载失败直接结单。撤下失效入口，用户选择后才新建会话。
+            if (dialog != null) dialog.dismiss();
+            requestId = null;
+            sessionReady = scanned = false;
+            dialog = new AppDialog.Builder(activity)
+                    .setTitle("expired".equals(status) ? "二维码已过期" : "手机广告暂不可用")
+                    .setMessage("可以重新扫码，或选择不方便观看。")
+                    .setNeutralButton("退出播放", (d, w) -> cancel())
+                    .setNegativeButton("不方便观看", (d, w) -> openCode(true))
+                    .setPositiveButton("重新扫码", (d, w) -> openCode(false))
+                    .setOnCancelListener(d -> cancel()).show();
         });
         // 先让 UI 按已确认的结果续播，账号队列再刷新资料，避免同步请求阻塞当前分集。
         if (completed) account.rewardGranted();
@@ -378,7 +400,7 @@ final class TvRewardGate {
                             .setOnCancelListener(d -> cancel());
                     if (!dailyFull) builder.setNeutralButton("继续观看", (d, w) -> {
                         // 兜底扫码后继续使用原会话，避免重新进入刚刚失败的直看。
-                        if (sessionReady) openCode();
+                        if (sessionReady) openCode(false);
                         else { requestId = null; chooseChannel(); }
                     });
                     if (remaining > 0) builder.setPositiveButton("确认跳过", (d, w) -> skip());
@@ -440,8 +462,9 @@ final class TvRewardGate {
 
     private void fail(String message) { cancel(); activity.toast(message); }
 
-    /** 退出时清理渠道状态并停止可见页面的轮询 */
+    /** 退出时移除加载动画、清理渠道状态并停止可见页面的轮询 */
     private void cancel() {
+        clearLoading();
         continuation = null;
         directItems = null;
         requestId = null;

@@ -1020,7 +1020,7 @@ final class DlnaCastClient {
         final BrandLogoLoaderView spinner = new BrandLogoLoaderView(a);
         spinner.setReducedMotion(MobileMotion.isReduced(a));
         spinner.setActive(true);
-        LinearLayout.LayoutParams spLp = new LinearLayout.LayoutParams(a.dp(18), a.dp(18));
+        LinearLayout.LayoutParams spLp = new LinearLayout.LayoutParams(a.dp(26), a.dp(26));
         spLp.rightMargin = a.dp(8);
         statusBar.addView(spinner, spLp);
 

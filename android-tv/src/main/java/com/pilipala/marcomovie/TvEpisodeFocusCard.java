@@ -389,6 +389,7 @@ final class TvEpisodeFocusCard extends LinearLayout {
         }
     }
 
+    /** 分集小结缺失并正在请求时显示局部动画，已有小结直接展示 */
     private void presentText() {
         String displayNumber = numberLabel(label, episode, scraped);
         String official = info.title;
@@ -400,6 +401,7 @@ final class TvEpisodeFocusCard extends LinearLayout {
         title.setText(distinct ? official : "");
         title.setVisibility(distinct ? VISIBLE : GONE);
         String plot = synopsisText(info, !lookedUp, metadataAttempts);
+        BrandLogoLoaderView.setInline(summary, !lookedUp && info.overview.isEmpty());
         if (!TextUtils.equals(summary.getText(), plot)) summary.setText(plot);
         setContentDescription(
                 episodeHeading(displayNumber, official)

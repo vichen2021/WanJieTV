@@ -3,6 +3,7 @@ package com.pilipala.marcomovie;
 import android.util.TypedValue;
 import android.view.View;
 import android.widget.Button;
+import android.widget.TextView;
 import java.util.ArrayList;
 import java.util.Collections;
 import java.util.HashSet;
@@ -111,6 +112,7 @@ final class TvInPlayerSourceSwitcher {
         chooseLineOrSourceInternal(a, controls, onCancelBack, false);
     }
 
+    /** 换源菜单在扫描时显示等待，命中或全部返回后结束 */
     private static void chooseLineOrSourceInternal(
             final MainActivity a,
             final PlaybackControls controls,
@@ -268,11 +270,6 @@ final class TvInPlayerSourceSwitcher {
             initialFocus = 0;
         }
 
-        String statusBanner =
-                explicitScanning
-                        ? "正在并发扫描更多同名片源，匹配到新片源后将自动刷新"
-                        : (canCrossSource && altCount == 0 ? "正在后台匹配同名片源，匹配后可直接原地切源续播" : "");
-
         final int finalVTrackMenuCount = vTrackMenuCount;
         final int finalQCount = qCount;
         final org.json.JSONArray finalQualities = qualities;
@@ -287,7 +284,7 @@ final class TvInPlayerSourceSwitcher {
                                 : (lineCount > 0 ? "线路与换源" : "清晰度 / 片源"));
         controls.showStructuredBubble(
                 panelTitle,
-                statusBanner,
+                "",
                 rows,
                 initialFocus,
                 i -> {
@@ -297,7 +294,6 @@ final class TvInPlayerSourceSwitcher {
                         return;
                     }
                     if (finalScanMoreIdx >= 0 && i == finalScanMoreIdx) {
-                        a.toast("正在并发匹配《" + video.title + "》同名片源…");
                         chooseLineOrSourceInternal(a, controls, onCancelBack, true);
                         return;
                     }
@@ -384,6 +380,7 @@ final class TvInPlayerSourceSwitcher {
                 true,
                 onCancelBack);
         if (canCrossSource && (altCount == 0 || explicitScanning)) {
+            TextView scan = controls.showOptionLoading(scanMoreIdx);
             warmSourcesInBackground(
                     a,
                     site,
@@ -394,6 +391,10 @@ final class TvInPlayerSourceSwitcher {
                                 && DIALOG_GENERATION.get() == openGen) {
                             chooseLineOrSource(a, controls, onCancelBack);
                         }
+                    },
+                    () -> {
+                        BrandLogoLoaderView.setInline(scan, false);
+                        scan.setText(altCount == 0 ? "未找到其他同名片源 · 重试" : "没有更多同名片源 · 重试");
                     });
         }
     }
@@ -508,20 +509,19 @@ final class TvInPlayerSourceSwitcher {
                 TvDetailHost.publishAggregatedSource(
                         epoch, title, fromVideo, c.withResolvedDetail(detail, 0L));
                 PlaybackControls.markSleepTimerInPlaceSwitch();
-                a.toast("正在切至「" + c.site.name + "」· " + res.episode.name);
                 a.changeEpisode(c.site, detail, res.line, res.episode, res.resumePosMs);
             }
         }.next();
     }
 
+    /** 并发搜索同名资源，所有站点均无新增或超时时也要结束等待 */
     private static void warmSourcesInBackground(
             final MainActivity a,
             final Cms.Site currentSite,
             final Cms.Video targetVideo,
-            final Runnable onAnyFound) {
-        if (a == null || targetVideo == null || targetVideo.title == null) return;
+            final Runnable onAnyFound,
+            final Runnable onExhausted) {
         final String query = targetVideo.title.trim();
-        if (query.isEmpty()) return;
         final int cacheEpoch = a.engineEpoch;
         final TvSearchContext ctx = new TvSearchContext(a.config, a.privateMode, cacheEpoch);
         List<Cms.Site> all = TvDetailHost.collectUserSearchableSites(a);
@@ -532,8 +532,11 @@ final class TvInPlayerSourceSwitcher {
                         a.prefs != null ? a.prefs.getString(Prefs.SELECTED_SITE, "") : "",
                         excludeKey,
                         TvDetailHost.INLINE_PRE_SEARCH_MAX_SOURCES);
-        if (sites.isEmpty()) return;
-
+        if (sites.isEmpty()) {
+            onExhausted.run();
+            return;
+        }
+        final int[] remaining = {sites.size()};
         final Set<String> initialSiteKeys = new HashSet<>();
         for (TvDetailHost.SourceCandidate existing :
                 TvDetailHost.getCachedAggregatedSources(a, targetVideo)) {
@@ -584,6 +587,10 @@ final class TvInPlayerSourceSwitcher {
                                                             a.privateMode,
                                                             a.engineEpoch)) {
                                                 if (ref[0] != null) ref[0].close();
+                                                if (!notified[0]) {
+                                                    notified[0] = true;
+                                                    onExhausted.run();
+                                                }
                                                 return;
                                             }
                                             if (!notified[0]) {
@@ -603,7 +610,10 @@ final class TvInPlayerSourceSwitcher {
                                                 }
                                                 if (gainedNew) {
                                                     notified[0] = true;
-                                                    if (onAnyFound != null) onAnyFound.run();
+                                                    onAnyFound.run();
+                                                } else if (--remaining[0] == 0) {
+                                                    notified[0] = true;
+                                                    onExhausted.run();
                                                 }
                                             }
                                         }),

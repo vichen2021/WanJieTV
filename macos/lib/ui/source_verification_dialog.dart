@@ -2,6 +2,7 @@ import 'dart:async';
 import 'package:flutter/cupertino.dart';
 import 'package:flutter/material.dart';
 import 'package:flutter/services.dart';
+import 'package:marco_movie/ui/motion/brand_logo_loader.dart';
 import '../core/cms_client.dart';
 import '../core/models.dart';
 import '../core/source_verification.dart';
@@ -243,9 +244,7 @@ class _SourceVerificationDialogState extends State<SourceVerificationDialog> {
             ),
             child: _challenge == null
                 ? (_busy
-                    ? const CupertinoActivityIndicator(
-                        color: Colors.black,
-                      )
+                    ? const BrandLogoLoader(size: 24)
                     : const Text(
                         '图片未加载',
                         style: TextStyle(color: Colors.black87),
@@ -361,7 +360,8 @@ class _SourceVerificationDialogState extends State<SourceVerificationDialog> {
               ConstrainedBox(
                 constraints: const BoxConstraints(minHeight: 44),
                 child: AppleCapsuleButton(
-                  label: _busy ? '请稍候' : '验证并重试',
+                  loading: _busy && _challenge != null,
+                      label: _busy ? '请稍候' : '验证并重试',
                   primary: true,
                   onPressed:
                       _busy || _challenge == null || _imageFailed

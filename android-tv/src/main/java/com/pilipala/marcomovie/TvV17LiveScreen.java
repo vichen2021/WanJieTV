@@ -222,6 +222,7 @@ final class TvV17LiveScreen {
         a = activity;
     }
 
+    /** 构建直播页，频道目录和首帧等待共用预览区域 */
     void show() {
         a.renderPage("", "");
         context = new TvSearchContext(a.config, a.privateMode, a.engineEpoch);
@@ -254,12 +255,15 @@ final class TvV17LiveScreen {
         stage.setFocusableInTouchMode(true);
         UiCompat.setDefaultFocusHighlightEnabled(stage, false);
         shell.addView(stage, new LinearLayout.LayoutParams(-1, -1));
-        TextView status = a.text("正在连接直播…", 14, 0xffcbd5e1);
+        TextView status = a.text("", 14, 0xffcbd5e1);
         status.setGravity(Gravity.CENTER);
         banner = new LiveBanner(a, false);
         preview = new LivePreview(a, status, banner.quality);
         stage.addView(preview, new FrameLayout.LayoutParams(-1, -1));
         stage.addView(status, new FrameLayout.LayoutParams(-1, -1));
+        // 预览表面由解码器接管，动画单独放在黑色遮罩上方，不参与选台焦点。
+        int size = a.dp(BrandLogoLoaderView.SIZE_DP);
+        stage.addView(preview.loading, new FrameLayout.LayoutParams(size, size, Gravity.CENTER));
         stage.setOnClickListener(v -> enterFullscreen());
         stage.addView(banner, new FrameLayout.LayoutParams(-1, -2, Gravity.BOTTOM));
         addChannelButton();
@@ -340,9 +344,13 @@ final class TvV17LiveScreen {
         }
         // 成功后由官方配置回调重绘当前页，避免对同一份远程目录请求两次。
         int ticket = a.generation;
-        a.toast("正在刷新直播源…");
+        // 有频道时沿用预览等待层，空列表则在原按钮内反馈，保留遥控器焦点。
+        Button refresh = preview == null ? a.root.findViewWithTag("v17-live-refresh") : null;
+        if (refresh != null) BrandLogoLoaderView.setInline(refresh, true);
+        if (preview != null) preview.loading.setVisibility(View.VISIBLE);
         a.reloadOfficialContent(() -> {
             if (ticket != a.generation || a.isFinishing() || a.isDestroyed()) return;
+            if (refresh != null) BrandLogoLoaderView.setInline(refresh, false);
             a.toast("未能更新官方直播源，已保留原有配置");
             loadActiveSource(true);
         });
@@ -550,6 +558,7 @@ final class TvV17LiveScreen {
                 .show();
     }
 
+    /** 直播目录未命中缓存时提示等待，失败后保留已在播放的频道 */
     private void loadActiveSource(boolean forceRefresh) {
         if (sources.isEmpty()) return;
         LiveCatalog.Source source = sources.get(activeSourceIdx);
@@ -560,6 +569,7 @@ final class TvV17LiveScreen {
             openCatalog(source, cached);
             return;
         }
+        preview.loading.setVisibility(View.VISIBLE);
         int ticket = a.generation;
         a.submitPage(() -> {
             try {
@@ -575,6 +585,7 @@ final class TvV17LiveScreen {
                     if (serial != loadSerial || ticket != a.generation || a.isFinishing()) return;
                     CrashReportUploader.onPlaybackFailure(a, 0, "读取直播源失败",
                             "phase=live-catalog, source=" + source.name + ", error=" + error.getClass().getSimpleName());
+                    preview.loading.setVisibility(View.GONE);
                     if (inspectedChannel == null) preview.status.setText("读取直播源失败，按确认键刷新或切换直播源");
                     a.toast("读取直播源失败：" + a.message(error));
                 });
@@ -582,6 +593,7 @@ final class TvV17LiveScreen {
         });
     }
 
+    /** 目录加载完成后交给选台流程，空频道不再保留等待层 */
     private void openCatalog(LiveCatalog.Source source, LiveCatalog.Catalog catalog) {
         LiveSession session = LivePreferences.openSession(a, source, catalog);
         a.liveSession = session;
@@ -589,6 +601,7 @@ final class TvV17LiveScreen {
         if (session.channels.isEmpty()) {
             inspectedChannel = null;
             preview.select(null);
+            preview.loading.setVisibility(View.GONE);
             preview.status.setText("暂无可播放频道，按确认键管理分组或直播源");
             return;
         }
@@ -606,6 +619,7 @@ final class TvV17LiveScreen {
             implements android.view.TextureView.SurfaceTextureListener {
         private final MainActivity host;
         private final TextView status;
+        private final BrandLogoLoaderView loading;
         private final TextView quality;
         private LiveCatalog.Channel channel;
         private int line;
@@ -614,21 +628,31 @@ final class TvV17LiveScreen {
         private final Runnable tune = this::startLine;
         private final Runnable timeout = () -> failLine(0, "首帧超时 15s");
 
+        /** 频道目录、连接和首帧等待复用同一动画 */
         LivePreview(MainActivity host, TextView status, TextView quality) {
             super(host);
             this.host = host;
             this.status = status;
+            loading = new BrandLogoLoaderView(host);
+            loading.setContentDescription("正在连接直播");
             this.quality = quality;
             setSurfaceTextureListener(this);
         }
 
+        /** 切台从选中开始等待，刷新后仍为当前频道则复用现有画面 */
         void select(LiveCatalog.Channel selected) {
-            if (channel == selected) return;
+            if (channel == selected) {
+                // 目录刷新命中原频道时也可能已经用完可试的线路。
+                boolean pending = channel != null && line < channel.streams.size() && status.getBackground() != null;
+                loading.setVisibility(pending ? View.VISIBLE : View.GONE);
+                return;
+            }
             boolean switching = channel != null;
             stop();
             channel = selected;
             line = 0;
-            status.setText(channel == null ? "暂无频道" : "正在连接直播…");
+            loading.setVisibility(channel == null ? View.GONE : View.VISIBLE);
+            status.setText(channel == null ? "暂无频道" : "");
             if (channel != null && surface != null) postDelayed(tune, switching ? 280 : 0);
         }
 
@@ -647,10 +671,12 @@ final class TvV17LiveScreen {
             post(tune);
         }
 
+        /** 线路重试期间保留动画，只有线路耗尽后才显示失败提示 */
         private void startLine() {
             if (channel == null || surface == null || getWindowVisibility() != VISIBLE
                     || !isShown() || player != null) return;
             if (line >= channel.streams.size()) {
+                loading.setVisibility(View.GONE);
                 status.setText("暂时无法预览，按确认键全屏重试");
                 return;
             }
@@ -662,7 +688,8 @@ final class TvV17LiveScreen {
                 failLine(0, "预览不支持此线路");
                 return;
             }
-            status.setText("正在连接直播…");
+            status.setText("");
+            loading.setVisibility(View.VISIBLE);
             try {
                 player = new MoviePlayer(host);
                 org.json.JSONObject options = new org.json.JSONObject();
@@ -736,9 +763,11 @@ final class TvV17LiveScreen {
             startLine();
         }
 
+        /** 真实画面到达时同时收起连接动画与黑色遮罩 */
         @Override public void onSurfaceTextureUpdated(android.graphics.SurfaceTexture texture) {
             if (player != null && status.getBackground() != null) {
                 removeCallbacks(timeout);
+                loading.setVisibility(View.GONE);
                 status.setBackground(null);
                 status.setText("");
                 setKeepScreenOn(true);

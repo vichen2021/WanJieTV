@@ -172,7 +172,7 @@ private final class ExpandableNetdiskCardView: UIView {
     // Inline QR Container
     private let qrContainer = UIView()
     private let qrImageView = UIImageView()
-    private let qrSpinner = UIActivityIndicatorView(style: .medium)
+    private let qrSpinner = XingHuiLoadingView()
     private let qrStatusLabel = UILabel()
     private let qrActionsStack = UIStackView()
     private let qrOpenAppButton = UIButton(type: .system)
@@ -188,6 +188,7 @@ private final class ExpandableNetdiskCardView: UIView {
     private let manualButtonsStack = UIStackView()
     private let pasteButton = UIButton(type: .system)
     private let verifySaveButton = UIButton(type: .system)
+    private let manualSpinner = XingHuiLoadingView(size: 19)
 
     var onToggleExpand: (() -> Void)?
     var onOpenAppAuth: (() -> Void)?
@@ -450,7 +451,6 @@ private final class ExpandableNetdiskCardView: UIView {
         qrImageWrap.addSubview(qrImageView)
 
         qrSpinner.translatesAutoresizingMaskIntoConstraints = false
-        qrSpinner.color = .darkGray
         qrImageWrap.addSubview(qrSpinner)
 
         NSLayoutConstraint.activate([
@@ -680,6 +680,7 @@ private final class ExpandableNetdiskCardView: UIView {
         verifySaveButton.isEnabled = !saving
         let title = saving ? " 正在验证…" : (provider == .quark ? " 验证并保存" : " 立即验证保存")
         verifySaveButton.setTitle(title, for: .normal)
+        manualSpinner.replaceIcon(in: verifySaveButton, loading: saving)
     }
 
     @objc private func handleHeaderTap() {
@@ -1710,7 +1711,7 @@ public final class ConfigCenterViewController: UIViewController {
                     active: true,
                     loading: false,
                     qrImage: img,
-                    statusText: autoOpenNativeApp ? "正在唤起 \(provider.displayName) App，授权确认后返回 Marco Movie 即自动完成" : hint,
+                    statusText: autoOpenNativeApp ? "正在唤起 \(provider.displayName) App，授权确认后返回 星汇影视 即自动完成" : hint,
                     canOpenApp: !deepLinks.isEmpty
                 )
 

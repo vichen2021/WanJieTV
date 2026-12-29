@@ -1,11 +1,9 @@
 package com.pilipala.marcomovie;
 
-import android.content.res.ColorStateList;
 import android.graphics.Color;
 import android.graphics.Typeface;
 import android.graphics.drawable.GradientDrawable;
 import android.net.Uri;
-import android.os.Build;
 import android.text.Editable;
 import android.text.TextUtils;
 import android.text.TextWatcher;
@@ -16,7 +14,6 @@ import android.widget.EditText;
 import android.widget.FrameLayout;
 import android.widget.HorizontalScrollView;
 import android.widget.LinearLayout;
-import android.widget.ProgressBar;
 import android.widget.ScrollView;
 import android.widget.TextView;
 import java.util.ArrayList;
@@ -611,11 +608,8 @@ final class MobileLivePage {
         bufferingPill.setGravity(Gravity.CENTER_VERTICAL);
         bufferingPill.setPadding(a.dp(14), a.dp(8), a.dp(16), a.dp(8));
         bufferingPill.setBackground(a.bg(0xCC141720, 999));
-        ProgressBar spinner = new ProgressBar(a, null, android.R.attr.progressBarStyleSmall);
-        if (Build.VERSION.SDK_INT >= 21) {
-            spinner.setIndeterminateTintList(ColorStateList.valueOf(p.accent));
-        }
-        LinearLayout.LayoutParams spLp = new LinearLayout.LayoutParams(a.dp(16), a.dp(16));
+        BrandLogoLoaderView spinner = new BrandLogoLoaderView(a);
+        LinearLayout.LayoutParams spLp = new LinearLayout.LayoutParams(a.dp(28), a.dp(28));
         spLp.rightMargin = a.dp(8);
         bufferingPill.addView(spinner, spLp);
         TextView bufLabel = a.text("正在连接直播流…", 12.5f, Color.WHITE);
@@ -682,6 +676,8 @@ final class MobileLivePage {
 
         final Runnable stopPreview =
                 () -> {
+                    bufferingPill.animate().cancel();
+                    bufferingPill.setVisibility(View.GONE);
                     if (inlineLivePlayer[0] != null) {
                         try {
                             inlineLivePlayer[0].release();
@@ -708,7 +704,7 @@ final class MobileLivePage {
                     final LiveCatalog.Stream st = curStream[0];
                     if (ch == null || st == null || readySurface[0] == null) return;
                     liveDot.setBackground(a.bg(p.warning, 999));
-                    liveNowLabel.setText(a.cmsOriginSupplied ? "正在加载…" : "正在连接：" + ch.name + " …");
+                    liveNowLabel.setText(ch.name);
                     MobileMotion.crossfadeVisibility(
                             bufferingPill, true, 0f, 0.94f, MotionTokens.DURATION_FAST_MS, true);
                     fsBtn.setVisibility(View.VISIBLE);
@@ -732,10 +728,29 @@ final class MobileLivePage {
                                                     mp.release();
                                                     return;
                                                 }
+                                                // 旧频道异步准备完成时不能覆盖新频道的提示或画面。
+                                                if (st != curStream[0]) {
+                                                    mp.release();
+                                                    return;
+                                                }
                                                 inlineLivePlayer[0] = mp;
                                                 mp.setSurface(readySurface[0]);
+                                                mp.setOnBufferingListener(buffering -> {
+                                                    if (inlineLivePlayer[0] != mp) return;
+                                                    MobileMotion.crossfadeVisibility(bufferingPill, buffering,
+                                                            0f, 0.94f, MotionTokens.DURATION_FAST_MS, true);
+                                                });
+                                                mp.setOnErrorListener((player, what, extra) -> {
+                                                    if (inlineLivePlayer[0] == mp) {
+                                                        bufferingPill.setVisibility(View.GONE);
+                                                        liveDot.setBackground(a.bg(p.danger, 999));
+                                                        liveNowLabel.setText("暂时无法播放，请稍后重试");
+                                                    }
+                                                    return true;
+                                                });
                                                 mp.setOnPreparedListener(
                                                         player -> {
+                                                            if (inlineLivePlayer[0] != mp) return;
                                                             liveDot.setBackground(
                                                                     a.bg(p.success, 999));
                                                             liveNowLabel.setText(
@@ -754,6 +769,7 @@ final class MobileLivePage {
                                 } catch (Exception e) {
                                     a.ui.post(
                                             () -> {
+                                                if (ticket != a.generation || st != curStream[0]) return;
                                                 liveDot.setBackground(a.bg(p.danger, 999));
                                                 MobileMotion.crossfadeVisibility(
                                                         bufferingPill,
@@ -1173,7 +1189,9 @@ final class MobileLivePage {
                     groupCol.removeAllViews();
                     chanCol.removeAllViews();
                     renderedRows.clear();
-                    chanCol.addView(a.text("正在加载频道与节目单…", 12.5f, p.textSecondary));
+                    TextView waiting = a.text("正在加载频道与节目单…", 12.5f, p.textSecondary);
+                    CmsLoadingDrawable.bind(waiting, true);
+                    chanCol.addView(waiting);
                     final LiveCatalog.Source selSrc = sources.get(srcIdx[0]);
                     final int ticket = a.generation;
                     a.submitPage(

@@ -593,7 +593,7 @@ final class MarcoLibmpvEngine {
     library.setOptionString(mpv, name: "config", value: "no")
     library.setOptionString(mpv, name: "terminal", value: "no")
     library.setOptionString(mpv, name: "volume-max", value: "150")
-    library.setOptionString(mpv, name: "audio-client-name", value: "Marco Movie")
+    library.setOptionString(mpv, name: "audio-client-name", value: "星汇影视")
   }
 
   private func observeCoreProperties(_ mpv: OpaquePointer) {
@@ -1928,7 +1928,7 @@ private final class MarcoWakeLockManager: @unchecked Sendable {
       if activity == nil {
         activity = ProcessInfo.processInfo.beginActivity(
           options: [.idleDisplaySleepDisabled, .idleSystemSleepDisabled],
-          reason: "Marco Movie Playback"
+          reason: "星汇影视 Playback"
         )
       }
     } else if let existing = activity {

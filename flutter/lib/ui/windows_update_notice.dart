@@ -289,7 +289,7 @@ class _WindowsPostUpdateNoticeDialogState
     final ver = widget.versionLabel.trim();
     final headline = widget.isUpgrade
         ? (ver.isNotEmpty ? '已更新至 v$ver · 感谢一路同行' : '感谢一路同行')
-        : (ver.isNotEmpty ? '欢迎使用 Marco Movie v$ver' : '欢迎使用 Marco Movie');
+        : (ver.isNotEmpty ? '欢迎使用星汇影视 v$ver' : '欢迎使用星汇影视');
     final confirmLabel = widget.barrierDismissible ? '我知道了' : '进入应用';
 
     return PopScope(
@@ -382,7 +382,7 @@ class _WindowsPostUpdateNoticeDialogState
                           ),
                           const SizedBox(height: 12),
                           Text(
-                            'Marco Movie 是一款由个人利用业余时间持续打磨的免费开源播放器，无广告、无会员、也从不对任何核心功能设限。\n\n'
+                            '星汇影视使用了开源播放器 Marco Movie 的代码，感谢原作者和社区的贡献。\n\n'
                             '如果你喜欢这份克制与纯粹，愿意自愿请作者喝一杯咖啡，这份心意会让项目走得更稳更远；即使暂时不方便也没关系，继续安心看片、给项目点个 Star 或提一条建议，同样是很大的鼓励。',
                             style: TextStyle(
                               color: muted,
@@ -413,7 +413,7 @@ class _WindowsPostUpdateNoticeDialogState
                                     ),
                                     const SizedBox(width: 7),
                                     Text(
-                                      '免费开源 · 谨防受骗 · 认准唯一官方渠道',
+                                      '谨防受骗 · 认准官方渠道',
                                       style: TextStyle(
                                         color: ink,
                                         fontSize: 13,
@@ -424,8 +424,8 @@ class _WindowsPostUpdateNoticeDialogState
                                 ),
                                 const SizedBox(height: 8),
                                 Text(
-                                  '• 免费软件，谨防受骗：Marco Movie 永久免费开源，从未授权任何个人或第三方售卖安装包、收费版或「激活码」，请勿向任何非官方渠道付费。\n'
-                                  '• 官网为唯一更新渠道：下载与更新请认准 Marco 官网 ${OfficialChannelInfo.officialWebsiteDisplay}，切勿安装不明来源修改包，谨防夹带广告或木马病毒。',
+                                  '• 谨防受骗，请勿向第三方购买星汇影视安装包、「内部版」或激活码。\n'
+                                  '• 原开源项目官网为唯一更新渠道，获取原版请认准项目官网 ${OfficialChannelInfo.officialWebsiteDisplay}，切勿安装不明来源修改包，谨防夹带广告或木马病毒。',
                                   style: TextStyle(
                                     color: ink.withValues(alpha: 0.88),
                                     fontSize: 12.4,

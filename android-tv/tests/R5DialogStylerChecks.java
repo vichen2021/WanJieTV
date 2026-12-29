@@ -1134,6 +1134,10 @@ public final class R5DialogStylerChecks {
         pluginDecor.dispatchAttachedToWindow();
         WindowManagerGlobal.getInstance().mViews.clear();
         WindowManagerGlobal.getInstance().mViews.add(pluginDecor);
+        pluginWlp.type = WindowManager.LayoutParams.TYPE_BASE_APPLICATION;
+        check(!PluginDialogStyler.hasVisibleNonQrPluginDialog(a), "ignore ad Activity window");
+        pluginWlp.type = WindowManager.LayoutParams.TYPE_APPLICATION;
+        check(PluginDialogStyler.hasVisibleNonQrPluginDialog(a), "detect plugin dialog window");
 
         invokeStatic(
                 PluginDialogStyler.class,

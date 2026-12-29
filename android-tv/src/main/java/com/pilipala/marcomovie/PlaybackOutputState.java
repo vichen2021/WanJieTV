@@ -73,6 +73,8 @@ final class PlaybackOutputState {
 
     long preparedAtMs;
     long waitingSinceMs;
+    private long mediaStateSinceMs = -1L;
+    private long pendingWaitMs;
     long firstFrameMs = -1L;
     int recoveryAttempts;
     boolean rebindRequested;
@@ -106,6 +108,7 @@ final class PlaybackOutputState {
         surfaceIdentity = usable ? surfaceId : 0;
         surfaceValid = usable;
         if (!usable) {
+            resetMediaWait();
             voConfiguredSurfaceId = 0;
             waitingSinceMs = 0L;
             return;
@@ -129,6 +132,7 @@ final class PlaybackOutputState {
     }
 
     void onSurfaceDestroyed(long nowMs) {
+        resetMediaWait();
         surfaceValid = false;
         surfaceIdentity = 0;
         voConfiguredSurfaceId = 0;
@@ -160,6 +164,7 @@ final class PlaybackOutputState {
     }
 
     void onDecoderPrepared(long nowMs, boolean willPlayInForeground) {
+        resetMediaWait();
         fileOpened = true;
         decoderPrepared = true;
         preparedAtMs = nowMs;
@@ -245,6 +250,7 @@ final class PlaybackOutputState {
         boolean wasForeground = foreground;
         foreground = isForeground;
         if (!isForeground) {
+            resetMediaWait();
             waitingSinceMs = 0L;
             return;
         }
@@ -260,6 +266,7 @@ final class PlaybackOutputState {
         boolean wasActive = playing && userWantsPlay;
         playing = isPlaying;
         userWantsPlay = wantsPlay;
+        if (!wantsPlay) resetMediaWait();
         if (!isPlaying || !wantsPlay) {
             waitingSinceMs = 0L;
             return;
@@ -273,12 +280,35 @@ final class PlaybackOutputState {
     }
 
     void onBufferingChanged(boolean isBuffering, long nowMs) {
+        // 低速时可能每次只播一两秒又卡住。缓冲时间累加，流畅播放按等长时间抵消。
+        if (decoderPrepared && buffering != isBuffering && mediaStateSinceMs >= 0) {
+            long elapsed = nowMs - mediaStateSinceMs;
+            pendingWaitMs = buffering ? pendingWaitMs + elapsed : Math.max(0L, pendingWaitMs - elapsed);
+            mediaStateSinceMs = nowMs;
+        }
         buffering = isBuffering;
         if (isBuffering) {
             waitingSinceMs = 0L;
         } else if (isActivelyWaitingForFrame()) {
             waitingSinceMs = nowMs;
         }
+    }
+
+    private void resetMediaWait() {
+        mediaStateSinceMs = -1L;
+        pendingWaitMs = 0L;
+    }
+
+    /** 起播与起播后的缓冲分别计时。已就绪且未缓冲的黑屏交给原画面恢复逻辑。 */
+    boolean mediaWaitExpired(long nowMs) {
+        if (!foreground || !surfaceValid || completed || reportedStalled
+                || (decoderPrepared && !userWantsPlay)) {
+            resetMediaWait();
+            return false;
+        }
+        if (decoderPrepared && !buffering) return false;
+        if (mediaStateSinceMs < 0) mediaStateSinceMs = nowMs;
+        return pendingWaitMs + nowMs - mediaStateSinceMs >= 15_000L;
     }
 
     void onCompleted() {

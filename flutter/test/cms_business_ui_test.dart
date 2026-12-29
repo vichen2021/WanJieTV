@@ -138,6 +138,7 @@ void main() {
     await tester.pumpAndSettle();
     expect(find.text('收藏的一部影片'), findsNothing);
     expect(find.text('看过的一部影片'), findsNothing);
-    expect(find.text('玩界账号'), findsOneWidget);
+    expect(find.text('星汇账号'), findsOneWidget);
+    expect(find.text('玩界账号'), findsNothing);
   }, variant: TargetPlatformVariant.only(TargetPlatform.iOS));
 }

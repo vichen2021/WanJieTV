@@ -3,6 +3,7 @@ import 'dart:async';
 import 'package:flutter/cupertino.dart';
 import 'package:flutter/material.dart';
 
+import 'package:marco_movie/ui/motion/brand_logo_loader.dart';
 import '../core/models.dart';
 import '../core/personal_netdisk_library.dart';
 import '../core/storage_service.dart';
@@ -416,9 +417,7 @@ class _PersonalNetdiskPickerPageState extends State<PersonalNetdiskPickerPage> {
                             borderRadius: BorderRadius.circular(14),
                           ),
                           child: _saving
-                              ? const CupertinoActivityIndicator(
-                                  color: Colors.white,
-                                )
+                              ? const BrandLogoLoader(size: 24)
                               : Text(
                                   '添加「${_current.name}」为资源库',
                                   maxLines: 1,
@@ -450,7 +449,7 @@ class _PersonalNetdiskPickerPageState extends State<PersonalNetdiskPickerPage> {
         child: Column(
           mainAxisSize: MainAxisSize.min,
           children: [
-            const CupertinoActivityIndicator(radius: 13),
+            const BrandLogoLoader(size: 32),
             const SizedBox(height: 12),
             Text(
               '正在读取${widget.provider.displayName}目录…',
@@ -546,7 +545,7 @@ class _PersonalNetdiskPickerPageState extends State<PersonalNetdiskPickerPage> {
               if (_hasMore) ...[
                 const SizedBox(height: 16),
                 if (_loadingMore)
-                  const CupertinoActivityIndicator()
+                  const BrandLogoLoader(size: 24)
                 else
                   AppleCapsuleButton(
                     key: const ValueKey('personal-netdisk-load-more-btn'),
@@ -578,7 +577,7 @@ class _PersonalNetdiskPickerPageState extends State<PersonalNetdiskPickerPage> {
             child: Padding(
               padding: const EdgeInsets.symmetric(vertical: 8),
               child: _loadingMore
-                  ? const CupertinoActivityIndicator()
+                  ? const BrandLogoLoader(size: 24)
                   : AppleCapsuleButton(
                       key: const ValueKey('personal-netdisk-load-more-btn'),
                       label: _pageCount > 1

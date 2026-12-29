@@ -2541,7 +2541,7 @@ class AiService extends ChangeNotifier {
                 '<title>授权成功</title></head><body style="font-family:-apple-system,sans-serif;'
                 'background:#0c0c0e;color:#fff;display:flex;align-items:center;justify-content:center;'
                 'height:90vh;margin:0;text-align:center;"><div><h2 style="margin-bottom:8px;">已成功连接订阅账号</h2>'
-                '<p style="color:#9ea4b0;font-size:14px;">正在自动返回 Marco Movie…</p>'
+                '<p style="color:#9ea4b0;font-size:14px;">正在自动返回 星汇影视…</p>'
                 '<script>setTimeout(function(){window.close();},400);</script></div></body></html>'
             : '<!DOCTYPE html><html><head><meta name="viewport" content="width=device-width,initial-scale=1">'
                 '<title>授权未完成</title></head><body style="font-family:-apple-system,sans-serif;'

@@ -740,7 +740,7 @@ public final class SearchViewController: UIViewController,
     private let aiSuggestionsStack = UIStackView()
 
     private let progressBarView = UIView()
-    private let progressSpinner = UIActivityIndicatorView(style: .medium)
+    private lazy var resultsWaiting = XingHuiLoadingView.listPlaceholder("正在搜索…")
     private let progressLabel = UILabel()
 
     private let siteFilterScroll = UIScrollView()
@@ -1012,15 +1012,12 @@ public final class SearchViewController: UIViewController,
         progressPill.applyContinuousCorners(13)
         progressBarView.addSubview(progressPill)
 
-        progressSpinner.translatesAutoresizingMaskIntoConstraints = false
-        progressSpinner.hidesWhenStopped = true
-        progressSpinner.transform = CGAffineTransform(scaleX: 0.72, y: 0.72)
 
         progressLabel.translatesAutoresizingMaskIntoConstraints = false
         progressLabel.font = MarcoTypography.caption
         progressLabel.textColor = MarcoColors.secondaryText
 
-        let progRow = UIStackView(arrangedSubviews: [progressSpinner, progressLabel])
+        let progRow = UIStackView(arrangedSubviews: [progressLabel])
         progRow.translatesAutoresizingMaskIntoConstraints = false
         progRow.axis = .horizontal
         progRow.spacing = 6
@@ -1625,7 +1622,8 @@ public final class SearchViewController: UIViewController,
         activeSiteFilterKey = nil
         pendingVerifications.removeAll()
         progressBarView.isHidden = true
-        progressSpinner.stopAnimating()
+        collectionView.backgroundView = nil
+        rebuildAiSuggestionsStrip()
         siteFilterScroll.isHidden = true
         verificationBanner.isHidden = true
         applySnapshot()
@@ -1862,15 +1860,12 @@ public final class SearchViewController: UIViewController,
     private func updateProgressPill() {
         guard hasPerformedSearch else {
             progressBarView.isHidden = true
-            progressSpinner.stopAnimating()
             return
         }
-        progressBarView.isHidden = false
+        progressBarView.isHidden = isSearching && rawHits.isEmpty
         if isSearching {
-            progressSpinner.startAnimating()
             progressLabel.text = "已搜索 \(completedSitesCount)/\(totalSitesToSearch) 个片源 · 找到 \(aggregatedGroups.count) 部"
         } else {
-            progressSpinner.stopAnimating()
             progressLabel.text = "搜索完成 · 共 \(aggregatedGroups.count) 部作品（\(rawHits.count) 条片源）"
         }
     }
@@ -2126,6 +2121,7 @@ public final class SearchViewController: UIViewController,
             }
         }
 
+        collectionView.backgroundView = isSearching && snapshot.numberOfItems == 0 ? resultsWaiting : nil
         let isEmptyResults = snapshot.numberOfItems == 0 && !isSearching
         emptyStateView.isHidden = !isEmptyResults
         if isEmptyResults {
@@ -2239,9 +2235,16 @@ public final class SearchViewController: UIViewController,
     }
 
     private func runAiSearchRecommendation(prompt: String) {
-        progressBarView.isHidden = false
-        progressSpinner.startAnimating()
-        progressLabel.text = "AI 正在理解您的找片描述…"
+        aiSuggestions.removeAll()
+        rebuildAiSuggestionsStrip()
+        aiSuggestionsScroll.isHidden = false
+        let indicator = XingHuiLoadingView.running()
+        let caption = UILabel()
+        caption.font = MarcoTypography.caption
+        caption.textColor = MarcoColors.secondaryText
+        caption.text = "AI 正在理解您的找片描述…"
+        aiSuggestionsStack.addArrangedSubview(indicator)
+        aiSuggestionsStack.addArrangedSubview(caption)
 
         let aiService = store.aiService
         Task { [weak self] in
@@ -2251,22 +2254,22 @@ public final class SearchViewController: UIViewController,
                     isPrivateSpace: false
                 )
                 await MainActor.run { [weak self] in
-                    guard let self = self else { return }
-                    self.progressSpinner.stopAnimating()
+                    guard let self = self, indicator.superview === self.aiSuggestionsStack else { return }
+                    indicator.removeFromSuperview()
                     self.aiSuggestions = suggestions
-                    self.rebuildAiSuggestionsStrip()
                     if let first = suggestions.first {
+                        self.rebuildAiSuggestionsStrip()
                         self.searchBar.text = first.title
                         self.startStreamingSearch(query: first.title, preserveAiSuggestions: true)
                     } else {
-                        self.progressLabel.text = "AI 未能生成候选片名，请尝试更具体的描述"
+                        caption.text = "AI 未能生成候选片名，请尝试更具体的描述"
                     }
                 }
             } catch {
                 await MainActor.run { [weak self] in
-                    guard let self = self else { return }
-                    self.progressSpinner.stopAnimating()
-                    self.progressLabel.text = "AI 找片失败：\(error.localizedDescription)"
+                    guard let self = self, indicator.superview === self.aiSuggestionsStack else { return }
+                    indicator.removeFromSuperview()
+                    caption.text = "AI 找片失败：\(error.localizedDescription)"
                 }
             }
         }

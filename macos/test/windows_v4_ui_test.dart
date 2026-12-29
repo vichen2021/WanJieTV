@@ -15,6 +15,7 @@ import 'package:marco_movie/core/cms_client.dart';
 import 'package:marco_movie/core/models.dart';
 import 'package:marco_movie/ui/adaptive_shell.dart';
 import 'package:marco_movie/ui/detail_screen.dart';
+import 'package:marco_movie/ui/motion/brand_logo_loader.dart';
 import 'package:marco_movie/ui/windows_appearance.dart';
 import 'package:marco_movie/ui/cloud_sync_panel.dart';
 import 'package:marco_movie/ui/netdisk_sheet.dart';
@@ -93,6 +94,33 @@ Future<void> captureWindowsPage(WidgetTester tester, String name) async {
       await File('$output/$name.png').writeAsBytes(data!.buffer.asUint8List());
       image.dispose();
     });
+  }
+}
+
+class PendingWindowsFixtureClient extends WindowsFixtureClient {
+  final category = Completer<void>();
+  final live = Completer<void>();
+  final search = Completer<void>();
+
+  @override
+  Future<CmsListing> fetchCategory(CmsSite site, String id, int page,
+      {List<String> childIds = const [], CmsFilter? filter}) async {
+    await category.future;
+    return super.fetchCategory(site, id, page,
+        childIds: childIds, filter: filter);
+  }
+
+  @override
+  Future<List<LiveGroup>> fetchLiveGroups(LiveSource source) async {
+    await live.future;
+    return super.fetchLiveGroups(source);
+  }
+
+  @override
+  Future<CmsListing> fetchSearch(CmsSite site, String keyword,
+      {int page = 1}) async {
+    await search.future;
+    return super.fetchSearch(site, keyword, page: page);
   }
 }
 
@@ -334,7 +362,32 @@ void main() {
               }
             ]
           })));
-      final client = WindowsFixtureClient();
+      CmsClient.resetSearchCacheForTesting();
+      addTearDown(CmsClient.resetSearchCacheForTesting);
+      final client = PendingWindowsFixtureClient();
+
+      Future<void> checkResults(
+          String page, Finder header, Completer<void> gate) async {
+        await tester.pump();
+        await tester.pump(const Duration(milliseconds: 500));
+        final busy = find.byKey(ValueKey('windows-$page-loading'));
+        expect(busy, findsOneWidget);
+        expect(find.byType(BrandLogoLoader), findsOneWidget);
+        final indicator = tester.getRect(busy);
+        expect(indicator.intersect(Offset.zero & size), indicator);
+        await captureWindowsPage(tester, 'busy-$page-${size.width.toInt()}');
+        final slot = tester.getRect(
+            find.ancestor(of: busy, matching: find.byType(Center)).first);
+        expect(indicator.top, greaterThan(tester.getBottomLeft(header).dy));
+        expect(indicator.center.dx, closeTo(slot.center.dx, 1));
+        expect(indicator.center.dy, closeTo(slot.center.dy, 1));
+        expect(indicator.height, lessThanOrEqualTo(slot.height));
+        expect(indicator.width, lessThanOrEqualTo(slot.width));
+        if (page == 'live') expect(find.text('清除搜索'), findsNothing);
+        gate.complete();
+        await tester.pumpAndSettle();
+        expect(busy, findsNothing);
+      }
       await tester.runAsync(() => storage.upsertWatchHistory(
           const WatchHistoryEntry(
               site: 'owned',
@@ -369,7 +422,7 @@ void main() {
       await tester.tap(find.text('发现').first);
       await tester.pumpAndSettle();
       await tester.tap(find.text('电影').first);
-      await tester.pumpAndSettle();
+      await checkResults('discover', find.text('电影').first, client.category);
       expect(client.categoryRequests, contains('1'));
       await tester.tap(find.text('筛选'));
       await tester.pumpAndSettle();
@@ -387,7 +440,8 @@ void main() {
       await tester.enterText(
           find.byKey(const ValueKey('windows-search-input')), '海边');
       await tester.testTextInput.receiveAction(TextInputAction.done);
-      await tester.pumpAndSettle();
+      await checkResults('search',
+          find.byKey(const ValueKey('windows-search-input')), client.search);
       expect(find.byKey(const PageStorageKey('windows-search-results')),
           findsOneWidget);
       final result = find.byWidgetPredicate(
@@ -414,7 +468,8 @@ void main() {
         expect(tester.takeException(), isNull);
       }
       await tester.tap(find.text('直播').first);
-      await tester.pumpAndSettle();
+      await checkResults('live',
+          find.widgetWithText(TextField, '搜索全部频道'), client.live);
       final liveSearch = find.widgetWithText(TextField, '搜索全部频道');
       await tester.ensureVisible(liveSearch);
       await tester.enterText(liveSearch, '纪录');

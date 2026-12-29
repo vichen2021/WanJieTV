@@ -221,7 +221,7 @@ extension _WindowsDetail on _DetailScreenState {
                 ? (bookmark != null && bookmark.resumePosition > 0
                     ? '继续观看'
                     : '立即播放')
-                : (_loading ? '加载片源中…' : '搜索其他片源'),
+                : '搜索其他片源',
             style: const TextStyle(fontSize: 14, fontWeight: FontWeight.w700),
           ),
         ),
@@ -639,6 +639,7 @@ extension _WindowsDetail on _DetailScreenState {
     Key? key,
     IconData? icon,
     bool selected = false,
+    bool loading = false,
     VoidCallback? onPressed,
   }) {
     return TextButton(
@@ -660,8 +661,8 @@ extension _WindowsDetail on _DetailScreenState {
       child: Row(
         mainAxisSize: MainAxisSize.min,
         children: [
-          if (icon != null) ...[
-            Icon(icon, size: 14.5),
+          if (loading || icon != null) ...[
+            if (loading) const BrandLogoLoader(size: 18) else Icon(icon, size: 14.5),
             const SizedBox(width: 6),
           ],
           Flexible(
@@ -761,31 +762,10 @@ extension _WindowsDetail on _DetailScreenState {
                     ? '切换片源 (${_aggregatedSources.length})'
                     : '切换片源',
                 key: const ValueKey('windows-detail-switch-source-btn'),
+                loading: _hydratingAggregatedSources && hasAnyPlayable,
                 icon: CupertinoIcons.arrow_2_squarepath,
                 onPressed: _showSourcePickerSheet,
               ),
-              if (_hydratingAggregatedSources)
-                const Padding(
-                  padding: EdgeInsets.symmetric(horizontal: 6),
-                  child: Row(
-                    mainAxisSize: MainAxisSize.min,
-                    children: [
-                      SizedBox(
-                        width: 12,
-                        height: 12,
-                        child: CircularProgressIndicator(
-                          strokeWidth: 1.6,
-                          color: Color(0xFF8AB8FF),
-                        ),
-                      ),
-                      SizedBox(width: 6),
-                      Text(
-                        '正在补齐其他来源…',
-                        style: TextStyle(color: _cinemaMuted, fontSize: 12),
-                      ),
-                    ],
-                  ),
-                ),
               if (!_activeSite.isEffectivelyPrivate)
                 _windowsCinemaActionPill(
                   (_scrapeOverride != null &&
@@ -812,14 +792,11 @@ extension _WindowsDetail on _DetailScreenState {
                 ),
             ],
           ),
-          if (_loading)
+          if (_loading && !hasAnyPlayable)
             const Padding(
-              padding: EdgeInsets.only(top: 14),
-              child: LinearProgressIndicator(
-                minHeight: 2,
-                color: Color(0xFF4C9AFF),
-                backgroundColor: Color(0x22FFFFFF),
-              ),
+              key: ValueKey('windows-detail-episodes-loading'),
+              padding: EdgeInsets.symmetric(vertical: 20),
+              child: Center(child: BrandLogoLoader(size: 28)),
             ),
           if (_error != null)
             Padding(
@@ -998,6 +975,7 @@ extension _WindowsDetail on _DetailScreenState {
                                   ),
                                   icon: CupertinoIcons.wand_stars,
                                   selected: _windowsAiCleanedEpisodes.isNotEmpty,
+                    loading: _windowsAiCleaningEpisodes,
                                   onPressed: _windowsAiCleaningEpisodes
                                       ? null
                                       : () =>

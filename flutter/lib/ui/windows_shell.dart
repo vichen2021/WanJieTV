@@ -44,7 +44,7 @@ extension _WindowsShell on _AdaptiveShellState {
                                             width: 34, height: 34),
                                         if (showWordmark) ...[
                                           const SizedBox(width: 9),
-                                          Text('玩界影视',
+                                          Text('星汇影视',
                                               style: TextStyle(
                                                   color: winInk(context),
                                                   fontSize: 17.5,
@@ -204,7 +204,7 @@ extension _WindowsShell on _AdaptiveShellState {
       return _windowsHomeError();
     if (_config == null && !_privateSessionUnlocked) return _windowsWelcome();
     if (_homeLoading && _windowsRecommendedVideos.isEmpty)
-      return const Center(child: CircularProgressIndicator());
+      return const Center(child: BrandLogoLoader(size: 36));
     if (_windowsRecommendedVideos.isEmpty)
       return widget.storage.onlineLibraryOnly ? _managedContentUnavailable() : _windowsEmpty(
         _homeError == null ? '从一部影片开始' : '暂时无法加载影片',
@@ -1033,38 +1033,26 @@ extension _WindowsShell on _AdaptiveShellState {
                           : const SizedBox.shrink(),
                     ),
                     const SizedBox(height: 22),
-                    if (_homeLoading)
-                      Padding(
-                        padding: const EdgeInsets.only(bottom: 16),
-                        child: Column(
-                          crossAxisAlignment: CrossAxisAlignment.start,
-                          children: [
-                            ClipRRect(
-                              borderRadius: BorderRadius.circular(999),
-                              child: LinearProgressIndicator(
-                                minHeight: 2.5,
-                                color: winAccent(context),
-                                backgroundColor:
-                                    winMuted(context).withValues(alpha: .12),
-                              ),
-                            ),
-                            const SizedBox(height: 10),
-                            Text(
-                              activeFilterCount > 0
-                                  ? '正在按筛选条件加载影片…'
-                                  : '正在加载片库…',
-                              style: TextStyle(
-                                  color: winMuted(context), fontSize: 12.5),
-                            ),
-                          ],
-                        ),
-                      ),
                     if (_homeError != null) _windowsHomeError(),
                   ],
                 ),
               ),
             ),
-            if (_activeSite != null && _homeVideos.isNotEmpty)
+            if (_homeLoading)
+              SliverFillRemaining(
+                hasScrollBody: false,
+                child: Center(
+                  child: BrandLogoLoader(
+                    key: const ValueKey('windows-discover-loading'),
+                    size: 32,
+                    label: Text(
+                      activeFilterCount > 0 ? '正在按筛选条件加载影片…' : '正在加载片库…',
+                      style: TextStyle(color: winMuted(context), fontSize: 12.5),
+                    ),
+                  ),
+                ),
+              )
+            else if (_activeSite != null && _homeVideos.isNotEmpty)
               SliverPadding(
                 padding: EdgeInsets.symmetric(horizontal: pad),
                 sliver: SliverLayoutBuilder(builder: (_, constraints) {
@@ -1080,37 +1068,30 @@ extension _WindowsShell on _AdaptiveShellState {
                     (constraints.crossAxisExtent - (count - 1) * 23) / count,
                   );
                   final rowCount = (_homeVideos.length + count - 1) ~/ count;
-                  return SliverIgnorePointer(
-                    ignoring: _homeLoading,
-                    sliver: SliverAnimatedOpacity(
-                      duration: const Duration(milliseconds: 160),
-                      opacity: _homeLoading ? 0.38 : 1.0,
-                      sliver: SliverList.builder(
-                        itemCount: rowCount,
-                        itemBuilder: (_, rowIndex) {
-                          final start = rowIndex * count;
-                          final end =
-                              math.min(start + count, _homeVideos.length);
-                          return Padding(
-                            padding: EdgeInsets.only(
-                                bottom: rowIndex < rowCount - 1 ? 28 : 0),
-                            child: Row(
-                              crossAxisAlignment: CrossAxisAlignment.start,
-                              children: [
-                                for (var i = start; i < end; i++) ...[
-                                  if (i > start) const SizedBox(width: 23),
-                                  SizedBox(
-                                    width: cardWidth,
-                                    child: _windowsVideoCard(
-                                        _homeVideos[i], _activeSite!),
-                                  ),
-                                ],
-                              ],
-                            ),
-                          );
-                        },
-                      ),
-                    ),
+                  return SliverList.builder(
+                    itemCount: rowCount,
+                    itemBuilder: (_, rowIndex) {
+                      final start = rowIndex * count;
+                      final end =
+                          math.min(start + count, _homeVideos.length);
+                      return Padding(
+                        padding: EdgeInsets.only(
+                            bottom: rowIndex < rowCount - 1 ? 28 : 0),
+                        child: Row(
+                          crossAxisAlignment: CrossAxisAlignment.start,
+                          children: [
+                            for (var i = start; i < end; i++) ...[
+                              if (i > start) const SizedBox(width: 23),
+                              SizedBox(
+                                width: cardWidth,
+                                child: _windowsVideoCard(
+                                    _homeVideos[i], _activeSite!),
+                              ),
+                            ],
+                          ],
+                        ),
+                      );
+                    },
                   );
                 }),
               ),
@@ -1136,7 +1117,7 @@ extension _WindowsShell on _AdaptiveShellState {
                         });
                         _reloadFilteredListing(page: 1);
                       }),
-                    if (_loadingMore)
+                    if (_loadingMore && !_homeLoading)
                       Padding(
                         key: const ValueKey('windows-discover-loading-more'),
                         padding: const EdgeInsets.only(top: 24),
@@ -1147,10 +1128,7 @@ extension _WindowsShell on _AdaptiveShellState {
                               SizedBox(
                                 width: 16,
                                 height: 16,
-                                child: CircularProgressIndicator(
-                                  strokeWidth: 2,
-                                  color: winAccent(context),
-                                ),
+                                child: BrandLogoLoader(size: 36),
                               ),
                               const SizedBox(width: 10),
                               Text(
@@ -1713,7 +1691,7 @@ extension _WindowsShell on _AdaptiveShellState {
             child: Column(
               mainAxisSize: MainAxisSize.min,
               children: [
-                const CupertinoActivityIndicator(radius: 12),
+                const BrandLogoLoader(size: 30),
                 const SizedBox(height: 12),
                 Text(
                   '正在恢复下载队列…',
@@ -1901,8 +1879,12 @@ extension _WindowsShell on _AdaptiveShellState {
           TextField(
               controller: _liveSearchController,
               style: TextStyle(color: winInk(context)),
-              decoration: const InputDecoration(
-                  hintText: '搜索全部频道', prefixIcon: Icon(CupertinoIcons.search)),
+              decoration: InputDecoration(
+                hintText: '搜索全部频道',
+                hintStyle: TextStyle(color: winMuted(context)),
+                prefixIcon: const Icon(CupertinoIcons.search),
+                prefixIconColor: winMuted(context),
+              ),
               onChanged: (v) {
                 if (_liveSearchController.value.isComposingRangeValid) return;
                 _updateWindowsState(() => _liveSearchQuery = v);
@@ -1910,12 +1892,25 @@ extension _WindowsShell on _AdaptiveShellState {
               onSubmitted: (v) =>
                   _updateWindowsState(() => _liveSearchQuery = v)),
           const SizedBox(height: 12),
-          if (_liveLoading) const LinearProgressIndicator(minHeight: 2),
-          Expanded(
+          if (_liveLoading && channels.isEmpty)
+            Expanded(
+              child: Center(
+                child: BrandLogoLoader(
+                  key: const ValueKey('windows-live-loading'),
+                  size: 28,
+                  label: Text(
+                    '正在加载频道…',
+                    style: TextStyle(color: winMuted(context), fontSize: 12.5),
+                  ),
+                ),
+              ),
+            )
+          else
+            Expanded(
               child: channels.isEmpty
                   ? Center(
                       child: Column(mainAxisSize: MainAxisSize.min, children: [
-                      Text(_liveError ?? (_liveLoading ? '正在加载频道…' : '没有匹配频道'),
+                      Text(_liveError ?? '没有匹配频道',
                           style: TextStyle(color: winMuted(context))),
                       WinButton(_liveError == null ? '清除搜索' : '重新加载',
                           onPressed: () {
@@ -2013,23 +2008,29 @@ extension _WindowsShell on _AdaptiveShellState {
               ])),
           const SizedBox(height: 14),
           Expanded(
-              child: LayoutBuilder(
-                  builder: (_, box) => box.maxWidth >= 900
-                      ? Row(
-                          crossAxisAlignment: CrossAxisAlignment.stretch,
-                          children: [
-                              Expanded(child: player),
-                              const SizedBox(width: 22),
-                              SizedBox(width: 300, child: list)
-                            ])
-                      : SingleChildScrollView(
-                          child: Column(children: [
-                          SizedBox(
-                              height: (box.maxWidth * 9 / 16).clamp(180, 340),
-                              child: player),
-                          const SizedBox(height: 12),
-                          SizedBox(height: 360, child: list)
-                        ])))),
+              child: LayoutBuilder(builder: (_, box) {
+                if (box.maxWidth >= 900) {
+                  return Row(
+                    crossAxisAlignment: CrossAxisAlignment.stretch,
+                    children: [
+                      Expanded(child: player),
+                      const SizedBox(width: 22),
+                      SizedBox(width: 300, child: list),
+                    ],
+                  );
+                }
+                if (selected == null) return list;
+                return SingleChildScrollView(
+                  child: Column(children: [
+                    SizedBox(
+                      height: (box.maxWidth * 9 / 16).clamp(180, 340),
+                      child: player,
+                    ),
+                    const SizedBox(height: 12),
+                    SizedBox(height: 360, child: list),
+                  ]),
+                );
+              })),
         ]));
   }
 
@@ -2079,7 +2080,7 @@ extension _WindowsShell on _AdaptiveShellState {
                     Padding(
                       padding: const EdgeInsets.only(bottom: 8),
                       child: WinButton(
-                        '玩界账号',
+                        '星汇账号',
                         icon: CupertinoIcons.person_crop_circle,
                         onPressed: () => openAppAccount(context, account),
                       ),
@@ -2239,7 +2240,7 @@ extension _WindowsShell on _AdaptiveShellState {
               builder: (rowCtx) => WinSettingsRow(
                 key: const ValueKey('windows-settings-donate-support'),
                 title: '捐赠支持作者',
-                subtitle: 'Marco Movie 永久免费开源无广告，欢迎自愿请作者喝杯咖啡',
+                subtitle: '自愿支持原开源项目的开发者',
                 value: '前往捐赠',
                 icon: CupertinoIcons.heart_fill,
                 onTap: () => _openOfficialDonateLink(originContext: rowCtx),
@@ -2397,10 +2398,13 @@ extension _WindowsShell on _AdaptiveShellState {
                         autofocus: true,
                         textInputAction: TextInputAction.search,
                         style: TextStyle(color: winInk(context)),
-                        decoration: const InputDecoration(
-                            hintText: '搜索影片、剧集',
-                            prefixIcon: Icon(CupertinoIcons.search),
-                            border: InputBorder.none),
+                        decoration: InputDecoration(
+                          hintText: '搜索影片、剧集',
+                          hintStyle: TextStyle(color: winMuted(context)),
+                          prefixIcon: const Icon(CupertinoIcons.search),
+                          prefixIconColor: winMuted(context),
+                          border: InputBorder.none,
+                        ),
                         onSubmitted: (kw) {
                           if (_searchController.value.isComposingRangeValid) {
                             return;
@@ -2447,7 +2451,6 @@ extension _WindowsShell on _AdaptiveShellState {
                               onPressed: () => _updateWindowsState(
                                   () => _searchSiteFilterKey = entry.key)))),
               ])),
-          if (_searching) const LinearProgressIndicator(minHeight: 2),
           if (_searchNotices.isNotEmpty)
             ConstrainedBox(
                 constraints: const BoxConstraints(maxHeight: 120),
@@ -2469,16 +2472,30 @@ extension _WindowsShell on _AdaptiveShellState {
                         ]),
                     ]))),
           const SizedBox(height: 16),
-          Expanded(
+          if (_searching && groups.isEmpty)
+            Expanded(
+              child: Center(
+                child: BrandLogoLoader(
+                  key: const ValueKey('windows-search-loading'),
+                  size: 28,
+                  label: Text(
+                    '正在搜索已启用的片源…',
+                    style: TextStyle(color: winMuted(context), fontSize: 12.5),
+                  ),
+                ),
+              ),
+            )
+          else
+            Expanded(
               child: groups.isEmpty
                   ? Center(
                       child: Text(
-                          _searching
-                              ? '正在搜索已启用的片源…'
-                              : !_searchPerformed
-                                  ? '输入片名，开始查找想看的内容。'
-                                  : '没有匹配影片，试试其他关键词或片源。',
-                          style: TextStyle(color: winMuted(context))))
+                        !_searchPerformed
+                            ? '输入片名，开始查找想看的内容。'
+                            : '没有匹配影片，试试其他关键词或片源。',
+                        style: TextStyle(color: winMuted(context)),
+                      ),
+                    )
                   : LayoutBuilder(
                       builder: (context, box) => isGridLayout
                           ? _windowsSearchPosterGrid(groups, box.maxWidth)
@@ -3219,6 +3236,7 @@ class _WindowsMediaCacheAndRuntimeSectionState
                       ),
                       WinButton(
                         _clearingCache ? '清理中…' : '一键清理缓存',
+                        loading: _clearingCache,
                         key: const ValueKey('windows-settings-clear-disk-cache'),
                         onPressed: _clearingCache
                             ? null

@@ -65,6 +65,7 @@ public final class SystemPlayer extends MoviePlayer {
                             });
             };
 
+    /** 将系统播放器的准备、缓冲与播放事件接入统一回调 */
     public SystemPlayer(Context host) {
         super(host, false);
         context = host.getApplicationContext();
@@ -77,6 +78,14 @@ public final class SystemPlayer extends MoviePlayer {
                                 if (!released && prepared)
                                     observeSeekPosition(player.getCurrentPosition());
                             });
+                    nativePlayer.setOnInfoListener((player, what, extra) -> {
+                        // 只处理缓冲事件，其他系统提示保留原语义。
+                        if (!released && (what == MediaPlayer.MEDIA_INFO_BUFFERING_START
+                                || what == MediaPlayer.MEDIA_INFO_BUFFERING_END)) {
+                            notifyBuffering(what == MediaPlayer.MEDIA_INFO_BUFFERING_START);
+                        }
+                        return false;
+                    });
                     nativePlayer.setOnPreparedListener(
                             player -> {
                                 if (released) return;

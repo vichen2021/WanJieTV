@@ -87,6 +87,7 @@ final class PlaybackControls {
     private String activeTooltipKey;
     private Runnable pendingTooltipHide;
     Dialog activeDialog;
+    private TextView waitingDanmuOption;
     View menuAnchor;
     String lastSubtitle = "";
     boolean dialogOpen, transitioning;
@@ -2981,6 +2982,14 @@ final class PlaybackControls {
         showStructuredBubble(title, "", rows, selected, action, message, false, onCancelBack);
     }
 
+    /** 用正在处理的菜单项承载等待，保留整行的点击和遥控器焦点 */
+    TextView showOptionLoading(int index) {
+        TextView option = activeDialog.getWindow().getDecorView().findViewWithTag("player-option:" + index);
+        BrandLogoLoaderView.setInline(option, true);
+        return option;
+    }
+
+    /** 建立菜单并在关闭时释放弹幕等待状态 */
     void showStructuredBubble(
             String title,
             String statusBanner,
@@ -3017,6 +3026,7 @@ final class PlaybackControls {
                         action,
                         () -> {
                             if (activeDialog == holder[0]) {
+                                waitingDanmuOption = null;
                                 activeDialog = null;
                                 dialogOpen = false;
                                 a.scheduleHide();
@@ -4190,9 +4200,11 @@ final class PlaybackControls {
         danmaku(null);
     }
 
+    /** 打开弹幕菜单，在本集对应选项内显示等待 */
     void danmaku(Runnable onCancelBack) {
         danmuStatus.episodeLabel = currentEpisodeDisplayLabel();
-        String statusHeadline = danmuStatus.statusHeadline();
+        boolean loading = danmuStatus.state == DanmuOwnership.State.LOADING;
+        String statusHeadline = loading ? danmuStatus.episodeLabel : danmuStatus.statusHeadline();
         DanmuSettingsPanel.DanmuConfig dmCur = DanmuSettingsPanel.loadConfig(a, a.isTvDevice());
         boolean autoLoad = a.prefs.getBoolean(Prefs.DANMAKU_DEFAULT, true);
         boolean currentlyShown = danmaku != null && danmaku.enabled;
@@ -4279,6 +4291,7 @@ final class PlaybackControls {
                 "",
                 true,
                 onCancelBack);
+        if (loading) waitingDanmuOption = showOptionLoading(0);
     }
 
     void soundEffect() {
@@ -5588,11 +5601,11 @@ final class PlaybackControls {
                 a.prefs.getString(Prefs.VIDEO_SKIP_RECORDS, "[]"), siteKey, videoId);
     }
 
+    /** 设置片头片尾标记，清理期间阻止重复操作 */
     static void setVideoSkip(
             MainActivity a, Cms.Site site, Cms.Video video, boolean intro, int seconds) {
         if (a == null) return;
         if (a.isTvDevice() && !a.privateMode && VideoMarkerRepository.clearing()) {
-            a.toast("正在保存清除结果，请稍候");
             return;
         }
         String siteKey = site == null ? "" : site.key;
@@ -5620,6 +5633,7 @@ final class PlaybackControls {
         return VideoSkipStore.countRecords(a.prefs.getString(Prefs.VIDEO_SKIP_RECORDS, "[]"));
     }
 
+    /** 清除当前空间的片头片尾记录并反馈保存结果 */
     static void clearVideoSkipRecords(MainActivity a, Runnable onChanged) {
         if (a == null || a.switchingPrivacy || a.isDestroyed()) return;
         if (!a.isTvDevice()) {
@@ -5631,7 +5645,6 @@ final class PlaybackControls {
             return;
         }
         if (VideoMarkerRepository.clearing()) {
-            a.toast("正在保存清除结果，请稍候");
             return;
         }
         if (a.markerHost != null) a.markerHost.abort();
@@ -5650,7 +5663,6 @@ final class PlaybackControls {
         final MarkerClearTask.Write clear =
                 VideoMarkerRepository.preparePublicClear(a.getFilesDir());
         if (clear == null) return;
-        a.toast("正在清除当前空间的记录");
         try {
             MarkerClearTask.submit(
                     clear,
@@ -7397,7 +7409,15 @@ final class PlaybackControls {
         }
     }
 
+    /** 跟随播放时钟同步当前弹幕、跳过片头与播放进度 */
     void tick() {
+        // 弹幕可能在菜单仍打开时到达，原位更新状态即可保留焦点。
+        if (waitingDanmuOption != null && danmuStatus.state != DanmuOwnership.State.LOADING) {
+            BrandLogoLoaderView.setInline(waitingDanmuOption, false);
+            TextView banner = waitingDanmuOption.getRootView().findViewWithTag("player-bubble-status");
+            if (banner != null) banner.setText(danmuStatus.statusHeadline());
+            waitingDanmuOption = null;
+        }
         if (a.touchPlayerGesture != null) {
             a.touchPlayerGesture.syncRuntimeState();
         }

@@ -785,10 +785,12 @@ final class SourceController {
         a.pageRequests.add(request);
     }
 
+    /** 通用列表请求在成功和失败时都移除整行加载提示 */
     static <T> void load(
             MainActivity a, String label, MainActivity.Work<T> task, MainActivity.Done<T> done) {
         final int ticket = a.generation;
         TextView loading = a.text(label, 17, MainActivity.MUTED);
+        CmsLoadingDrawable.bind(loading, true);
         a.body.addView(loading);
         a.submitPage(
                 () -> {
@@ -1453,7 +1455,6 @@ final class SourceController {
         final ConfigLibrary library = new ConfigLibrary(a.configStore.directory);
         final long importSeq = beginConfigImport(a);
         final boolean snapshotPrivate = a.privateMode;
-        a.toast("正在合并 " + chosen.size() + " 个订阅并自动分组…");
         a.worker.execute(
                 () -> {
                     try {
@@ -1553,11 +1554,7 @@ final class SourceController {
             }
         }
         if (!AUTO_UPDATE_RUNNING.compareAndSet(false, true)) {
-            if (force) a.toast("正在刷新订阅源，请稍候…");
             return;
-        }
-        if (force) {
-            a.toast("正在检查并更新全部订阅源…");
         }
         final String snapshotOrigin = a.configOrigin == null ? "" : a.configOrigin.trim();
         final String snapshotRaw = a.config != null && a.config.raw != null ? a.config.raw : "";
@@ -2588,7 +2585,6 @@ final class SourceController {
             a.toast("请输入直播源网址或内容");
             return;
         }
-        a.toast("正在读取并校验直播源…");
         a.worker.execute(
                 () -> {
                     try {
@@ -3141,7 +3137,6 @@ final class SourceController {
     static void importLocalUri(MainActivity a, Uri uri, boolean preferLive) {
         final long importSeq = beginConfigImport(a);
         final boolean snapshotPrivate = a.privateMode;
-        a.toast("正在读取本地文件…");
         a.worker.execute(
                 () -> {
                     try {

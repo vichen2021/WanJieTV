@@ -53,9 +53,12 @@ final class NoticeScreen {
         settings.page(title, "");
     }
 
+    /** 加载公告，成功、失败或重试替换整行 */
     private void load(LinearLayout rows) {
         rows.removeAllViews();
-        status(rows, "正在加载公告…");
+        android.widget.TextView waiting = a.text("正在加载公告…", 16, MainActivity.MUTED);
+        CmsLoadingDrawable.bind(waiting, true);
+        rows.addView(waiting);
         int generation = a.generation;
         a.submitPage(
                 () -> {

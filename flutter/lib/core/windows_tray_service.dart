@@ -129,7 +129,7 @@ class WindowsTrayService {
   /// Notifies listeners (such as active players) and asks the native Windows
   /// shell to hide the main window into the bottom-right notification area.
   /// Returns `true` if native tray hide succeeded.
-  static Future<bool> hideToTray({String tooltip = 'Marco Movie'}) async {
+  static Future<bool> hideToTray({String tooltip = '星汇影视'}) async {
     hideToTrayRevision.value++;
     if (kIsWeb) return false;
     if (!Platform.isWindows && defaultTargetPlatform != TargetPlatform.windows) {

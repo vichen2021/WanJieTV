@@ -80,7 +80,8 @@ ET.register_namespace('tools', tools)
 app.set('{' + tools + '}replace', 'android:label,android:allowBackup')
 app.find('provider').set(a + 'authorities', '${applicationId}.updates')
 ET.SubElement(app, 'activity', {a+'name': '.TvAdsActivity', a+'exported': 'false', a+'screenOrientation': 'landscape'})
-ET.SubElement(app, 'activity', {a+'name': '.TvAdPreview', a+'exported': 'false', a+'screenOrientation': 'landscape'})
+ET.SubElement(app, 'activity', {a+'name': '.TvAdPreview', a+'exported': 'false',
+                                a+'theme': '@android:style/Theme.Translucent.NoTitleBar.Fullscreen'})
 ET.SubElement(app, 'activity', {a+'name': '.TvInterstitialHost', a+'theme': '@android:style/Theme.Black.NoTitleBar.Fullscreen', a+'exported': 'false', a+'screenOrientation': 'landscape'})
 for provider, suffix, xml in [('com.bytedance.sdk.openadsdk.TTFileProvider', 'TTFileProvider', 'file_paths'),
                               ('com.qq.e.comm.GDTFileProvider', 'gdt.fileprovider', 'gdt_file_path')]:

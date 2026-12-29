@@ -1001,7 +1001,6 @@ public final class VideoDetailViewController: UIViewController,
     // Collapsible Status & Netdisk Notice Banners
     private var statusBannerWrapper: UIView?
     private let statusBannerCard = UIView()
-    private let statusSpinner = UIActivityIndicatorView(style: .medium)
     private let statusLabel = UILabel()
     private let statusActionStack = UIStackView()
     private let statusImportSubButton = UIButton(type: .system)
@@ -1034,7 +1033,7 @@ public final class VideoDetailViewController: UIViewController,
     private let paginationScroll = UIScrollView()
     private let paginationStack = UIStackView()
     private let expandingEpisodesPlaceholderCard = UIView()
-    private let expandingEpisodesSpinner = UIActivityIndicatorView(style: .medium)
+    private let expandingEpisodesSpinner = XingHuiLoadingView()
     private let expandingEpisodesLabel = UILabel()
     private var expandingPlaceholderWrapper: UIView?
     private var pillsFlowLayout: UICollectionViewFlowLayout!
@@ -1432,9 +1431,7 @@ public final class VideoDetailViewController: UIViewController,
         }
 
         if handoffSession == nil && (currentActiveLine == nil || currentActiveLine?.episodes.isEmpty == true) {
-            if isResolvingCurated || isExpandingPlaceholder {
-                showAlert(title: "正在展开片源", message: "正在获取可播放剧集，请稍候片刻或在路由栏切换「片源」。")
-            } else {
+            if !isResolvingCurated && !isExpandingPlaceholder {
                 showAlert(title: "暂无可播放线路", message: "当前片源暂未返回有效剧集，可在路由栏切换「片源」或「仓库」。")
             }
             return
@@ -2296,7 +2293,6 @@ public final class VideoDetailViewController: UIViewController,
             statusBannerCard.backgroundColor = UIColor(white: 0.10, alpha: 0.68)
             statusBannerCard.applyHairlineBorder(color: UIColor.white.withAlphaComponent(0.22))
             statusLabel.textColor = UIColor.white.withAlphaComponent(0.94)
-            statusSpinner.color = UIColor.white.withAlphaComponent(0.90)
             statusImportSubButton.backgroundColor = UIColor.white.withAlphaComponent(0.16)
             statusImportSubButton.setTitleColor(UIColor.white.withAlphaComponent(0.95), for: .normal)
 
@@ -2314,7 +2310,6 @@ public final class VideoDetailViewController: UIViewController,
             statusBannerCard.backgroundColor = MarcoColors.cardSurface
             statusBannerCard.applyHairlineBorder(color: resolvedHairline)
             statusLabel.textColor = resolvedPrimary
-            statusSpinner.color = nil
             statusImportSubButton.backgroundColor = MarcoColors.subtleFill
             statusImportSubButton.setTitleColor(resolvedPrimary, for: .normal)
 
@@ -2683,12 +2678,11 @@ public final class VideoDetailViewController: UIViewController,
         vStack.axis = .vertical
         vStack.spacing = 10
 
-        let topRow = UIStackView(arrangedSubviews: [statusSpinner, statusLabel])
+        let topRow = UIStackView(arrangedSubviews: [statusLabel])
         topRow.axis = .horizontal
         topRow.spacing = 8
         topRow.alignment = .center
 
-        statusSpinner.hidesWhenStopped = true
         statusLabel.font = MarcoTypography.cardSubtitle
         statusLabel.textColor = MarcoColors.primaryText
         statusLabel.numberOfLines = 0
@@ -4329,22 +4323,13 @@ public final class VideoDetailViewController: UIViewController,
     }
 
     private func updateStatusBanner() {
-        if isResolvingCurated && !isExpandingPlaceholder {
+        if curatedResolutionFailed {
             statusBannerWrapper?.isHidden = false
             statusBannerCard.isHidden = false
-            statusSpinner.startAnimating()
-            statusLabel.text = "正在跨站检索《\(video.title)》的可播放片源…"
-            statusActionStack.isHidden = true
-            applyBannerAtmosphereStyle(overCinemaBackdrop: isHeroOverCinemaBackdrop)
-        } else if curatedResolutionFailed {
-            statusBannerWrapper?.isHidden = false
-            statusBannerCard.isHidden = false
-            statusSpinner.stopAnimating()
             statusLabel.text = "当前已启用片源中暂未直接匹配到《\(video.title)》，可前往搜索页手动检索或检查订阅源。"
             statusActionStack.isHidden = false
             applyBannerAtmosphereStyle(overCinemaBackdrop: isHeroOverCinemaBackdrop)
         } else {
-            statusSpinner.stopAnimating()
             statusBannerCard.isHidden = true
             statusBannerWrapper?.isHidden = true
         }
@@ -4484,7 +4469,6 @@ public final class VideoDetailViewController: UIViewController,
             lines: video.lines,
             selectedLineIndex: selectedLineIndex,
             isResolvingLines: isResolvingCurated || isExpandingPlaceholder,
-            placeholderLineTitle: (isExpandingPlaceholder && video.lines.isEmpty) ? "正在展开剧集…" : nil,
             loggedInDrives: loggedInDrives,
             depotOptions: depotOptions,
             selectedDepotOptionId: selectedOption?.id ?? selectedDepotOptionId,
@@ -4569,20 +4553,20 @@ public final class VideoDetailViewController: UIViewController,
 
     private func renderEpisodesSection() {
         let totalCount = orderedEpisodeIndices.count
-        let showPlaceholder = (totalCount == 0 && isExpandingPlaceholder)
+        let showPlaceholder = totalCount == 0 && (isExpandingPlaceholder || isResolvingCurated)
         episodesSection.isHidden = (totalCount == 0 && !showPlaceholder)
 
         expandingPlaceholderWrapper?.isHidden = !showPlaceholder
         if showPlaceholder {
             expandingEpisodesSpinner.startAnimating()
-            expandingEpisodesLabel.text = "正在展开剧集…"
+            expandingEpisodesLabel.text = isResolvingCurated ? "正在匹配可播放片源…" : "正在展开剧集…"
         } else {
             expandingEpisodesSpinner.stopAnimating()
         }
 
         pillsCollectionView.isHidden = (totalCount == 0)
         stillsCollectionView.isHidden = (totalCount == 0)
-        episodesCountLabel.text = totalCount > 0 ? "共 \(totalCount) 集" : (showPlaceholder ? "展开中…" : "")
+        episodesCountLabel.text = totalCount > 0 ? "共 \(totalCount) 集" : ""
         sortOrderButton.setTitle(isDescending ? "倒序 ↓" : "正序 ↑", for: .normal)
 
         for sub in paginationStack.arrangedSubviews {

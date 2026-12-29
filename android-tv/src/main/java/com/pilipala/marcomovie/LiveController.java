@@ -781,6 +781,7 @@ final class LiveController {
         } else a.openPlayer(site, video, ep);
     }
 
+    /** 解析直播地址时复用播放中的等待层，失败时允许原播放器继续操作 */
     static void playEmbyLiveAsync(
             MainActivity a, Cms.Site site, Cms.Video video, Cms.Episode ep, String embyLiveUrl) {
         final String acct = com.pilipala.emby.EmbyLibrary.parseLiveAccount(embyLiveUrl);
@@ -791,9 +792,8 @@ final class LiveController {
         final int ticket = a.generation;
         final int resolveSerial = ++a.playbackResolveSerial;
         if (a.playStatus != null && a.current != null && a.current.player) {
+            if (a.playerChrome != null) a.playerChrome.setLoading(true);
             a.playStatus.setText("正在打开 Emby 直播流…");
-        } else {
-            a.toast("正在打开 Emby 直播流…");
         }
         a.worker.execute(
                 () -> {
@@ -851,6 +851,7 @@ final class LiveController {
                                     if (a.isFinishing()
                                             || ticket != a.generation
                                             || resolveSerial != a.playbackResolveSerial) return;
+                                    if (a.playerChrome != null) a.playerChrome.setLoading(false);
                                     if (!PlaybackController.tryAdvanceQualityOrLiveStream(
                                             a, ticket, site, video, ep)) {
                                         reportLineFailure(a, site, video, ep, 0,
@@ -921,6 +922,7 @@ final class LiveController {
         showEpgAndCatchupDialog(a, a.liveSession.channels.get(a.liveSession.index));
     }
 
+    /** 展示当前节目或异步获取可回看列表 */
     static void showEpgAndCatchupDialog(MainActivity a, LiveCatalog.Channel channel) {
         final String userEpg = a.prefs != null ? a.prefs.getString(Prefs.LIVE_EPG_URL, "") : "";
         final String epgUrl = LiveEpgService.firstEpgUrl(a.liveSession.catalog, userEpg);
@@ -937,7 +939,6 @@ final class LiveController {
             }
             return;
         }
-        a.toast("正在加载节目单…");
         a.worker.execute(
                 () -> {
                     try {

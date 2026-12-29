@@ -56,8 +56,6 @@ final class CatPawSettings {
         final boolean tv = a.isTvDevice();
         if (tv) {
             a.notice("正在打开 CatPaw 本机配置");
-        } else {
-            a.toast("正在打开 CatPaw 配置…");
         }
         a.worker.execute(
                 () -> {

@@ -200,7 +200,6 @@ public final class SeriesScrapeSheetViewController: UIViewController, UISearchBa
     private let workTabContainer = UIView()
     private let searchBar = UISearchBar()
     private let workStatusLabel = UILabel()
-    private let workSpinner = UIActivityIndicatorView(style: .medium)
     private let candidatesTableView = UITableView(frame: .zero, style: .insetGrouped)
 
     // Tab 2 (Episode Calibration)
@@ -218,7 +217,7 @@ public final class SeriesScrapeSheetViewController: UIViewController, UISearchBa
     private var scrapedResult: LineEpisodeScrapeResult = LineEpisodeScrapeResult()
     private var searchTask: Task<Void, Never>?
     private var bindTask: Task<Void, Never>?
-    private var isHydratingCandidate = false
+    private var hydratingCandidate: SeriesMetadataCandidate?
 
     // MARK: - Shared Storage Key Helpers
 
@@ -402,10 +401,6 @@ public final class SeriesScrapeSheetViewController: UIViewController, UISearchBa
         workStatusLabel.numberOfLines = 2
         workTabContainer.addSubview(workStatusLabel)
 
-        workSpinner.translatesAutoresizingMaskIntoConstraints = false
-        workSpinner.hidesWhenStopped = true
-        workTabContainer.addSubview(workSpinner)
-
         candidatesTableView.translatesAutoresizingMaskIntoConstraints = false
         candidatesTableView.backgroundColor = .clear
         candidatesTableView.keyboardDismissMode = .onDrag
@@ -421,10 +416,7 @@ public final class SeriesScrapeSheetViewController: UIViewController, UISearchBa
 
             workStatusLabel.topAnchor.constraint(equalTo: searchBar.bottomAnchor, constant: 2),
             workStatusLabel.leadingAnchor.constraint(equalTo: workTabContainer.leadingAnchor, constant: 18),
-            workStatusLabel.trailingAnchor.constraint(equalTo: workSpinner.leadingAnchor, constant: -8),
-
-            workSpinner.centerYAnchor.constraint(equalTo: workStatusLabel.centerYAnchor),
-            workSpinner.trailingAnchor.constraint(equalTo: workTabContainer.trailingAnchor, constant: -18),
+            workStatusLabel.trailingAnchor.constraint(equalTo: workTabContainer.trailingAnchor, constant: -18),
 
             candidatesTableView.topAnchor.constraint(equalTo: workStatusLabel.bottomAnchor, constant: 6),
             candidatesTableView.leadingAnchor.constraint(equalTo: workTabContainer.leadingAnchor),
@@ -607,8 +599,10 @@ public final class SeriesScrapeSheetViewController: UIViewController, UISearchBa
         guard !query.isEmpty else { return }
 
         searchTask?.cancel()
-        workSpinner.startAnimating()
-        workStatusLabel.text = "正在检索豆瓣 / Bangumi / B站公开条目…"
+        workStatusLabel.text = nil
+        candidates.removeAll()
+        candidatesTableView.reloadData()
+        candidatesTableView.backgroundView = XingHuiLoadingView.listPlaceholder("正在检索作品…")
 
         let targetYear = video.year
         let wantMotionComic = SeriesScraperService.isMotionComicText(video.title, extraContext: "\(video.tag) \(video.remarks)")
@@ -637,8 +631,8 @@ public final class SeriesScrapeSheetViewController: UIViewController, UISearchBa
             }.sorted { $0.1 > $1.1 }
 
             await MainActor.run { [weak self] in
-                guard let self = self else { return }
-                self.workSpinner.stopAnimating()
+                guard let self = self, !Task.isCancelled else { return }
+                self.candidatesTableView.backgroundView = nil
                 self.candidates = scored
                 if scored.isEmpty {
                     self.workStatusLabel.text = "未找到匹配作品，可精简关键词后重新搜索。"
@@ -651,10 +645,9 @@ public final class SeriesScrapeSheetViewController: UIViewController, UISearchBa
     }
 
     private func bindCandidate(_ candidate: SeriesMetadataCandidate) {
-        guard !isHydratingCandidate else { return }
-        isHydratingCandidate = true
-        workSpinner.startAnimating()
-        workStatusLabel.text = "正在拉取《\(candidate.title)》完整详情与宽屏剧照…"
+        guard hydratingCandidate == nil else { return }
+        hydratingCandidate = candidate
+        candidatesTableView.reloadData()
 
         bindTask?.cancel()
         bindTask = Task { [weak self] in
@@ -662,8 +655,8 @@ public final class SeriesScrapeSheetViewController: UIViewController, UISearchBa
             guard !Task.isCancelled else { return }
             await MainActor.run { [weak self] in
                 guard let self = self, !Task.isCancelled else { return }
-                self.isHydratingCandidate = false
-                self.workSpinner.stopAnimating()
+                self.hydratingCandidate = nil
+                self.candidatesTableView.reloadData()
 
                 self.seriesDraft.source = hydrated.source
                 self.seriesDraft.subjectId = hydrated.subjectId
@@ -832,6 +825,9 @@ public final class SeriesScrapeSheetViewController: UIViewController, UISearchBa
                 && seriesDraft.subjectId == entry.candidate.subjectId
                 && seriesDraft.source == entry.candidate.source
             cell.configure(candidate: entry.candidate, matchScore: entry.score, isBound: isBound)
+            let waiting = hydratingCandidate?.subjectId == entry.candidate.subjectId
+                && hydratingCandidate?.source == entry.candidate.source
+            cell.accessoryView = waiting ? XingHuiLoadingView.running() : nil
             return cell
         }
 

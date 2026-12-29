@@ -117,9 +117,9 @@ class OpenRouterPkceManager {
           if (err.isNotEmpty || code.isEmpty) {
             request.response.statusCode = HttpStatus.badRequest;
             request.response.write(
-              '<!doctype html><html><head><meta charset="utf-8"><title>Marco Movie</title></head>'
+              '<!doctype html><html><head><meta charset="utf-8"><title>星汇影视</title></head>'
               '<body style="font-family:sans-serif;padding:32px"><h3>授权未完成</h3>'
-              '<p>请返回 Marco Movie 重试。</p></body></html>',
+              '<p>请返回 星汇影视 重试。</p></body></html>',
             );
             await request.response.close();
             if (!codeCompleter.isCompleted) {
@@ -135,10 +135,10 @@ class OpenRouterPkceManager {
 
           request.response.statusCode = HttpStatus.ok;
           request.response.write(
-            '<!doctype html><html><head><meta charset="utf-8"><title>Marco Movie</title></head>'
+            '<!doctype html><html><head><meta charset="utf-8"><title>星汇影视</title></head>'
             '<body style="font-family:sans-serif;padding:32px;background:#0f141c;color:#eef3fa">'
             '<h2>OpenRouter 授权成功</h2>'
-            '<p>你可以关闭此标签页并返回 Marco Movie。</p></body></html>',
+            '<p>你可以关闭此标签页并返回 星汇影视。</p></body></html>',
           );
           await request.response.close();
           if (!codeCompleter.isCompleted) {

@@ -201,6 +201,7 @@ final class AiCinemaCopilot {
     // Feature 2 UI: Player Spoiler-Free Recap & Subtitle/Trivia Q&A Sheet
     // -------------------------------------------------------------------------
 
+    /** 在播放问答结果区显示等待状态，命中缓存时立即结束 */
     static void showPlayerCopilotSheet(
             final MainActivity a,
             final Cms.Video video,
@@ -354,6 +355,7 @@ final class AiCinemaCopilot {
                     final String question = pendingQuestion[0];
                     final boolean recap = isRecapMode[0];
                     answerTv.setTextColor(p.textSecondary);
+                    CmsLoadingDrawable.bind(answerTv, true);
                     answerTv.setText("正在向 AI 思考整理（已开启防剧透约束）…");
                     final String cacheKey =
                             recap
@@ -372,6 +374,7 @@ final class AiCinemaCopilot {
                                             a.ui.post(
                                                     () -> {
                                                         answerTv.setTextColor(p.textPrimary);
+                                                        CmsLoadingDrawable.bind(answerTv, false);
                                                         answerTv.setText(out);
                                                     });
                                             return;
@@ -402,6 +405,7 @@ final class AiCinemaCopilot {
                                     a.ui.post(
                                             () -> {
                                                 answerTv.setTextColor(p.textPrimary);
+                                                CmsLoadingDrawable.bind(answerTv, false);
                                                 answerTv.setText(clean);
                                             });
                                 } catch (Exception e) {
@@ -411,6 +415,7 @@ final class AiCinemaCopilot {
                                     a.ui.post(
                                             () -> {
                                                 answerTv.setTextColor(p.danger);
+                                                CmsLoadingDrawable.bind(answerTv, false);
                                                 answerTv.setText(err);
                                             });
                                 }
@@ -425,6 +430,7 @@ final class AiCinemaCopilot {
     // Feature 3 UI: "今晚看什么 · AI 找片" Local Discovery Sheet
     // -------------------------------------------------------------------------
 
+    /** 获取推荐片单，完成后在原位置提示选择或重试 */
     static void showDiscoverySheet(
             final MainActivity a, final AiAssistantService.ResultCallback<String> onPickTitle) {
         if (a == null || a.isFinishing()) return;
@@ -518,6 +524,7 @@ final class AiCinemaCopilot {
                     }
                     resultsBox.removeAllViews();
                     statusTv.setTextColor(p.textSecondary);
+                    CmsLoadingDrawable.bind(statusTv, true);
                     statusTv.setText("正在为你挑选 5 部高口碑作品…");
                     statusTv.setVisibility(View.VISIBLE);
                     a.worker.execute(
@@ -538,6 +545,7 @@ final class AiCinemaCopilot {
                                     a.ui.post(
                                             () -> {
                                                 if (a.isFinishing()) return;
+                                                CmsLoadingDrawable.bind(statusTv, false);
                                                 if (recs.isEmpty()) {
                                                     statusTv.setTextColor(p.danger);
                                                     statusTv.setText("未能解析出推荐片单，请换个说法重试。");
@@ -570,6 +578,7 @@ final class AiCinemaCopilot {
                                     a.ui.post(
                                             () -> {
                                                 statusTv.setTextColor(p.danger);
+                                                CmsLoadingDrawable.bind(statusTv, false);
                                                 statusTv.setText(err);
                                             });
                                 }

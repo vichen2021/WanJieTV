@@ -53,9 +53,12 @@ final class NoticeScreen {
         a.gap(a.body, 18);
     }
 
+    /** 加载时使用独立状态行，成功、空结果和失败均由原列表替换 */
     private void load(LinearLayout rows) {
         rows.removeAllViews();
-        status(rows, "正在加载公告…");
+        TextView loading = a.text("正在加载公告…", 16, MainActivity.MUTED);
+        BrandLogoLoaderView.setInline(loading, true);
+        rows.addView(loading);
         int generation = a.generation;
         CmsAccountSession.enqueue(
                 () -> {

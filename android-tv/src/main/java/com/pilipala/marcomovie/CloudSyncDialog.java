@@ -1054,6 +1054,7 @@ final class CloudSyncDialog {
         }
     }
 
+    /** 绑定 WebDAV 后同步数据，复用同一同步任务锁 */
     static void runLanWebdavBindAndSync(
             final MainActivity a, final String rawInput, final Runnable onComplete) {
         final WebdavBindCrypto.ParsedBindTarget target =
@@ -1067,12 +1068,10 @@ final class CloudSyncDialog {
             return;
         }
         if (!IN_FLIGHT.compareAndSet(false, true)) {
-            a.toast("正在同步中，请稍候…");
             return;
         }
         final Context appCtx = a.getApplicationContext() != null ? a.getApplicationContext() : a;
         final boolean syncSubs = isSyncSubscriptionsEnabled(a);
-        a.toast("正在通过加密通道绑定 WebDAV 并同步…");
         SYNC_EXEC.execute(
                 () -> {
                     boolean triggerFollowUpWebdavSync = false;
@@ -1186,6 +1185,7 @@ final class CloudSyncDialog {
         return includeSubs ? base + " / 订阅 " + r.subscriptionCount : base;
     }
 
+    /** 同步 WebDAV 数据，仅在手动触发时反馈结果 */
     static void runWebdavSync(
             final MainActivity a, final boolean silent, final Runnable onComplete) {
         if (a == null || a.isDestroyed() || a.isFinishing() || a.privateMode || a.prefs == null) {
@@ -1202,10 +1202,8 @@ final class CloudSyncDialog {
             return;
         }
         if (!IN_FLIGHT.compareAndSet(false, true)) {
-            if (!silent) a.toast("正在同步中，请稍候…");
             return;
         }
-        if (!silent) a.toast("正在与 WebDAV 云端双向同步…");
 
         final Context appCtx = a.getApplicationContext() != null ? a.getApplicationContext() : a;
         final WeakReference<MainActivity> weakAct = new WeakReference<>(a);
@@ -1327,6 +1325,7 @@ final class CloudSyncDialog {
                 });
     }
 
+    /** 同步局域网设备数据，连接期间保留当前页面 */
     static void runLanPeerSync(
             final MainActivity a, final String peerInput, final Runnable onComplete) {
         if (a == null || a.privateMode) {
@@ -1334,11 +1333,9 @@ final class CloudSyncDialog {
             return;
         }
         if (!IN_FLIGHT.compareAndSet(false, true)) {
-            a.toast("正在同步中，请稍候…");
             return;
         }
         final boolean syncSubs = isSyncSubscriptionsEnabled(a);
-        a.toast("正在连接局域网设备双向同步…");
         SYNC_EXEC.execute(
                 () -> {
                     try {

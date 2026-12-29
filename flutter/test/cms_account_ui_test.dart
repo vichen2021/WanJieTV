@@ -48,6 +48,7 @@ void main() {
   testWidgets('account entry is hidden without a configured CMS',
       (tester) async {
     await mount(tester, null);
+    expect(find.text('星汇账号'), findsNothing);
     expect(find.text('玩界账号'), findsNothing);
   }, variant: TargetPlatformVariant.only(TargetPlatform.iOS));
 
@@ -80,7 +81,7 @@ void main() {
     });
     addTearDown(restored.dispose);
     await mount(tester, restored);
-    await tester.tap(find.text('玩界账号'));
+    await tester.tap(find.text('星汇账号'));
     await tester.pumpAndSettle();
     expect(find.text('暂时无法读取账号'), findsOneWidget);
     expect(find.text('测试昵称'), findsNothing);
@@ -115,7 +116,7 @@ void main() {
     addTearDown(account.dispose);
 
     await mount(tester, account);
-    await tester.tap(find.text('玩界账号'));
+    await tester.tap(find.text('星汇账号'));
     await tester.pumpAndSettle();
     await tester.enterText(
         find.byKey(const ValueKey('wj-member-name')), 'account1');

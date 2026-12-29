@@ -178,6 +178,7 @@ final class AlistAccounts {
                 .show();
     }
 
+    /** 编辑并验证 AList 挂载目录，连接期间在保存区提示等待 */
     static void openEditor(
             final MainActivity a,
             final AlistEngine.MountConfig existing,
@@ -298,9 +299,8 @@ final class AlistAccounts {
                                         tokenInput.getText().toString().trim(),
                                         dirPassInput.getText().toString());
                         saveBtn.setEnabled(false);
-                        status.setText("正在连接 AList 并校验目录…");
-                        status.setTextColor(0xff7ac0ff);
-                        status.setVisibility(View.VISIBLE);
+                        BrandLogoLoaderView.setInline(saveBtn, true);
+                        status.setVisibility(View.GONE);
                         new Thread(
                                         () -> {
                                             try {
@@ -348,6 +348,7 @@ final class AlistAccounts {
                                                 a.ui.post(
                                                         () -> {
                                                             if (a.isFinishing()) return;
+                                                            BrandLogoLoaderView.setInline(saveBtn, false);
                                                             saveBtn.setEnabled(true);
                                                             status.setText(a.message(err));
                                                             status.setTextColor(0xffff6961);

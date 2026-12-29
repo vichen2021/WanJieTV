@@ -1313,9 +1313,6 @@ class _IosGlobalSearchPageState extends State<IosGlobalSearchPage> {
                         ),
                       ),
 
-                    if (effectiveSearching)
-                      _buildSearchingBar(accentColor: accentColor),
-
                     if (showResultsToolbar)
                       _buildResultsToolbar(
                         context: context,
@@ -1468,16 +1465,16 @@ class _IosGlobalSearchPageState extends State<IosGlobalSearchPage> {
     final String subtitle;
     if (usingAiResults && effectiveSearching) {
       subtitle = totalResultCount == 0
-          ? 'AI 正在理解找片意图并匹配 $availableSiteCount 个自有片源…'
-          : 'AI 找片检索中 · 已命中 $aggregatedCount 部可播影片';
+          ? 'AI 找片 · $availableSiteCount 个可用片源'
+          : 'AI 推荐命中 $aggregatedCount 部可播影片';
     } else if (usingAiResults && effectiveSearchPerformed) {
       subtitle = totalResultCount > 0
           ? 'AI 推荐命中 $aggregatedCount 部可播影片 · 来自 $hitSourceCount 个自有片源'
           : 'AI 已生成推荐，当前自有片源暂无可播命中';
     } else if (effectiveSearching) {
       subtitle = totalResultCount == 0
-          ? '正在并发检索 $availableSiteCount 个片源…'
-          : '检索中 · 已找到 $totalResultCount 条结果 ($hitSourceCount 个片源)';
+          ? '可用片源 $availableSiteCount 个'
+          : '已找到 $totalResultCount 条结果 ($hitSourceCount 个片源)';
     } else if (effectiveSearchPerformed && totalResultCount > 0) {
       subtitle = _viewMode == 0
           ? '聚合 $aggregatedCount 部影片 · 来自 $hitSourceCount 个片源'
@@ -1578,32 +1575,15 @@ class _IosGlobalSearchPageState extends State<IosGlobalSearchPage> {
                         ],
                       ),
                       SizedBox(height: 3),
-                      Row(
-                        children: [
-                          if (usingAiResults && effectiveSearching) ...[
-                            Icon(
-                              CupertinoIcons.sparkles,
-                              size: 13,
-                              color: AppleColors.systemIndigo,
-                            ),
-                            SizedBox(width: 5),
-                          ] else if (snap.searching) ...[
-                            const CupertinoActivityIndicator(radius: 6.5),
-                            SizedBox(width: 6),
-                          ],
-                          Expanded(
-                            child: Text(
-                              subtitle,
-                              maxLines: 1,
-                              overflow: TextOverflow.ellipsis,
-                              style: TextStyle(
-                                color: ApplePalette.of(context).labelSecondary,
-                                fontSize: 12.5,
-                                fontWeight: FontWeight.w500,
-                              ),
-                            ),
-                          ),
-                        ],
+                      Text(
+                        subtitle,
+                        maxLines: 1,
+                        overflow: TextOverflow.ellipsis,
+                        style: TextStyle(
+                          color: ApplePalette.of(context).labelSecondary,
+                          fontSize: 12.5,
+                          fontWeight: FontWeight.w500,
+                        ),
                       ),
                     ],
                   ),
@@ -1716,27 +1696,6 @@ class _IosGlobalSearchPageState extends State<IosGlobalSearchPage> {
               },
             ),
         ],
-      ),
-    );
-  }
-
-  Widget _buildSearchingBar({required Color accentColor}) {
-    return Padding(
-      padding: const EdgeInsets.fromLTRB(16, 0, 16, 6),
-      child: ClipRRect(
-        borderRadius: BorderRadius.circular(999),
-        child: Container(
-          height: 2.2,
-          decoration: BoxDecoration(
-            gradient: LinearGradient(
-              colors: [
-                accentColor.withValues(alpha: 0.12),
-                accentColor.withValues(alpha: 0.85),
-                accentColor.withValues(alpha: 0.12),
-              ],
-            ),
-          ),
-        ),
       ),
     );
   }

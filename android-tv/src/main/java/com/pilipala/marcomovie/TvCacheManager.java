@@ -623,6 +623,7 @@ final class TvCacheManager {
     // TV-Native Interactive Cache Manager Dialog
     // -------------------------------------------------------------------------
 
+    /** 缓存占用测量期间提示等待，保留已有容量和清理进度 */
     static void showDialog(final MainActivity a, final Runnable onChanged) {
         if (a == null || a.isFinishing()) return;
 
@@ -751,8 +752,9 @@ final class TvCacheManager {
         body.addView(quickRow, new LinearLayout.LayoutParams(-1, -2));
 
         refreshHolder[0] =
-                () ->
-                        a.worker.execute(
+                () -> {
+                    BrandLogoLoaderView.setInline(usedTitleTv, true);
+                    a.worker.execute(
                                 () -> {
                                     final CacheReport r = measure(a);
                                     final int mode = getAutoMode(a);
@@ -761,6 +763,7 @@ final class TvCacheManager {
                                     a.ui.post(
                                             () -> {
                                                 if (a.isFinishing()) return;
+                                                BrandLogoLoaderView.setInline(usedTitleTv, false);
                                                 usedTitleTv.setText(
                                                         "当前已用 "
                                                                 + formatBytes(r.totalBytes)
@@ -838,6 +841,7 @@ final class TvCacheManager {
                                                                 : "不限容量（仅按周期或手动清理）");
                                             });
                                 });
+                };
 
         new AppDialog.Builder(a)
                 .setTitle("内置缓存管理")

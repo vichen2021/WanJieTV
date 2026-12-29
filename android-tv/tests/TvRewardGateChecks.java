@@ -278,7 +278,28 @@ final class TvRewardGateChecks {
                 int granted = status.equals("completed") ? 1 : 0;
                 assert tv.played == granted && tv.session.grants == granted && tv.session.skipped == null;
                 assert tv.session.codes == (stage > 0 ? 1 : 0) && tv.session.polls == (stage == 2 ? 1 : 0);
-                assert !tv.dialog.visible && tv.toasts == 1 - granted;
+                if (status.equals("failed") || status.equals("expired")) {
+                    assert tv.dialog.visible && tv.dialog.buttons.containsKey("重新扫码");
+                    String old = tv.session.scans.get(0);
+                    tv.session.status = tv.session.pollStatus = "pending";
+                    tv.session.code.put("status", "pending").put("imageBase64", "YQ==");
+                    if (stage == 0) {
+                        tv.click("退出播放");
+                        assert tv.session.scans.size() == 1 && tv.played == 0;
+                    } else if (stage == 1) {
+                        tv.click("重新扫码");
+                        assert tv.session.scans.size() == 2 && !old.equals(tv.session.scans.get(1));
+                        assert tv.session.skipped == null && tv.dialog.visible;
+                    } else {
+                        tv.click("不方便观看");
+                        assert !tv.session.includeCode && tv.session.skipped == null && tv.played == 0;
+                        tv.click("确认跳过");
+                        assert tv.played == 1 && tv.session.skipped.equals(tv.session.scans.get(1));
+                        assert !old.equals(tv.session.skipped);
+                    }
+                } else {
+                    assert !tv.dialog.visible && tv.toasts == 1 - granted;
+                }
             }
         }
     }
@@ -313,8 +334,36 @@ final class TvRewardGateChecks {
         }
     }
 
+    /** 慢请求只显示一个品牌动画，切入直看、超时或离页时都要清掉 */
+    private static void checkWaiting() {
+        MainActivity slow = start(30, true, "apexadx");
+        slow.reduced = true;
+        CmsAccountSession.beforeWork = slow::waitForData;
+        slow.play();
+        assert slow.launches == 1 && slow.root.spinner == null;
+
+        MainActivity timeout = start(30, true, "apexadx");
+        timeout.session.configTimeout = true;
+        CmsAccountSession.beforeWork = timeout::waitForData;
+        timeout.play();
+        assert timeout.root.spinner == null && timeout.toasts == 1 && timeout.launches == 0;
+
+        // 离开详情页后旧请求不能在新页面弹广告。
+        MainActivity left = start(30, true, "apexadx");
+        CmsAccountSession.beforeWork = () -> { left.waitForData(); left.generation++; };
+        left.play();
+        assert left.root.spinner == null && left.launches == 0 && left.played == 0;
+
+        // 快请求先返回，延迟任务不能在广告已打开后补上动画。
+        MainActivity quick = start(30, true, "apexadx");
+        quick.play();
+        quick.delayed.run();
+        assert quick.root.spinner == null && quick.launches == 1;
+    }
+
     /** 覆盖加载反馈、渠道选择、回退、手动跳过、额度以及同集续播 */
     public static void main(String[] args) {
+        checkWaiting();
         checkScanProviders();
         checkInlineCode();
         checkQrLinks();
@@ -480,10 +529,11 @@ final class MainActivity {
     final TvRewardGate gate = new TvRewardGate(this);
     final CmsAccountSession session = new CmsAccountSession();
     final MainActivity ui = this;
+    final android.widget.FrameLayout root = new android.widget.FrameLayout();
     Runnable delayed;
     long delay;
     int grantsAtPlay;
-    boolean installed, cannotLaunch, privateMode;
+    boolean installed, cannotLaunch, privateMode, reduced;
     int launches, played, generation, toasts, logins;
     AppDialog dialog;
     boolean holdPosts;
@@ -501,14 +551,22 @@ final class MainActivity {
         label.setText(value);
         return label;
     }
+    /** 模拟播放前检查未返回，确保没有提示文字或提前弹窗 */
+    void waitForData() {
+        assert root.spinner == null;
+        delayed.run();
+        assert root.spinner != null && launches == 0 && dialog == null && toasts == 0;
+    }
     boolean isDestroyed() { return false; }
     void toast(String message) { toasts++; }
     MainActivity getPackageManager() { return this; }
     Object resolveActivity(Intent intent, int flags) { return installed ? this : null; }
     /** 只接受正式播放激励请求，并可模拟启动失败 */
     void startActivityForResult(Intent intent, int request) {
+        assert root.spinner == null;
         assert intent.target.equals("com.pilipala.marcomovie.TvAdPreview");
         assert intent.getBooleanExtra("playbackReward", false) && intent.extras.get("slot").equals(0);
+        assert intent.getBooleanExtra("reducedMotion", !reduced) == reduced;
         assert request == TvRewardGate.DIRECT_REQUEST;
         if (cannotLaunch) throw new ActivityNotFoundException();
         launches++;

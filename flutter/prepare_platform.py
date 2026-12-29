@@ -14,14 +14,11 @@ REPO_ROOT = ROOT.parent
 IOS_LIQUID_GLASS_SWIFT_PATH = Path(__file__).resolve().parent / "ios_native" / "MarcoLiquidGlass.swift"
 IOS_AVPLAYER_ENGINE_SWIFT_PATH = Path(__file__).resolve().parent / "ios_native" / "MarcoAvPlayerEngine.swift"
 IOS_WEB_SNIFFER_JS_HOST_SWIFT_PATH = Path(__file__).resolve().parent / "ios_native" / "MarcoWebSnifferAndJsHost.swift"
-_LOGO_MARK_CANDIDATES = (
-    REPO_ROOT / "android-tv" / "src" / "main" / "res" / "drawable-nodpi" / "logo_mark.png",
-    REPO_ROOT / "android-mobile" / "src" / "main" / "res" / "drawable-nodpi" / "logo_mark.png",
-    REPO_ROOT / "android" / "src" / "main" / "res" / "drawable-nodpi" / "logo_mark.png",
-    ROOT / "assets" / "logo_mark.png",
-)
-LOGO_MARK = next((p for p in _LOGO_MARK_CANDIDATES if p.is_file()), _LOGO_MARK_CANDIDATES[0])
-OPAQUE_ICON = REPO_ROOT / "docs" / "images" / "app-icon-512.png"
+# 非电视客户端共用星汇手机产品版的透明标志与加载帧图。
+MOBILE_MARKS = REPO_ROOT / "android-mobile" / "src" / "product" / "res" / "drawable-nodpi"
+LOGO_MARK = MOBILE_MARKS / "logo_mark.png"
+BRAND_DIR = REPO_ROOT / "shared" / "brand"
+OPAQUE_ICON = BRAND_DIR / "app-icon-512.png"
 MACOS_ICON_DIR = ROOT / "brand" / "macos"
 IOS_ICON = ROOT / "brand" / "ios" / "1024.png"
 
@@ -1915,8 +1912,8 @@ def _write_windows_ico(ico_path: Path, source_png: Path) -> None:
 
 
 def _install_ios_branded_launch_screen(ios_runner: Path, source_png: Path) -> None:
-    """Populate LaunchImage.imageset with the transparent RGBA Marco Movie
-    film-ribbon mark (`LOGO_MARK`, NEVER the opaque square `IOS_ICON`!) at
+    """Populate LaunchImage.imageset with the transparent RGBA XingHui
+    star mark (`LOGO_MARK`, NEVER the opaque square `IOS_ICON`!) at
     76/152/228 px (76x76 pt) so iPhone & iPad cold launch renders the pure
     floating `M` mark with zero dark-gray square box."""
     launch_set = ios_runner / "Assets.xcassets" / "LaunchImage.imageset"
@@ -1944,14 +1941,14 @@ def _install_ios_branded_launch_screen(ios_runner: Path, source_png: Path) -> No
                     resized = rgba.resize((px, px), resample)
                     resized.save(dest, format="PNG")
             else:
-            shutil.copy2(source_png, dest)
-            if sips:
-                subprocess.run(
+                shutil.copy2(source_png, dest)
+                if sips:
+                    subprocess.run(
                         [sips, "-s", "format", "png", "-z", str(px), str(px), str(dest)],
-                    stdout=subprocess.DEVNULL,
-                    stderr=subprocess.DEVNULL,
-                    check=False,
-                )
+                        stdout=subprocess.DEVNULL,
+                        stderr=subprocess.DEVNULL,
+                        check=False,
+                    )
         contents_json = launch_set / "Contents.json"
         contents_json.write_text(
             json.dumps(
@@ -4238,10 +4235,16 @@ def main() -> None:
     for name in ('module-interop.js', 'catvod.mjs', 'crypto-js.js', 'crypto.LICENSE'):
         shutil.copyfile(REPO_ROOT / 'shared/script-host/js-host' / name,
                         assets_dir / 'js-host' / name)
-    if LOGO_MARK.exists():
-        shutil.copy2(LOGO_MARK, assets_dir / "logo_mark.png")
+    shutil.copy2(LOGO_MARK, assets_dir / "logo_mark.png")
+    shutil.copy2(MOBILE_MARKS / "xh_loading.png", assets_dir / "xh_loading.png")
     for name in ("brand-horizontal-dark.png", "brand-horizontal-light.png"):
-        shutil.copy2(REPO_ROOT / "docs" / "images" / name, assets_dir / name)
+        shutil.copy2(BRAND_DIR / name, assets_dir / name)
+    # 智慧屏与手机共用一个安装包，单独保存原有电视资源。
+    television = assets_dir / "television"
+    television.mkdir(exist_ok=True)
+    for name in ("brand-horizontal-dark.png", "brand-horizontal-light.png"):
+        shutil.copy2(REPO_ROOT / "docs" / "images" / name, television / name)
+    shutil.copy2(REPO_ROOT / "android-tv/src/main/res/drawable-nodpi/logo_mark.png", television / "logo_mark.png")
     badge_rules = REPO_ROOT / "shared" / "ui-spec" / "badge-rules.json"
     if badge_rules.exists():
         ui_spec_dir = assets_dir / "ui-spec"
@@ -4303,12 +4306,12 @@ def main() -> None:
                     1,
                 )
             info = plistlib.loads(text.encode("utf-8"))
-            info.update(CFBundleDisplayName="玩界影视", CFBundleName="玩界影视")
+            info.update(CFBundleDisplayName="星汇影视", CFBundleName="星汇影视")
             info_plist.write_bytes(plistlib.dumps(info, sort_keys=False))
         main_menu = macos_runner / "Base.lproj" / "MainMenu.xib"
         if main_menu.exists():
             text = main_menu.read_text(encoding="utf-8")
-            text = text.replace("APP_NAME", "玩界影视").replace("Marco Movie", "玩界影视")
+            text = text.replace("APP_NAME", "星汇影视").replace("Marco Movie", "星汇影视")
             main_menu.write_text(text, encoding="utf-8")
         window_swift = macos_runner / "MainFlutterWindow.swift"
         if window_swift.exists():
@@ -4479,8 +4482,8 @@ def main() -> None:
         if ios_plist.exists():
             info = plistlib.loads(ios_plist.read_bytes())
             info.update({
-                'CFBundleDisplayName': '玩界影视',
-                'CFBundleName': '玩界影视',
+                'CFBundleDisplayName': '星汇影视',
+                'CFBundleName': '星汇影视',
                 'CFBundleAllowMixedLocalizations': True,
                 'UIStatusBarStyle': 'UIStatusBarStyleDefault',
                 'UIViewControllerBasedStatusBarAppearance': True,
@@ -4770,10 +4773,18 @@ def main() -> None:
             win_ico,
             LOGO_MARK,
         )
+    # 只更新资源管理器和任务管理器可见的名称，保留升级使用的可执行文件名。
+    version_resource = win_runner / "Runner.rc"
+    if version_resource.exists():
+        content = version_resource.read_text(encoding="utf-8")
+        content = re.sub(r'(VALUE "(?:ProductName|FileDescription)",\s*")[^"\\]*',
+                         r'\g<1>星汇影视', content)
+        version_resource.write_text(content, encoding="utf-8")
+
     win_main = win_runner / "main.cpp"
     if win_main.exists():
         text = win_main.read_text(encoding="utf-8")
-        text = text.replace('L"marco_movie"', 'L"玩界影视"').replace('L"Marco Movie"', 'L"玩界影视"')
+        text = text.replace('L"marco_movie"', 'L"星汇影视"').replace('L"Marco Movie"', 'L"星汇影视"').replace('L"玩界影视"', 'L"星汇影视"')
         if "#include <flutter_windows.h>" not in text and "#include <windows.h>" in text:
             text = text.replace(
                 "#include <windows.h>",
@@ -4842,7 +4853,7 @@ def main() -> None:
         ):
             text = re.sub(
                 r"  FlutterWindow window\(project\);\n"
-                r"(.*?)  if \(!window\.Create\(L\"Marco Movie\", origin, size\)\) \{\n"
+                r"(.*?)  if \(!window\.Create\(L\"星汇影视\", origin, size\)\) \{\n"
                 r"    return EXIT_FAILURE;\n"
                 r"  \}\n"
                 r"  window\.SetQuitOnClose\(true\);\n\n"
@@ -4858,7 +4869,7 @@ def main() -> None:
                     "  {\n"
                     "    FlutterWindow window(project);\n"
                     + "".join("  " + line + "\n" if line else "\n" for line in m.group(1).splitlines())
-                    + "    if (!window.Create(L\"Marco Movie\", origin, size)) {\n"
+                    + "    if (!window.Create(L\"星汇影视\", origin, size)) {\n"
                     "      window.Destroy();\n"
                     "      exit_code = EXIT_FAILURE;\n"
                     "    } else {\n"
@@ -5075,8 +5086,9 @@ def main() -> None:
             win_fw_h.write_text(h_text, encoding="utf-8")
     win_fw = win_runner / "flutter_window.cpp"
     if win_fw.exists():
-        text = win_fw.read_text(encoding="utf-8")
-        changed = False
+        original = win_fw.read_text(encoding="utf-8")
+        text = original.replace("Marco Movie", "星汇影视").replace("玩界影视", "星汇影视")
+        changed = text != original
         if '"resource.h"' not in text:
             text = text.replace(
                 '#include "flutter_window.h"',
@@ -5130,50 +5142,51 @@ def main() -> None:
                 1,
             )
             changed = True
-            tray_setup = (
-                "  taskbar_created_msg_ = ::RegisterWindowMessageW(L\"TaskbarCreated\");\n"
-                "  tray_channel_ = std::make_unique<flutter::MethodChannel<flutter::EncodableValue>>(\n"
-                "      flutter_controller_->engine()->messenger(), \"marco_movie/windows_tray\",\n"
-                "      &flutter::StandardMethodCodec::GetInstance());\n"
-                "  tray_channel_->SetMethodCallHandler(\n"
-                "      [this](const flutter::MethodCall<flutter::EncodableValue>& call,\n"
-                "             std::unique_ptr<flutter::MethodResult<flutter::EncodableValue>> result) {\n"
-                "        if (call.method_name() == \"hideToTray\") {\n"
+        # 首次生成和旧版升级都要使用同一组托盘命令。
+        tray_setup = (
+            "  taskbar_created_msg_ = ::RegisterWindowMessageW(L\"TaskbarCreated\");\n"
+            "  tray_channel_ = std::make_unique<flutter::MethodChannel<flutter::EncodableValue>>(\n"
+            "      flutter_controller_->engine()->messenger(), \"marco_movie/windows_tray\",\n"
+            "      &flutter::StandardMethodCodec::GetInstance());\n"
+            "  tray_channel_->SetMethodCallHandler(\n"
+            "      [this](const flutter::MethodCall<flutter::EncodableValue>& call,\n"
+            "             std::unique_ptr<flutter::MethodResult<flutter::EncodableValue>> result) {\n"
+            "        if (call.method_name() == \"hideToTray\") {\n"
             "          if (is_shutting_down_ || exit_requested_) {\n"
             "            result->Success(flutter::EncodableValue(false));\n"
             "            return;\n"
             "          }\n"
-                "          std::wstring tip = L\"Marco Movie\";\n"
-                "          if (const auto* map = std::get_if<flutter::EncodableMap>(call.arguments())) {\n"
-                "            auto it = map->find(flutter::EncodableValue(\"tooltip\"));\n"
-                "            if (it != map->end()) {\n"
-                "              if (const auto* utf8 = std::get_if<std::string>(&it->second); utf8 && !utf8->empty()) {\n"
-                "                int needed = ::MultiByteToWideChar(CP_UTF8, 0, utf8->c_str(), -1, nullptr, 0);\n"
-                "                if (needed > 1) {\n"
-                "                  std::wstring converted(static_cast<size_t>(needed - 1), L'\\0');\n"
-                "                  ::MultiByteToWideChar(CP_UTF8, 0, utf8->c_str(), -1, converted.data(), needed);\n"
-                "                  tip = converted;\n"
-                "                }\n"
-                "              }\n"
-                "            }\n"
-                "          }\n"
-                "          bool ok = AddTrayIcon(tip);\n"
-                "          if (ok && GetHandle()) {\n"
+            "          std::wstring tip = L\"星汇影视\";\n"
+            "          if (const auto* map = std::get_if<flutter::EncodableMap>(call.arguments())) {\n"
+            "            auto it = map->find(flutter::EncodableValue(\"tooltip\"));\n"
+            "            if (it != map->end()) {\n"
+            "              if (const auto* utf8 = std::get_if<std::string>(&it->second); utf8 && !utf8->empty()) {\n"
+            "                int needed = ::MultiByteToWideChar(CP_UTF8, 0, utf8->c_str(), -1, nullptr, 0);\n"
+            "                if (needed > 1) {\n"
+            "                  std::wstring converted(static_cast<size_t>(needed - 1), L'\\0');\n"
+            "                  ::MultiByteToWideChar(CP_UTF8, 0, utf8->c_str(), -1, converted.data(), needed);\n"
+            "                  tip = converted;\n"
+            "                }\n"
+            "              }\n"
+            "            }\n"
+            "          }\n"
+            "          bool ok = AddTrayIcon(tip);\n"
+            "          if (ok && GetHandle()) {\n"
             "            CaptureNormalRectIfWindowed(GetHandle());\n"
             "            SaveWindowPlacementToRegistry();\n"
-                "            ::ShowWindow(GetHandle(), SW_HIDE);\n"
-                "          }\n"
-                "          result->Success(flutter::EncodableValue(ok));\n"
-                "        } else if (call.method_name() == \"showFromTray\") {\n"
+            "            ::ShowWindow(GetHandle(), SW_HIDE);\n"
+            "          }\n"
+            "          result->Success(flutter::EncodableValue(ok));\n"
+            "        } else if (call.method_name() == \"showFromTray\") {\n"
             "          if (is_shutting_down_ || exit_requested_) {\n"
             "            result->Success(flutter::EncodableValue(false));\n"
             "            return;\n"
             "          }\n"
-                "          RestoreFromTray();\n"
-                "          result->Success(flutter::EncodableValue(true));\n"
-                "        } else if (call.method_name() == \"removeTray\") {\n"
-                "          RemoveTrayIcon();\n"
-                "          result->Success(flutter::EncodableValue(true));\n"
+            "          RestoreFromTray();\n"
+            "          result->Success(flutter::EncodableValue(true));\n"
+            "        } else if (call.method_name() == \"removeTray\") {\n"
+            "          RemoveTrayIcon();\n"
+            "          result->Success(flutter::EncodableValue(true));\n"
             "        } else if (call.method_name() == \"destroyWindow\") {\n"
             "          RemoveTrayIcon();\n"
             "          if (initial_placement_applied_ && GetHandle()) {\n"
@@ -5191,11 +5204,11 @@ def main() -> None:
             "              ::PostQuitMessage(0);\n"
             "            }\n"
             "          }\n"
-                "        } else {\n"
-                "          result->NotImplemented();\n"
-                "        }\n"
-                "      });\n"
-            )
+            "        } else {\n"
+            "          result->NotImplemented();\n"
+            "        }\n"
+            "      });\n"
+        )
         if "marco_movie/windows_tray" not in text and "RegisterPlugins(flutter_controller_->engine());" in text:
             text = text.replace(
                 "  SetChildContent(flutter_controller_->view()->GetNativeWindow());",
@@ -5330,7 +5343,7 @@ def main() -> None:
             "  }\n"
             "  if (tray_icon_added_) {\n"
             "    wcsncpy_s(tray_data_.szTip,\n"
-            "              tooltip.empty() ? L\"Marco Movie\" : tooltip.c_str(), _TRUNCATE);\n"
+            "              tooltip.empty() ? L\"星汇影视\" : tooltip.c_str(), _TRUNCATE);\n"
             "    ::Shell_NotifyIconW(NIM_MODIFY, &tray_data_);\n"
             "    return true;\n"
             "  }\n"
@@ -5346,7 +5359,7 @@ def main() -> None:
             "    tray_data_.hIcon = ::LoadIconW(nullptr, IDI_APPLICATION);\n"
             "  }\n"
             "  wcsncpy_s(tray_data_.szTip,\n"
-            "            tooltip.empty() ? L\"Marco Movie\" : tooltip.c_str(), _TRUNCATE);\n"
+            "            tooltip.empty() ? L\"星汇影视\" : tooltip.c_str(), _TRUNCATE);\n"
             "  tray_icon_added_ = (::Shell_NotifyIconW(NIM_ADD, &tray_data_) == TRUE);\n"
             "  return tray_icon_added_;\n"
             "}\n\n"
@@ -5382,10 +5395,10 @@ def main() -> None:
             "    return;\n"
             "  }\n"
             "  ::AppendMenuW(menu, MF_STRING, kTrayMenuRestoreId,\n"
-            "                L\"\\u663e\\u793a Marco Movie\");\n"
+            "                L\"\\u663e\\u793a 星汇影视\");\n"
             "  ::AppendMenuW(menu, MF_SEPARATOR, 0, nullptr);\n"
             "  ::AppendMenuW(menu, MF_STRING, kTrayMenuQuitId,\n"
-            "                L\"\\u9000\\u51fa Marco Movie\");\n"
+            "                L\"\\u9000\\u51fa 星汇影视\");\n"
             "  ::SetMenuDefaultItem(menu, kTrayMenuRestoreId, FALSE);\n"
             "  POINT pt{};\n"
             "  ::GetCursorPos(&pt);\n"
@@ -5826,6 +5839,10 @@ def main() -> None:
     if win_runner_cmake.exists():
         cmake_text = win_runner_cmake.read_text(encoding="utf-8")
         cmake_changed = False
+        # 各语言 Windows 主机都按 UTF-8 编译中文窗口标题和托盘菜单。
+        if "/utf-8" not in cmake_text:
+            cmake_text = cmake_text.rstrip() + '\n\ntarget_compile_options(${BINARY_NAME} PRIVATE "$<$<COMPILE_LANGUAGE:CXX>:/utf-8>")\n'
+            cmake_changed = True
         if '"shell32.lib"' not in cmake_text and '"dwmapi.lib"' in cmake_text:
             cmake_text = cmake_text.replace(
                 'target_link_libraries(${BINARY_NAME} PRIVATE "dwmapi.lib")',

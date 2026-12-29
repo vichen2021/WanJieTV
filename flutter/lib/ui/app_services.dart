@@ -1,5 +1,6 @@
 // Copyright (C) 2026 Pilipala. SPDX-License-Identifier: GPL-3.0-only
 import 'package:flutter/material.dart';
+import 'package:marco_movie/ui/motion/brand_logo_loader.dart';
 import 'package:url_launcher/url_launcher.dart';
 
 import '../core/cms_account.dart';
@@ -143,7 +144,12 @@ class _ServiceViewState extends State<_ServiceView> {
               borderRadius: 14,
               child: Text(label),
             )
-          : OutlinedButton(onPressed: onSelect, child: Text(label));
+          : OutlinedButton(
+            onPressed: onSelect,
+            child: onSelect == null
+                ? BrandLogoLoader(size: 20, label: Text(label))
+                : Text(label),
+          );
 
   @override
   Widget build(BuildContext context) {
@@ -190,7 +196,10 @@ class _ServiceViewState extends State<_ServiceView> {
         ],
         if (_opening || _loadError != null || available.isNotEmpty)
           const SizedBox(height: 24),
-        if (_opening) const Text('正在加载…'),
+        if (_opening)
+          widget.tv
+              ? const Text('正在加载…')
+              : const BrandLogoLoader(size: 24, label: Text('正在加载…')),
         if (_loadError != null)
           Wrap(
               spacing: 12,
@@ -325,7 +334,12 @@ class _FeedbackViewState extends State<_FeedbackView> {
               prominent: true,
               onSelect: callback,
               child: Text(label))
-          : FilledButton(onPressed: callback, child: Text(label));
+          : FilledButton(
+            onPressed: callback,
+            child: _inProgress
+                ? BrandLogoLoader(size: 20, label: Text(label))
+                : Text(label),
+          );
 
   @override
   Widget build(BuildContext context) => ConstrainedBox(
@@ -334,11 +348,13 @@ class _FeedbackViewState extends State<_FeedbackView> {
             Column(crossAxisAlignment: CrossAxisAlignment.stretch, children: [
           if (widget.account.state == CmsAccountState.initial ||
               widget.account.state == CmsAccountState.working)
-            const Text('正在读取账号…')
+            widget.tv
+                ? const Text('正在读取账号…')
+                : const BrandLogoLoader(size: 24, label: Text('正在读取账号…'))
           else if (_owner == null) ...[
             const Text('登录后可提交反馈'),
             const SizedBox(height: 16),
-            _action('玩界账号',
+            _action(widget.tv ? '玩界账号' : '星汇账号',
                 () => openAppAccount(context, widget.account, tv: widget.tv),
                 autofocus: true),
           ] else ...[

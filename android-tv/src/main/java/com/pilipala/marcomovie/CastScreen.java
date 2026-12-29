@@ -258,8 +258,10 @@ final class CastScreen {
         }
     }
 
+    /** 投屏接收服务启动期间用星标代替静态圆点 */
     private void updateReceiverBadge(boolean enabled, CastService svc) {
         if (receiverBadgeView == null) return;
+        BrandLogoLoaderView.setInline(receiverBadgeView, enabled && (svc == null || svc.closed));
         if (!enabled) {
             receiverBadgeView.setText("● 本机投屏接收已关闭");
             receiverBadgeView.setTextColor(MainActivity.MUTED);
@@ -275,7 +277,7 @@ final class CastScreen {
             }
             receiverBadgeView.setTextColor(0xff66d4cf);
         } else {
-            receiverBadgeView.setText("● 正在启动局域网投屏接收服务…");
+            receiverBadgeView.setText("正在启动局域网投屏接收服务…");
             receiverBadgeView.setTextColor(0xffffb340);
         }
     }

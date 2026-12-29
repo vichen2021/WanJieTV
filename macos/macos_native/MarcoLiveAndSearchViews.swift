@@ -174,19 +174,6 @@ struct MarcoLiveView: View {
 
       Spacer(minLength: 8)
 
-      if store.isProbingLive && !store.liveProbeProgressText.isEmpty {
-        HStack(spacing: 6) {
-          ProgressView()
-            .controlSize(.small)
-          Text(store.liveProbeProgressText)
-            .font(.caption.monospacedDigit())
-            .foregroundStyle(.secondary)
-        }
-        .padding(.horizontal, 12)
-        .frame(height: 32)
-        .background(.ultraThinMaterial, in: Capsule())
-      }
-
       Button {
         Task { await store.probeCurrentLiveSource() }
       } label: {
@@ -336,7 +323,7 @@ struct MarcoLiveView: View {
     } else if store.isLoadingLive && store.liveGroups.isEmpty {
       VStack(spacing: 12) {
         Spacer()
-        ProgressView("正在解析直播频道列表…")
+        XingHuiLoadingView("正在解析直播频道列表…")
         Spacer()
       }
       .frame(maxWidth: .infinity, maxHeight: .infinity)
@@ -358,6 +345,12 @@ struct MarcoLiveView: View {
       .frame(maxWidth: .infinity, maxHeight: .infinity)
     } else {
       ScrollView(.vertical, showsIndicators: false) {
+        if store.isProbingLive && !store.liveProbeProgressText.isEmpty {
+          XingHuiLoadingView(store.liveProbeProgressText, size: 22)
+            .font(.caption.monospacedDigit())
+            .foregroundStyle(.secondary)
+            .frame(maxWidth: .infinity, minHeight: 32)
+        }
         let indexedChannels = visibleChannels.enumerated().map { idx, ch in
           MarcoLiveIndexedChannel(id: "\(ch.id)|\(ch.group)|\(idx)", index: idx, channel: ch)
         }
@@ -685,7 +678,7 @@ private struct MarcoImportStandaloneLiveSheet: View {
           submitImport()
         } label: {
           if isSubmitting {
-            ProgressView().controlSize(.small)
+            XingHuiLoadingView(size: 22)
           } else {
             Text("导入直播源")
           }
@@ -872,7 +865,7 @@ private struct MarcoSearchIdleSurfaceView: View {
           MarcoEmptyStateCard(
             symbol: "sparkle.magnifyingglass",
             title: "输入关键词开启全网并行聚合搜索",
-            message: "Marco Movie 将并发请求已启用的 \(searchableSiteCount) 个片源，实时汇总 4K 网盘与直连线路。"
+            message: "星汇影视 将并发请求已启用的 \(searchableSiteCount) 个片源，实时汇总 4K 网盘与直连线路。"
           )
           Spacer()
         }
@@ -885,7 +878,7 @@ private struct MarcoSearchIdleSurfaceView: View {
               MarcoEmptyStateCard(
                 symbol: "sparkle.magnifyingglass",
                 title: "输入关键词开启全网并行聚合搜索",
-                message: "Marco Movie 将并发请求已启用的 \(searchableSiteCount) 个片源，实时汇总 4K 网盘与直连线路。"
+                message: "星汇影视 将并发请求已启用的 \(searchableSiteCount) 个片源，实时汇总 4K 网盘与直连线路。"
               )
               Spacer()
             }
@@ -1338,8 +1331,7 @@ struct MarcoSearchContentView: View {
             Task { await store.cancelGlobalSearch() }
           } label: {
             HStack(spacing: 6) {
-              ProgressView()
-                .controlSize(.small)
+              Image(systemName: "stop.fill")
               Text("停止")
                 .font(.system(size: 13, weight: .semibold))
             }
@@ -1375,15 +1367,9 @@ struct MarcoSearchContentView: View {
     return HStack(spacing: 10) {
       // Left: Compact Telemetry Pill + Inline Progress
       HStack(spacing: 8) {
-        if searchStore.isSearching {
-          ProgressView()
-            .controlSize(.mini)
-            .scaleEffect(0.74)
-        } else {
-          Image(systemName: "bolt.horizontal.circle.fill")
-            .font(.system(size: 12, weight: .semibold))
-            .foregroundStyle(Color.cyan)
-        }
+        Image(systemName: "bolt.horizontal.circle.fill")
+          .font(.system(size: 12, weight: .semibold))
+          .foregroundStyle(Color.cyan)
 
         Text(
           "已检索 \(searchStore.completedSites)/\(totalCount) 源 · 命中 \(searchStore.hitSiteCount) 源 · \(totalResultCount) 条 · \(formattedElapsed)"
@@ -1392,13 +1378,6 @@ struct MarcoSearchContentView: View {
         .foregroundStyle(.secondary)
         .lineLimit(1)
         .truncationMode(.tail)
-
-        if searchStore.isSearching {
-          ProgressView(value: telemetryProgressFraction, total: 1.0)
-            .progressViewStyle(.linear)
-            .tint(Color.cyan)
-            .frame(width: 56, height: 3)
-        }
       }
       .padding(.horizontal, 12)
       .frame(height: 32)
@@ -1560,7 +1539,7 @@ struct MarcoSearchContentView: View {
               Image(systemName: "bolt.fill")
                 .font(.system(size: 13.5, weight: .bold))
                 .foregroundStyle(Color.yellow)
-              Text("本地片库秒出匹配 · 正在并行检索全网片源…")
+              Text("本地片库匹配")
                 .font(.system(size: 15, weight: .bold))
                 .foregroundStyle(.primary)
               Text("\(searchStore.localPreviewVideos.count) 条即时命中")
@@ -1571,8 +1550,6 @@ struct MarcoSearchContentView: View {
                 .background(marcoLiveSearchGlassFill(isDark: isDark), in: Capsule())
                 .overlay(Capsule().strokeBorder(Color.cyan.opacity(0.32), lineWidth: 0.75))
               Spacer()
-              ProgressView()
-                .controlSize(.small)
             }
 
             LazyVGrid(
@@ -1588,6 +1565,8 @@ struct MarcoSearchContentView: View {
                 )
               }
             }
+            XingHuiLoadingView("正在搜索其他片源…", size: 22)
+              .frame(maxWidth: .infinity)
           }
           .padding(.horizontal, MarcoCinemaMetrics.horizontalGutter)
           .padding(.top, 14)
@@ -1596,7 +1575,7 @@ struct MarcoSearchContentView: View {
       } else {
         VStack(spacing: 12) {
           Spacer()
-          ProgressView("正在跨片源并行搜索「\(searchStore.query)」…")
+          XingHuiLoadingView("正在跨片源并行搜索「\(searchStore.query)」…")
           Spacer()
         }
         .frame(maxWidth: .infinity, maxHeight: .infinity)
@@ -1761,6 +1740,13 @@ struct MarcoSearchContentView: View {
         .padding(.trailing, MarcoCinemaMetrics.horizontalGutter)
         .padding(.top, 10)
         .padding(.bottom, 42)
+      }
+      if searchStore.isSearching {
+        ProgressView(value: telemetryProgressFraction, total: 1.0)
+          .progressViewStyle(.linear)
+          .tint(Color.cyan)
+          .padding(.leading, leadingInset)
+          .padding(.trailing, MarcoCinemaMetrics.horizontalGutter)
       }
     }
   }

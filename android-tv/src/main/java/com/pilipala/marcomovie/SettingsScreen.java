@@ -707,7 +707,6 @@ final class SettingsScreen {
                         open(() -> new UpdateScreen(a).show());
                     } else {
                         updates.check(true);
-                        a.toast("正在检查软件新版…");
                         open(() -> new UpdateScreen(a).show());
                     }
                 });
@@ -4299,13 +4298,13 @@ final class SettingsScreen {
                 });
     }
 
+    /** 选择配置文件，还原期间忽略重复请求 */
     void pick(int request, String mime, boolean create) {
         if (a.privateMode && (request == 45 || request == 46)) {
             a.toast("请先退出隐私空间，再导出或恢复公开备份");
             return;
         }
         if ((request == 45 || request == 46) && isBackupRestoreInFlight()) {
-            a.toast("正在后台还原备份，请稍候…");
             return;
         }
         try {
@@ -5543,6 +5542,8 @@ final class SettingsScreen {
     }
 
     /**
+     * 后台还原备份，避免在其他页面浮出进度提示
+     *
      * Runs backup restore commit asynchronously on the dedicated serial {@code
      * marco-backup-restore} worker thread, guarding against repeated/concurrent confirmation taps
      * while keeping the TV main thread responsive for remote input during staging, hashing, WAL
@@ -5558,15 +5559,9 @@ final class SettingsScreen {
         if (a == null || plan == null) return false;
         if (!BACKUP_RESTORE_IN_FLIGHT.compareAndSet(false, true)) {
             plan.cleanupTempFiles();
-            if (a.ui != null) {
-                a.ui.post(() -> a.toast("正在后台还原备份，请稍候…"));
-            }
             return false;
         }
         final int oldScale = a.prefs != null ? a.prefs.getInt(Prefs.UI_SCALE_PERCENT, 100) : 100;
-        if (a.ui != null) {
-            a.toast("正在后台还原备份，请稍候…");
-        }
         BACKUP_RESTORE_EXECUTOR.execute(
                 () -> {
                     final String commitThread = Thread.currentThread().getName();
@@ -5634,10 +5629,10 @@ final class SettingsScreen {
         restoreFromLocalSafeCopy(a, null);
     }
 
+    /** 从本地安全副本还原，避免在还原期间重复操作 */
     static void restoreFromLocalSafeCopy(
             final MainActivity a, final BackupRestoreObserver observer) {
         if (isBackupRestoreInFlight()) {
-            a.toast("正在后台还原备份，请稍候…");
             return;
         }
         final File safeCopy = lastSafeBackupFile(a);
@@ -7239,6 +7234,7 @@ final class SettingsScreen {
         result(a, request, uri, null);
     }
 
+    /** 处理设置页选择结果，防止重复启动还原任务 */
     static void result(
             final MainActivity a,
             final int request,
@@ -7246,7 +7242,6 @@ final class SettingsScreen {
             final BackupRestoreObserver observer) {
         if (a.privateMode && (request == 45 || request == 46)) return;
         if ((request == 45 || request == 46) && isBackupRestoreInFlight()) {
-            a.toast("正在后台还原备份，请稍候…");
             return;
         }
         java.util.concurrent.Executor executor = request == 46 ? BACKUP_RESTORE_EXECUTOR : a.worker;

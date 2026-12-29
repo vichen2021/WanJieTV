@@ -4,6 +4,7 @@ import android.app.Activity;
 import android.content.Intent;
 import android.net.Uri;
 import android.os.SystemClock;
+import android.view.Gravity;
 import android.view.View;
 import android.widget.LinearLayout;
 import android.widget.TextView;
@@ -681,6 +682,7 @@ final class SourceController {
         loadDetail(a, site, id, done, onError, false);
     }
 
+    /** 请求影片详情，加载失败后用错误信息替换等待提示 */
     static void loadDetail(
             MainActivity a,
             Cms.Site site,
@@ -749,7 +751,8 @@ final class SourceController {
                                     timing.engineReady =
                                             timing.returned = SystemClock.elapsedRealtime();
                                 if (Thread.currentThread().isInterrupted()) return;
-                                Cms.Listing listing = Cms.listing(raw);
+                                // 缓存与网络都提供原始响应，交付详情时按本次请求的站点应用线路规则。
+                                Cms.Listing listing = Cms.listing(site, raw);
                                 if (listing.videos.isEmpty()) throw new IOException("来源没有返回影片详情");
                                 timing.parsed = SystemClock.elapsedRealtime();
                                 Cms.Video video = listing.videos.get(0);
@@ -799,6 +802,7 @@ final class SourceController {
                                             View state = a.root.findViewWithTag("detail-loading");
                                             if (state instanceof TextView) {
                                                 state.setVisibility(View.VISIBLE);
+                                                BrandLogoLoaderView.setInline((TextView) state, false);
                                                 ((TextView) state).setText(a.message(error));
                                             }
                                             LinearLayout target =
@@ -818,11 +822,17 @@ final class SourceController {
         a.pageRequests.add(request);
     }
 
+    /** 分类、影片、直播分组和订阅共用正文占位，结果返回后在原位替换 */
     static <T> void load(
             MainActivity a, String label, MainActivity.Work<T> task, MainActivity.Done<T> done) {
         final int ticket = a.generation;
         TextView loading = a.text(label, 17, MainActivity.MUTED);
-        a.body.addView(loading);
+        loading.setGravity(Gravity.CENTER);
+        loading.setMinimumHeight(a.dp(210));
+        BrandLogoLoaderView.setInline(loading, true);
+        LinearLayout.LayoutParams slot = new LinearLayout.LayoutParams(-2, -2);
+        slot.gravity = Gravity.CENTER_HORIZONTAL;
+        a.body.addView(loading, slot);
         a.submitPage(
                 () -> {
                     try {
@@ -1961,13 +1971,14 @@ final class SourceController {
     }
 
     /**
+     * 后台合并已选订阅并自动分组
+     *
      * Merges user-selected saved subscriptions from {@link ConfigLibrary} into auto-grouped tabs.
      */
     static void mergeSavedSubscriptions(
             final MainActivity a, final List<ConfigLibrary.Entry> chosen) {
         if (a == null || chosen == null || chosen.isEmpty()) return;
         final ConfigLibrary library = new ConfigLibrary(a.configStore.directory);
-        a.toast("正在合并 " + chosen.size() + " 个订阅并自动分组…");
         a.worker.execute(
                 () -> {
                     try {
@@ -2034,6 +2045,8 @@ final class SourceController {
     }
 
     /**
+     * 按更新策略刷新订阅，复用进行中的更新任务
+     *
      * Checks imported HTTP(S) subscriptions daily (every 24h) or on explicit manual request,
      * refreshes stale configs atomically without interrupting active video playback, and preserves
      * user site edits and multi-source groups.
@@ -2058,11 +2071,7 @@ final class SourceController {
             }
         }
         if (!AUTO_UPDATE_RUNNING.compareAndSet(false, true)) {
-            if (force) a.toast("正在刷新订阅源，请稍候…");
             return;
-        }
-        if (force) {
-            a.toast("正在检查并更新全部订阅源…");
         }
         final String snapshotOrigin = a.configOrigin == null ? "" : a.configOrigin;
         final String snapshotRaw = a.config != null && a.config.raw != null ? a.config.raw : "";
@@ -2917,13 +2926,13 @@ final class SourceController {
                         : "未在文件中识别到有效的 M3U / TXT / JSON 直播频道");
     }
 
+    /** 读取并校验待导入的直播源 */
     static void importLiveTextOrUrl(MainActivity a, String rawInput) {
         final String text = rawInput == null ? "" : rawInput.trim();
         if (text.isEmpty()) {
             a.toast("请输入直播源网址或内容");
             return;
         }
-        a.toast("正在读取并校验直播源…");
         a.worker.execute(
                 () -> {
                     try {

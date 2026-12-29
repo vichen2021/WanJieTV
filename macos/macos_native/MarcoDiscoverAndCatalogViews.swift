@@ -655,11 +655,6 @@ struct MarcoDiscoverView: View {
                 .background(marcoDiscoverGlassFill(isDark: isDark), in: Capsule())
                 .overlay(Capsule().strokeBorder(marcoDiscoverGlassBorder(isDark: isDark), lineWidth: 0.7))
             }
-
-            if store.isLoadingHome {
-              ProgressView()
-                .controlSize(.small)
-            }
           }
           Text("来自当前激活片源的实时更新目录")
             .font(.system(size: 12.5))
@@ -722,7 +717,7 @@ struct MarcoDiscoverView: View {
         HStack {
           Spacer()
           VStack(spacing: 12) {
-            ProgressView()
+            XingHuiLoadingView()
             Text("正在同步片源首页内容…")
               .font(.subheadline)
               .foregroundStyle(.secondary)
@@ -3775,7 +3770,7 @@ struct MarcoCategoriesView: View {
     } else if store.isLoadingCategory && store.categoryVideos.isEmpty {
       VStack(spacing: 12) {
         Spacer()
-        ProgressView("正在加载片库目录…")
+        XingHuiLoadingView("正在加载片库目录…")
         Spacer()
       }
       .frame(maxWidth: .infinity, maxHeight: .infinity)
@@ -3824,8 +3819,7 @@ struct MarcoCategoriesView: View {
     let isDark = colorScheme == .dark
     if store.isLoadingCategory {
       HStack(spacing: 8) {
-        ProgressView()
-          .controlSize(.small)
+        XingHuiLoadingView(size: 22)
         Text("正在加载更多影片…")
           .font(.subheadline)
           .foregroundStyle(.secondary)

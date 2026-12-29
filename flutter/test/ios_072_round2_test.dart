@@ -20,6 +20,7 @@ import 'package:marco_movie/ui/netdisk_sheet.dart';
 import 'package:marco_movie/ui/poster_expand_route.dart';
 import 'package:marco_movie/ui/poster_image.dart';
 import 'package:marco_movie/ui/windows_appearance.dart';
+import 'fixtures/netdisk_sync.dart';
 
 void main() {
   TestWidgetsFlutterBinding.ensureInitialized();
@@ -306,6 +307,7 @@ void main() {
     testWidgets(
       '#4 Netdisk page renders as 配置中心 with multi-source sync button',
       (tester) async {
+        mockNetdiskSync();
         SharedPreferences.setMockInitialValues({});
         final storage = StorageService(await SharedPreferences.getInstance());
 

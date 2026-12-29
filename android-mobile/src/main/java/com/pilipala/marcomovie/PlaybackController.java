@@ -1028,7 +1028,7 @@ final class PlaybackController {
                                 drive,
                                 true,
                                 () -> {
-                                    a.toast("登录完成，正在继续原线路播放…");
+                                    a.toast("登录完成");
                                     resolvePlayer(a, s, v, line, ep);
                                 }));
     }
@@ -1201,12 +1201,14 @@ final class PlaybackController {
         a.open(screen, a.current == null || !a.current.player);
     }
 
+    /** 按获取文件、选择和开始缓冲阶段切换等待提示 */
     static void magnetPlayer(MainActivity a, Cms.Site site, Cms.Video video, Cms.Episode episode) {
         a.open(
                 new MainActivity.Screen(
                         () -> {
                             a.renderPage(video.title, "MAGNET PLAYBACK");
                             TextView state = a.text("正在获取磁力文件列表…", 17, MainActivity.MUTED);
+                            CmsLoadingDrawable.bind(state, true);
                             a.body.addView(state);
                             final int ticket = a.generation;
                             try {
@@ -1225,6 +1227,7 @@ final class PlaybackController {
                                                             int suggested,
                                                             MagnetStream.Selection selection) {
                                                         if (ticket != a.generation) return;
+                                                        CmsLoadingDrawable.bind(state, false);
                                                         String[] names = new String[files.size()];
                                                         for (int i = 0; i < names.length; i++)
                                                             names[i] = files.get(i).name;
@@ -1235,6 +1238,7 @@ final class PlaybackController {
                                                                         suggested,
                                                                         (dialog, index) -> {
                                                                             dialog.dismiss();
+                                                                            CmsLoadingDrawable.bind(state, true);
                                                                             selection.select(index);
                                                                         })
                                                                 .setNegativeButton(
@@ -1268,6 +1272,7 @@ final class PlaybackController {
 
                                                     public void error(String message) {
                                                         if (ticket == a.generation) {
+                                                            CmsLoadingDrawable.bind(state, false);
                                                             state.setText(message);
                                                             a.addButton(
                                                                     a.body,
@@ -1280,6 +1285,7 @@ final class PlaybackController {
                                                 });
                             } catch (Exception error) {
                                 AppLog.w("PlaybackController", "MagnetStream start failed", error);
+                                CmsLoadingDrawable.bind(state, false);
                                 state.setText("磁力播放初始化失败：" + error.getClass().getSimpleName());
                             }
                         }),
@@ -2610,6 +2616,7 @@ final class PlaybackController {
         }
             }
 
+    /** 绑定全屏会话，播放器准备好后的缓冲变化也要立即刷新控件 */
     private static void bindFullscreenRuntimeListeners(
             final MainActivity a,
             final Cms.Site s,
@@ -2659,6 +2666,7 @@ final class PlaybackController {
                 buf -> {
                     if (isFullscreenSessionActive(a, ticket, sessionId) && a.player == ready) {
                         SeekCommitGuard.forHost(a).buffering = buf;
+                        if (a.prepared && a.playerChrome != null) a.playerChrome.update();
                     }
                 });
         ready.setOnPreparedListener(

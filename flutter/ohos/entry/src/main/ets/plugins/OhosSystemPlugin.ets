@@ -516,7 +516,7 @@ export class OhosSystemPlugin implements FlutterPlugin, AbilityAware, MethodCall
       bundleManager.BundleFlag.GET_BUNDLE_INFO_DEFAULT
     );
     const info: Record<string, string> = {
-      'appName': '玩界影视',
+      'appName': this.normalizeDeviceType(String(deviceInfo.deviceType)) === 'tv' ? '玩界影视' : '星汇影视',
       'packageName': String(bundleInfo.name ?? 'com.pilipala.marcomovie'),
       'version': String(bundleInfo.versionName ?? '0.2.0'),
       'buildNumber': String(bundleInfo.versionCode ?? 1000006)

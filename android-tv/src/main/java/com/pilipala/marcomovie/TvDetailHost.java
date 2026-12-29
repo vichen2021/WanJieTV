@@ -876,7 +876,7 @@ final class TvDetailHost {
             MainActivity.Screen screen,
             TvV17DetailScreen ui) {
         if (!valid.get() || TvCuratedHome.isCuratedSite(activeSite[0])) {
-            a.toast("正在匹配可播放片源，稍后即可设置");
+            a.toast("选定可播放片源后才能设置");
             return;
         }
         final Cms.Site s = activeSite[0];
@@ -970,6 +970,7 @@ final class TvDetailHost {
                 : "默认片库";
     }
 
+    /** 切换片源时由当前请求结束等待，旧回调不能清除新片源的状态 */
     private static void switchToSourceCandidateInPlace(
             MainActivity a,
             TvV17DetailScreen ui,
@@ -994,6 +995,7 @@ final class TvDetailHost {
                 && Cms.hasReadyLines(activeVideo[0])
                 && cand.listing != null
                 && Objects.equals(cand.listing.id, activeVideo[0].id)) {
+            ui.setLoadingStatus("", false);
             if (onBoundCallback != null) onBoundCallback.run();
             return;
         }
@@ -1022,8 +1024,11 @@ final class TvDetailHost {
                             || activeSourceRequestSerial[0] != expectedSerial) {
                         return;
                     }
+                    // 无线路或版本不匹配也代表本次详情读取已经结束。
+                    ui.setLoadingStatus("", false);
                     if (loaded != null) {
                         if (!session.accepts(cand, loaded) || !sameEdition(prevVideo, loaded)) {
+                            ui.updateSourceCandidates(session.snapshot(activeSite[0].key));
                             if (onFailedCallback != null) onFailedCallback.run();
                             return;
                         }
@@ -1033,6 +1038,7 @@ final class TvDetailHost {
                     if (loaded != null
                             && loaded.hasPendingLinkNotice
                             && !Cms.hasReadyLines(loaded)) {
+                        ui.updateSourceCandidates(session.snapshot(activeSite[0].key));
                         if (manualSelection && session.nextSameSite(cand) == null) {
                             a.open(
                                     new MainActivity.Screen(
@@ -1130,7 +1136,6 @@ final class TvDetailHost {
                             TvV17DetailScreen.formatEpisodeFileCaption(activeLine, activeEp);
                     String histCap = formatHistoryCaption(a, bm, fileCap);
 
-                    ui.setLoadingStatus("");
                     ui.setPreSearchStatus("当前片源：" + cand.site.name);
                     ui.updateSourceCandidates(snapForCache);
                     ui.bindResolvedVideo(
@@ -1161,12 +1166,13 @@ final class TvDetailHost {
         } else if (cand.listing == null
                 || cand.listing.id == null
                 || cand.listing.id.trim().isEmpty()) {
+            ui.setLoadingStatus("", false);
             a.toast("「" + cand.site.name + "」缺少详情标识");
             ui.updateSourceCandidates(session.snapshot(activeSite[0].key));
             if (onFailedCallback != null) onFailedCallback.run();
         } else {
             cand.detailLoading = true;
-            ui.setLoadingStatus("正在切换至「" + cand.site.name + "」…");
+            ui.setLoadingStatus("", true);
             ui.updateSourceCandidates(session.snapshot(activeSite[0].key));
             a.loadDetail(
                     cand.site,
@@ -1179,7 +1185,7 @@ final class TvDetailHost {
                                 || activeSourceRequestSerial[0] != expectedSerial) {
                             return;
                         }
-                        ui.setLoadingStatus("");
+                        ui.setLoadingStatus("", false);
                         ui.updateSourceCandidates(session.snapshot(activeSite[0].key));
                         if (manualSelection && session.nextSameSite(cand) == null)
                             a.toast("「" + cand.site.name + "」加载失败：" + a.message(err));
@@ -1188,6 +1194,7 @@ final class TvDetailHost {
         }
     }
 
+    /** 并发匹配片源，全部来源结束后更新聚合状态 */
     private static void startConcurrentPreSearch(
             final MainActivity a,
             final TvV17DetailScreen ui,
@@ -1232,7 +1239,7 @@ final class TvDetailHost {
             if (bindFirstPlayable && !detailBoundFlag[0] && cur.isEmpty()) {
                 ui.play.setEnabled(false);
                 ui.play.setText("暂未匹配片源");
-                ui.setLoadingStatus("当前仓库暂无可搜索片源，可切换其他仓库");
+                ui.setLoadingStatus("当前仓库暂无可搜索片源，可切换其他仓库", false);
             }
             return;
         }
@@ -1320,7 +1327,7 @@ final class TvDetailHost {
                         ui.play.setEnabled(false);
                         ui.play.setText("暂未匹配片源");
                         ui.setLoadingStatus(
-                                snap.isEmpty() ? "" : "已匹配片源均暂无可用播放线路");
+                                snap.isEmpty() ? "" : "已匹配片源均暂无可用播放线路", false);
                     }
                 };
         session.bindFirstPlayable = bindFirstPlayable;
@@ -1330,7 +1337,7 @@ final class TvDetailHost {
         session.retryAutoBindRef = tryAutoBindNextRef[0];
 
         session.totalPlanned = targetSites.size();
-        ui.setPreSearchStatus("正在并发匹配 " + targetSites.size() + " 个片源…");
+        ui.setPreSearchStatus("");
         SearchCoordinator.configureThreads(
                 Math.max(
                         4,
@@ -1572,6 +1579,7 @@ final class TvDetailHost {
                 });
     }
 
+    /** 原位切换仓库，让新的匹配请求接管等待提示 */
     private static void switchWarehouseInPlace(
             final MainActivity a,
             final TvV17DetailScreen ui,
@@ -1589,7 +1597,7 @@ final class TvDetailHost {
         if (a == null || picked == null || !valid.get()) return;
         final int nextSerial = ++sessionSerialRef[0];
 
-        ui.setPreSearchStatus("正在切换至「" + picked.displayLabel() + "」并搜索《" + query + "》…");
+        ui.setPreSearchStatus("");
 
         a.worker.execute(
                 () -> {
@@ -1688,7 +1696,7 @@ final class TvDetailHost {
                                             "");
                                     ui.play.setEnabled(false);
                                     ui.play.setText("正在匹配片源…");
-                                    ui.setLoadingStatus("正在新仓库中并发匹配片源…");
+                                    ui.setLoadingStatus("", true);
                                     ui.setWarehouseControl(
                                             resolveCurrentWarehouseLabel(a),
                                             () ->
@@ -1830,6 +1838,7 @@ final class TvDetailHost {
         show(a, site, listing, ready, null, null);
     }
 
+    /** 绑定影片详情，在详情请求结束后交给播放或备用源匹配流程 */
     static void show(
             MainActivity a,
             Cms.Site site,
@@ -1983,7 +1992,7 @@ final class TvDetailHost {
                                 if (CmsLibraryScreen.online(a, activeSite[0], activeVideo[0])) return;
                                 if (!valid.get()) return;
                                 if (TvCuratedHome.isCuratedSite(activeSite[0])) {
-                                    a.toast("正在匹配可播放片源，稍后即可收藏");
+                                    a.toast("选定可播放片源后才能收藏");
                                     return;
                                 }
                                 holder[0].setFavorite(
@@ -2079,7 +2088,7 @@ final class TvDetailHost {
         mountDetail(a, ui, paintStart, initiallyPlayable);
 
         if (!initiallyPlayable) {
-            ui.setSourceLoading("正在获取播放线路…");
+            ui.setSourceLoading();
             if (screen.focus == null || "detail-back".equals(screen.focus)) {
                 screen.focus = "detail-favorite";
             }
@@ -2209,29 +2218,27 @@ final class TvDetailHost {
                                     activeBookmark,
                                     bindInPlaceRef[0],
                                     () -> {
+                                        ui.setSourceFailure("该来源没有返回可播放线路，可在下方片源轨切换其他片源");
                                         if (!a.historyFallbackInFlight
                                                 && CatalogScreen.hasAlternativeHistorySources(
                                                         a, site.key)) {
                                             a.historyFallbackBookmark = null;
                             CatalogScreen.resumeHistoryFromAlternativeSources(
                                     a, fallbackBm, site.key, "原片源暂无可播放线路", true);
-                            return;
                         }
-                                        ui.setSourceFailure("该来源没有返回可播放线路，可在下方片源轨切换其他片源");
                                     });
                             return;
                         }
+                        ui.setSourceFailure("该来源没有返回可播放线路，可在下方片源轨切换其他片源");
                         if (fallbackBm != null
                                 && !a.historyFallbackInFlight
                                 && CatalogScreen.hasAlternativeHistorySources(a, site.key)) {
                             a.historyFallbackBookmark = null;
                             CatalogScreen.resumeHistoryFromAlternativeSources(
                                     a, fallbackBm, site.key, "原片源暂无可播放线路", true);
-                            return;
                         }
-                        ui.setSourceFailure("该来源没有返回可播放线路，可在下方片源轨切换其他片源");
                     } else {
-                        ui.setLoadingStatus("");
+                        ui.setLoadingStatus("", false);
                         bindSeasonPopupDiscovery(a, site, resolved, ui);
                         focusReadyPlayIfAtEntry(a, screen, ui);
                     }
@@ -2267,27 +2274,25 @@ final class TvDetailHost {
                                 activeBookmark,
                                 bindInPlace,
                                 () -> {
+                                    ui.setSourceFailure(a.message(error));
                                     if (!a.historyFallbackInFlight
                                             && CatalogScreen.hasAlternativeHistorySources(
                                                     a, site.key)) {
                                         a.historyFallbackBookmark = null;
                         CatalogScreen.resumeHistoryFromAlternativeSources(
                                 a, fallbackBm, site.key, "原片源加载失败", true);
-                        return;
                     }
-                                    ui.setSourceFailure(a.message(error));
                                 });
                         return;
                     }
+                    ui.setSourceFailure(a.message(error));
                     if (fallbackBm != null
                             && !a.historyFallbackInFlight
                             && CatalogScreen.hasAlternativeHistorySources(a, site.key)) {
                         a.historyFallbackBookmark = null;
                         CatalogScreen.resumeHistoryFromAlternativeSources(
                                 a, fallbackBm, site.key, "原片源加载失败", true);
-                        return;
                     }
-                    ui.setSourceFailure(a.message(error));
                 };
 
         if (ready != null) {
@@ -2300,7 +2305,7 @@ final class TvDetailHost {
         } else if (initiallyPlayable) {
             if (!a.reduced
                     && (listing.description == null || listing.description.trim().isEmpty())) {
-                ui.setLoadingStatus("正在补全详情…");
+                ui.setLoadingStatus("", true);
                 a.loadDetail(site, listing.id, bindInPlace, onDetailError);
             }
         } else if (activeBookmark[0] != null
@@ -2321,14 +2326,13 @@ final class TvDetailHost {
                     activeBookmark,
                     bindInPlace,
                     () -> {
+                        ui.setSourceFailure("该来源没有返回可播放线路");
                         if (!a.historyFallbackInFlight
                                 && CatalogScreen.hasAlternativeHistorySources(a, site.key)) {
                             a.historyFallbackBookmark = null;
                             CatalogScreen.resumeHistoryFromAlternativeSources(
                                     a, placeholderBm, site.key, "原片源暂无可播放线路", true);
-                            return;
                         }
-                        ui.setSourceFailure("该来源没有返回可播放线路");
                     });
         } else {
             if (a.historyFallbackBookmark != null
@@ -2346,6 +2350,7 @@ final class TvDetailHost {
         }
     }
 
+    /** 在原站点找回失效的历史影片，沿用该站点的线路顺序 */
     private static void tryRecoverSameSiteHistoryDetail(
             final MainActivity a,
             final Cms.Site site,
@@ -2367,7 +2372,7 @@ final class TvDetailHost {
             if (onRecoverFailed != null) onRecoverFailed.run();
             return;
         }
-        ui.setSourceLoading("正在从「" + site.name + "」恢复剧集与上次进度…");
+        ui.setSourceLoading();
         a.details.execute(
                 () -> {
                     Cms.Video recovered = null;
@@ -2396,6 +2401,7 @@ final class TvDetailHost {
                             } else {
                                 Cms.Listing det =
                                         Cms.listing(
+                                                site,
                                                 SourceController.engine(a, site, context)
                                                         .detail(bestCand.id));
                                 if (det != null && !det.videos.isEmpty()) {
@@ -2597,6 +2603,7 @@ final class TvDetailHost {
         return sources;
     }
 
+    /** 展示精选影片详情，未配置可用来源时保留静态操作提示 */
     private static void showCurated(
             MainActivity a, Cms.Video curated, String verifiedBackdrop, String verifiedLogoUrl) {
         final long paintStart = TvEpisodeFirstPaint.start();
@@ -2704,7 +2711,7 @@ final class TvDetailHost {
                                 if (CmsLibraryScreen.online(a, activeSite[0], activeVideo[0])) return;
                                 if (!valid.get()) return;
                                 if (TvCuratedHome.isCuratedSite(activeSite[0])) {
-                                    a.toast("正在匹配可播放片源，稍后即可收藏");
+                                    a.toast("选定可播放片源后才能收藏");
                                     return;
                                 }
                                 holder[0].setFavorite(
@@ -2791,12 +2798,12 @@ final class TvDetailHost {
         List<Cms.Site> allSources = collectUserSearchableSites(a);
         if (allSources.isEmpty()) {
             ui.play.setText("暂无片源");
-            ui.setLoadingStatus(ui.simpleDetail() ? "暂无可用片源，请稍后重试" : "尚未配置可用片源，可点击下方「换仓」或前往设置导入");
+            ui.setLoadingStatus(ui.simpleDetail() ? "暂无可用片源，请稍后重试" : "尚未配置可用片源，可点击下方「换仓」或前往设置导入", false);
             ui.setPreSearchStatus("当前仓库暂无可搜索片源");
                         return;
                     }
 
-        ui.setLoadingStatus("正在并发匹配片源…");
+        ui.setLoadingStatus("", true);
         startConcurrentPreSearch(
                 a,
                 ui,

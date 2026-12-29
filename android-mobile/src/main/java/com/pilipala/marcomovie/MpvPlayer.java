@@ -504,6 +504,11 @@ public final class MpvPlayer extends MoviePlayer {
                     if (released) return;
                     if ("pause".equals(property)) {
                         paused = value;
+                    } else if ("paused-for-cache".equals(property)) {
+                        // 缓存不足与主动暂停分开处理，事件线程只负责投递。
+                        main.post(() -> {
+                            if (!released) notifyBuffering(value);
+                        });
                     } else if ("eof-reached".equals(property)) {
                         eofReached = value;
                     }
@@ -592,6 +597,7 @@ public final class MpvPlayer extends MoviePlayer {
                 });
     }
 
+    /** 初始化 MPV 并订阅画面、轨道和缓冲状态 */
     private void initNativeMpv() {
         int decoderMode = prefs.getInt(Prefs.DECODER_MODE, 0);
         anime4kActive = prefs.getBoolean(Prefs.ANIME4K_ENABLED, false);
@@ -679,6 +685,7 @@ public final class MpvPlayer extends MoviePlayer {
             MPVLib.observeProperty("time-pos", MPVLib.MPV_FORMAT_DOUBLE);
             MPVLib.observeProperty("duration", MPVLib.MPV_FORMAT_DOUBLE);
             MPVLib.observeProperty("pause", MPVLib.MPV_FORMAT_FLAG);
+            MPVLib.observeProperty("paused-for-cache", MPVLib.MPV_FORMAT_FLAG);
             MPVLib.observeProperty("eof-reached", MPVLib.MPV_FORMAT_FLAG);
             MPVLib.observeProperty("dwidth", MPVLib.MPV_FORMAT_INT64);
             MPVLib.observeProperty("dheight", MPVLib.MPV_FORMAT_INT64);

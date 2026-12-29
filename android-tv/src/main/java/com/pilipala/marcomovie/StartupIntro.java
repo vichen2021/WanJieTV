@@ -1,7 +1,5 @@
 package com.pilipala.marcomovie;
 
-import android.animation.ValueAnimator;
-import android.graphics.LightingColorFilter;
 import android.view.Gravity;
 import android.widget.FrameLayout;
 import android.widget.ImageView;
@@ -10,7 +8,6 @@ import android.widget.ImageView;
 final class StartupIntro extends FrameLayout {
     private final MainActivity host;
     final ImageView artwork;
-    private ValueAnimator highlight;
 
     static void show(MainActivity host) {
         if (host.layoutReady || host.startupIntro != null) return;
@@ -19,6 +16,7 @@ final class StartupIntro extends FrameLayout {
         host.root.addView(intro, new FrameLayout.LayoutParams(-1, -1));
     }
 
+    /** 延续系统启动窗口的图文位置，仅星形图层参与加载动画 */
     private StartupIntro(MainActivity host) {
         super(host);
         this.host = host;
@@ -29,56 +27,28 @@ final class StartupIntro extends FrameLayout {
         setClickable(false);
         artwork = new ImageView(host);
         artwork.setScaleType(ImageView.ScaleType.FIT_CENTER);
-        // Use the same complete horizontal lockup as the system starting window.
-        artwork.setImageResource(R.drawable.tv_start_lockup);
+        BrandLogoLoaderView.bindStartup(artwork,
+                host.layoutIntro && host.prefs.getBoolean(Prefs.STARTUP_ANIMATION, true));
         int width = getResources().getDimensionPixelSize(R.dimen.tv_start_brand_width);
         int height = getResources().getDimensionPixelSize(R.dimen.tv_start_brand_height);
         addView(artwork, new FrameLayout.LayoutParams(width, height, Gravity.CENTER));
         artwork.setContentDescription("星汇影视");
-
     }
 
-    @Override
-    protected void onAttachedToWindow() {
-        super.onAttachedToWindow();
-        if (host.layoutIntro
-                && !host.reduced
-                && host.prefs.getBoolean(Prefs.STARTUP_ANIMATION, true)) {
-            // A short lift in the silver highlights keeps the film perforations and lettering
-            // still.
-            highlight = ValueAnimator.ofInt(0, 30, 0);
-            highlight.setDuration(410);
-            highlight.addUpdateListener(
-                    animation -> {
-                        int light = (int) animation.getAnimatedValue();
-                        if (light == 0) artwork.clearColorFilter();
-                        else
-                            artwork.setColorFilter(
-                                    new LightingColorFilter(
-                                            0xffffffff,
-                                            android.graphics.Color.rgb(light, light, light)));
-                });
-            highlight.start();
-        }
-    }
-
+    /** 暂停时恢复与系统启动窗口相同的静态标志 */
     void stopMotion() {
-        if (highlight != null) {
-            highlight.cancel();
-            highlight = null;
-    }
-        artwork.clearColorFilter();
+        artwork.setImageResource(R.drawable.tv_start_lockup);
     }
 
+    /** 首页可用后直接移除启动视图，宿主不再申请下一帧 */
     void cancel() {
-        stopMotion();
         if (getParent() instanceof FrameLayout) ((FrameLayout) getParent()).removeView(this);
         if (host.startupIntro == this) host.startupIntro = null;
     }
 
+    /** 页面被替换时释放启动页引用 */
     @Override
     protected void onDetachedFromWindow() {
-        stopMotion();
         if (host.startupIntro == this) host.startupIntro = null;
         super.onDetachedFromWindow();
     }

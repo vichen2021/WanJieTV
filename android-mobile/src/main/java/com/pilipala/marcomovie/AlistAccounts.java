@@ -224,6 +224,7 @@ final class AlistAccounts {
                 .show();
     }
 
+    /** 校验目录时保留表单，失败后撤下等待图标 */
     static void openEditor(
             final MainActivity a,
             final AlistEngine.MountConfig existing,
@@ -341,6 +342,7 @@ final class AlistAccounts {
                                     dirPassInput.getText().toString());
                     if (saveActionView[0] != null) saveActionView[0].setEnabled(false);
                     if (saveLabelView[0] != null) saveLabelView[0].setText("正在连接并校验…");
+                    CmsLoadingDrawable.bind(status, true);
                     status.setText("正在连接 AList 并校验目录…");
                     status.setTextColor(p.accent);
                     status.setVisibility(View.VISIBLE);
@@ -383,6 +385,7 @@ final class AlistAccounts {
                                                                 saveActionView[0].setEnabled(true);
                                                             if (saveLabelView[0] != null)
                                                                 saveLabelView[0].setText("测试并挂载");
+                                                            CmsLoadingDrawable.bind(status, false);
                                                             status.setText(a.message(mergeErr));
                                                             status.setTextColor(p.danger);
                                                             status.setVisibility(View.VISIBLE);
@@ -415,6 +418,7 @@ final class AlistAccounts {
                                                             saveActionView[0].setEnabled(true);
                                                         if (saveLabelView[0] != null)
                                                             saveLabelView[0].setText("测试并挂载");
+                                                        CmsLoadingDrawable.bind(status, false);
                                                         status.setText(a.message(err));
                                                         status.setTextColor(p.danger);
                                                         status.setVisibility(View.VISIBLE);

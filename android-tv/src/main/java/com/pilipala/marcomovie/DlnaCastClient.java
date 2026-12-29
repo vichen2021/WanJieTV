@@ -521,6 +521,8 @@ final class DlnaCastClient {
     }
 
     /**
+     * 空列表内显示设备搜索，发送请求时由选中的设备行显示等待
+     *
      * Opens an iQIYI/Youku/Tencent-style selectable DLNA cast device picker dialog during playback
      * or from the Cast hub.
      */
@@ -537,7 +539,7 @@ final class DlnaCastClient {
         final LinearLayout box = a.vertical();
         box.setPadding(a.dp(4), a.dp(4), a.dp(4), a.dp(4));
 
-        final TextView status = a.text("正在搜索同一局域网内可投屏设备（电视 / 投影仪 / 盒子）…", 13.5f, 0xff9ec5ff);
+        final TextView status = a.text("", 13.5f, 0xff9ec5ff);
         status.setLineSpacing(a.dp(3), 1f);
         box.addView(status, new LinearLayout.LayoutParams(-1, -2));
         a.gap(box, 10);
@@ -564,9 +566,14 @@ final class DlnaCastClient {
 
         scanRef[0] =
                 () -> {
-                    status.setText("正在搜索局域网内的可投屏设备…");
-                    status.setTextColor(0xff9ec5ff);
+                    status.setVisibility(View.GONE);
                     listHost.removeAllViews();
+                    TextView waiting = a.text("正在搜索局域网内的可投屏设备…", 13.5f, 0xff9ec5ff);
+                    waiting.setGravity(Gravity.CENTER);
+                    BrandLogoLoaderView.setInline(waiting, true);
+                    LinearLayout.LayoutParams slot = new LinearLayout.LayoutParams(-2, a.dp(94));
+                    slot.gravity = Gravity.CENTER_HORIZONTAL;
+                    listHost.addView(waiting, slot);
                     a.worker.execute(
                             () -> {
                                 final List<Device> found = discoverDevices(2200, selfUuid);
@@ -578,6 +585,7 @@ final class DlnaCastClient {
                                                 return;
                                             }
                                             listHost.removeAllViews();
+                                            status.setVisibility(View.VISIBLE);
                                             if (found.isEmpty()) {
                                                 status.setText(
                                                         "未发现其他局域网 DLNA 投屏设备。\n请确认目标电视 / 投影仪与本机在同一 Wi-Fi 并已开启投屏接收，然后点击「重新搜索」。");
@@ -597,10 +605,11 @@ final class DlnaCastClient {
                                                                         : "   ("
                                                                                 + dev.hostIp
                                                                                 + ")");
+                                                String targetTag = "dlna-target:" + i;
                                                 Button btn =
                                                         a.button(
                                                                 label,
-                                                                "dlna-target:" + i,
+                                                                targetTag,
                                                                 () -> {
                                                                     if (mediaUrl == null
                                                                             || mediaUrl.trim()
@@ -614,11 +623,8 @@ final class DlnaCastClient {
                                                                         }
                                                                         return;
                                                                     }
-                                                                    status.setText(
-                                                                            "正在向「"
-                                                                                    + dev.friendlyName
-                                                                                    + "」发起投屏…");
-                                                                    status.setTextColor(0xff9ec5ff);
+                                                                    Button target = listHost.findViewWithTag(targetTag);
+                                                                    BrandLogoLoaderView.setInline(target, true);
                                                                     a.worker.execute(
                                                                             () -> {
                                                                                 try {
@@ -651,6 +657,7 @@ final class DlnaCastClient {
                                                                                                 err) {
                                                                                     a.ui.post(
                                                                                             () -> {
+                                                                                                BrandLogoLoaderView.setInline(target, false);
                                                                                                 status
                                                                                                         .setText(
                                                                                                                 "投屏失败："

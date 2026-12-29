@@ -310,7 +310,7 @@ final class MobileInlinePlayer {
 
         videoArea.addView(topBar, new FrameLayout.LayoutParams(-1, -2, Gravity.TOP));
 
-        // Show a card only when the user can act on a playback failure.
+        // 准备、缓冲与播放失败复用提示卡，仅失败态显示重试。
         loadingCard = activity.vertical();
         loadingCard.setGravity(Gravity.CENTER_HORIZONTAL);
         loadingCard.setPadding(activity.dp(14), activity.dp(9), activity.dp(16), activity.dp(9));
@@ -836,9 +836,11 @@ final class MobileInlinePlayer {
         setCenterPlayVisible(showCenter);
     }
 
+    /** 等待解析、开播或重新缓冲时只保留播放器内的加载提示 */
     private void showInlineLoading(String message) {
         ucSharePage = "";
         if (statusLabel != null) {
+            CmsLoadingDrawable.bind(statusLabel, true);
             statusLabel.setText(message == null ? "" : message);
         }
         if (retryBtn != null) {
@@ -851,12 +853,14 @@ final class MobileInlinePlayer {
         setCenterPlayVisible(false);
     }
 
+    /** 失败时移除动效，让重试入口立即可用 */
     private void showInlineFailure(String message) {
         ucSharePage = "";
         pendingExpandFullscreen = false;
         pendingExpandShortDrama = false;
         retryLbl.setText("点击重试");
         if (statusLabel != null) {
+            CmsLoadingDrawable.bind(statusLabel, false);
             statusLabel.setText(message);
         }
         if (retryBtn != null) {
@@ -1022,7 +1026,7 @@ final class MobileInlinePlayer {
                         : "";
         String rawUrl = rawEpisode != null && rawEpisode.url != null ? rawEpisode.url.trim() : "";
         if (resUrl.isEmpty() && !Cms.isHttp(rawUrl) && !LanCastMediaRelay.isLocalFileUrl(rawUrl)) {
-            a.toast(a.cmsOriginSupplied ? "正在准备播放，请稍后再投屏" : "正在解析播放地址，请稍候再投屏");
+            a.toast("视频开始播放后才可投屏");
             return;
         }
         Map<String, String> mediaHeaders =
@@ -1582,12 +1586,20 @@ final class MobileInlinePlayer {
                 });
     }
 
+    /** 将播放回调绑定到本次选集，前一集的回调不能覆盖当前提示 */
     private void bindInlineRuntimeListeners(
             final MoviePlayer mp,
             final Cms.Episode ep,
             final PlaybackController.EnginePlan actualPlan,
             final String effective,
             final int serial) {
+        mp.setOnBufferingListener(buffering -> {
+            // 首次准备由 onPrepared 收尾，缓冲结束不能关掉失败或全屏切换提示。
+            if (closed || serial != loadSerial || player != mp || !prepared
+                    || pendingExpandFullscreen || pendingExpandShortDrama || retryBtn.getVisibility() == View.VISIBLE) return;
+            if (buffering) showInlineLoading("正在缓冲…");
+            else hideInlineStatus();
+        });
         mp.setOnCompletionListener(
                 p -> {
                     if (closed || serial != loadSerial || player != mp) {

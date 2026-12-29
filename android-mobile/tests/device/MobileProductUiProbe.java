@@ -43,7 +43,7 @@ public final class MobileProductUiProbe extends Instrumentation {
             getTargetContext().startActivity(new Intent(getTargetContext(), MainActivity.class)
                     .addFlags(Intent.FLAG_ACTIVITY_NEW_TASK));
             if (!created.await(20, TimeUnit.SECONDS)) throw new AssertionError("Activity unavailable");
-            if (scenario.startsWith("playback-")) {
+            if (scenario.startsWith("playback-") || scenario.startsWith("silver-buffer")) {
                 try (java.io.InputStream input = getContext().getAssets().open("fixture.mp4");
                         java.io.OutputStream output = new java.io.FileOutputStream(new java.io.File(a.getFilesDir(), "r11-silent.mp4"))) {
                     byte[] buffer = new byte[8192];
@@ -56,6 +56,10 @@ public final class MobileProductUiProbe extends Instrumentation {
                 com.pilipala.wjcms.CmsAccountSession.enqueue(() -> { fixtureAccount.logout(); exited.countDown(); });
                 if (!exited.await(10, TimeUnit.SECONDS)) throw new AssertionError("logout timeout");
             }
+            final boolean waitingDetail = scenario.equals("silver-detail") || scenario.equals("branding-loader")
+                    || scenario.equals("silver-reduced");
+            final boolean waitingSearch = scenario.startsWith("silver-search");
+            final boolean waitingCategory = scenario.equals("silver-category");
             runOnMainSync(() -> {
                 theme = a.mobilePrefs().getInt(Prefs.THEME_MODE, 0);
                 a.mobilePrefs().edit().putInt(Prefs.THEME_MODE,
@@ -71,7 +75,7 @@ public final class MobileProductUiProbe extends Instrumentation {
                 a.cmsStartup.loading = scenario.startsWith("loading-");
                 a.config = a.officialConfig = null;
                 // 测试首屏影片请求阶段；数据只来自内存夹具，不使用服务端或外部海报。
-                if (scenario.equals("content-transition")) {
+                if (scenario.equals("content-transition") || waitingSearch || waitingDetail || waitingCategory) {
                     Cms.Site site = new Cms.Site();
                     site.key = "r8-fixture";
                     site.name = "测试内容";
@@ -82,19 +86,37 @@ public final class MobileProductUiProbe extends Instrumentation {
                     a.homeData.clear();
                     a.engines.put(site.key, new SourceEngine() {
                         public String home() throws Exception {
-                            if (!contentReady.await(25, TimeUnit.SECONDS)) throw new AssertionError("fixture timeout");
+                            if (!waitingCategory && !contentReady.await(35, TimeUnit.SECONDS))
+                                throw new AssertionError("fixture timeout");
                             return "{\"class\":[{\"type_id\":\"1\",\"type_name\":\"电影\"}],\"list\":[{\"vod_id\":\"offline\",\"vod_name\":\"离线验收影片\"}]}";
                         }
-                        public String category(String id, int page) throws Exception { return home(); }
-                        public String detail(String id) { return "{}"; }
-                        public String search(String query, int page) { return "{}"; }
+                        public String category(String id, int page) throws Exception {
+                            if (waitingCategory) contentReady.await(25, TimeUnit.SECONDS);
+                            return home();
+                        }
+                        public String detail(String id) throws Exception {
+                            contentReady.await(20, TimeUnit.SECONDS);
+                            return "{}";
+                        }
+                        public String search(String query, int page) throws Exception {
+                            contentReady.await(20, TimeUnit.SECONDS);
+                            return "{\"list\":[{\"vod_id\":\"star\",\"vod_name\":\"星河\"}]}";
+                        }
                         public boolean requiresExternalRuntime() { return false; }
                     });
                 }
                 if (scenario.equals("home-progressive")) prepareProgressiveHome();
                 MobileRootShell.activeTab = MobileRootShell.TAB_HOME;
                 a.home();
-                if (scenario.startsWith("playback-")) preparePlaybackDetail();
+                if (scenario.startsWith("playback-") || scenario.startsWith("silver-buffer")) preparePlaybackDetail();
+                if (waitingSearch) MobileRootShell.openSearch(a, "星河");
+                if (waitingDetail) {
+                    a.reduced = scenario.equals("silver-reduced");
+                    Cms.Video movie = new Cms.Video();
+                    movie.title = "风与海";
+                    movie.id = "silver-fixture";
+                    a.open(new MainActivity.Screen(() -> a.detail(a.config.sites.get(0), movie)), true);
+                }
                 if (scenario.startsWith("account-auto-")) {
                     if (scenario.equals("account-auto-my")) MobileRootShell.openTab(a, MobileRootShell.TAB_LIBRARY);
                     else CmsAccountScreen.open(a);
@@ -132,15 +154,15 @@ public final class MobileProductUiProbe extends Instrumentation {
                     intro.artwork.progress = 1f;
                     intro.artwork.invalidate();
                 }
-                if (scenario.equals("branding-loader")) {
-                    ((android.widget.FrameLayout) a.findViewById(android.R.id.content)).addView(new PlaybackLoading(a),
-                            new android.widget.FrameLayout.LayoutParams(-1, -1));
-                }
             });
             Thread.sleep(2500);
+            if (waitingCategory) {
+                runOnMainSync(() -> a.root.findViewWithTag("home-tab:1").performClick());
+                Thread.sleep(900);
+            }
             if (scenario.startsWith("playback-") && !scenario.equals("playback-preview")) {
                 // 打开详情后不得再触发播放按钮，直接核验生产自动播放链路
-                Thread.sleep(2500);
+                awaitDecodedVideo(false, 100);
                 runOnMainSync(() -> {
                     if (a.inlinePlayer == null || a.inlinePlayer.isClosed()) throw new AssertionError("inline player unavailable");
                     if (a.root.findViewWithTag("detail-play").isShown()) throw new AssertionError("preview play button still shown");
@@ -184,6 +206,7 @@ public final class MobileProductUiProbe extends Instrumentation {
                                 + " positionMs=" + (a.player == null ? -1 : a.player.getCurrentPosition()));
                     });
                     Thread.sleep(6000);
+                    awaitDecodedVideo(true, 31000);
                     runOnMainSync(() -> {
                         if (a.current == null || !a.current.player) throw new AssertionError("fullscreen unavailable");
                         Log.i("ProductUiProbe", "CHECK fullscreen entered sameEngine=" + (a.player == original[0])
@@ -194,7 +217,9 @@ public final class MobileProductUiProbe extends Instrumentation {
                         fullPosition[0] = a.player.getCurrentPosition();
                         a.onBackPressed();
                     });
+                    // Media3 复用原引擎，解码就绪时竖屏详情可能仍在重新布局。
                     Thread.sleep(2500);
+                    awaitDecodedVideo(false, 100);
                     runOnMainSync(() -> {
                         View scroll = a.root.findViewWithTag("detail-scroll");
                         if (scroll == null || !scroll.isShown()) throw new AssertionError("details not restored");
@@ -210,6 +235,17 @@ public final class MobileProductUiProbe extends Instrumentation {
                         Log.i("ProductUiProbe", "CHECK fullscreen returned to playing detail");
                     });
                 }
+            }
+            // 用真实播放器的缓冲回调模拟中途等待，首播和解码仍走本地无声样片。
+            if (scenario.startsWith("silver-buffer")) {
+                awaitDecodedVideo(false, 100);
+                runOnMainSync(this::assertLocalVideoPlaying);
+                if (scenario.endsWith("full")) {
+                    runOnMainSync(() -> findDescription(a.root, "横屏全屏").performClick());
+                    awaitDecodedVideo(true, 100);
+                }
+                runOnMainSync(() -> (scenario.endsWith("full") ? a.player : localPlayer()).notifyBuffering(true));
+                Thread.sleep(700);
             }
             if (scenario.equals("account-auto-password")) {
                 runOnMainSync(() -> findText(a.getWindow().getDecorView(), "设置密码").performClick());
@@ -236,6 +272,42 @@ public final class MobileProductUiProbe extends Instrumentation {
                         if (scenario.equals("account-auto-restore") && fixtureState.getInt("refreshed", 0) < 1)
                             throw new AssertionError("saved session not restored");
                     }
+                }
+                int count = visibleLoaders(root);
+                if (scenario.startsWith("silver-") || scenario.equals("branding-loader")) {
+                    if (count != 1) throw new AssertionError("Expected one loading star, found " + count);
+                    View destination;
+                    if (waitingSearch) {
+                        destination = root.findViewWithTag("search-results");
+                    } else if (waitingDetail) {
+                        destination = root.findViewWithTag(root.findViewWithTag("detail-actions") != null
+                                ? "detail-hero" : "detail-resources");
+                    } else if (waitingCategory) {
+                        destination = root.findViewWithTag("home-catalog-grid");
+                    } else {
+                        destination = scenario.endsWith("full") ? a.playbackLayer : root.findViewWithTag("detail-inline-slot");
+                    }
+                    if (destination == null || visibleLoaders(destination) != 1)
+                        throw new AssertionError("Loader outside destination in " + scenario);
+                    if (waitingSearch || waitingDetail) {
+                        View cue = destination.findViewWithTag(waitingSearch ? "search-results-loading" : "detail-loading");
+                        android.graphics.Rect bounds = new android.graphics.Rect();
+                        android.graphics.Rect content = new android.graphics.Rect();
+                        if (cue == null || !cue.getGlobalVisibleRect(bounds) || !destination.getGlobalVisibleRect(content)
+                                || !content.contains(bounds) || bounds.height() != cue.getHeight())
+                            throw new AssertionError("Loading cue clipped or outside requested content");
+                        TextView caption = (TextView) cue;
+                        if (!(caption.getCompoundDrawables()[1] instanceof CmsLoadingDrawable)
+                                || caption.getTotalPaddingTop() - caption.getCompoundPaddingTop() > 1)
+                            throw new AssertionError("Loading star separated from its caption");
+                    }
+                    android.graphics.BitmapFactory.Options dimensions = new android.graphics.BitmapFactory.Options();
+                    dimensions.inJustDecodeBounds = true;
+                    android.graphics.BitmapFactory.decodeResource(a.getResources(), R.drawable.xh_loading, dimensions);
+                    if (dimensions.outWidth * 10 != dimensions.outHeight * 8) throw new AssertionError("Wrong animation atlas");
+                } else if (scenario.startsWith("loading-") || scenario.equals("content-transition")
+                        || scenario.equals("detail-unavailable") || scenario.equals("playback-playing")) {
+                    if (count != 0) throw new AssertionError("Unexpected loading star");
                 }
                 View skeleton = root.findViewWithTag("home-loading-skeleton");
                 if (scenario.equals("home-progressive")) {
@@ -290,8 +362,29 @@ public final class MobileProductUiProbe extends Instrumentation {
                     Log.i("ProductUiProbe", "READY account-password-saved");
                 });
             }
+            if (scenario.startsWith("silver-buffer") || waitingDetail || waitingSearch || waitingCategory) {
+                Thread.sleep(4600);
+                runOnMainSync(() -> {
+                    if (scenario.startsWith("silver-buffer")) {
+                        (scenario.endsWith("full") ? a.player : localPlayer()).notifyBuffering(false);
+                    } else if (waitingSearch) {
+                        View pause = a.root.findViewWithTag("search-pause-resume-btn");
+                        pause.performClick();
+                        if (visibleLoaders(a.root) != 0) throw new AssertionError("Paused search kept spinning");
+                        pause.performClick();
+                        if (visibleLoaders(a.root.findViewWithTag("search-results")) != 1)
+                            throw new AssertionError("Resuming search did not restore the results loader");
+                        if (scenario.equals("silver-search")) a.root.findViewWithTag("search-stop-btn").performClick();
+                    }
+                    contentReady.countDown();
+                });
+                Thread.sleep(1300);
+                runOnMainSync(() -> {
+                    if (visibleLoaders(a.getWindow().getDecorView()) != 0) throw new AssertionError("Loader stayed on screen");
+                });
+            }
             // 留出原始 adb 截屏窗口；不在测试中合成或绘制验收截图。
-            Thread.sleep(12000);
+            Thread.sleep(scenario.startsWith("silver-") ? 5000 : 12000);
             runOnMainSync(() -> a.mobilePrefs().edit().putInt(Prefs.THEME_MODE, theme).commit());
             finish(Activity.RESULT_OK, new Bundle());
         } catch (Throwable error) {
@@ -300,6 +393,39 @@ public final class MobileProductUiProbe extends Instrumentation {
             result.putString("failure", error.toString());
             finish(Activity.RESULT_CANCELED, result);
         }
+    }
+
+    /** 统计实际可见的加载图标，覆盖独立控件及复用状态行的场景 */
+    private int visibleLoaders(View view) {
+        if (!view.isShown()) return 0;
+        if (view instanceof BrandLogoLoaderView) return 1;
+        int count = 0;
+        if (view instanceof TextView) {
+            for (android.graphics.drawable.Drawable icon : ((TextView) view).getCompoundDrawables()) {
+                if (icon instanceof CmsLoadingDrawable) count++;
+            }
+        }
+        if (view instanceof ViewGroup) {
+            ViewGroup group = (ViewGroup) view;
+            for (int i = 0; i < group.getChildCount(); i++) count += visibleLoaders(group.getChildAt(i));
+        }
+        return count;
+    }
+
+    /** 轮询真实首帧和播放进度，避免低速模拟器在冷启动解码期间被固定延时误判 */
+    private void awaitDecodedVideo(boolean fullscreen, int minPositionMs) throws InterruptedException {
+        long end = android.os.SystemClock.elapsedRealtime() + 18000;
+        boolean[] decoded = {false};
+        do {
+            runOnMainSync(() -> {
+                MoviePlayer engine = fullscreen ? a.player : a.inlinePlayer == null ? null : localPlayer();
+                decoded[0] = engine != null && engine.isPlaying() && engine.getVideoWidth() == 640
+                        && engine.getVideoHeight() == 360 && engine.getCurrentPosition() >= minPositionMs;
+            });
+            if (decoded[0]) return;
+            Thread.sleep(200);
+        } while (android.os.SystemClock.elapsedRealtime() < end);
+        throw new AssertionError("silent fixture did not start playing");
     }
 
     /** 检查真实解码器的画面尺寸和播放进度，不把黑色播放器容器当成播放成功 */
@@ -380,6 +506,7 @@ public final class MobileProductUiProbe extends Instrumentation {
         boolean fullscreen = scenario.equals("playback-parser-fullscreen");
         runOnMainSync(() -> a.root.findViewWithTag("episode:线路一:1").performClick());
         Thread.sleep(1500);
+        awaitDecodedVideo(false, 100);
         runOnMainSync(() -> localPlayer().seekTo(30000));
         Thread.sleep(700);
         if (fullscreen) {
@@ -388,6 +515,7 @@ public final class MobileProductUiProbe extends Instrumentation {
             runOnMainSync(() -> chooseFullscreenLine("线路二"));
         } else runOnMainSync(() -> a.root.findViewWithTag("detail-line-pill:line-2").performClick());
         Thread.sleep(4500);
+        awaitDecodedVideo(fullscreen, 100);
         runOnMainSync(() -> {
             if (!"line-2".equals(a.activeLine.lineId())) throw new AssertionError("selected parser line reverted");
             if (a.activeLine.episodes.indexOf(a.activeEpisode) != 1) throw new AssertionError("switch lost episode number");
@@ -416,8 +544,10 @@ public final class MobileProductUiProbe extends Instrumentation {
         if (fullscreen) {
             runOnMainSync(() -> chooseFullscreenLine("线路二"));
             Thread.sleep(4500);
+            awaitDecodedVideo(true, 100);
             runOnMainSync(() -> a.onBackPressed());
             Thread.sleep(3000);
+            awaitDecodedVideo(false, 100);
             runOnMainSync(() -> {
                 if (!"line-2".equals(a.activeLine.lineId()) || MobileDetailScreen.getActiveDetailLineIndex() != 1)
                     throw new AssertionError("fullscreen return restored previous line");

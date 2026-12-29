@@ -38,7 +38,7 @@ void main() {
       final image = tester.widget<Image>(find.byType(Image));
       final asset = (image.image as ResizeImage).imageProvider as AssetImage;
       expect(asset.assetName, 'assets/$name.png');
-      expect(image.semanticLabel, 'Marco Movie');
+      expect(image.semanticLabel, '星汇影视');
       expect(find.byType(RichText), findsNothing);
     }
   });

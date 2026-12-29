@@ -1,6 +1,7 @@
 import 'dart:async';
 import 'dart:io';
 import 'dart:ui' show DisplayFeatureType, PlatformDispatcher, PointerDeviceKind;
+import 'package:marco_movie/ui/motion/brand_logo_loader.dart';
 import 'package:window_manager/window_manager.dart';
 import 'package:flutter/cupertino.dart';
 import 'package:flutter/foundation.dart';
@@ -318,14 +319,15 @@ class _MarcoBootstrapAppState extends State<MarcoBootstrapApp>
     final isIosStyleLaunch = _isIosAppPlatform();
     Widget buildStatusAccessory(BuildContext innerContext) {
       if (_error == null) {
-        return CupertinoActivityIndicator(
-                        key: const ValueKey('marco-bootstrap-spinner'),
-          animating: !View.of(innerContext)
-                            .platformDispatcher
-                            .accessibilityFeatures
-                            .disableAnimations,
-          radius: isIosStyleLaunch ? 10 : 12,
-                        color: secondaryFg,
+        return BrandLogoLoader(
+          key: const ValueKey('marco-bootstrap-spinner'),
+          reduceMotionOverride: View.of(innerContext)
+              .platformDispatcher
+              .accessibilityFeatures
+              .disableAnimations,
+          size: OhosRuntime.isSmartScreenHardware
+              ? 24
+              : (isIosStyleLaunch ? 26 : 56),
         );
       }
       return Column(
@@ -392,21 +394,34 @@ class _MarcoBootstrapAppState extends State<MarcoBootstrapApp>
                         child: Column(
                           mainAxisSize: MainAxisSize.min,
                           children: [
-                            MarcoBrandLogo(
-                              iconSize: 56,
-                              fontSize: 20,
-                              stacked: true,
-                              forceLightInk: isDark,
-                            ),
-                            const SizedBox(height: 22),
-                            buildStatusAccessory(innerContext),
-                  ],
-                ),
-              ),
+                            if (_error == null && !OhosRuntime.isSmartScreenHardware) ...[
+                              buildStatusAccessory(innerContext),
+                              const SizedBox(height: 10),
+                              Text(
+                                '星汇影视',
+                                style: TextStyle(
+                                  color: fg,
+                                  fontSize: 20,
+                                  fontWeight: FontWeight.w600,
+                                ),
+                              ),
+                            ] else ...[
+                              MarcoBrandLogo(
+                                iconSize: 56,
+                                fontSize: 20,
+                                stacked: true,
+                                forceLightInk: isDark,
+                              ),
+                              const SizedBox(height: 22),
+                              buildStatusAccessory(innerContext),
+                            ],
+                          ],
+                        ),
+                      ),
+                    ),
             ),
           ),
         ),
-      ),
       ),
     );
   }
@@ -530,7 +545,7 @@ class _MarcoMovieAppState extends State<MarcoMovieApp> {
             _rootTabNavigatorObserver,
             if (OhosRuntime.isOhos) _ohosDockObserver,
           ],
-          title: '玩界影视',
+          title: OhosRuntime.isSmartScreenHardware ? '玩界影视' : '星汇影视',
           debugShowCheckedModeBanner: false,
           themeMode: themeMode,
           theme: ThemeData(

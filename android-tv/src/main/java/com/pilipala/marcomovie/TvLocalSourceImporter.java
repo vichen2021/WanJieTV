@@ -48,11 +48,11 @@ final class TvLocalSourceImporter {
         importUris(a, documents, preferLive);
     }
 
+    /** 批量导入已选文件并汇总处理结果 */
     static void importUris(
             MainActivity a, java.util.Collection<Uri> documents, boolean preferLive) {
         if (documents.isEmpty()) return;
         TvLocalSourceImporter batch = new TvLocalSourceImporter(a);
-        a.toast("正在导入 " + documents.size() + " 个本地文件…");
         a.worker.execute(
                 () -> {
                     int accepted = 0;

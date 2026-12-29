@@ -15,3 +15,5 @@ entry/oh_modules/
 entry/libs/
 AppScope/resources/base/media/*.png
 entry/src/main/resources/base/media/*.png
+AppScope/resources/tv/media/*.png
+entry/src/main/resources/tv/media/*.png

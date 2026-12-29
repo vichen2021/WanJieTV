@@ -1,3 +1,4 @@
+import 'dart:async';
 import 'dart:convert';
 import 'dart:io';
 import 'package:flutter/foundation.dart';
@@ -17,6 +18,7 @@ import 'package:marco_movie/core/series_scraper.dart';
 import 'package:marco_movie/core/storage_service.dart';
 import 'package:marco_movie/ui/detail_screen.dart';
 import 'package:marco_movie/ui/poster_image.dart';
+import 'package:marco_movie/ui/motion/brand_logo_loader.dart';
 import 'package:marco_movie/ui/series_scrape_sheet.dart';
 import 'package:marco_movie/ui/windows_appearance.dart';
 
@@ -551,6 +553,7 @@ void main() {
         'SeriesScrapeSheet binds official work & saves episode offset calibration',
         (tester) async {
       final storage = await StorageService.init();
+      final hydrate = Completer<SeriesScrapeCandidate>();
       const site = CmsSite(
         key: 'wogg',
         name: '玩偶4K',
@@ -603,7 +606,7 @@ void main() {
                   isTv: true,
                 ),
               ],
-              debugHydrateFn: (c) async => c,
+              debugHydrateFn: (c) => hydrate.future,
             ),
           ),
         ),
@@ -613,6 +616,18 @@ void main() {
       // Both standard anime and motion comic candidates clearly labeled
       expect(find.text('斗罗大陆Ⅱ绝世唐门 年番1'), findsOneWidget);
       expect(find.text('动态漫画'), findsOneWidget);
+
+      final row = find.byKey(const ValueKey('scrape-candidate-douban-35567787'));
+      final apply = find.descendant(of: row, matching: find.byType(FilledButton));
+      await tester.ensureVisible(apply);
+      await tester.tap(apply);
+      await tester.pump();
+      final busy = find.byType(BrandLogoLoader);
+      expect(busy, findsOneWidget);
+      expect(find.descendant(of: apply, matching: busy), findsOneWidget);
+      hydrate.completeError(StateError('候选作品请求失败'));
+      await tester.pumpAndSettle();
+      expect(busy, findsNothing);
 
       // Switch to episode scrape tab and adjust offset +1
       await tester.tap(find.byKey(const ValueKey('scrape-tab-episodes')));

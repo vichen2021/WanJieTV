@@ -92,7 +92,6 @@ public final class CinemaCascadingRouteSheetController: UIViewController {
     private let depotSectionView = UIView()
     private let depotHeaderLabel = UILabel()
     private let depotCountLabel = UILabel()
-    private let depotSpinner = UIActivityIndicatorView(style: .medium)
     private let depotScrollView = UIScrollView()
     private let depotChipsStack = UIStackView()
 
@@ -100,7 +99,6 @@ public final class CinemaCascadingRouteSheetController: UIViewController {
     private let sourceSectionView = UIView()
     private let sourceHeaderLabel = UILabel()
     private let sourceCountLabel = UILabel()
-    private let sourceSpinner = UIActivityIndicatorView(style: .medium)
     private let sourceScrollView = UIScrollView()
     private let sourceChipsStack = UIStackView()
 
@@ -108,7 +106,6 @@ public final class CinemaCascadingRouteSheetController: UIViewController {
     private let lineSectionView = UIView()
     private let lineHeaderLabel = UILabel()
     private let lineCountLabel = UILabel()
-    private let lineSpinner = UIActivityIndicatorView(style: .medium)
     private let lineListStack = UIStackView()
 
     // MARK: - Init
@@ -396,8 +393,7 @@ public final class CinemaCascadingRouteSheetController: UIViewController {
     private func makeSectionHeader(
         titleLabel: UILabel,
         titleText: String,
-        countLabel: UILabel,
-        spinner: UIActivityIndicatorView
+        countLabel: UILabel
     ) -> UIStackView {
         titleLabel.translatesAutoresizingMaskIntoConstraints = false
         titleLabel.text = titleText
@@ -408,14 +404,9 @@ public final class CinemaCascadingRouteSheetController: UIViewController {
         countLabel.font = UIFont.systemFont(ofSize: 11.5, weight: .medium)
         countLabel.textColor = UIColor.white.withAlphaComponent(0.60)
 
-        spinner.translatesAutoresizingMaskIntoConstraints = false
-        spinner.color = .white
-        spinner.hidesWhenStopped = true
-        spinner.transform = CGAffineTransform(scaleX: 0.68, y: 0.68)
-
         let spacer = UIView()
         spacer.translatesAutoresizingMaskIntoConstraints = false
-        let row = UIStackView(arrangedSubviews: [titleLabel, countLabel, spinner, spacer])
+        let row = UIStackView(arrangedSubviews: [titleLabel, countLabel, spacer])
         row.translatesAutoresizingMaskIntoConstraints = false
         row.axis = .horizontal
         row.alignment = .center
@@ -430,8 +421,7 @@ public final class CinemaCascadingRouteSheetController: UIViewController {
         let header = makeSectionHeader(
             titleLabel: depotHeaderLabel,
             titleText: "1 · 仓库",
-            countLabel: depotCountLabel,
-            spinner: depotSpinner
+            countLabel: depotCountLabel
         )
 
         depotScrollView.translatesAutoresizingMaskIntoConstraints = false
@@ -474,8 +464,7 @@ public final class CinemaCascadingRouteSheetController: UIViewController {
         let header = makeSectionHeader(
             titleLabel: sourceHeaderLabel,
             titleText: "2 · 本仓匹配片源",
-            countLabel: sourceCountLabel,
-            spinner: sourceSpinner
+            countLabel: sourceCountLabel
         )
 
         sourceScrollView.translatesAutoresizingMaskIntoConstraints = false
@@ -518,8 +507,7 @@ public final class CinemaCascadingRouteSheetController: UIViewController {
         let header = makeSectionHeader(
             titleLabel: lineHeaderLabel,
             titleText: "3 · 当前源对应线路",
-            countLabel: lineCountLabel,
-            spinner: lineSpinner
+            countLabel: lineCountLabel
         )
 
         lineListStack.translatesAutoresizingMaskIntoConstraints = false
@@ -992,11 +980,6 @@ public final class CinemaCascadingRouteSheetController: UIViewController {
         }
 
         depotCountLabel.text = depotOptions.isEmpty ? "默认" : "\(depotOptions.count) 仓"
-        if isSwitchingDepot {
-            depotSpinner.startAnimating()
-        } else {
-            depotSpinner.stopAnimating()
-        }
 
         if depotOptions.isEmpty {
             let fallbackName = activeSite?.group.trimmingCharacters(in: .whitespacesAndNewlines) ?? ""
@@ -1031,13 +1014,8 @@ public final class CinemaCascadingRouteSheetController: UIViewController {
         }
 
         let scopedSources = sourcesBelongingToSelectedDepot()
-        if isDiscoveringSources || isSwitchingDepot {
-            sourceSpinner.startAnimating()
-            sourceCountLabel.text = scopedSources.isEmpty ? "检索中…" : "\(scopedSources.count) 源 · 检索中…"
-        } else {
-            sourceSpinner.stopAnimating()
-            sourceCountLabel.text = "\(scopedSources.count) 源"
-        }
+        sourceCountLabel.text = scopedSources.isEmpty && (isDiscoveringSources || isSwitchingDepot)
+            ? nil : "\(scopedSources.count) 源"
 
         if scopedSources.isEmpty {
             if isDiscoveringSources || isSwitchingDepot {
@@ -1084,15 +1062,13 @@ public final class CinemaCascadingRouteSheetController: UIViewController {
             : loadingSourceName
 
         if isLoadingLines && displayedLines.isEmpty {
-            lineSpinner.startAnimating()
-            lineCountLabel.text = "正在加载「\(sourceTitle)」线路…"
+            lineCountLabel.text = nil
             let loadingCard = makeLineLoadingCard(text: "正在加载「\(sourceTitle)」线路…")
             loadingCard.accessibilityIdentifier = "marco.player.cascading_route_sheet.line_loading"
             lineListStack.addArrangedSubview(loadingCard)
             return
         }
 
-        lineSpinner.stopAnimating()
         lineCountLabel.text = displayedLines.isEmpty ? "0 条" : "\(displayedLines.count) 条"
 
         if displayedLines.isEmpty {
@@ -1150,10 +1126,8 @@ public final class CinemaCascadingRouteSheetController: UIViewController {
         pill.applyContinuousCorners(16)
         pill.applyHairlineBorder(color: UIColor.white.withAlphaComponent(0.18))
 
-        let spinner = UIActivityIndicatorView(style: .medium)
+        let spinner = XingHuiLoadingView(size: 22)
         spinner.translatesAutoresizingMaskIntoConstraints = false
-        spinner.color = .white
-        spinner.transform = CGAffineTransform(scaleX: 0.72, y: 0.72)
         spinner.startAnimating()
 
         let label = UILabel()
@@ -1174,8 +1148,6 @@ public final class CinemaCascadingRouteSheetController: UIViewController {
             row.bottomAnchor.constraint(equalTo: pill.bottomAnchor, constant: -6),
             row.leadingAnchor.constraint(equalTo: pill.leadingAnchor, constant: 12),
             row.trailingAnchor.constraint(equalTo: pill.trailingAnchor, constant: -14),
-            spinner.widthAnchor.constraint(equalToConstant: 16),
-            spinner.heightAnchor.constraint(equalToConstant: 16),
         ])
         return pill
     }
@@ -1187,9 +1159,8 @@ public final class CinemaCascadingRouteSheetController: UIViewController {
         card.applyContinuousCorners(14)
         card.applyHairlineBorder(color: UIColor.white.withAlphaComponent(0.16))
 
-        let spinner = UIActivityIndicatorView(style: .medium)
+        let spinner = XingHuiLoadingView()
         spinner.translatesAutoresizingMaskIntoConstraints = false
-        spinner.color = .white
         spinner.startAnimating()
 
         let label = UILabel()

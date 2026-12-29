@@ -56,7 +56,7 @@ public final class BrandLogoLoaderView extends View {
     private boolean showSprockets;
 
     private final MainActivity hostActivity;
-    private final android.graphics.drawable.Drawable productLogo;
+    private final CmsLoadingDrawable productLogo;
     private Boolean reducedMotionOverride;
     private boolean active = true;
     private boolean loopRunning;
@@ -64,7 +64,7 @@ public final class BrandLogoLoaderView extends View {
 
     private final MotionLoop.Step frameStep = this::advanceFrame;
 
-    /** 产品播放加载沿用启动图标，通用版保留原胶片标识及动画 */
+    /** 产品播放器和页面占位共用银光掠影，通用版保留原胶片动效 */
     public BrandLogoLoaderView(Context context) {
         super(context);
         setTag("brand-logo-loader");
@@ -73,7 +73,13 @@ public final class BrandLogoLoaderView extends View {
 
         this.hostActivity = (context instanceof MainActivity) ? (MainActivity) context : null;
         productLogo = hostActivity != null && hostActivity.cmsOriginSupplied
-                ? context.getDrawable(R.drawable.logo_mark).mutate() : null;
+                ? new CmsLoadingDrawable(hostActivity, 44) : null;
+        if (productLogo != null) {
+            // 背景由 View 管理回调，星汇帧图自行按时间轴重绘，不再运行胶片动画时钟。
+            setBackground(productLogo);
+            reducedMotionOverride = MobileMotion.isReduced(context);
+            return;
+        }
 
         guidePaint.setStyle(Paint.Style.STROKE);
         guidePaint.setStrokeCap(Paint.Cap.ROUND);
@@ -165,10 +171,12 @@ public final class BrandLogoLoaderView extends View {
                 reducedMotionOverride, hostActivity != null && hostActivity.reduced);
     }
 
+    /** 切换无障碍偏好时同步停止或恢复帧图 */
     public void setReducedMotion(boolean reduced) {
         Boolean next = Boolean.valueOf(reduced);
         if (next.equals(this.reducedMotionOverride)) return;
         this.reducedMotionOverride = next;
+        syncLoop();
         invalidate();
     }
 
@@ -184,7 +192,13 @@ public final class BrandLogoLoaderView extends View {
                 active);
     }
 
+    /** 根据宿主可见性只启用一套绘制时钟 */
     private void syncLoop() {
+        if (productLogo != null) {
+            loopRunning = canAnimate() && !isReducedMotionEffective();
+            productLogo.setMoving(loopRunning);
+            return;
+        }
         if (canAnimate()) {
             if (!loopRunning) {
                 loopRunning = true;
@@ -274,32 +288,16 @@ public final class BrandLogoLoaderView extends View {
     @Override
     protected void onSizeChanged(int w, int h, int oldw, int oldh) {
         super.onSizeChanged(w, h, oldw, oldh);
-        if (w > 0 && h > 0) {
+        if (productLogo == null && w > 0 && h > 0) {
             rebuildGeometry(w, h);
         }
     }
 
-    /** 产品标识复用既有动画时钟和减弱动态效果策略，不再绘制通用版字母图形 */
+    /** 产品包的帧图由背景绘制，此处仅绘制通用版胶片 */
     @Override
     protected void onDraw(Canvas canvas) {
         int w = getWidth();
-        int h = getHeight();
-        if (w <= 0 || h <= 0) return;
-
-        if (productLogo != null) {
-            boolean reduced = isReducedMotionEffective();
-            int side = Math.min(w, h);
-            int left = (w - side) / 2, top = (h - side) / 2;
-            productLogo.setBounds(left, top, left + side, top + side);
-            productLogo.setAlpha(Math.round(255 * computeRibbonAlpha(phase, reduced)));
-            int save = canvas.save();
-            float scale = 0.92f + 0.08f * computeStrokeFraction(phase, reduced);
-            canvas.scale(scale, scale, w / 2f, h / 2f);
-            productLogo.draw(canvas);
-            canvas.restoreToCount(save);
-            return;
-        }
-        if (pathLength <= 0f) return;
+        if (productLogo != null || pathLength <= 0f) return;
 
         boolean reducedNow = isReducedMotionEffective();
         float strokeFraction = computeStrokeFraction(phase, reducedNow);
@@ -370,9 +368,13 @@ public final class BrandLogoLoaderView extends View {
         syncLoop();
     }
 
+    /** 离开窗口时撤销帧回调，防止旧播放器在后台继续刷新 */
     @Override
     protected void onDetachedFromWindow() {
-        if (loopRunning) {
+        if (productLogo != null) {
+            productLogo.setMoving(false);
+            loopRunning = false;
+        } else if (loopRunning) {
             loopRunning = false;
             MotionLoop.remove(frameStep);
         }

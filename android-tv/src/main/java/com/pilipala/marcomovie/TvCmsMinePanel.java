@@ -86,6 +86,7 @@ final class TvCmsMinePanel extends LinearLayout {
         addView(tools);
     }
 
+    /** 账号恢复与两张片单卡分别等待，离页后由原请求代次丢弃迟到结果 */
     @Override protected void onAttachedToWindow() {
         super.onAttachedToWindow();
         final int request = ++ticket;
@@ -94,6 +95,7 @@ final class TvCmsMinePanel extends LinearLayout {
         name.setText("");
         accountLabel.setText("星汇账号");
         showAccount(session.displayProfile());
+        BrandLogoLoaderView.setInline(name, name.getText().length() == 0);
         favoriteHint.setText("");
         historyHint.setText("");
         CmsAccountSession.enqueue(() -> {
@@ -104,11 +106,15 @@ final class TvCmsMinePanel extends LinearLayout {
                 boolean signed = session.hasSession();
                 a.ui.post(() -> {
                     if (!current(request)) return;
+                    BrandLogoLoaderView.setInline(name, false);
                     if (profile == null) {
                         if (signed) unavailable();
                         else guest("登录星汇账号");
                     } else if (profile.id.equals(session.verifiedMemberId())) {
                         showAccount(profile);
+                        // 资料确认后才会请求片单，避免账号恢复期间同时显示三个动画。
+                        BrandLogoLoaderView.setInline(favoriteHint, true);
+                        BrandLogoLoaderView.setInline(historyHint, true);
                     } else {
                         guest("请重新登录");
                     }
@@ -123,13 +129,17 @@ final class TvCmsMinePanel extends LinearLayout {
         });
     }
 
+    /** 账号已有缓存资料时立即展示，后台校验不占据账号标题 */
     private void showAccount(CmsAccountClient.Profile profile) {
         if (profile == null || a.privateMode) return;
+        BrandLogoLoaderView.setInline(name, false);
         name.setText(profile.nickName.isEmpty() ? profile.memberName : profile.nickName);
         accountLabel.setText("星汇账号" + (profile.groupName.isEmpty() ? "" : " · " + profile.groupName));
     }
 
+    /** 资料请求失败后保留缓存信息，结束片单等待 */
     private void unavailable() {
+        clearLoading();
         CmsAccountClient.Profile cached = session.displayProfile();
         if (cached != null) showAccount(cached);
         else if (!session.hasSession()) { guest("请重新登录"); return; }
@@ -145,20 +155,32 @@ final class TvCmsMinePanel extends LinearLayout {
 
     private boolean current(int request) { return request == ticket && isAttachedToWindow(); }
 
+    /** 未登录或账号失效时恢复静态状态 */
     private void guest(String title) {
+        clearLoading();
         name.setText(title);
         accountLabel.setText("星汇账号");
         favoriteHint.setText(a.privateMode ? "隐私空间不展示在线收藏" : "登录后查看收藏的影片");
         historyHint.setText(a.privateMode ? "隐私空间不展示在线历史" : "登录后继续上次的播放");
     }
 
+    /** 账号不可用时，后续两个计数请求不会提交 */
+    private void clearLoading() {
+        BrandLogoLoaderView.setInline(name, false);
+        BrandLogoLoaderView.setInline(favoriteHint, false);
+        BrandLogoLoaderView.setInline(historyHint, false);
+    }
+
+    /** 两张卡片各自在计数返回时结束等待 */
     private void loadCount(boolean history, int request, String owner) {
+        TextView hint = history ? historyHint : favoriteHint;
         try {
             if (!current(request) || !owner.equals(session.verifiedMemberId())) return;
             int count = TvCmsLibrarySummary.count(session, history);
             a.ui.post(() -> {
                 if (!current(request) || !owner.equals(session.verifiedMemberId())) return;
-                (history ? historyHint : favoriteHint).setText(history
+                BrandLogoLoaderView.setInline(hint, false);
+                hint.setText(history
                         ? (count == 0 ? "暂无记录，去片库发现好片" : count + " 条观看记录 · 继续上次的播放")
                         : (count == 0 ? "暂无收藏，在影片详情页添加" : count + " 部已收藏影片 · 查看我的片单"));
             });
@@ -168,7 +190,8 @@ final class TvCmsMinePanel extends LinearLayout {
                 if (!owner.equals(session.verifiedMemberId())) {
                     guest("请重新登录");
                 } else {
-                    (history ? historyHint : favoriteHint).setText("暂时无法加载 · 点击进入列表重试");
+                    BrandLogoLoaderView.setInline(hint, false);
+                    hint.setText("暂时无法加载 · 点击进入列表重试");
                 }
             });
         }

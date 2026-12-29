@@ -334,7 +334,7 @@ private final class MultiDepotRowCell: UITableViewCell {
         textLeadingMultiSelectConstraint.isActive = isMultiSelectMode
 
         if isLoading {
-            let spinner = UIActivityIndicatorView(style: .medium)
+            let spinner = XingHuiLoadingView()
             spinner.startAnimating()
             accessoryView = spinner
             accessoryType = .none
@@ -1813,7 +1813,7 @@ public final class MultiDepotPickerViewController: MarcoBaseSettingsTableControl
                 stopBtn.addTarget(self, action: #selector(handleStopDepotProbe), for: .touchUpInside)
                 cell.accessoryView = stopBtn
             } else if isBusyGlobal {
-                let spinner = UIActivityIndicatorView(style: .medium)
+                let spinner = XingHuiLoadingView()
                 spinner.startAnimating()
                 cell.accessoryView = spinner
             } else {

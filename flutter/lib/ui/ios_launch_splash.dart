@@ -1,7 +1,6 @@
 import 'dart:async';
 import 'dart:io';
 
-import 'package:flutter/cupertino.dart';
 import 'package:flutter/foundation.dart';
 import 'package:flutter/material.dart';
 
@@ -14,7 +13,7 @@ import 'apple_theme.dart';
 const double kIosLaunchMarkSize = 76.0;
 
 /// Cinema-grade iOS launch stage rendering the transparent metallic `M`
-/// film-ribbon mark (`assets/logo_mark.png`) at exact screen center `(0, 0)`
+/// silver star mark (`assets/logo_mark.png`) at exact screen center `(0, 0)`
 /// with a soft ambient radial halo and optional diagonal specular light sweep.
 class IosLaunchStageView extends StatelessWidget {
   final bool isDark;
@@ -136,14 +135,14 @@ class IosLaunchStageView extends StatelessWidget {
                           ),
                           children: [
                             TextSpan(
-                              text: 'MARCO',
+                              text: '星汇',
                               style: TextStyle(
                                 color: primaryWordColor.withValues(alpha: 0.92),
                                 fontWeight: FontWeight.w700,
                               ),
                             ),
                             TextSpan(
-                              text: ' MOVIE',
+                              text: '影视',
                               style: TextStyle(
                                 color:
                                     secondaryWordColor.withValues(alpha: 0.82),

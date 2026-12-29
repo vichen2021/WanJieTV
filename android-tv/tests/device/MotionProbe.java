@@ -118,6 +118,44 @@ public final class MotionProbe extends Instrumentation {
                     });
             SystemClock.sleep(300);
             runOnMainSync(() -> buttons[0].requestFocus());
+
+            // 局部等待不改变状态文案，结束时移除图标。
+            check("inline_loading_clears", ui(() -> {
+                TextView label = a.text("正在加载", 14, MainActivity.MUTED);
+                BrandLogoLoaderView.setInline(label, true);
+                boolean shown = label.getCompoundDrawablesRelative()[0] != null;
+                BrandLogoLoaderView.setInline(label, false);
+                return shown && label.getCompoundDrawablesRelative()[0] == null
+                        && "正在加载".contentEquals(label.getText());
+            }));
+
+            // 菜单等待沿用并还原原图标占位，避免选项文字位移。
+            check("inline_loading_restores_icon", ui(() -> {
+                TextView label = a.text("显示弹幕", 14, MainActivity.MUTED);
+                android.graphics.drawable.Drawable icon = a.bg(0xffffffff, 4);
+                icon.setBounds(0, 0, 30, 30);
+                label.setCompoundDrawablesRelative(icon, null, null, null);
+                BrandLogoLoaderView.setInline(label, true);
+                android.graphics.drawable.Drawable mark = label.getCompoundDrawablesRelative()[0];
+                BrandLogoLoaderView.setInline(label, false);
+                return mark != icon && mark.getBounds().equals(icon.getBounds())
+                        && label.getCompoundDrawablesRelative()[0] == icon;
+            }));
+
+            // 播放层保留原有焦点行为，隐藏和卸载都要停止帧循环。
+            check("playback_loading_lifecycle", ui(() -> {
+                PlaybackController.showPlaybackLoading(a);
+                BrandLogoLoaderView mark = (BrandLogoLoaderView) tag("playback-loading-logo");
+                boolean shown = mark.isLoopRunning() && !mark.isFocusable()
+                        && tag("playback-loading-speed").isShown();
+                a.playbackLoading.setVisibility(View.GONE);
+                boolean hidden = !mark.isLoopRunning();
+                a.playbackLoading.setVisibility(View.VISIBLE);
+                boolean resumed = mark.isLoopRunning();
+                PlaybackController.clearPlaybackLoading(a);
+                return shown && hidden && resumed && !mark.isLoopRunning()
+                        && !mark.isAttachedToWindow() && buttons[0].hasFocus();
+            }));
             SystemClock.sleep(420);
             runOnMainSync(() -> buttons[1].requestFocus());
             SystemClock.sleep(45);

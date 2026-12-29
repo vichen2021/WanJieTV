@@ -1,4 +1,5 @@
 import 'dart:async';
+import 'package:marco_movie/ui/motion/brand_logo_loader.dart';
 import 'windows_appearance.dart';
 import 'package:flutter/cupertino.dart';
 import 'package:flutter/foundation.dart'
@@ -1530,6 +1531,7 @@ class _IosPlaybackEngineSettingsSectionState
               iconColor: AppleColors.systemTeal,
               title: profileLabel,
               trailingText: _detecting ? '识别中…' : tierBadge,
+              trailing: _detecting ? const BrandLogoLoader(size: 20) : null,
               onTap: _detecting
                   ? null
                   : () async {
@@ -1734,6 +1736,7 @@ class _IosMediaCacheAndAdSectionState
             IosSettingsRow(
               key: const ValueKey('ios-clear-media-disk-cache-row'),
               title: _clearing ? '正在清理媒体缓存…' : '一键清理媒体落盘缓存',
+              trailing: _clearing ? const BrandLogoLoader(size: 20) : null,
               titleColor: AppleColors.systemRed,
               onTap: _clearing ? null : _clearMediaDiskCache,
             ),

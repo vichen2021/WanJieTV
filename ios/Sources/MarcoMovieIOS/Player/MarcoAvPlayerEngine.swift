@@ -1553,7 +1553,7 @@ public final class MarcoAvPlayerEngine: NSObject,
         center.changePlaybackPositionCommand.isEnabled = !isLiveStream
 
         var info: [String: Any] = [:]
-        info[MPMediaItemPropertyTitle] = nowPlayingTitle.isEmpty ? "Marco Movie" : nowPlayingTitle
+        info[MPMediaItemPropertyTitle] = nowPlayingTitle.isEmpty ? "星汇影视" : nowPlayingTitle
         if !nowPlayingSubtitle.isEmpty {
             info[MPMediaItemPropertyArtist] = nowPlayingSubtitle
         }

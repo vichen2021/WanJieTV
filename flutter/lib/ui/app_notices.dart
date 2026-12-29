@@ -3,6 +3,7 @@ import 'package:flutter/cupertino.dart';
 import 'package:flutter/material.dart';
 import 'package:flutter/services.dart';
 
+import 'package:marco_movie/ui/motion/brand_logo_loader.dart';
 import '../core/app_notice_service.dart';
 import 'apple_theme.dart';
 import 'ios_settings.dart';
@@ -63,7 +64,10 @@ class _AppNoticeListState extends State<AppNoticeList> {
       future: _result,
       builder: (context, snapshot) {
         if (snapshot.connectionState != ConnectionState.done) {
-          return const _NoticeStatus('正在加载公告…');
+          if (widget.tv) return const _NoticeStatus('正在加载公告…');
+          return const Center(
+            child: BrandLogoLoader(size: 26, label: Text('正在加载公告…')),
+          );
         }
         if (snapshot.hasError) {
           _focusFirstAction();

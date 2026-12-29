@@ -2673,7 +2673,7 @@ final class PlaybackControls {
         showBubble("播放提示", new String[] {"完成"}, -1, i -> {}, text);
     }
 
-    private Dialog openMobilePlayerSheet(String title, View content) {
+    Dialog openMobilePlayerSheet(String title, View content) {
         return openMobilePlayerSheet(title, content, null);
     }
 
@@ -2714,9 +2714,16 @@ final class PlaybackControls {
             int selected,
             PlayerBubble.IntAction action,
             String message) {
-        final int accent = MobileTheme.of(a).accent;
-        final Dialog[] dlgRef = new Dialog[1];
         LinearLayout body = a.vertical();
+        fillMobileChoices(body, labels, selected, action, message);
+        openMobilePlayerSheet(title, body);
+    }
+
+    /** 直接在已经打开的选择列表内替换等待内容。 */
+    void fillMobileChoices(LinearLayout body, String[] labels, int selected,
+            PlayerBubble.IntAction action, String message) {
+        final int accent = MobileTheme.of(a).accent;
+        body.removeAllViews();
         body.setPadding(0, a.dp(2), 0, a.dp(4));
 
         if (message != null && !message.isEmpty()) {
@@ -2765,7 +2772,7 @@ final class PlaybackControls {
 
                 optRow.setOnClickListener(
                         v -> {
-                            if (dlgRef[0] != null) dlgRef[0].dismiss();
+                            if (activeDialog != null) activeDialog.dismiss();
                             if (action != null) action.accept(idx);
                         });
                 body.addView(optRow, new LinearLayout.LayoutParams(-1, -2));
@@ -2785,7 +2792,6 @@ final class PlaybackControls {
                 }
             }
         }
-        dlgRef[0] = openMobilePlayerSheet(title, body);
     }
 
     /**
@@ -2984,6 +2990,7 @@ final class PlaybackControls {
         container.addView(importRow, ilp);
     }
 
+    /** 检索在线字幕，结果列表就绪时一并移除等待提示 */
     private void populateOnlineSubtitleTab(
             LinearLayout container, Dialog[] dlgRef, MobileTheme.Palette p, boolean aiBilingual) {
         String assrt = a.secretsPrefs().getString(Prefs.SECRET_ASSRT_TOKEN, "").trim();
@@ -3004,6 +3011,7 @@ final class PlaybackControls {
         final TextView status =
                 a.text("正在检索「" + (video != null ? video.title : "") + "」在线字幕…", 12.5f, 0xFFB8C0CE);
         status.setPadding(a.dp(6), a.dp(8), a.dp(6), a.dp(8));
+        CmsLoadingDrawable.bind(status, true);
         resultsBox.addView(status, new LinearLayout.LayoutParams(-1, -2));
         container.addView(resultsBox, new LinearLayout.LayoutParams(-1, -2));
 
@@ -5562,6 +5570,12 @@ final class PlaybackControls {
         }
         if (aiBilingual && !AiAssistantService.isConfigured(a)) {
             message("请先在手机「设置 → 刮削、账号与 AI 服务」中启用并配置 AI 大模型，再使用实时双语翻译。");
+            return;
+        }
+        if (!a.isTvDevice()) {
+            LinearLayout body = a.vertical();
+            Dialog[] sheet = {openMobilePlayerSheet("在线字幕", body)};
+            populateOnlineSubtitleTab(body, sheet, MobileTheme.of(a), aiBilingual);
             return;
         }
         a.toast("正在检索在线字幕：" + video.title);

@@ -10,6 +10,7 @@ import 'package:flutter/material.dart';
 import 'package:flutter/rendering.dart' show RenderAbstractViewport;
 import 'package:flutter/scheduler.dart' show SchedulerPhase;
 import 'package:flutter/services.dart' show HapticFeedback, SystemUiOverlayStyle;
+import 'package:marco_movie/ui/motion/brand_logo_loader.dart';
 import '../core/ai_lab_features.dart';
 import '../core/ai_lab_passcode.dart';
 import '../core/ai_service.dart';
@@ -187,7 +188,7 @@ class _OtherSourceResultsState extends State<_OtherSourceResults> {
         if (index == count) {
           return Padding(padding: const EdgeInsets.all(20), child: Center(
             child: _done ? Text(_failed ? '搜索失败，可关闭后重试' : '已导入的可搜索片源没有返回匹配影片')
-                : const CupertinoActivityIndicator(),
+                : const BrandLogoLoader(size: 24),
           ));
         }
         final site = ranked != null ? ranked[index].site : _matches[index].$1;
@@ -1823,10 +1824,7 @@ class _DetailScreenState extends State<DetailScreen> {
                   child: Row(
                     mainAxisSize: MainAxisSize.min,
                     children: [
-                      const CupertinoActivityIndicator(
-                        radius: 7.5,
-                        color: Colors.white,
-                      ),
+                      const BrandLogoLoader(size: 18),
                       const SizedBox(width: 6),
                       Text(
                         label,
@@ -3676,7 +3674,7 @@ class _DetailScreenState extends State<DetailScreen> {
                     ),
                   ),
                   if (_discoveringSeasons)
-                    const CupertinoActivityIndicator(radius: 7)
+                    const BrandLogoLoader(size: 17)
                   else
                     CupertinoButton(
                       padding: const EdgeInsets.symmetric(horizontal: 6),
@@ -3685,7 +3683,6 @@ class _DetailScreenState extends State<DetailScreen> {
                         Navigator.of(ctx).pop();
                         _discoveredFranchiseKey = '';
                         unawaited(_discoverRelatedSeasons(_video.title));
-                        _toast('正在重新检索同系列季数…');
                       },
                       child: const Text(
                         '重新检索',
@@ -5250,7 +5247,7 @@ class _DetailScreenState extends State<DetailScreen> {
                                         child: Column(
                                           mainAxisSize: MainAxisSize.min,
                                           children: [
-                                            const CupertinoActivityIndicator(radius: 14),
+                                            const BrandLogoLoader(size: 35),
                                             if (CuratedDiscoveryService.isCuratedSite(
                                                 _activeSite)) ...[
                                               const SizedBox(height: 10),
@@ -5506,7 +5503,7 @@ class _DetailScreenState extends State<DetailScreen> {
         : 0;
     final activeLineName = hasLines
         ? _video.lines[safeLineIdx].name
-        : (_loading ? '加载片源…' : _activeSite.name);
+        : _activeSite.name;
 
     final fallback = Ios27Pressable(
       key: const ValueKey('source_picker_button'),
@@ -6098,9 +6095,7 @@ class _DetailScreenState extends State<DetailScreen> {
                 : null)
             : (bookmark.line == _video.lines[safeLineIdx].name ? bookmark : null))
         : null;
-    String playLabel = CuratedDiscoveryService.isCuratedSite(_activeSite)
-        ? '正在匹配已添加片源…'
-        : '加载片源中…';
+    String playLabel = '立即播放';
     if (curatedBlocked) {
       playLabel = '暂无片源资源 · 无法播放';
     } else if (!_loading && !hasLines) {
@@ -6332,7 +6327,7 @@ class _DetailScreenState extends State<DetailScreen> {
                       ),
                     ] else if (_discoveringSeasons) ...[
                       const SizedBox(width: 6),
-                      const CupertinoActivityIndicator(radius: 6.5),
+                      const BrandLogoLoader(size: 16),
                     ],
                     const SizedBox(width: 5),
                     const Icon(
@@ -7738,7 +7733,7 @@ class _DetailScreenState extends State<DetailScreen> {
                                   padding: EdgeInsets.symmetric(vertical: 32),
                                   child: Center(
                                     child:
-                                        CupertinoActivityIndicator(radius: 14),
+                                        BrandLogoLoader(size: 35),
                                   ),
                                 )
                               else if (_curatedUnavailableMessage != null)

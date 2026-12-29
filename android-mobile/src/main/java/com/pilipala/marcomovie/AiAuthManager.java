@@ -1769,6 +1769,7 @@ final class AiAuthManager {
     // Interactive UI Sign-In Flows (Android Mobile)
     // -------------------------------------------------------------------------
 
+    /** 区分本机准备与浏览器授权，等待用户操作时停止动效 */
     static void startOpenRouterSignIn(
             final MainActivity a, final AiAssistantService.ResultCallback<OAuthBundle> onSuccess) {
         if (a == null || a.isFinishing()) return;
@@ -1792,6 +1793,7 @@ final class AiAuthManager {
         box.setPadding(a.dp(4), a.dp(6), a.dp(4), a.dp(6));
         final TextView statusTv =
                 a.text("正在准备本机回环回调并拉起 OpenRouter 官方授权页面…", 13.5f, MobileTheme.of(a).textPrimary);
+        CmsLoadingDrawable.bind(statusTv, true);
         statusTv.setLineSpacing(a.dp(3f), 1f);
         box.addView(statusTv);
 
@@ -1816,6 +1818,7 @@ final class AiAuthManager {
                         a.ui.post(
                                 () -> {
                                     if (attempt.cancelled.get()) return;
+                                    CmsLoadingDrawable.bind(statusTv, false);
                                     statusTv.setText(
                                             "已在浏览器打开 OpenRouter 授权页。完成确认后将自动跳回本机并换取专属密钥（无需手动复制 Key）。");
                                     try {
@@ -1838,6 +1841,7 @@ final class AiAuthManager {
                         a.ui.post(
                                 () -> {
                                     if (!attempt.cancelled.get()) {
+                                        CmsLoadingDrawable.bind(statusTv, true);
                                         statusTv.setText(
                                                 "已收到授权回调，请在 " + fgWaitSec + " 秒内返回应用前台以完成密钥换取…");
                                     }
@@ -1875,6 +1879,7 @@ final class AiAuthManager {
                             final String msg = sanitizeLogBody(a.message(e));
                             a.ui.post(
                                     () -> {
+                                        CmsLoadingDrawable.bind(statusTv, false);
                                         statusTv.setText("登录未完成：" + msg);
                                         a.toast("OpenRouter 登录失败：" + msg);
                                     });

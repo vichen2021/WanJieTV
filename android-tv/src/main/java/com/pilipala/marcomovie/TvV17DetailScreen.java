@@ -1507,9 +1507,9 @@ final class TvV17DetailScreen {
         warehousePill.setText("⌂ 换仓 · " + clean + " ▾");
     }
 
+    /** 仓库标题只展示已返回的聚合结果 */
     void setPreSearchStatus(String message) {
-        String text = message == null ? "" : message.trim();
-        tier1StatusView.setText(text);
+        tier1StatusView.setText(message);
     }
 
     void setSourceSelectListener(SourceSelectListener listener) {
@@ -1546,6 +1546,7 @@ final class TvV17DetailScreen {
         return CmsLibraryScreen.enabled(host) && !SettingsScreen.developerEnabled(host);
     }
 
+    /** 按片源刷新候选按钮，仅为正在取详情的片源显示等待 */
     private void refreshTier1Rail() {
         boolean simple = simpleDetail();
         tier1Section.setVisibility(simple ? View.GONE : View.VISIBLE);
@@ -1589,6 +1590,7 @@ final class TvV17DetailScreen {
                 pill.setMinWidth(0);
                 pill.setMinimumWidth(0);
                 pill.setTextSize(TypedValue.COMPLEX_UNIT_SP, 12.5f);
+                BrandLogoLoaderView.setInline(pill, cand.detailLoading);
                 pill.setMinHeight(aDp(40));
                 pill.setMinimumHeight(aDp(40));
                 pill.setSelected(isActive);
@@ -1907,7 +1909,7 @@ final class TvV17DetailScreen {
         final Cms.Site requestedSite = site;
         final Cms.Video requestedVideo = video;
         pendingRetryBusy = true;
-        setSourceLoading("正在重新读取本源…");
+        setSourceLoading();
         SourceController.loadDetail(
                 host,
                 requestedSite,
@@ -2433,28 +2435,34 @@ final class TvV17DetailScreen {
                 : SourceHero.UNAVAILABLE;
     }
 
-    void setSourceLoading(String message) {
-        setSourceRequestStatus(message, false);
+    /** 当前播放入口未就绪时，直接在按钮内等待 */
+    void setSourceLoading() {
+        setSourceRequestStatus("", false);
     }
 
     void setSourceFailure(String message) {
         setSourceRequestStatus(message, true);
     }
 
+    /** 来源可重试或不可用时立即结束等待，沿用已有的播放按钮状态 */
     private void setSourceRequestStatus(String message, boolean finished) {
-        setLoadingStatus(message);
         SourceHero action =
                 sourceHero(site, video, play.isEnabled() && !heroRetriesSource, finished);
+        if (action != SourceHero.PLAY) {
+            heroRetriesSource = action == SourceHero.RETRY;
+            play.setEnabled(heroRetriesSource);
+        }
+        setLoadingStatus(message, !finished);
         if (action == SourceHero.PLAY) return;
-        heroRetriesSource = action == SourceHero.RETRY;
-        play.setEnabled(heroRetriesSource);
         play.setText(action.label);
         DetailScreen.styleHeroPlayButton(host, play, play.hasFocus());
         wireWorkbenchFocusLinks();
     }
 
-    void setLoadingStatus(String message) {
-        String text = message == null ? "" : message.trim();
+    /** 播放入口可用后静默补全详情，独立说明行只保留失败原因 */
+    void setLoadingStatus(String message, boolean loading) {
+        BrandLogoLoaderView.setInline(play, loading && !play.isEnabled());
+        String text = loading || message == null ? "" : message.trim();
         statusView.setText(text);
         statusView.setVisibility(text.isEmpty() ? View.GONE : View.VISIBLE);
     }
@@ -2531,6 +2539,7 @@ final class TvV17DetailScreen {
         boolean playable = Cms.hasPlayableLines(this.video);
         heroRetriesSource = false;
         play.setEnabled(playable);
+        if (playable) BrandLogoLoaderView.setInline(play, false);
         play.setText(playLabel != null && !playLabel.isEmpty() ? playLabel : "► 开始播放");
         DetailScreen.styleHeroPlayButton(host, play, play.hasFocus());
         episodesBtn.setEnabled(playable);

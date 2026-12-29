@@ -63,6 +63,7 @@ final class TvNativeCheckClient implements AutoCloseable {
                 || candidates.contains(site.defaultJar(cfg), cached, now);
     }
 
+    /** 从独立进程或本地引擎读取搜索页，按原请求站点解析结果 */
     static Cms.Listing fetchPage(
             MainActivity activity, TvSearchContext scope, Cms.Site site, String term, int page)
             throws Exception {
@@ -94,7 +95,7 @@ final class TvNativeCheckClient implements AutoCloseable {
         }
         if (!scope.matches(activity.config, activity.privateMode, activity.engineEpoch)
                 || Thread.currentThread().isInterrupted()) throw new InterruptedException();
-        return Cms.listing(raw);
+        return Cms.listing(site, raw);
     }
 
     private static final class Binding implements ServiceConnection {
