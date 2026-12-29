@@ -21,6 +21,7 @@ import android.view.Gravity;
 import android.view.View;
 import android.view.ViewGroup;
 import android.widget.*;
+import com.pilipala.wjcms.CmsAppServices;
 import java.io.File;
 import java.io.FileInputStream;
 import java.io.FileOutputStream;
@@ -54,11 +55,14 @@ final class UpdateScreen {
     private Button secondaryActionBtn;
     private TextView modeValueView;
     private String currentRawNotes = "";
+    private boolean prompt;
+    private boolean installAfterDownload;
+    private boolean awaitingInstallPermission;
 
     private static final String CMS_GUIDE =
             "• 通过星汇影视检查 Android TV 版本。\n"
-                    + "• 有新版时，可用浏览器打开下载页。\n"
-                    + "• 电视未安装浏览器时，请通过原下载渠道更新。";
+                    + "• 在应用内下载并校验安装包，安装时由系统确认。\n"
+                    + "• 仅提供网页的旧版本仍通过浏览器下载。";
 
     static final int TV_PREVIEW_MAX_ITEMS = 4;
 
@@ -119,6 +123,53 @@ final class UpdateScreen {
     UpdateScreen(MainActivity host) {
         a = host;
         updates = UpdateManager.get(a);
+    }
+
+    /** 强更和首页提醒共用更新页的操作与进度，下载和安装期间不撤掉强更窗口 */
+    void showCmsPrompt(CmsAppServices.Version version) {
+        boolean required = version.required;
+        prompt = true;
+        status = a.text(updates.message, 15, MainActivity.MUTED);
+        status.setMinLines(2);
+        AppDialog.Builder builder = new AppDialog.Builder(a)
+                .setTitle((required ? "需要更新至 " : "发现新版本 ") + version.name)
+                .setView(status)
+                .setNegativeButton(required ? "退出应用" : "稍后", (d, w) -> {
+                    if (required) a.exitApp();
+                });
+        if (!version.notes.isEmpty()) builder.setMessage(version.notes);
+        if (updates.available != null || !updates.cmsDownload.isEmpty())
+            builder.setPositiveButton("立即更新", null).setDefaultFocusButton(DialogInterface.BUTTON_POSITIVE);
+        AppDialog dialog = builder.create();
+        dialog.setCancelable(!required);
+        dialog.setCanceledOnTouchOutside(!required);
+        // 从设置手动发现强更时，下载进度仍由当前可见窗口接收。
+        UpdateScreen previous = a.updateScreen;
+        a.updateScreen = this;
+        dialog.setOnDismissListener(d -> {
+            if (a.updateScreen == this) a.updateScreen = previous;
+        });
+        dialog.show();
+        primaryBtn = dialog.getButton(DialogInterface.BUTTON_POSITIVE);
+        if (primaryBtn != null) primaryBtn.setOnClickListener(v -> primaryAction());
+        refresh();
+    }
+
+    /** 只有主动下载且界面仍可见时才继续安装。旧版 CMS 仅提供浏览器入口 */
+    private void primaryAction() {
+        if (updates.busy) {
+            installAfterDownload = false;
+            updates.cancel();
+        } else if (updates.ready()) {
+            install();
+        } else if (updates.available != null) {
+            installAfterDownload = updates.cmsDistribution;
+            updates.download();
+        } else if (!updates.cmsDownload.isEmpty()) {
+            openCmsDownload(a, updates.cmsDownload);
+        } else {
+            updates.check(true);
+        }
     }
 
     private GradientDrawable cardSurface(
@@ -274,19 +325,7 @@ final class UpdateScreen {
                 a.button(
                         "检查软件更新",
                         "update-check",
-                        () -> {
-                            if (updates.busy) {
-                                updates.cancel();
-                            } else if (updates.ready()) {
-                                install();
-                            } else if (!updates.cmsDownload.isEmpty()) {
-                                openCmsDownload(a, updates.cmsDownload);
-                            } else if (updates.available != null) {
-                                updates.download();
-                            } else {
-                                updates.check(true);
-                            }
-                        });
+                        this::primaryAction);
         primaryBtn.setFocusable(true);
         primaryBtn.setTextSize(14.5f);
         primaryBtn.setTypeface(null, Typeface.BOLD);
@@ -591,19 +630,7 @@ final class UpdateScreen {
                 a.button(
                         "检查软件更新",
                         "update-check",
-                        () -> {
-                            if (updates.busy) {
-                                updates.cancel();
-                            } else if (updates.ready()) {
-                                install();
-                            } else if (!updates.cmsDownload.isEmpty()) {
-                                openCmsDownload(a, updates.cmsDownload);
-                            } else if (updates.available != null) {
-                                updates.download();
-                            } else {
-                                updates.check(true);
-                            }
-                        });
+                        this::primaryAction);
         primaryBtn.setId(View.generateViewId());
         primaryBtn.setFocusable(true);
         primaryBtn.setFocusableInTouchMode(true);
@@ -809,7 +836,7 @@ final class UpdateScreen {
         instLp.rightMargin = a.dp(8);
         if (!updates.cmsDistribution) bottomStrip.addView(installRow, instLp);
 
-        TextView sourceVal = a.text(updates.cmsDistribution ? "下载方式：浏览器" : "线路：镜像站优先 · GitHub 备用", 12f, 0xff34d399);
+        TextView sourceVal = a.text(updates.cmsDistribution ? "星汇影视 · 电视版" : "线路：镜像站优先 · GitHub 备用", 12f, 0xff34d399);
         sourceVal.setPadding(a.dp(10), 0, a.dp(10), 0);
         bottomStrip.addView(sourceVal, new LinearLayout.LayoutParams(-2, -2));
 
@@ -861,6 +888,21 @@ final class UpdateScreen {
     }
 
     void refresh() {
+        // 离开更新页或将应用切到后台后，只保留已校验的安装包，不突然拉起系统安装器。
+        if (installAfterDownload && !updates.busy) {
+            installAfterDownload = false;
+            if (updates.ready() && a.foreground && !a.isFinishing() && !a.isDestroyed()
+                    && status != null && status.isAttachedToWindow() && status.hasWindowFocus()) {
+                install();
+            }
+        }
+        if (prompt) {
+            String progress = updates.percent < 0 ? "" : "  " + updates.percent + "%";
+            status.setText(updates.message + progress);
+            if (primaryBtn != null) primaryBtn.setText(updates.busy ? "取消任务"
+                    : updates.ready() ? "立即安装" : updates.available == null ? "网页下载" : "立即更新");
+            return;
+        }
         String installedVer = UpdateManager.installedVersion(a);
         boolean tv = a.isTvDevice();
         String platformLabel = tv ? "Android TV 端" : "Android 手机端";
@@ -1234,6 +1276,23 @@ final class UpdateScreen {
         return "MarcoMovie-" + cleanVer + (tvDevice ? "-android-tv.apk" : "-android-mobile.apk");
     }
 
+    /** 恢复后台完成的下载状态。只在本次主动授权成功后衔接系统确认，拒绝时留在原弹窗 */
+    void resumeUpdate() {
+        if (status == null || !status.isAttachedToWindow()) return;
+        if (awaitingInstallPermission) {
+            awaitingInstallPermission = false;
+            if (updates.ready()) {
+                if (canRequestPackageInstallsCompat(a)) {
+                    prepareInstall();
+                    return;
+                }
+                updates.message = "尚未获得安装权限，可以再次尝试安装";
+            }
+        }
+        if (!updates.busy) installAfterDownload = false;
+        refresh();
+    }
+
     private boolean openUnknownSourcesSettings() {
         List<Intent> candidates =
                 unknownSourcesSettingsFallbacks(a.getPackageName(), a.isTvDevice());
@@ -1241,6 +1300,7 @@ final class UpdateScreen {
             try {
                 if (a.getPackageManager().resolveActivity(intent, 0) == null) continue;
                 a.startActivity(intent);
+                awaitingInstallPermission = updates.cmsDistribution;
                 return true;
             } catch (RuntimeException ignored) {
             }
@@ -1248,6 +1308,7 @@ final class UpdateScreen {
         for (Intent intent : candidates) {
             try {
                 a.startActivity(intent);
+                awaitingInstallPermission = updates.cmsDistribution;
                 return true;
             } catch (RuntimeException ignored) {
             }
@@ -1269,6 +1330,7 @@ final class UpdateScreen {
         }
     }
 
+    /** CMS 下载操作已由用户确认，安装权限满足后直接交给系统确认 */
     void install() {
         if (updates.busy) {
             a.toast("请等待当前任务完成");
@@ -1317,7 +1379,7 @@ final class UpdateScreen {
                                 .setTitle("允许安装更新")
                                 .setMessage(
                                         deviceName
-                                                + "需要允许 星汇影视 安装应用。打开系统授权后返回本页再次点击安装；若已在系统安全设置中开启全局未知来源，也可直接尝试安装。")
+                                                + "需要允许星汇影视安装应用。授权后请返回本页继续安装。若已在系统安全设置中开启全局未知来源，也可直接尝试安装。")
                                 .setPositiveButton(
                                         "打开授权页面",
                                         (d, n) -> {
@@ -1351,6 +1413,10 @@ final class UpdateScreen {
                 Button pos = dlg.getButton(DialogInterface.BUTTON_POSITIVE);
                 if (pos != null) pos.requestFocus();
             }
+            return;
+        }
+        if (updates.cmsDistribution) {
+            prepareInstall();
             return;
         }
         AppDialog confirmDlg =
@@ -1538,6 +1604,7 @@ final class UpdateScreen {
         out.flush();
     }
 
+    /** 交给系统前再次验包，安装权限页返回时保留原弹窗及重试入口 */
     void prepareInstall() {
         final UpdateManager.Release release = updates.available;
         if (release == null || updates.busy) return;
@@ -1556,11 +1623,12 @@ final class UpdateScreen {
                                     if (!a.foreground
                                             || a.isFinishing()
                                             || a.isDestroyed()
-                                            || epoch != a.generation
+                                            || (!prompt && epoch != a.generation)
                                             || updates.cancelled()
                                             || status == null
                                             || !status.isAttachedToWindow()) {
-                                        updates.message = "校验完成，回到软件更新页后可继续安装";
+                                        updates.message = "校验完成，返回后可继续安装";
+                                        refresh();
                                         return;
                                     }
                                     updates.prefs
@@ -1580,6 +1648,7 @@ final class UpdateScreen {
                         a.ui.post(
                                 () -> {
                                     updates.busy = false;
+                                    updates.prefs.edit().remove("download_sha").apply();
                                     updates.message = "安装包校验失败，请重新下载";
                                     refresh();
                                 });

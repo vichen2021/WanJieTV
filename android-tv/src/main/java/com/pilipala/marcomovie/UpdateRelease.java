@@ -13,6 +13,19 @@ class UpdateRelease {
     final boolean preview;
     final String[] downloads;
 
+    /** CMS 已按 TV 设备和同源策略选定唯一安装包，下载时不再引入其他渠道 */
+    UpdateRelease(int code, String version, int minSdk, long size, String sha, String url, String notes) {
+        this.code = code;
+        this.version = version;
+        this.minSdk = minSdk;
+        this.size = size;
+        this.sha = sha;
+        this.url = url;
+        this.notes = notes;
+        preview = false;
+        downloads = new String[] {url};
+    }
+
     UpdateRelease(JSONObject data, String channel, boolean mobile) throws Exception {
         if (data.getInt("schema") != 1) throw new IOException("Unsupported feed");
         boolean dedicated = data.has("platform");

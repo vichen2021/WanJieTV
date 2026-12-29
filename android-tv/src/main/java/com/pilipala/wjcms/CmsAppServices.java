@@ -36,18 +36,38 @@ public final class CmsAppServices {
         public final String name;
         public final String notes;
         public final String browserDownload;
+        public final int code;
+        public final int minSdk;
+        public final String variant;
+        public final boolean noticeUpdate;
+        public final long sizeBytes;
+        public final String sha256;
+        public final String downloadUrl;
 
-        Version(JSONObject data, int installed, String origin) {
+        /** 只向下载器提供同源、兼容且有完整校验信息的电视端安装包。 */
+        Version(JSONObject data, int installed, String origin, int sdk) {
             supported = !Boolean.FALSE.equals(data.opt("isSupported"));
-            updateAvailable = supported && Boolean.TRUE.equals(data.opt("hasUpdate"))
-                    && data.optInt("versionCode", 0) > installed;
+            code = data.optInt("versionCode", 0);
+            minSdk = data.optInt("minSdk", 0);
+            variant = CmsNoticeClient.text(data, "variant");
+            boolean compatible = minSdk <= sdk && (variant.isEmpty() || "scan".equals(variant)
+                    || ("direct".equals(variant) && sdk >= 26));
+            updateAvailable = supported && compatible && Boolean.TRUE.equals(data.opt("hasUpdate"))
+                    && code > installed;
             required = updateAvailable && Boolean.TRUE.equals(data.opt("isForce"));
+            noticeUpdate = updateAvailable && data.optBoolean("noticeUpdate");
             name = CmsNoticeClient.text(data, "versionName");
             notes = CmsNoticeClient.text(data, "description");
-            // 两种下载地址都限定为同源 HTTPS，浏览器链接优先。
+            sha256 = CmsNoticeClient.text(data, "sha256").toLowerCase(java.util.Locale.ROOT);
+            sizeBytes = data.optLong("sizeBytes", 0L);
+            // 无摘要的旧记录仅保留原浏览器入口。MB 显示值不能代替下载校验所用的精确字节数。
+            String apk = sameOriginDownload(origin, CmsNoticeClient.text(data, "downloadUrl"));
+            downloadUrl = updateAvailable && !name.isEmpty() && !variant.isEmpty()
+                    && minSdk >= ("direct".equals(variant) ? 26 : 23)
+                    && sizeBytes > 0 && sizeBytes <= 128L * 1024 * 1024 && sha256.matches("[a-f0-9]{64}")
+                    ? apk : "";
             String browser = sameOriginDownload(origin, CmsNoticeClient.text(data, "browserDownloadUrl"));
-            browserDownload = !updateAvailable ? "" : !browser.isEmpty() ? browser
-                    : sameOriginDownload(origin, CmsNoticeClient.text(data, "downloadUrl"));
+            browserDownload = !updateAvailable ? "" : !browser.isEmpty() ? browser : apk;
         }
     }
 
@@ -69,16 +89,23 @@ public final class CmsAppServices {
     private final CmsAccountClient client;
     private final String platform;
     private final int installed;
+    private final int sdk;
+    private final String versionQuery;
     private volatile Init cachedInit;
 
-    public CmsAppServices(CmsAccountClient client, String platform, int installed) {
+    /** 版本请求只附加系统 API 级别和构建类型，不携带账号或设备标识。 */
+    public CmsAppServices(CmsAccountClient client, String platform, int installed, int sdk, boolean direct) {
         if (!platform.matches("android-(mobile|tv|lite)"))
             throw new IllegalArgumentException("Unknown Android distribution");
         this.client = client;
         this.platform = platform;
         this.installed = installed;
+        this.sdk = sdk;
+        versionQuery = "?platform=" + platform + "&versionCode=" + installed
+                + ("android-tv".equals(platform) ? "&tvSdk=" + sdk + "&tvVariant=" + (direct ? "direct" : "scan") : "");
     }
 
+    /** 启动阶段一次读取公告、导航、兼容版本和官方配置入口。 */
     public Init initialization() throws IOException {
         // 旧网关未发布启动接口时仍能使用原来的 main 配置。
         String path = CmsAccountClient.ROOT + "cinema/tvbox/main/config";
@@ -86,13 +113,13 @@ public final class CmsAppServices {
         List<Shortcut> links = new ArrayList<>();
         List<CmsNoticeClient.Notice> notices = new ArrayList<>();
         try {
-            JSONObject init = client.request("GET", CmsAccountClient.ROOT + "app/config/init?platform="
-                    + platform + "&versionCode=" + installed + "&includeAds=false", null, null, false);
+            JSONObject init = client.request("GET", CmsAccountClient.ROOT + "app/config/init"
+                    + versionQuery + "&includeAds=false", null, null, false);
             JSONObject service = init.optJSONObject("contentService");
             String expected = CmsAccountClient.ROOT + "cinema/tvbox/official/" + platform + "/config";
             if (service != null && expected.equals(service.optString("configPath"))) path = expected;
             JSONObject data = init.optJSONObject("version");
-            if (data != null) version = new Version(data, installed, client.originKey());
+            if (data != null) version = new Version(data, installed, client.originKey(), sdk);
             links = shortcuts(init.optJSONArray("navs"));
             // 启动仅展示有效的强制或置顶公告，普通公告留在公告列表。
             JSONArray items = init.optJSONArray("notices");
@@ -164,10 +191,11 @@ public final class CmsAppServices {
         });
     }
 
+    /** 手动检查与启动使用一致的版本筛选条件。 */
     public Version version() throws IOException {
-        JSONObject data = client.request("GET", CmsAccountClient.ROOT + "app/version/check?platform="
-                + platform + "&versionCode=" + installed, null, null, false);
-        return new Version(data, installed, client.originKey());
+        JSONObject data = client.request("GET", CmsAccountClient.ROOT + "app/version/check"
+                + versionQuery, null, null, false);
+        return new Version(data, installed, client.originKey(), sdk);
     }
 
     public List<Shortcut> navigation() throws IOException {

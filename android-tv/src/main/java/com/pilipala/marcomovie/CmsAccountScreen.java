@@ -205,10 +205,16 @@ final class CmsAccountScreen {
         return session;
     }
 
-    static CmsAppServices services(MainActivity a) {
-        if (appServices == null)
+    /** 启动和手动检查使用同一台电视的系统版本及实际安装的广告构建类型。 */
+    static synchronized CmsAppServices services(android.content.Context a) {
+        if (appServices == null) {
+            // 新系统也能安装兼容版，只有注册了直看 Activity 才标记为标准版。
+            android.content.Intent direct = new android.content.Intent().setClassName(
+                    a, "com.pilipala.marcomovie.TvAdPreview");
             appServices = new CmsAppServices(new CmsAccountClient(CmsNoticeConfig.origin(a), null, null),
-                    "android-tv", UpdateManager.installedCode(a));
+                    "android-tv", UpdateManager.installedCode(a), android.os.Build.VERSION.SDK_INT,
+                    a.getPackageManager().resolveActivity(direct, 0) != null);
+        }
         return appServices;
     }
 

@@ -88,8 +88,10 @@ public final class MainActivity extends Activity {
                     }
                     if (current != null && current.home && appDialog == null) {
                         UpdateManager updates = UpdateManager.get(MainActivity.this);
-                        updates.automatic();
-                        if (updates.consumeNotice()) toast("发现新版，可在设置 → 软件更新查看");
+                        if (updates.cmsDistribution) maybeShowCmsStartup();
+                        if (!isOwnModalDialogShowing()) updates.automatic();
+                        if (!updates.cmsDistribution && updates.consumeNotice())
+                            toast("发现新版，可在设置 → 软件更新查看");
                     }
                     ui.postDelayed(this, 60000);
                 }
@@ -3912,30 +3914,18 @@ public final class MainActivity extends Activity {
         phoneConfig.show();
     }
 
-    private CmsAppServices.Version requiredUpdate;
     private CmsAppServices.Init startupInfo;
     private boolean noticesShown;
 
-    /** 等待欢迎页及已有弹窗结束，优先处理当前渠道的强制更新。 */
+    /** 强制升级优先，普通升级只在空闲首页提醒，保留原有公告队列 */
     private void maybeShowCmsStartup() {
         if (!foreground || !layoutReady || privateMode || isFinishing() || isDestroyed()
                 || !hasWindowFocus() || isOwnModalDialogShowing()) return;
-        if (requiredUpdate != null) {
-            CmsAppServices.Version version = requiredUpdate;
-            String message = "请升级至 " + version.name + " 后继续使用。"
-                    + (version.notes.isEmpty() ? "" : "\n" + version.notes)
-                    + (version.browserDownload.isEmpty() ? "\n请通过原下载渠道更新。" : "");
-            AppDialog.Builder builder = new AppDialog.Builder(this).setTitle("需要更新")
-                    .setMessage(message).setNegativeButton("退出应用", (d, w) -> exitApp());
-            if (!version.browserDownload.isEmpty()) builder.setPositiveButton("立即更新", null)
-                    .setDefaultFocusButton(DialogInterface.BUTTON_POSITIVE);
-            AppDialog dialog = builder.create();
-            dialog.setCancelable(false);
-            dialog.setCanceledOnTouchOutside(false);
-            dialog.show();
-            // 默认按钮会先关闭对话框，下载返回或无浏览器时仍需保持强更限制。
-            if (!version.browserDownload.isEmpty()) dialog.getButton(DialogInterface.BUTTON_POSITIVE)
-                    .setOnClickListener(v -> UpdateScreen.openCmsDownload(this, version.browserDownload));
+        UpdateManager updates = UpdateManager.get(this);
+        CmsAppServices.Version version = updates.cmsVersion;
+        if (version != null && (version.required || (current != null && current.home
+                && !current.player && !miniMode && playbackLoading == null && updates.consumeNotice()))) {
+            new UpdateScreen(this).showCmsPrompt(version);
             return;
         }
         if (noticesShown || startupInfo == null || startupInfo.notices.isEmpty()) return;
@@ -3966,7 +3956,7 @@ public final class MainActivity extends Activity {
         };
         CmsAccountScreen.services(this).initializeInBackground(info -> ui.post(() -> {
             startupInfo = info;
-            if (info.version != null && info.version.required) requiredUpdate = info.version;
+            UpdateManager.get(this).startupVersion(info.version);
             maybeShowCmsStartup();
         }), (origin, raw) -> {
             try {
@@ -4868,9 +4858,8 @@ public final class MainActivity extends Activity {
                 .listen(
                         () -> {
                             if (updateScreen != null) updateScreen.refresh();
-                            CmsAppServices.Version checked = UpdateManager.get(this).cmsVersion;
-                            if (checked != null && checked.required) {
-                                requiredUpdate = checked;
+                            UpdateManager updates = UpdateManager.get(this);
+                            if (updates.cmsDistribution) {
                                 maybeShowCmsStartup();
                                 return;
                             }
@@ -4878,7 +4867,7 @@ public final class MainActivity extends Activity {
                                     && current != null
                                     && current.home
                                     && appDialog == null
-                                    && UpdateManager.get(this).consumeNotice())
+                                    && updates.consumeNotice())
                                 toast("发现新版，可在设置 → 软件更新查看");
                         });
         ui.removeCallbacks(automaticUpdate);
@@ -4892,6 +4881,7 @@ public final class MainActivity extends Activity {
         com.pilipala.wjcms.CmsAccountSession account = CmsAccountScreen.session(this);
         if (account != null) com.pilipala.wjcms.CmsAccountSession.enqueue(account::clearPageAds);
         foreground = true;
+        if (updateScreen != null) updateScreen.resumeUpdate();
         startupResumed = true;
         openStartupHomeIfResumed();
         PlaybackController.restoreStoppedPlayback(this);

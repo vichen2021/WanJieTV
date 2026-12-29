@@ -5,6 +5,7 @@ package com.pilipala.marcomovie;
 import android.content.*;
 import android.content.pm.*;
 import android.os.*;
+import com.pilipala.wjcms.CmsAppServices;
 import java.io.*;
 import java.net.*;
 import java.security.MessageDigest;
@@ -17,6 +18,12 @@ final class UpdateManager {
     static final class Release extends UpdateRelease {
         Release(JSONObject o, String channel, boolean mobile) throws Exception {
             super(o, channel, mobile);
+        }
+
+        /** 只复用已验证的 CMS 直链和精确文件信息 */
+        Release(CmsAppServices.Version version) {
+            super(version.code, version.name, version.minSdk, version.sizeBytes,
+                    version.sha256, version.downloadUrl, version.notes);
         }
     }
 
@@ -56,11 +63,11 @@ final class UpdateManager {
 
     boolean cmsDistribution;
     volatile String cmsDownload = "";
-    volatile com.pilipala.wjcms.CmsAppServices.Version cmsVersion;
+    volatile CmsAppServices.Version cmsVersion;
 
+    /** 电视分发走同源 APK，原有订阅渠道保留各自的下载策略 */
     private UpdateManager(Context c) {
-        this(c, c.getSharedPreferences("updates", 0), UpdateManager::open);
-        cmsDistribution = com.pilipala.wjcms.CmsNoticeConfig.client(c).isConfigured();
+        this(c, c.getSharedPreferences("updates", 0), null);
         if (cmsDistribution) {
             available = null;
             message = "可检查当前电视版本的更新";
@@ -70,7 +77,9 @@ final class UpdateManager {
     UpdateManager(Context c, SharedPreferences preferences, Connector connection) {
         context = c;
         prefs = preferences;
-        connector = connection;
+        cmsDistribution = connection == null && com.pilipala.wjcms.CmsNoticeConfig.client(c).isConfigured();
+        connector = connection != null ? connection
+                : (address, offset) -> open(address, offset, cmsDistribution);
         int code = installedCode(c), old = prefs.getInt("installed_code", code);
         if (code > old) {
             prefs.edit()
@@ -181,7 +190,15 @@ final class UpdateManager {
                 && r.sha.equals(prefs.getString("download_sha", ""));
     }
 
+    /** 仅在决定展示时消费提醒，同一进程同一版本只提醒一次，强更单独处理 */
     boolean consumeNotice() {
+        if (cmsDistribution) {
+            CmsAppServices.Version v = cmsVersion;
+            if (busy || v == null || !v.updateAvailable || v.required || !v.noticeUpdate
+                    || noticedCode == v.code || "off".equals(mode())) return false;
+            noticedCode = v.code;
+            return true;
+        }
         Release r = available;
         if (r == null
                 || r.code <= installedCode(context)
@@ -222,6 +239,29 @@ final class UpdateManager {
                         >= 6 * 60 * 60 * 1000L) check(false);
     }
 
+    /** 启动响应已含版本信息，复用该结果并避免首页紧跟一次相同检查 */
+    synchronized void startupVersion(CmsAppServices.Version version) {
+        if (!cmsDistribution || version == null || (busy && !version.required)) return;
+        // 慢启动响应可能与首页检查重叠，强更不能因检查占用而丢失。
+        if (busy && (cmsVersion == null || cmsVersion.code != version.code)) cancel();
+        applyCmsVersion(version, false);
+        prefs.edit().putLong("last_attempt", System.currentTimeMillis()).apply();
+        changed();
+    }
+
+    /** 手动检查只在更新页展示；旧服务缺少验包信息时保留浏览器下载 */
+    private void applyCmsVersion(CmsAppServices.Version version, boolean manual) {
+        available = version.downloadUrl.isEmpty() ? null : new Release(version);
+        cmsDownload = available == null ? version.browserDownload : "";
+        if (manual && version.updateAvailable) noticedCode = version.code;
+        message = !version.supported ? "当前电视渠道暂不支持更新"
+                : !version.updateAvailable ? "当前已是最新版本"
+                : (version.required ? "需要升级至 " : "发现新版 ") + version.name
+                        + (available == null && cmsDownload.isEmpty() ? "\n请通过原下载渠道更新" : "");
+        cmsVersion = version;
+    }
+
+    /** 启动和手动检查使用相同的设备信息，避免两处选中不同的安装包 */
     synchronized void check(boolean manual) {
         if (busy) return;
         busy = true;
@@ -235,19 +275,9 @@ final class UpdateManager {
                 () -> {
                     try {
                         if (cmsDistribution) {
-                            com.pilipala.wjcms.CmsAppServices service = new com.pilipala.wjcms.CmsAppServices(
-                                    new com.pilipala.wjcms.CmsAccountClient(
-                                            com.pilipala.wjcms.CmsNoticeConfig.origin(context), null, null),
-                                    "android-tv", installedCode(context));
-                            com.pilipala.wjcms.CmsAppServices.Version version = service.version();
+                            CmsAppServices.Version version = CmsAccountScreen.services(context).version();
                             if (cancel) throw new InterruptedIOException();
-                            cmsVersion = version;
-                            cmsDownload = version.browserDownload;
-                            message = !version.supported ? "当前电视渠道暂不支持更新"
-                                    : !version.updateAvailable ? "当前已是最新版本"
-                                    : (version.required ? "需要升级至 " : "发现新版 ") + version.name
-                                            + (version.notes.isEmpty() ? "" : "\n" + version.notes)
-                                            + (cmsDownload.isEmpty() ? "\n请通过原下载渠道更新" : "");
+                            applyCmsVersion(version, manual);
                             return;
                         }
                         JSONObject data = readRelease(channel);
@@ -268,8 +298,8 @@ final class UpdateManager {
                     } catch (InterruptedIOException e) {
                         message = cancel ? "已取消，当前版本不受影响" : "网络连接超时；若已有下载进度，再次下载可继续";
                     } catch (Exception e) {
-                        message = "检查或下载失败，请检查网络后重试；现有版本仍可使用";
-                        AppLog.w("UpdateManager", "Check failed", e);
+                        message = "检查或下载失败，请检查网络后重试";
+                        if (!cmsDistribution) AppLog.w("UpdateManager", "Check failed", e);
                     } finally {
                         busy = false;
                         percent = -1;
@@ -278,12 +308,15 @@ final class UpdateManager {
                 });
     }
 
+    /** 立即反馈下载状态，校验失败仍保留当前版本的重试入口 */
     synchronized void download() {
         if (busy || available == null) return;
         Release r = available;
         if (r.minSdk > Build.VERSION.SDK_INT || r.code <= installedCode(context)) return;
         busy = true;
         cancel = false;
+        message = "正在准备下载…";
+        changed();
         worker.execute(
                 () -> {
                     try {
@@ -291,8 +324,8 @@ final class UpdateManager {
                     } catch (InterruptedIOException e) {
                         message = cancel ? "下载已取消" : "下载超时，已保留进度，可再次下载继续";
                     } catch (Exception e) {
-                        message = "下载或校验失败，未安装。请重试或从官方发布页下载";
-                        AppLog.w("UpdateManager", "Download failed", e);
+                        message = "下载或校验失败，未安装。请重试";
+                        if (!cmsDistribution) AppLog.w("UpdateManager", "Download failed", e);
                     } finally {
                         busy = false;
                         percent = -1;
@@ -319,6 +352,7 @@ final class UpdateManager {
         new Thread(active::disconnect, "MarcoMovie-cancel-update").start();
     }
 
+    /** 只按相同摘要续传，验证应用身份、版本和文件摘要后才把安装包交给安装器 */
     private void downloadFile(Release r) throws Exception {
         if (folder().getUsableSpace() < r.size + 16 * 1024 * 1024L) throw new IOException("space");
         File part = new File(folder(), "release.part");
@@ -337,7 +371,8 @@ final class UpdateManager {
                     if (cancel) throw new InterruptedIOException();
                     long beforeLen = part.length();
                     message =
-                            (sources[source].startsWith(UpdatePolicy.MIRROR)
+                            (cmsDistribution ? "正在下载星汇影视 "
+                                    : sources[source].startsWith(UpdatePolicy.MIRROR)
                                             ? "正在从镜像站下载 "
                                             : "正在从 GitHub 下载 ")
                                     + r.version;
@@ -359,6 +394,8 @@ final class UpdateManager {
                 }
                 if (part.length() == r.size) {
                     try {
+                        message = "正在校验安装包…";
+                        changed();
                         verifyApk(context, part, r);
                         valid = true;
                     } catch (Exception e) {
@@ -375,7 +412,7 @@ final class UpdateManager {
             if (apk().exists() && !apk().delete()) throw new IOException("replace");
             if (!part.renameTo(apk())) throw new IOException("rename");
             prefs.edit().putString("download_sha", r.sha).remove("partial_sha").apply();
-            message = "新版已下载并校验，选择“安装已下载版本”继续";
+            message = "新版已通过校验，可以安装";
             verified = true;
         } finally {
             if (cancel) {
@@ -493,18 +530,19 @@ final class UpdateManager {
     }
 
     static HttpURLConnection open(String address) throws Exception {
-        return open(address, 0);
+        return open(address, 0, false);
     }
 
-    private static HttpURLConnection open(String address, long offset) throws Exception {
+    /** CMS 仅请求版本响应中核验过的同源地址，不跟随跳转，也不携带用户凭据 */
+    private static HttpURLConnection open(String address, long offset, boolean cms) throws Exception {
         for (int hops = 0; hops < 6; hops++) {
-            if (!UpdatePolicy.transferUrl(address)) throw new IOException("untrusted host");
+            if (!cms && !UpdatePolicy.transferUrl(address)) throw new IOException("untrusted host");
             HttpURLConnection c = (HttpURLConnection) new URL(address).openConnection();
             c.setInstanceFollowRedirects(false);
             c.setConnectTimeout(8000);
             c.setReadTimeout(20000);
             if (offset > 0) c.setRequestProperty("Range", "bytes=" + offset + "-");
-            c.setRequestProperty("User-Agent", "MarcoMovie-Updater");
+            c.setRequestProperty("User-Agent", cms ? "XinghuiTV-Updater" : "MarcoMovie-Updater");
             c.setRequestProperty("Accept-Encoding", "identity");
             c.setUseCaches(false);
             int status;
@@ -515,6 +553,10 @@ final class UpdateManager {
                 throw e;
             }
             if (status == 200 || (offset > 0 && status == 206)) return c;
+            if (cms) {
+                c.disconnect();
+                throw new IOException("HTTP " + status);
+            }
             if (status == 301 || status == 302 || status == 303 || status == 307 || status == 308) {
                 String next = c.getHeaderField("Location");
                 c.disconnect();

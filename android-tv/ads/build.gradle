@@ -1,6 +1,6 @@
 plugins { id 'com.android.application' version '8.11.1' }
 
-// 扫码包仍走原 API 23 构建，本工程提供 API 26 联调包及正式直看包。
+// 兼容版仍走原 API 23 构建，本工程提供 API 26 联调包及标准版。
 def input = file(providers.gradleProperty('adsDir').get())
 def productionTv = providers.gradleProperty('productionTv').getOrElse('false').toBoolean()
 def tvVersion = new groovy.json.JsonSlurper().parse(file('../edition-versions.json'))['android-tv']
@@ -28,6 +28,8 @@ android {
     sourceSets.debug.assets.srcDirs = ['../cms-assets']
     sourceSets.release.assets.srcDirs = ['../cms-assets']
     buildTypes.release { minifyEnabled false }
+    // 标准版与兼容版一样压缩本地库，避免广告 SDK 使下载超过 TV 更新上限。
+    if (productionTv) packaging.jniLibs.useLegacyPackaging = true
     // 电视播放器与媒体 SDK 均包含运行库，优先保留 TV 基包的副本。
     packaging.jniLibs.pickFirsts += ['**/libc++_shared.so']
 }

@@ -11,10 +11,36 @@ from pathlib import Path
 import zipfile
 
 
+def tv_apk_name(version, variant):
+    """交付名称与更新协议中的构建标识分开维护。"""
+    name = {'direct': '标准版', 'scan': '兼容版'}[variant]
+    return f'星汇影视TV-{version}-{name}.apk'
+
+
+def tv_version_extra(result, variant, both):
+    """按签名后的 APK 生成版本管理的扩展信息，只有兼容版可提供给旧版 TV"""
+    if not 0 < result['bytes'] <= 128 * 1024 * 1024 or not re.fullmatch('[a-f0-9]{64}', result['sha256']):
+        raise ValueError('TV 更新包必须提供有效的 SHA-256，大小不得超过 128 MiB')
+    tv = dict(variant=variant, minSdk=result['min_sdk'], sha256=result['sha256'],
+              sizeBytes=result['bytes'], legacy=variant == 'scan')
+    # 同时发布两个包时按系统分发，单独发布兼容版仍允许 Android 8 及以上安装。
+    if both and variant == 'scan':
+        tv['maxSdk'] = 25
+    return {'tv': tv}
+
+
+def write_tv_metadata(apk, result, variant, both):
+    """构建信息和校验清单均使用最终交付文件名。"""
+    metadata = dict(result, apk=apk.name, extra=tv_version_extra(result, variant, both))
+    apk.with_suffix('.json').write_text(json.dumps(metadata, ensure_ascii=False, indent=2), encoding='utf-8')
+    apk.with_suffix('.apk.sha256').write_text(result['sha256'] + '  ' + apk.name + '\n', encoding='utf-8')
+
+
 def main():
-    """按统一的 TV 登记包名和签名输出 API 23 扫码包与 API 26 直看包"""
+    """按统一的 TV 登记包名和签名输出 API 26 标准版与 API 23 兼容版"""
     parser = argparse.ArgumentParser(description=__doc__)
-    parser.add_argument('--variant', choices=('scan', 'direct', 'both'), default='scan')
+    parser.add_argument('--variant', choices=('scan', 'direct', 'both'), default='scan',
+                        help='direct 标准版，scan 兼容版（脚本默认），both 同时构建两版')
     parser.add_argument('--ads-sdk', type=Path, help='已核验的 ApexAdx 2.3.0 ZIP')
     parser.add_argument('--ads-out', type=Path, help='广告构建临时目录，必须是不存在的新目录')
     parser.add_argument('--gradle', default='gradle', help='Gradle 8.14 可执行文件')
@@ -33,13 +59,12 @@ def main():
         if apk.read("assets/wj_cms_origin.txt") != origin:
             raise RuntimeError("Packaged CMS origin does not match the TV gateway")
     print("PASS customized TV APK contains the TV CMS origin")
-    # 同一基包提供脚本和播放器资源；扫码版继续保持 API 23，不因 SDK 提高门槛。
-    scan_apk = build.DIST / (Path(result['apk']).stem + '-android6-scan.apk')
+    # 同一基包提供脚本和播放器资源，兼容版保持 API 23。
     if args.variant in ('scan', 'both'):
+        scan_apk = build.DIST / tv_apk_name(result['version'], 'scan')
         shutil.copyfile(build.DIST / result['apk'], scan_apk)
-        scan_result = dict(result, apk=scan_apk.name, reward_channels=['wechat', 'rocom'])
-        scan_apk.with_suffix('.json').write_text(json.dumps(scan_result, indent=2), encoding='utf-8')
-        scan_apk.with_suffix('.apk.sha256').write_text(result['sha256'] + '  ' + scan_apk.name + '\n', encoding='ascii')
+        scan_result = dict(result, reward_channels=['wechat', 'rocom'])
+        write_tv_metadata(scan_apk, scan_result, 'scan', args.variant == 'both')
     if args.variant == 'scan':
         return
     if result['abis'] != ['armeabi-v7a']:
@@ -54,13 +79,13 @@ def main():
                     '--no-problems-report', '--max-workers=4', 'assembleRelease'], env=ENV, check=True)
     unsigned = args.ads_out / 'build/outputs/apk/release/xinghui-tv-ads-release-unsigned.apk'
     aligned = args.ads_out / 'aligned.apk'
-    direct_apk = build.DIST / (Path(result['apk']).stem + '-android8-reward.apk')
+    direct_apk = build.DIST / tv_apk_name(result['version'], 'direct')
     run(exe(SDK, 'zipalign'), '-f', '4', unsigned, aligned)
-    # 直看包由 Gradle 独立生成，不能仅凭扫码基包的校验结果对它签名。
+    # 标准版由 Gradle 独立生成，签名前单独核对包名。
     badging = build.verify_tv_package(aligned)
     if ("sdkVersion:'26'" not in badging or f"versionCode='{result['version_code']}'" not in badging
             or 'application-debuggable' in badging or "native-code: 'armeabi-v7a'" not in badging):
-        raise RuntimeError('直看包的最低系统、版本、调试标记或 ABI 不匹配')
+        raise RuntimeError('标准版的最低系统、版本、调试标记或 ABI 不匹配')
     # 复用原 TV 签名，禁止用 Gradle Debug 签名替换用户安装包。
     run(exe(JDK / 'bin', 'java'), '-jar', SDK / 'lib/apksigner.jar', 'sign', '--ks', key,
         '--ks-key-alias', 'marcomovie', '--ks-pass', 'env:MARCOMOVIE_KEY_PASSWORD', '--out', direct_apk, aligned)
@@ -72,11 +97,10 @@ def main():
     run(exe(SDK, 'zipalign'), '-c', '4', direct_apk, capture=True)
     with zipfile.ZipFile(direct_apk) as apk:
         if apk.read('assets/wj_cms_origin.txt') != origin:
-            raise RuntimeError('直看包网关资源不匹配')
-    direct_result = dict(result, apk=direct_apk.name, min_sdk=26, reward_channels=['wechat', 'rocom', 'apexadx'],
+            raise RuntimeError('标准版网关资源不匹配')
+    direct_result = dict(result, min_sdk=26, reward_channels=['wechat', 'rocom', 'apexadx'],
                          sha256=hashlib.sha256(direct_apk.read_bytes()).hexdigest(), bytes=direct_apk.stat().st_size)
-    direct_apk.with_suffix('.json').write_text(json.dumps(direct_result, indent=2), encoding='utf-8')
-    direct_apk.with_suffix('.apk.sha256').write_text(direct_result['sha256'] + '  ' + direct_apk.name + '\n', encoding='ascii')
+    write_tv_metadata(direct_apk, direct_result, 'direct', args.variant == 'both')
     print('PASS Android 8 TV reward APK: same package/signature/version, release manifest and gateway verified')
 
 

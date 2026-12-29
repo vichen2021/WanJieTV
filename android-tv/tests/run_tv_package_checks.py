@@ -1,8 +1,10 @@
 """离线核对 TV 应用的登记包名，不执行打包或签名。"""
 import inspect
+import json
 from pathlib import Path
 import re
 import sys
+import tempfile
 import unittest
 from unittest.mock import patch
 
@@ -13,6 +15,41 @@ import build_wj_android_tv as variants
 
 
 class TvPackageChecks(unittest.TestCase):
+    def test_delivery_names(self):
+        """安装包、更新信息和校验清单使用相同的中文版本名称，协议值保持不变。"""
+        with tempfile.TemporaryDirectory() as out:
+            for variant, label, sdk in [('direct', '标准版', 26), ('scan', '兼容版', 23)]:
+                apk = Path(out) / variants.tv_apk_name('0.7.20', variant)
+                self.assertEqual(apk.name, f'星汇影视TV-0.7.20-{label}.apk')
+                result = dict(min_sdk=sdk, bytes=10240, sha256='a' * 64)
+                variants.write_tv_metadata(apk, result, variant, True)
+                metadata = json.loads(apk.with_suffix('.json').read_text(encoding='utf-8'))
+                self.assertEqual(metadata['apk'], apk.name)
+                self.assertEqual(metadata['extra']['tv']['variant'], variant)
+                self.assertEqual(apk.with_suffix('.apk.sha256').read_text(encoding='utf-8'),
+                                 result['sha256'] + '  ' + apk.name + '\n')
+
+    def test_version_delivery(self):
+        """校验扫码及直看分流使用最终文件的精确字节数、摘要和实际系统门槛"""
+        scan = dict(min_sdk=23, bytes=10240, sha256='a' * 64)
+        direct = dict(min_sdk=26, bytes=12345, sha256='b' * 64)
+        self.assertEqual(variants.tv_version_extra(scan, 'scan', True)['tv'],
+                         dict(variant='scan', minSdk=23, maxSdk=25, legacy=True,
+                              sizeBytes=10240, sha256='a' * 64))
+        self.assertNotIn('maxSdk', variants.tv_version_extra(scan, 'scan', False)['tv'])
+        self.assertEqual(variants.tv_version_extra(direct, 'direct', True)['tv'],
+                         dict(variant='direct', minSdk=26, legacy=False,
+                              sizeBytes=12345, sha256='b' * 64))
+
+    def test_reject_unpublishable_metadata(self):
+        """超出服务端大小上限或没有真实摘要时，不生成无法分发的元数据"""
+        limit = 128 * 1024 * 1024
+        valid = dict(min_sdk=26, bytes=limit, sha256='a' * 64)
+        self.assertEqual(variants.tv_version_extra(valid, 'direct', True)['tv']['sizeBytes'], limit)
+        for invalid in (dict(valid, bytes=limit + 1), dict(valid, sha256='undefined')):
+            with self.assertRaises(ValueError):
+                variants.tv_version_extra(invalid, 'direct', True)
+
     def test_fixed_id(self):
         """基础包和广告构建只使用 ApexAdx 登记包名"""
         self.assertEqual(base.TV_APPLICATION_ID, 'com.bj.qmj.xh')

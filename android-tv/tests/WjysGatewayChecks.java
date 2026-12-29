@@ -54,6 +54,7 @@ public final class WjysGatewayChecks {
     }
 
     static final class Gateway implements CmsAccountClient.ConnectionFactory {
+        String versionQuery = "platform=android-tv&versionCode=1&tvSdk=23&tvVariant=scan";
         org.json.JSONArray ads = new org.json.JSONArray();
         final CompletableFuture<JSONObject> diagnostic = new CompletableFuture<>();
         final java.util.concurrent.BlockingQueue<String> confirmations = new java.util.concurrent.LinkedBlockingQueue<>();
@@ -108,7 +109,7 @@ public final class WjysGatewayChecks {
                     JSONObject data = path.endsWith("/info") ? new JSONObject().put("id", owner).put("nick", "电视")
                             : new JSONObject().put("memberId", owner).put("token", "access").put("refreshToken", "r" + ++sequence);
                     if (path.endsWith("/app/config/init")) {
-                        check(target.getQuery().equals("platform=android-tv&versionCode=1&includeAds=false"), "TV startup");
+                        check(target.getQuery().equals(versionQuery + "&includeAds=false"), "TV startup");
                         data = new JSONObject().put("contentService", new JSONObject().put("configPath",
                                 CmsAccountClient.ROOT + "cinema/tvbox/official/android-tv/config"))
                                 .put("version", new JSONObject().put("versionCode", 2).put("hasUpdate", true)
@@ -119,7 +120,7 @@ public final class WjysGatewayChecks {
                                         .put(new JSONObject().put("id", "2").put("title", "普通"))
                                         .put(new JSONObject().put("id", "3").put("title", "置顶").put("isTop", true).put("intro", "摘要")));
                     } else if (path.endsWith("/app/version/check")) {
-                        check(target.getQuery().equals("platform=android-tv&versionCode=1"), "TV version");
+                        check(target.getQuery().equals(versionQuery), "TV version");
                         data = new JSONObject().put("hasUpdate", true).put("versionCode", 2).put("isForce", true)
                                 .put("browserDownloadUrl", "https://external.invalid/download");
                     }
@@ -196,12 +197,41 @@ public final class WjysGatewayChecks {
         System.out.println("PASS TV dynamic slots, anonymous error, owner, expiry, pending and asynchronous confirmation");
     }
 
+    /** 覆盖两种更新请求、直看版本门槛、旧服务兼容和下载地址校验。 */
+    private static void checkVersionDelivery(CmsAccountClient client, Gateway gateway) throws Exception {
+        gateway.versionQuery = "platform=android-tv&versionCode=1&tvSdk=30&tvVariant=direct";
+        CmsAppServices direct = new CmsAppServices(client, "android-tv", 1, 30, true);
+        check(direct.initialization().version.required && direct.version().required, "direct update queries");
+        gateway.versionQuery = "platform=android-tv&versionCode=1&tvSdk=30&tvVariant=scan";
+        CmsAppServices scan = new CmsAppServices(client, "android-tv", 1, 30, false);
+        check(scan.initialization().version.required && scan.version().required, "scan on Android 8+");
+        String base = client.originKey();
+        JSONObject data = new JSONObject().put("versionCode", 2).put("versionName", "0.7.20")
+                .put("hasUpdate", true).put("noticeUpdate", true).put("sha256", "A".repeat(64))
+                .put("sizeBytes", 1024L).put("minSdk", 26).put("variant", "direct")
+                .put("downloadUrl", base + "/app.apk").put("browserDownloadUrl", base + "/info");
+        CmsAppServices.Version offer = new CmsAppServices.Version(data, 1, base, 26);
+        check(offer.downloadUrl.equals(base + "/app.apk") && offer.browserDownload.equals(base + "/info")
+                && offer.sizeBytes == 1024L && offer.sha256.equals("a".repeat(64)) && offer.noticeUpdate,
+                "verified download metadata");
+        data.put("isForce", true);
+        check(!new CmsAppServices.Version(data, 1, base, 25).updateAvailable, "no direct on Android 7");
+        data.put("variant", "scan").put("minSdk", 23);
+        check(new CmsAppServices.Version(data, 1, base, 23).downloadUrl.endsWith("/app.apk"), "scan on Android 6");
+        data.put("sizeBytes", 129L * 1024 * 1024);
+        check(new CmsAppServices.Version(data, 1, base, 26).downloadUrl.isEmpty(), "too large");
+        data.put("sizeBytes", 1024).put("sha256", "invalid");
+        check(new CmsAppServices.Version(data, 1, base, 26).downloadUrl.isEmpty(), "invalid digest");
+        data.put("sha256", "b".repeat(64)).put("downloadUrl", "https://foreign.invalid/app.apk");
+        check(new CmsAppServices.Version(data, 1, base, 26).downloadUrl.isEmpty(), "foreign APK blocked");
+    }
+
     static void offline() throws Exception {
         checkAds();
         Gateway gateway = new Gateway();
         CmsAccountClient client = new CmsAccountClient("https://127.0.0.1:18474", gateway, null, null);
         Memory store = new Memory();
-        CmsAppServices app = new CmsAppServices(client, "android-tv", 1);
+        CmsAppServices app = new CmsAppServices(client, "android-tv", 1, 23, false);
         String config = app.initialization().officialConfig;
         check(config.endsWith("/cinema/tvbox/official/android-tv/config"), "TV profile");
         CmsAppServices.Init init = app.cachedInit();
@@ -209,10 +239,12 @@ public final class WjysGatewayChecks {
                 && "摘要".equals(init.notices.get(1).body()), "startup notices and deduplication");
         check(init.version.required && init.version.browserDownload.endsWith("/tv.apk"), "startup upgrade");
         check(!new CmsAppServices.Version(new JSONObject().put("versionCode", 1).put("hasUpdate", true)
-                .put("isForce", true), 1, client.originKey()).required, "never force current version");
+                .put("isForce", true), 1, client.originKey(), 23).required, "never force current version");
         client.fetchPublishedConfig(config);
         CmsAppServices.Version version = app.version();
         check(version.required && version.browserDownload.isEmpty(), "force update and reject foreign downloads");
+        check(init.version.downloadUrl.isEmpty(), "old release uses browser only");
+        checkVersionDelivery(client, gateway);
         CmsAccountSession first = new CmsAccountSession(client, store, "tv");
         first.start(true);
         check(store.setup.isEmpty(), "private startup");
@@ -267,7 +299,7 @@ public final class WjysGatewayChecks {
             connection.setSSLSocketFactory(ssl.getSocketFactory());
         }, null);
         checkAccountSetup(client);
-        CmsAppServices app = new CmsAppServices(client, "android-tv", 1);
+        CmsAppServices app = new CmsAppServices(client, "android-tv", 1, 23, false);
         String config = app.initialization().officialConfig;
         Cms.Site site = Cms.parseConfig(client.fetchPublishedConfig(config), config).sites.get(0);
         String api = site.api;

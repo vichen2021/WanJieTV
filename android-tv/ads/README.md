@@ -4,13 +4,13 @@
 
 当前 TV 发行入口为 `scripts/build_wj_android_tv.py`，复用同一 TV 源码、版本清单、包名和原签名：
 
-| 构建参数 | 最低系统 | 激励渠道 | 输出后缀 |
+| 构建参数 | 最低系统 | 激励渠道 | 交付文件 |
 | --- | --- | --- | --- |
-| `--variant scan`（默认） | Android 6 / API 23 | 微信扫码 | `-android6-scan.apk` |
-| `--variant direct` | Android 8 / API 26 | 默认 TV 直看，失败时按配置转扫码 | `-android8-reward.apk` |
+| `--variant direct` | Android 8 / API 26 | 默认 TV 直看，失败时按配置转扫码 | `星汇影视TV-<版本号>-标准版.apk` |
+| `--variant scan`（脚本默认） | Android 6 / API 23 | 微信扫码 | `星汇影视TV-<版本号>-兼容版.apk` |
 | `--variant both` | 分别为 API 23 / 26 | 同时生成上述两个包 | 两套 APK、校验值和构建记录 |
 
-Android 6/7 安装扫码包；Android 8 及以上可安装直看包。扫码包也能在新系统运行，但不含广告 SDK，不显示 TV 直看入口。两包包名相同，不能并装；更新分发必须按系统和构建类型选择安装包，不得将 API 26 包作为所有旧设备的统一更新。此命令只构建，不发布更新配置。
+Android 8 及以上优先使用标准版。Android 6–7 和无法上报系统信息的旧客户端分发兼容版。兼容版也能在新系统运行，但不含广告 SDK，不显示 TV 直看入口。两包包名相同，不能并装。双包更新由系统自动匹配。构建命令不会发布更新配置。
 
 后台在「App 模块 → 广告管理」独立启用 Android TV 的 `apexadx` 直看位、`wechat` 星汇助手扫码位和 `rocom` 扫码位。TV 先按账号、有效会员组及广告位豁免规则判断是否需要观看激励。广告总开关或所有激励位关闭时不触发播放前激励。
 
@@ -18,7 +18,7 @@ Android 6/7 安装扫码包；Android 8 及以上可安装直看包。扫码包�
 
 手机打开后，TV 收到 `pending` 和 `scanned=true`，原位隐藏二维码，显示「扫码成功」和「正在获取观看结果」。弹窗左侧「退出播放」直接取消本次播放，不扣次数。右侧「不方便观看」进入跳过确认。选择「继续观看」仍等待原会话。每次查询从请求开始计时，正常约 1 秒一次，慢请求返回后至少间隔 250 毫秒，网络异常后等待 2 秒。确认完播到账后先通知播放器续播，会员资料随后刷新。
 
-| 已启用的激励位 | Android 6/7 或扫码包 | Android 8 及以上直看包 |
+| 已启用的激励位 | Android 6/7 或兼容版 | Android 8 及以上标准版 |
 | --- | --- | --- |
 | 直看和扫码 | 提示微信扫码 | 自动启动直看，失败后打开扫码页 |
 | 仅直看 | 提示扫码尚未配置 | 自动启动直看，失败后可重试直看或退出 |
@@ -34,13 +34,13 @@ Android 6/7 安装扫码包；Android 8 及以上可安装直看包。扫码包�
 python -B -X utf8 scripts/build_wj_android_tv.py --variant both --ads-sdk $sdk --ads-out $out --gradle $gradle
 ```
 
-其中 `$sdk` 为已核验 SDK ZIP，`$out` 为临时输出目录，`$gradle` 为 Gradle 8.14 可执行文件。签名仍由 `MARCOMOVIE_SIGNING_KEY`、`MARCOMOVIE_KEY_PASSWORD` 和既有签名校验环境提供，不写入 Gradle 文件。脚本先重建 API 23 基包，再准备对应资源并执行 `-PproductionTv=true assembleRelease`；直看包不使用 Debug 签名，完成后核对两包签名、包名、版本、最低系统、ABI 和网关资源。以下联调章节中的 Debug 构建仍供单独排查使用。
+其中 `$sdk` 为已核验 SDK ZIP，`$out` 为临时输出目录，`$gradle` 为 Gradle 8.14 可执行文件。签名仍由 `MARCOMOVIE_SIGNING_KEY`、`MARCOMOVIE_KEY_PASSWORD` 和既有签名校验环境提供，不写入 Gradle 文件。脚本先重建 API 23 基包，再准备对应资源并执行 `-PproductionTv=true assembleRelease`；标准版不使用 Debug 签名，完成后核对两包签名、包名、版本、最低系统、ABI 和网关资源。以下联调章节中的 Debug 构建仍供单独排查使用。
 
 `ads` 分支在电视端增加独立的 Debug 构建。安装 `xinghui-tv-ads-debug.apk` 后，启动后进入电视首页。在设置中连续按 7 次「版本号」，进入「开发者选项 → 广告联调」。按方向键选择广告位，按确认发起请求，按返回回到设置。调试包与 TV 常规包统一使用 `api.wjys.top`。用专用测试会员联调，避免更改真实用户权益。
 
 ## 接入范围
 
-现有电视端使用原生 Java。构建示例使用原生 `ApexAdx_2.3.0.zip`，也可将命令中的文件名换成 `flutter_sdk_2.3.0.zip`。两份包中的 22 个 AAR 与 3 份 XML 已逐个比对，SHA-256 全部相同。`prepare.py` 校验压缩包后提取 22 个 AAR 和两份 Provider 路径 XML，保留电视端现有网络安全配置。无需安装 Flutter。2.3.0 全套 AAR 一起升级，AndroidX 工程启用 Jetifier 转换旧 Support FileProvider 依赖。Gradle 负责合并广告组件、资源与依赖。API 26 正式直看构建引用本目录，API 23 扫码包、手机端和其他客户端不引入该 SDK。
+现有电视端使用原生 Java。构建示例使用原生 `ApexAdx_2.3.0.zip`，也可将命令中的文件名换成 `flutter_sdk_2.3.0.zip`。两份包中的 22 个 AAR 与 3 份 XML 已逐个比对，SHA-256 全部相同。`prepare.py` 校验压缩包后提取 22 个 AAR 和两份 Provider 路径 XML，保留电视端现有网络安全配置。无需安装 Flutter。2.3.0 全套 AAR 一起升级，AndroidX 工程启用 Jetifier 转换旧 Support FileProvider 依赖。Gradle 负责合并广告组件、资源与依赖。API 26 标准版构建引用本目录，API 23 兼容版、手机端和其他客户端不引入该 SDK。
 
 ## 星汇影视 Android 正式广告资料
 
