@@ -303,7 +303,7 @@ final class PluginDialogStyler {
                     NetdiskQrBubble.syncCapturedWindow(a, (ViewGroup) root);
                     continue;
                 }
-                if (isAppOwnedWindow(root)) continue;
+                if (isAppOwnedWindow(root, activityDecor)) continue;
                 Context ctx = root.getContext();
                 if (!belongsToApp(ctx, a)) continue;
                 ViewGroup.LayoutParams rawLp = root.getLayoutParams();
@@ -433,7 +433,7 @@ final class PluginDialogStyler {
                 if (CAPTURED_QR_DECORS.contains(root) || AUTO_FORWARDED_DECORS.contains(root)) {
                     continue;
                 }
-                if (isAppOwnedWindow(root)) continue;
+                if (isAppOwnedWindow(root, activityDecor)) continue;
                 if (!belongsToApp(root.getContext(), a)) continue;
                 ViewGroup.LayoutParams rawLp = root.getLayoutParams();
                 if (rawLp instanceof WindowManager.LayoutParams) {
@@ -812,13 +812,19 @@ final class PluginDialogStyler {
         }
     }
 
-    private static boolean isAppOwnedWindow(View decor) {
-        // 全局窗口列表也包含广告 SDK 等独立 Activity，不能按插件弹窗改尺寸或关闭。
+    private static boolean isAppOwnedWindow(View decor, View activityDecor) {
         ViewGroup.LayoutParams params = decor.getLayoutParams();
-        if (params instanceof WindowManager.LayoutParams
-                && ((WindowManager.LayoutParams) params).type
-                        == WindowManager.LayoutParams.TYPE_BASE_APPLICATION) {
-            return true;
+        if (params instanceof WindowManager.LayoutParams) {
+            WindowManager.LayoutParams window = (WindowManager.LayoutParams) params;
+            if (window.type == WindowManager.LayoutParams.TYPE_BASE_APPLICATION) return true;
+            // 全局列表也包含插屏等其他 Activity 的弹窗，不能把广告图片当成二维码裁剪。
+            if (window.type == WindowManager.LayoutParams.TYPE_APPLICATION
+                    && activityDecor != null
+                    && activityDecor.getLayoutParams() instanceof WindowManager.LayoutParams) {
+                WindowManager.LayoutParams owner =
+                        (WindowManager.LayoutParams) activityDecor.getLayoutParams();
+                if (window.token != owner.token) return true;
+            }
         }
         Object tag = decor.getTag();
         if (isAppOwnedTagValue(tag)) {
