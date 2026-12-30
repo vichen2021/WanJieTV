@@ -156,20 +156,6 @@ final class MiniDetails {
                 DetailScreen.glassNavButton(a, "‹ 退出播放", "mini-back", false, a::onBackPressed);
         back.setId(View.generateViewId());
         topBar.addView(back, new LinearLayout.LayoutParams(-2, a.dp(38)));
-
-        View topSpacer = new View(a);
-        topBar.addView(topSpacer, new LinearLayout.LayoutParams(0, 1, 1f));
-
-        boolean initialFav =
-                Favorites.contains(a.prefs.getString(Prefs.FAVORITES, "[]"), site.key, video.id);
-        final Button favorite =
-                DetailScreen.glassNavButton(
-                        a, initialFav ? "♥ 已收藏" : "♡ 加入收藏", "mini-favorite", initialFav, () -> {});
-        favorite.setId(View.generateViewId());
-        back.setNextFocusRightId(favorite.getId());
-        favorite.setNextFocusLeftId(back.getId());
-        DetailScreen.bindFavoriteAction(a, site, video, favorite);
-        topBar.addView(favorite, new LinearLayout.LayoutParams(-2, a.dp(38)));
         page.addView(topBar, new FrameLayout.LayoutParams(-1, -2, Gravity.TOP));
 
         topBar.addOnLayoutChangeListener(
@@ -186,9 +172,8 @@ final class MiniDetails {
                 });
         final ViewTreeObserver.OnGlobalFocusChangeListener topBarFocusSync =
                 (oldFocus, newFocus) -> {
-                    if ((newFocus == back || newFocus == favorite)
-                            && a.miniMode
-                            && list.isAttachedToWindow()) {
+                    // 仅回到顶部的退出按钮时复位滚动，避免横移到收藏时操作行跳出屏幕。
+                    if (newFocus == back && a.miniMode && list.isAttachedToWindow()) {
                         list.moveTo(0);
                     }
                 };
@@ -337,8 +322,7 @@ final class MiniDetails {
             hero.addView(synopsisRow, synLp);
         }
 
-        // Primary Action Row: Return to Playback + Tucked-away Episodes Popup + Tucked-away Seasons
-        // Popup
+        // 收藏紧跟选集，按可见按钮的排列顺序响应遥控器左右键。
         LinearLayout actionRow = a.row();
         actionRow.setGravity(Gravity.CENTER_VERTICAL);
         actionRow.setClipChildren(false);
@@ -400,6 +384,17 @@ final class MiniDetails {
         epBtnLp.leftMargin = a.dp(12);
         actionRow.addView(episodesBtn, epBtnLp);
 
+        boolean initialFav =
+                Favorites.contains(a.prefs.getString(Prefs.FAVORITES, "[]"), site.key, video.id);
+        final Button favorite =
+                DetailScreen.glassNavButton(
+                        a, initialFav ? "♥ 已收藏" : "♡ 加入收藏", "mini-favorite", initialFav, () -> {});
+        favorite.setId(View.generateViewId());
+        favorite.setTextSize(TypedValue.COMPLEX_UNIT_SP, 14f);
+        favorite.setPadding(a.dp(18), a.dp(10), a.dp(18), a.dp(10));
+        DetailScreen.bindFavoriteAction(a, site, video, favorite);
+        actionRow.addView(favorite, new LinearLayout.LayoutParams(epBtnLp));
+
         final Button switchSourceBtn = TvInPlayerSourceSwitcher.buildMiniSwitchButton(a, controls);
         switchSourceBtn.setId(View.generateViewId());
         LinearLayout.LayoutParams swLp = new LinearLayout.LayoutParams(-2, a.dp(46));
@@ -446,16 +441,15 @@ final class MiniDetails {
         final int aboveActionId = synopsisBtn != null ? synopsisBtn.getId() : back.getId();
         expand.setNextFocusUpId(aboveActionId);
         episodesBtn.setNextFocusUpId(aboveActionId);
+        favorite.setNextFocusUpId(aboveActionId);
         switchSourceBtn.setNextFocusUpId(aboveActionId);
         seasonsBtn.setNextFocusUpId(aboveActionId);
         if (synopsisBtn != null) {
             synopsisBtn.setNextFocusUpId(back.getId());
             synopsisBtn.setNextFocusDownId(expand.getId());
             back.setNextFocusDownId(synopsisBtn.getId());
-            favorite.setNextFocusDownId(synopsisBtn.getId());
         } else {
             back.setNextFocusDownId(expand.getId());
-            favorite.setNextFocusDownId(expand.getId());
         }
 
         // Discover related seasons asynchronously and reveal the tucked-away 选季 popup button
