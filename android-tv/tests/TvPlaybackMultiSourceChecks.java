@@ -85,13 +85,20 @@ public final class TvPlaybackMultiSourceChecks {
         check(plan.candidates.size() == 4 && plan.candidates.get(2).headers.containsKey("Referer")
                         && web.url.equals(plan.webPrefix),
                 "不同请求头的候选和真实网页回退均保留");
-        // 官方已配置其他候选时，咖啡编号优先匹配本产品解析，第三方和普通网页顺序不变。
-        for (String code : new String[] {resource, "co_abc", "covip_abc"}) {
+        // 官方已配置其他候选时，非直链编号优先匹配本产品解析，第三方和普通网页顺序不变。
+        for (String code : new String[] {resource, "co_abc", "covip_abc", "NBY-a|b", "any_42"}) {
             plan = new PlaybackController.ParserPlan(site, config, "", code);
             check(plan.candidates.get(0).url.equals(parser) && plan.candidates.get(1) == other
                             && config.parses.get(0) == other,
                     "仅调整当前分集的解析顺序，不修改共享订阅");
         }
+        // 编号格式和线路可以不同，线路取自真正持有分集的组，不能从编号前缀推断。
+        line.name = "line+A";
+        episode.url = "NBY-a|b%2F$line+A";
+        plan = new PlaybackController.ParserPlan(site, config, "", episode.url);
+        check(plan.targetUrl(official, video, episode).equals(parser + "NBY-a%7Cb%252F&ids=" + video.id + "&from=line%2BA")
+                        && plan.targetUrl(other, video, episode).equals(other.url + "NBY-a%7Cb%252F%24line%2BA"),
+                "官方候选携带实际线路，其他候选不带影片和线路信息");
         plan = new PlaybackController.ParserPlan(site, config, "", "https://video.test/episode.html");
         check(plan.candidates.get(0) == other && web.url.equals(plan.webPrefix),
                 "HTTP 分享页保持原有优先级和网页回退");

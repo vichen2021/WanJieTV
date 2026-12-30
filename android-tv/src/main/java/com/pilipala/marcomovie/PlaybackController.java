@@ -2222,12 +2222,11 @@ final class PlaybackController {
         final String productParser;
         String webPrefix;
 
-        /** 仅官方咖啡资源编号优先使用同产品的解析入口，保留其他候选的相对顺序 */
+        /** 官方片库非媒体编号优先使用已发布的同产品解析入口，保留其他候选的相对顺序 */
         ParserPlan(Cms.Site site, Cms.Config config, String preferredPrefix, String resource) {
-            boolean coffee = Cms.isProductVod(site) && resource != null
-                    && (resource.startsWith("CO4K_") || resource.startsWith("co_")
-                            || resource.startsWith("covip_"));
-            productParser = coffee ? site.api + Cms.PRODUCT_PLAY_QUERY : "";
+            boolean officialResource = Cms.isProductVod(site) && Cms.hasEpisodeTarget(resource)
+                    && !Cms.isMedia(resource);
+            productParser = officialResource ? site.api + Cms.PRODUCT_PLAY_QUERY : "";
             // 官方接口只返回 JSON，失败后将同一编号交给 WebView 无法得到视频。
             webPrefix = preferredPrefix == null || productParser.equals(preferredPrefix)
                     ? "" : preferredPrefix;
@@ -2257,7 +2256,7 @@ final class PlaybackController {
                 }
                 candidates.add(p);
             }
-            if (!coffee) return;
+            if (!officialResource) return;
             // 只提前已发布的官方候选，不自行拼接新请求或改变选中的分集、清晰度。
             for (int i = 0; i < candidates.size(); i++) {
                 Cms.Parse p = candidates.get(i);
@@ -2268,7 +2267,7 @@ final class PlaybackController {
             }
         }
 
-        /** 官方解析按实际分集所属影片精确查找，第三方解析和来源不明的分集沿用原参数 */
+        /** 官方解析按实际分集所属影片和线路精确查找，第三方解析和来源不明的分集沿用原参数 */
         String targetUrl(Cms.Parse parser, Cms.Video video, Cms.Episode episode)
                 throws java.io.UnsupportedEncodingException {
             // 整段作为查询参数编码一次，保留 4K 编号内原有的百分号编码。
@@ -2279,7 +2278,15 @@ final class PlaybackController {
             if (item == null || "00000000-0000-0000-0000-000000000000".equals(item.id)) return target;
             // 自动换源后必须是新详情内的实际分集，不能凭集名或相同资源编号沿用上一部影片的 ID。
             for (Cms.Line line : video.lines) {
-                if (line.episodes.contains(episode)) return target + "&ids=" + item.id;
+                if (!line.episodes.contains(episode)) continue;
+                if (line.name == null || line.name.isEmpty()) return target + "&ids=" + item.id;
+                // 原编号可能带相同的播放器尾标。只在官方请求中剥离，第三方候选仍使用原文。
+                String marker = "$" + line.name;
+                if (episode.url.endsWith(marker)) {
+                    String raw = episode.url.substring(0, episode.url.length() - marker.length());
+                    target = parser.url + java.net.URLEncoder.encode(raw, "UTF-8");
+                }
+                return target + "&ids=" + item.id + "&from=" + java.net.URLEncoder.encode(line.name, "UTF-8");
             }
             return target;
         }
