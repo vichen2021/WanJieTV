@@ -13,6 +13,7 @@ jar = ensure_json_jar()
 with tempfile.TemporaryDirectory() as out:
     subprocess.run([jdk/'bin'/('javac'+suffix), '-encoding','UTF-8','-cp',jar,'-d',out,
         *(source/(name+'.java') for name in ['CmsNoticeClient','CmsAccountClient','CmsAccountSession','CmsLibrary']),
+        tests.parents[1]/'shared/java/com/pilipala/source/WebdavBindCrypto.java',
         tests/'TvAutomaticAccountChecks.java'], check=True)
     subprocess.run([jdk/'bin'/('java'+suffix),'-cp',os.pathsep.join([out,str(jar)]),
         'com.pilipala.wjcms.TvAutomaticAccountChecks'],check=True)

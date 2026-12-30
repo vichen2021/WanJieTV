@@ -34,6 +34,7 @@ public final class CmsAccountSession {
     private volatile CmsAccountClient.Profile display;
     private String generated = "";
     private String access = "";
+    private long accessExpiresAt;
     private volatile CmsAccountClient.Profile profile;
 
     public CmsAccountSession(CmsAccountClient client, Store store, String deviceType) {
@@ -169,6 +170,7 @@ public final class CmsAccountSession {
         catch (IOException unavailable) { /* 服务端已确认到账，资料刷新失败不阻止当前播放；下次读取重试。 */ }
     }
 
+    /** 从同一条加密记录恢复凭据，旧版本只有刷新令牌时沿用原续期流程 */
     public synchronized boolean hasSession() {
         if (refresh == null) {
             String stored = store.read("refresh");
@@ -180,6 +182,12 @@ public final class CmsAccountSession {
                     if (CmsAccountClient.validToken(stored)) {
                         display = new CmsAccountClient.Profile(saved);
                         generated = saved.optString("generated", "");
+                        // 仅复用未到期的短期令牌，服务端仍可提前撤销。
+                        accessExpiresAt = saved.optLong("accessExpiresAt");
+                        String cached = saved.optString("access");
+                        if (accessExpiresAt > System.currentTimeMillis() && CmsAccountClient.validToken(cached)) {
+                            access = cached;
+                        }
                     }
                 } catch (org.json.JSONException | IOException invalid) {
                     stored = "";
@@ -335,13 +343,14 @@ public final class CmsAccountSession {
         }
     }
 
+    /** 服务端确认归属后更新资料，保留同一会话的有效凭据 */
     private CmsAccountClient.Profile verifiedProfile() throws IOException {
         CmsAccountClient.Profile current = client.profile(access);
         if (display != null && !current.id.equals(display.id)) throw new CmsAccountClient.Failure(true, true);
         if (display != null && (!current.groupName.equals(display.groupName)
                 || (profile != null && !current.endTime.equals(profile.endTime)))) clearPageAds();
         if (display == null || !current.nickName.equals(display.nickName) || !current.groupName.equals(display.groupName)) {
-            save(refresh, current, generated);
+            save(refresh, current, generated, access, accessExpiresAt);
         }
         display = current;
         profile = current;
@@ -367,20 +376,34 @@ public final class CmsAccountSession {
         adopt(changed, display, generated);
     }
 
-    // Commit owner, generated credentials and token together in the encrypted origin store.
-    private boolean save(String token, CmsAccountClient.Profile owner, String recovery) throws IOException {
+    /** 按服务地址一次加密保存账号与令牌，避免轮换后恢复出不同会话的凭据 */
+    private boolean save(String token, CmsAccountClient.Profile owner, String recovery, String bearer, long expires) throws IOException {
         if (owner == null) return store.write("refresh", token);
         return store.write("refresh", CmsAccountClient.fields("refresh", token, "id", owner.id,
                 "nick", owner.nickName, "isMember", Boolean.toString(!owner.groupName.isEmpty()),
+                "access", expires > 0 ? bearer : null, "accessExpiresAt", Long.toString(expires),
                 "generated", recovery).toString());
     }
 
+    /** 仅用服务端令牌的 exp 安排本地续期，权限仍由接口判定 */
     private synchronized void adopt(CmsAccountClient.Credentials credentials, CmsAccountClient.Profile owner,
             String recovery) throws IOException {
-        if (!save(credentials.refresh, owner, recovery)) throw new IOException("Account storage unavailable");
+        long expires = 0;
+        // 登录接口未单独返回有效期。无法读取时只在当前进程使用，不猜测缓存时长。
+        String[] parts = credentials.access.split("\\.");
+        if (parts.length == 3) {
+            try {
+                byte[] payload = com.pilipala.source.WebdavBindCrypto.decodeBase64Url(parts[1]);
+                expires = new JSONObject(new String(payload, java.nio.charset.StandardCharsets.UTF_8)).optLong("exp") * 1000L;
+            } catch (IllegalArgumentException | org.json.JSONException ignored) {
+                // 非 JWT 凭据沿用服务端 401 触发刷新。
+            }
+        }
+        if (!save(credentials.refresh, owner, recovery, credentials.access, expires)) throw new IOException("Account storage unavailable");
         display = owner;
         generated = recovery;
         access = credentials.access;
+        accessExpiresAt = expires;
         refresh = credentials.refresh;
     }
 
@@ -393,9 +416,9 @@ public final class CmsAccountSession {
         return new LogoutResult(localErased, serverConfirmed);
     }
 
+    /** 已知过期时主动续期，提前失效由服务端 401 触发刷新 */
     private boolean accessUsable() {
-        // 只有服务端 401 才触发刷新，权限不足的 403 不轮换会话。
-        return !access.isEmpty();
+        return !access.isEmpty() && (accessExpiresAt == 0 || System.currentTimeMillis() < accessExpiresAt);
     }
 
     private boolean revokeSession(String previousAccess, String previousRefresh) {
@@ -418,12 +441,14 @@ public final class CmsAccountSession {
         }
     }
 
+    /** 退出或会话失效时清除内存和本地加密记录 */
     private synchronized boolean clear() {
         display = null;
         generated = "";
         clearPageAds();
         refresh = "";
         access = "";
+        accessExpiresAt = 0;
         profile = null;
         return eraseSavedSession();
     }
