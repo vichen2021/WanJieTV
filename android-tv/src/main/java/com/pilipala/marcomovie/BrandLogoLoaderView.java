@@ -8,7 +8,6 @@ import android.graphics.Rect;
 import android.graphics.drawable.Animatable;
 import android.graphics.drawable.BitmapDrawable;
 import android.graphics.drawable.Drawable;
-import android.graphics.drawable.DrawableWrapper;
 import android.graphics.drawable.LayerDrawable;
 import android.view.View;
 import android.widget.ImageView;
@@ -80,24 +79,8 @@ public final class BrandLogoLoaderView extends View {
         // 只有启动页会放大到超过单帧像素，Android 9 起可直接播放高清原稿。
         boolean hd = android.os.Build.VERSION.SDK_INT >= 28 && !host.reduced;
         Drawable star = hd ? host.getDrawable(R.drawable.tv_start_silver) : new SilverMark(artwork);
-        // 原稿画布有透明留白，按 144dp 画布与静态横标的 96dp 星形对齐。
-        int size = hd ? star.getIntrinsicWidth() : host.dp(144);
-        float scale = host.dp(144) / (float) size;
-        int left = host.dp(20), top = host.dp(22);
-        brand.setDrawableByLayerId(R.id.tv_start_mark, new DrawableWrapper(star) {
-            @Override protected void onBoundsChange(Rect bounds) {
-                getDrawable().setBounds(0, 0, size, size);
-            }
-
-            @Override public void draw(Canvas canvas) {
-                // 旧系统的动态 WebP 会忽略负边界，直接移动画布可保持字标不动。
-                int save = canvas.save();
-                canvas.translate(getBounds().left - left, getBounds().top - top);
-                canvas.scale(scale, scale);
-                super.draw(canvas);
-                canvas.restoreToCount(save);
-            }
-        });
+        // 动态星标与字标共用横标的垂直中心，避免不同屏幕密度下额外偏移。
+        brand.setDrawableByLayerId(R.id.tv_start_mark, star);
         artwork.setImageDrawable(brand);
         if (star instanceof Animatable) ((Animatable) star).start();
     }
