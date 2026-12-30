@@ -227,7 +227,7 @@ final class MiniDetails {
                                 : "");
         if (!currentEpName.isEmpty()) {
             TextView liveBadge =
-                    a.text((a.playing ? "● 正在播放 · " : "Ⅱ 已暂停 · ") + currentEpName, 12, 0xff90caf9);
+                    a.text((a.playing ? "● 正在播放 · " : "Ⅱ 已暂停 · ") + TvV17DetailScreen.formatEpisodeLabel(currentEpName), 12, 0xff90caf9);
             liveBadge.setSingleLine(true);
             liveBadge.setEllipsize(TextUtils.TruncateAt.END);
             liveBadge.setMaxWidth(a.dp(620));

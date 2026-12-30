@@ -164,7 +164,7 @@ final class CmsLibraryScreen {
         if (selection != null && selection.manuallySelected && !entry.line.equals(selection.line)) return;
         String owner = a.cmsResumeOwner;
         int generation = a.generation;
-        button.setText("► 继续播放 · " + entry.episode);
+        button.setText("► 继续播放 · " + TvV17DetailScreen.formatEpisodeLabel(entry.episode));
         button.setOnClickListener(v -> {
             if (a.generation != generation || !button.isAttachedToWindow()) return;
             CmsAccountSession account = CmsAccountScreen.session(a);

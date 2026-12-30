@@ -268,7 +268,7 @@ final class DetailScreen {
 
                     // 3d. Centered Prominent Play / Continue Stadium Button (Mobile Hero Style)
                     String playLabel =
-                            remembered == null ? "►  开始播放" : ("►  继续播放 · " + remembered.episode);
+                            remembered == null ? "►  开始播放" : ("►  继续播放 · " + TvV17DetailScreen.formatEpisodeLabel(remembered.episode));
                     final Button play =
                             heroPlayButton(
                                     a,

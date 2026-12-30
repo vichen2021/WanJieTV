@@ -372,6 +372,13 @@ public final class TvPlaybackAndRatingsChecks {
                         .equals(TvV17DetailScreen.formatEpisodeFileCaption(panLine, fileEp)),
                 "formatEpisodeFileCaption displays active line and descriptive episode filename");
 
+        fileEp.name = "1";
+        check("夸克4K  ·  第1集".equals(TvV17DetailScreen.formatEpisodeFileCaption(panLine, fileEp))
+                        && "1".equals(fileEp.name), "numeric label is display-only");
+        for (String label : new String[] {"第1集", "正片", "预告片", "特别篇", "4K", ""}) {
+            check(label.equals(TvV17DetailScreen.formatEpisodeLabel(label)), "keep label: " + label);
+        }
+
         Cms.Episode urlFileEp = new Cms.Episode();
         urlFileEp.name = "高清";
         urlFileEp.url = "https://cdn.example.test/media/Dune.Part.Two.2024.2160p.mkv";

@@ -2605,13 +2605,19 @@ final class TvV17DetailScreen {
         wireWorkbenchFocusLinks();
     }
 
+    static String formatEpisodeLabel(String name) {
+        if (name == null) return "";
+        String label = name.trim();
+        return label.matches("[0-9]+") ? "第" + label + "集" : name;
+    }
+
     static String formatContinuePlaySubtitle(
             WatchHistory.Entry bookmark, String episodeFileCaption, String historyCaption) {
         if (bookmark == null) return "";
         String resource = episodeFileCaption == null ? "" : episodeFileCaption.trim();
         if (resource.isEmpty()) {
             String line = bookmark.line == null ? "" : bookmark.line.trim();
-            String ep = bookmark.episode == null ? "" : bookmark.episode.trim();
+            String ep = formatEpisodeLabel(bookmark.episode).trim();
             if (!line.isEmpty() && !ep.isEmpty()) resource = line + "  ·  " + ep;
             else if (!ep.isEmpty()) resource = ep;
             else resource = line;
@@ -2636,7 +2642,7 @@ final class TvV17DetailScreen {
         String lineName = line == null || line.getDisplayName() == null ? "" : line.getDisplayName().trim();
         String epName = episode.name == null ? "" : episode.name.trim();
         String urlFile = extractFilenameFromUrl(episode.url);
-        String display = epName;
+        String display = formatEpisodeLabel(epName);
         if (!urlFile.isEmpty()
                 && !urlFile.equalsIgnoreCase(epName)
                 && (epName.isEmpty()
@@ -2645,7 +2651,7 @@ final class TvV17DetailScreen {
                         || "正片".equals(epName)
                         || "高清".equals(epName)
                         || "HD".equalsIgnoreCase(epName))) {
-            display = epName.isEmpty() ? urlFile : (epName + " · " + urlFile);
+            display = epName.isEmpty() ? urlFile : (display + " · " + urlFile);
         }
         if (display.isEmpty()) return "";
         return lineName.isEmpty() ? display : (lineName + "  ·  " + display);

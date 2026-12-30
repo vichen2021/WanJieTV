@@ -383,7 +383,7 @@ final class PlayerChrome {
                         && a.activeLine.episodes != null
                         && a.activeLine.episodes.size() > 1;
         if (!multi && isGenericSingleEpisodeLabel(ep)) return "";
-        return ep;
+        return TvV17DetailScreen.formatEpisodeLabel(ep);
     }
 
     private static boolean isGenericSingleEpisodeLabel(String ep) {

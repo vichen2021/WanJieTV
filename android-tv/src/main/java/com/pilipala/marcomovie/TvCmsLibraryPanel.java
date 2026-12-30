@@ -171,7 +171,7 @@ final class TvCmsLibraryPanel extends LinearLayout {
         title.setEllipsize(TextUtils.TruncateAt.END);
         info.addView(title);
         String progress = time(row.seekSeconds) + " / " + (row.totalSeconds > 0 ? time(row.totalSeconds) : "--:--");
-        TextView subtitle = label(history ? join(row.episode, progress) : row.subtitle, 14, 0xffb8c3d1);
+        TextView subtitle = label(history ? join(TvV17DetailScreen.formatEpisodeLabel(row.episode), progress) : row.subtitle, 14, 0xffb8c3d1);
         subtitle.setSingleLine(true);
         subtitle.setEllipsize(TextUtils.TruncateAt.END);
         info.addView(subtitle);
