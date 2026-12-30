@@ -290,7 +290,8 @@ final class TvRewardGate {
                     if (!creatingId.equals(requestId)) return;
                     if (!current()) { cancel(); return; }
                     if (skipAfterCreate || scanned) return;
-                    title.setText("微信扫码打开");
+                    title.setText("微信扫码，看广告领取会员");
+                    message.setText("在手机上看完广告，会员时长自动同步到本电视");
                     spinner.setVisibility(View.GONE);
                     image.setImageBitmap(bitmap);
                     poll(showScanned);
