@@ -11,50 +11,104 @@ import com.apex.adx.req.*;
 import com.pilipala.wjcms.*;
 import java.io.IOException;
 import org.json.JSONException;
-import org.json.JSONObject;
 
 /** 启动广告串行展示，横幅跟随当前页面。 */
 public final class TvPageAds implements MainActivity.PageAds {
     private MainActivity activity;
-    private CmsAccountClient client;
     private CmsAccountSession session;
+    private android.content.SharedPreferences startupSlot;
     private Request active;
-    private boolean onHome, homeRequested;
+    private boolean onHome, homeRequested, startupReady;
 
+    /** 按网关隔离上次的公开广告位标识，启动即预加载，展示必须等本次在线授权 */
     public void start(MainActivity host) {
         activity = host;
-        String origin = CmsNoticeConfig.origin(host);
-        if (origin.isEmpty()) return;
         session = CmsAccountScreen.session(host);
-        if (session == null) return;
-        client = new CmsAccountClient(origin, null, null);
-        request(TvAdSlot.Format.Splash);
+        if (session == null || host.privateMode) return;
+        active = new Request(TvAdSlot.Format.Splash);
+        active.stage = "Config";
+        active.traceSplash("request");
+        startupSlot = host.getSharedPreferences("tv_splash_" + CmsNoticeConfig.origin(host).hashCode(), 0);
+        String appId = startupSlot.getString("app", "");
+        if (!appId.isEmpty()) {
+            active.slot = new TvAdSlot(TvAdSlot.Format.Splash, appId,
+                    startupSlot.getString("placement", ""), startupSlot.getString("slot", ""));
+            active.traceSplash("prewarm");
+            active.initialize();
+        }
+    }
+
+    /** 仅在开屏请求仍有效时保留启动动画 */
+    public boolean waitingForSplash() {
+        return active != null && active.format == TvAdSlot.Format.Splash;
+    }
+
+    /** 本次在线配置决定能否展示，离开启动页后只更新下次预加载用的标识 */
+    public void configReady() {
+        activity.runOnUiThread(() -> {
+            if (startupSlot == null || activity.isFinishing() || activity.isDestroyed()) return;
+            TvAdSlot current = null;
+            try {
+                current = TvAdSlot.select(session.cachedPageAds(), TvAdSlot.Format.Splash.ordinal());
+            } catch (JSONException invalid) {
+                AppLog.w("TvPageAds", "invalid splash config");
+            }
+            // 禁用和免广告均移除预加载标识，不缓存任何权益判定。
+            if (current == null) startupSlot.edit().clear().apply();
+            else startupSlot.edit().putString("app", current.appId).putString("placement", current.placementId)
+                    .putString("slot", current.slotId).apply();
+            startupReady = true;
+            if (!waitingForSplash()) {
+                if (onHome) home();
+                return;
+            }
+            active.traceSplash(current == null ? "no splash slot" : "config ready");
+            // 平台或广告位已变更时丢弃旧素材，禁止用旧标识产生展示。
+            if (current == null || (active.slot != null && !active.matches(current))) {
+                active.close();
+                return;
+            }
+            boolean cold = active.slot == null;
+            if (cold) active.slot = current;
+            active.slot.startTracking(session, "Startup");
+            if (cold) active.initialize();
+            else active.showSplashIfReady();
+        });
     }
 
     private boolean firstFrameDrawn;
 
+    /** 首帧后最多等待五秒，配置与素材共用时限，首页出现后不补弹 */
     public void firstFrame() {
         firstFrameDrawn = true;
-        if (active == null || active.format != TvAdSlot.Format.Splash) return;
+        if (!waitingForSplash()) return;
         active.traceSplash("first frame");
-        if (active.slot != null) active.initialize();
+        activity.ui.postDelayed(active.timeout, 5000);
+        active.showSplashIfReady();
     }
 
+    /** 首页仅在配置就绪且本次启动未展示开屏时请求一次插屏 */
     public void home() {
         onHome = true;
-        if (!homeRequested && active == null && client != null) {
+        if (startupReady && !homeRequested && active == null) {
             homeRequested = true;
-            request(TvAdSlot.Format.Interstitial);
+            active = new Request(TvAdSlot.Format.Interstitial);
+            active.load();
         }
     }
 
+    /** 初次挂载首页前保留开屏请求，离开首页后取消迟到的展示 */
     public void leave() {
+        // 官方片源返回后原地刷新首页也会重新挂载根视图，不应打断正在加载的广告。
+        if (onHome && activity.current != null && activity.current.home) return;
+        if (onHome) homeRequested = true;
         onHome = false;
-        if (active != null && active.format != TvAdSlot.Format.Splash) active.close();
+        if (active != null && (homeRequested || active.format != TvAdSlot.Format.Splash)) active.close();
     }
 
+    /** 横幅按页面独立获取配置，不依赖启动广告的展示结果 */
     public void banner(android.widget.LinearLayout panel, String scene) {
-        if (client == null) return;
+        if (session == null) return;
         if (active != null) active.close();
         active = new Request(TvAdSlot.Format.Banner);
         active.panel = panel;
@@ -65,11 +119,6 @@ public final class TvPageAds implements MainActivity.PageAds {
     public void destroy() {
         onHome = false;
         if (active != null) active.close();
-    }
-
-    private void request(TvAdSlot.Format format) {
-        active = new Request(format);
-        active.load();
     }
 
     private final class Request {
@@ -101,27 +150,14 @@ public final class TvPageAds implements MainActivity.PageAds {
             }
         }
 
+        /** 插屏和横幅优先复用账号队列中仍有效的页面广告配置 */
         void load() {
             stage = "Config";
-            traceSplash("request");
-            if (format == TvAdSlot.Format.Splash) activity.ui.postDelayed(timeout, 5000);
             CmsAccountSession.enqueue(() -> {
                 try {
-                    if (format == TvAdSlot.Format.Splash) {
-                        JSONObject cached = session.restorePageAds(UpdateManager.installedCode(activity));
-                        traceSplash(cached == null ? "cache miss, skip startup ads" : "cache hit");
-                        TvAdSlot selected = TvAdSlot.select(cached, format.ordinal());
-                        activity.runOnUiThread(() -> {
-                            if (active != this) return;
-                            if (cached == null) homeRequested = true;
-                            slot = selected;
-                            if (slot == null) close();
-                            else if (firstFrameDrawn) initialize();
-                        });
-                        return;
-                    }
                     TvAdSlot selected = TvAdSlot.fetch(session, format.ordinal(), false);
                     activity.runOnUiThread(() -> {
+                        // 离开页面后丢弃迟到的结果，避免在其他页面弹出插屏。
                         if (active != this) return;
                         slot = selected;
                         if (slot == null) { close(); return; }
@@ -129,17 +165,19 @@ public final class TvPageAds implements MainActivity.PageAds {
                         initialize();
                     });
                 } catch (IOException | JSONException e) {
-                    traceSplash("config failed: " + e.getClass().getSimpleName());
                     AppLog.w("TvPageAds", format + " config unavailable");
                     activity.runOnUiThread(this::close);
                 }
             });
         }
 
+        /** 开屏允许提前初始化，其他广告仍在获得在线广告位后初始化 */
         void initialize() {
             stage = "Init";
-            slot.startTracking(session, format == TvAdSlot.Format.Splash ? "Startup" :
-                    format == TvAdSlot.Format.Interstitial ? "Home" : scene);
+            // 预加载阶段不按旧广告位上报，本次在线确认后再关联账号。
+            if (format != TvAdSlot.Format.Splash) {
+                slot.startTracking(session, format == TvAdSlot.Format.Interstitial ? "Home" : scene);
+            }
             traceSplash("init start");
             ApexAdx sdk = ApexAdx.getInstance();
             sdk.initialize(activity.getApplication(), slot.appId, new ApexAdxInitListener() {
@@ -185,7 +223,7 @@ public final class TvPageAds implements MainActivity.PageAds {
             release();
         }
 
-        /** 失败后的资源释放不是一次用户关闭。 */
+        /** 开屏退出后放行首页，首页自身判断是否需要插屏兜底 */
         void release() {
             traceSplash("closed at " + stage);
             active = null;
@@ -198,34 +236,47 @@ public final class TvPageAds implements MainActivity.PageAds {
                 interstitial.destroy();
             }
             if (banner != null) banner.destroyAd();
-            if (format == TvAdSlot.Format.Splash && onHome) home();
+            if (format == TvAdSlot.Format.Splash) activity.openStartupHomeIfResumed();
         }
 
+        /** 预加载和本次在线配置必须属于同一平台和同一广告位 */
+        boolean matches(TvAdSlot current) {
+            return current != null && slot.slotId.equals(current.slotId) && slot.appId.equals(current.appId)
+                    && slot.placementId.equals(current.placementId);
+        }
+
+        /** 首帧、素材和在线权益均就绪后只展示一次，账号变化使配置失效 */
+        void showSplashIfReady() {
+            if (!firstFrameDrawn || !startupReady || !"Loaded".equals(stage)) return;
+            try {
+                if (!activity.foreground || !matches(TvAdSlot.select(session.cachedPageAds(), format.ordinal()))) {
+                    close();
+                    return;
+                }
+            } catch (JSONException invalid) { close(); return; }
+            slot.event("Load");
+            stage = "Show";
+            activity.addContentView(container, new FrameLayout.LayoutParams(-1, -1));
+            splash.showAd(container);
+        }
+
+        /** 只预加载开屏，实际展示由在线开关和首帧共同决定 */
         void splash() {
             traceSplash("preload start");
             splash = new ApexAdxSplash(activity, new ApexAdxSplashRequest(slot.placementId, null, null), new ApexAdxSplashListener() {
+                /** 过期回调不能再改变当前首页广告状态 */
                 public void onSplashAdSuccessPresent() {
+                    if (active != Request.this) return;
                     homeRequested = true;
                     traceSplash("presented, skip home interstitial");
                     shown();
                 }
+                /** 素材先返回时保持在启动页等待在线配置 */
                 public void onSplashAdSuccessLoad(String pid) {
                     if (active != Request.this) return;
-                    slot.event("Load");
+                    stage = "Loaded";
                     traceSplash("loaded");
-                    // 若后台刷新已返回，尊重新开关；此处只看内存，不等待联网。
-                    try {
-                        TvAdSlot current = TvAdSlot.select(session.cachedPageAds(), format.ordinal());
-                        if (current == null || !slot.slotId.equals(current.slotId)
-                                || !slot.appId.equals(current.appId) || !slot.placementId.equals(current.placementId)) {
-                            traceSplash("slot changed");
-                            close();
-                            return;
-                        }
-                    } catch (JSONException invalid) { close(); return; }
-                    stage = "Show";
-                    activity.addContentView(container, new FrameLayout.LayoutParams(-1, -1));
-                    splash.showAd(container);
+                    showSplashIfReady();
                 }
                 public void onSplashAdClicked() { if (active == Request.this) slot.event("Click"); }
                 public void onSplashClosed() { close(); }

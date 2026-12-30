@@ -1379,16 +1379,16 @@ public final class MainActivity extends Activity implements com.pilipala.wjcms.C
                 });
     }
 
+    /** 并行加载官方片库和账号配置，开屏结束后直接进入已准备的首页 */
     private void loadStartupSources(int priorBootCrashes) {
         if (CmsLibraryScreen.enabled(this)) {
             ui.post(() -> {
                 if (isFinishing() || isDestroyed()) return;
-                pendingStartupHome = () -> {
-                    finishStartup(priorBootCrashes);
-                    if (!privateMode) reloadOfficialContent();
-                    com.pilipala.wjcms.CmsAccountSession account = CmsAccountScreen.session(this);
-                    if (account != null) account.start(privateMode);
-                };
+                pendingStartupHome = () -> finishStartup(priorBootCrashes);
+                // 片源与权益请求不等开屏关闭，展示仍由当前账号的在线配置决定。
+                if (!privateMode) reloadOfficialContent();
+                com.pilipala.wjcms.CmsAccountSession account = CmsAccountScreen.session(this);
+                if (account != null) account.start(privateMode, pageAds == null ? null : pageAds::configReady);
                 openStartupHomeIfResumed();
             });
             return;
@@ -1529,8 +1529,10 @@ public final class MainActivity extends Activity implements com.pilipala.wjcms.C
                 });
     }
 
-    private void openStartupHomeIfResumed() {
+    /** 保留启动动画直到开屏关闭或超时，避免首页出现后再覆盖开屏 */
+    void openStartupHomeIfResumed() {
         if (!startupResumed || pendingStartupHome == null || isFinishing() || isDestroyed()) return;
+        if (pageAds != null && pageAds.waitingForSplash()) return;
         Runnable ready = pendingStartupHome;
         pendingStartupHome = null;
         ready.run();
@@ -3739,6 +3741,8 @@ public final class MainActivity extends Activity implements com.pilipala.wjcms.C
 
     interface PageAds {
         void start(MainActivity activity);
+        boolean waitingForSplash();
+        void configReady();
         void firstFrame();
         void home();
         default void banner(LinearLayout panel) { banner(panel, "Search"); }

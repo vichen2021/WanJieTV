@@ -18,11 +18,12 @@ public final class TvAdSlot {
     public final String placementId, appId, slotId;
     public final String requestId = UUID.randomUUID().toString();
 
-    private TvAdSlot(Format format, JSONObject item) throws JSONException {
+    /** 在线选择与启动预加载共用同一组广告标识，每次请求生成独立的请求号 */
+    public TvAdSlot(Format format, String appId, String placementId, String slotId) {
         this.format = format;
-        appId = item.getString("initId");
-        placementId = item.getString("placementId");
-        slotId = item.getString("slotId");
+        this.appId = appId;
+        this.placementId = placementId;
+        this.slotId = slotId;
     }
 
     /** 按服务端平台优先级取第一条完整配置，不使用本地默认 ID。 */
@@ -31,6 +32,7 @@ public final class TvAdSlot {
         return select(preview ? session.adConfig() : session.pageAdConfig(), index);
     }
 
+    /** 按广告总开关和类型开关选择首个完整的在线广告位 */
     public static TvAdSlot select(JSONObject config, int index) throws JSONException {
         if (config == null) return null;
         // 老版网关只返回已启用的平台和广告位数组。
@@ -41,7 +43,10 @@ public final class TvAdSlot {
             JSONObject item = items.getJSONObject(i);
             if (item.optInt("adType") == TYPES[index] && "apexadx".equalsIgnoreCase(item.optString("provider"))
                     && item.optString("initId").matches("[0-9]{1,24}") && item.optString("placementId").matches("[0-9]{1,32}")
-                    && item.optString("slotId").matches("[0-9a-fA-F-]{36}")) return new TvAdSlot(Format.values()[index], item);
+                    && item.optString("slotId").matches("[0-9a-fA-F-]{36}")) {
+                return new TvAdSlot(Format.values()[index], item.getString("initId"),
+                        item.getString("placementId"), item.getString("slotId"));
+            }
         }
         return null;
     }

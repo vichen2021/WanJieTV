@@ -59,29 +59,20 @@ public final class CmsAccountSession {
     /** Display only. Library ownership always requires verifiedMemberId(). */
     public CmsAccountClient.Profile displayProfile() { return display; }
 
-    // 账号工作队列读写，启动只读本地，登录恢复后再刷新。Store 已按 CMS 地址隔离并加密。
-    private static final String AD_CACHE = "tv_page_ads";
     private static final String PENDING_REWARD = "tv_pending_reward";
-    private int adVersion = -1;
+    // 广告配置仅在当前进程内复用，冷启动时由服务端重新判断会员权益。
     private volatile JSONObject pageAds;
     private volatile long adExpiresAt;
-
-    /** 恢复进程后先联网校准，不把持久化时间当作有效权益。 */
-    public JSONObject restorePageAds(int version) {
-        adVersion = version;
-        clearPageAds();
-        return null;
-    }
 
     /** 以单调时钟检查缓存，设备修改日期不会延长免广告权益。 */
     public JSONObject cachedPageAds() {
         return System.nanoTime() / 1_000_000L < adExpiresAt ? pageAds : null;
     }
 
+    /** 账号或权益变化后使页面广告配置立即失效 */
     public void clearPageAds() {
         pageAds = null;
         adExpiresAt = 0;
-        store.write(AD_CACHE, "");
     }
 
     JSONObject pageAdConfig() throws IOException {
@@ -204,15 +195,27 @@ public final class CmsAccountSession {
 
     /** 启动时恢复账号，短暂断网后在同一账号队列重试，不阻塞播放检查 */
     public void start(boolean privateMode) {
+        start(privateMode, null);
+    }
+
+    /** 账号恢复后为标准版刷新广告配置，成功后在账号队列通知启动页面 */
+    public void start(boolean privateMode, Runnable onPageAdsReady) {
         if (privateMode) return;
         enqueue(new Runnable() {
             private int retries;
+            private boolean adsRequested;
 
             /** 复用首次注册记录，播放或手动登录已恢复账号时跳过延迟任务 */
             @Override public void run() {
                 if (retries > 0 && profile != null) return;
                 boolean retry;
                 try {
+                    // 已有有效凭据时直接请求在线广告权益，会员资料在通知页面后继续后台刷新。
+                    if (!adsRequested && onPageAdsReady != null && hasSession() && accessUsable()) {
+                        adsRequested = true;
+                        refreshPageAds();
+                        onPageAdsReady.run();
+                    }
                     // 有本地会话但资料未取到也需重试，主动退出后无会话则保持退出。
                     retry = restoreOrRegister() == null && hasSession();
                 } catch (CmsAccountClient.Failure failure) {
@@ -233,10 +236,14 @@ public final class CmsAccountSession {
                     confirmPlaybackReward(pending.optString("owner"), pending.optString("requestId"),
                             pending.optString("transId"), pending.optLong("expiresAt"));
                 }
-                // 广告配置拉取失败与登录结果无关，后续页面会重新拉取。
-                if (adVersion >= 0) {
-                    try { refreshPageAds(); }
-                    catch (IOException unavailable) { clearPageAds(); }
+                // 兼容版不请求启动广告。配置失败时不以游客身份重试，后续页面按需拉取。
+                if (!adsRequested && onPageAdsReady != null) {
+                    try {
+                        refreshPageAds();
+                        onPageAdsReady.run();
+                    } catch (IOException unavailable) {
+                        clearPageAds();
+                    }
                 }
             }
         });

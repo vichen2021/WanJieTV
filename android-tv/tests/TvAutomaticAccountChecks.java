@@ -27,10 +27,11 @@ public final class TvAutomaticAccountChecks {
         }
     }
     static final class Gateway implements CmsAccountClient.ConnectionFactory {
-        int refreshStatus = 403, historyStatus = 200, registrations, logins, sequence;
+        int refreshStatus = 403, historyStatus = 200, registrations, logins, sequence, adRequests;
         int loginStatus = 200, lostRegistration, lostProfile, lostRefresh, refreshes;
         int requests, transientFailures, status = 200, readTimeout, firstConnect, lastConnect;
         String message = "RefreshToken 无效或已过期", registeredBody, owner = "42";
+        String access = "access";
         boolean malformed;
         public HttpsURLConnection open(URL url) {
             return new HttpsURLConnection(url) {
@@ -68,6 +69,7 @@ public final class TvAutomaticAccountChecks {
                             : new JSONObject().put("error", new JSONObject().put("message", message)).toString();
                     return new ByteArrayInputStream(body.getBytes(StandardCharsets.UTF_8));
                 }
+                /** 模拟启动恢复和广告配置响应，验证两次请求绑定同一账号 */
                 public InputStream getInputStream() throws IOException {
                     if (path.endsWith("/register") && lostRegistration > 0) {
                         lostRegistration--;
@@ -79,10 +81,14 @@ public final class TvAutomaticAccountChecks {
                     }
                     JSONObject body;
                     if (path.endsWith("/info")) body = new JSONObject().put("id",owner).put("nick","测试账号");
-                    else if (path.endsWith("/history/list")) {
+                    else if (path.endsWith("/ad/config")) {
+                        adRequests++;
+                        body = new JSONObject().put("adsEnabled", false).put("cacheMilliseconds", 300000)
+                                .put("authenticated", ("Bearer " + access).equals(getRequestProperty("Authorization")));
+                    } else if (path.endsWith("/history/list")) {
                         check("Bearer access".equals(getRequestProperty("Authorization")), "历史请求使用恢复后的登录状态");
                         body = new JSONObject().put("items",new org.json.JSONArray()).put("totalCount",0);
-                    } else body = new JSONObject().put("token","access").put("refreshToken","refresh."+(++sequence)).put("memberId",owner);
+                    } else body = new JSONObject().put("token",access).put("refreshToken","refresh."+(++sequence)).put("memberId",owner);
                     return new ByteArrayInputStream(body.toString().getBytes(StandardCharsets.UTF_8));
                 }
                 public void connect() {}
@@ -128,6 +134,21 @@ public final class TvAutomaticAccountChecks {
 
     /** 走真实启动队列，模拟首次注册和资料请求丢失、已登录账号续期超时与主动退出 */
     private static void checkStartup() throws Exception {
+        // 以带有效期的模拟响应走实际保存、冷启动和广告请求，验证资料更新不挡开屏。
+        Gateway fast = new Gateway();
+        String payload = new JSONObject().put("exp", System.currentTimeMillis()/1000+600).toString();
+        fast.access = "test." + java.util.Base64.getUrlEncoder().withoutPadding()
+                .encodeToString(payload.getBytes(StandardCharsets.UTF_8)) + ".test";
+        Store local = new Store();
+        CmsAccountClient api = new CmsAccountClient("https://account.invalid",fast,null,null);
+        new CmsAccountSession(api,local,"android-tv").restoreOrRegister();
+        CmsAccountSession hot = new CmsAccountSession(api,local,"android-tv");
+        CountDownLatch early = new CountDownLatch(1);
+        hot.start(false, () -> {
+            if (hot.verifiedMemberId().isEmpty() && hot.cachedPageAds().optBoolean("authenticated")) early.countDown();
+        });
+        check(early.await(2,TimeUnit.SECONDS) && fast.refreshes == 0, "有效令牌先取在线配置，不等待资料或续期");
+
         Gateway lost = new Gateway();
         lost.lostRegistration = 1;
         CmsAccountSession fresh = new CmsAccountSession(
@@ -156,7 +177,10 @@ public final class TvAutomaticAccountChecks {
         CmsAccountClient client = new CmsAccountClient("https://account.invalid",cached,null,null);
         new CmsAccountSession(client,saved,"android-tv").restoreOrRegister();
         CmsAccountSession returning = new CmsAccountSession(client,saved,"android-tv");
-        returning.start(false);
+        // 模拟旧版本留下的可投放配置，冷启动必须以联网返回的免广告结果为准。
+        saved.write("tv_page_ads", new JSONObject().put("adsEnabled", true).toString());
+        CountDownLatch adsReady = new CountDownLatch(1);
+        returning.start(false, adsReady::countDown);
 
         Store exited = new Store();
         exited.write("tv_account_setup","complete");
@@ -174,10 +198,21 @@ public final class TvAutomaticAccountChecks {
         CountDownLatch drained = new CountDownLatch(1);
         CmsAccountSession.enqueue(drained::countDown);
         check(drained.await(2,TimeUnit.SECONDS), "账号队列未完成");
+        check("42".equals(hot.verifiedMemberId()), "命中令牌后后台刷新资料");
+        // 缓存失效走正常轮换，退出后下一进程没有可复用的凭据。
+        local.write("refresh",new JSONObject(local.read("refresh")).put("accessExpiresAt",1).toString());
+        fast.refreshStatus = 200;
+        CmsAccountSession expired = new CmsAccountSession(api,local,"android-tv");
+        check(expired.loadProfile() != null && fast.refreshes == 1, "过期令牌仅刷新一次");
+        check(expired.logout().localErased && !new CmsAccountSession(api,local,"android-tv").hasSession(), "退出清除加密会话");
         check("42".equals(fresh.verifiedMemberId()) && lost.registrations == 1 && lost.logins == 1, "注册回包丢失后登录原账号");
         check("42".equals(pending.verifiedMemberId()) && missing.registrations == 2, "补发未送达的注册请求");
         check(denied.registrations == 1 && denied.logins == 1, "非凭证错误不补注册");
         check("42".equals(returning.verifiedMemberId()) && cached.refreshes == 2, "续期超时自动重试");
+        check(adsReady.getCount() == 0 && returning.cachedPageAds() != null, "冷启动配置就绪后通知广告组件");
+        JSONObject config = returning.pageAdConfig();
+        check(config.getBoolean("authenticated") && !config.getBoolean("adsEnabled"), "按恢复后的账号获取免广告开关");
+        check(cached.adRequests == 1 && config == returning.cachedPageAds(), "开屏和首页共用同一份在线配置");
         check(cached.registrations == 1 && cached.logins == 0, "主动退出和隐私空间不触发注册或登录");
         check("42".equals(retry.verifiedMemberId()) && delay.registrations == 1 && delay.logins == 2, "两次资料中断只恢复原账号");
     }
